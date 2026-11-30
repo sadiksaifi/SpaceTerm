@@ -1159,6 +1159,73 @@ fn a_directory_reported_during_startup_keeps_a_starting_shells_quiet() {
     let _ = std::fs::remove_dir_all(directory);
 }
 
+/// A shell whose line editor starts reading input ends its quiet then, without prompt marks or a
+/// name of its own: its prompt is on the screen.
+#[test]
+fn a_starting_shells_line_editor_ends_its_quiet() {
+    use std::os::unix::fs::PermissionsExt;
+    let directory = std::env::temp_dir().canonicalize().unwrap().join(format!(
+        "spaceterm-line-editor-shell-{}-{}",
+        std::process::id(),
+        Instant::now().elapsed().as_nanos()
+    ));
+    std::fs::create_dir_all(&directory).unwrap();
+    let shell = directory.join("shell");
+    std::fs::write(
+        &shell,
+        "#!/bin/sh\nprintf 'R3 startup banner\\r\\n'\nsleep 1\nstty -icanon -echo\nprintf '$ '\nexec sleep 60\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut host = crate::runtime::directory_testing::terminal_host_with_shell(&shell);
+    host.prepare_initial_organization().unwrap();
+    let core = ConnectedPane::with_host(
+        MachineConnection::for_identity("spaceterm-development").unwrap(),
+        host,
+    );
+    let state = Arc::clone(&core.state);
+    let started = core
+        .factory
+        .start(
+            *super::tests::Adapter::new().handle.geometry.lock().unwrap(),
+            TerminalAppearanceUpdate::builtin().unwrap(),
+        )
+        .unwrap();
+    started.handle.set_presentable(true);
+    started.handle.interactive_focus(true, true);
+    let until = Instant::now() + Duration::from_secs(10);
+    while !state.startup_quiet() {
+        assert!(Instant::now() < until, "the Pane never attached");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let _ = screened(&started);
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(600) {
+        assert!(state.startup_quiet(), "the banner alone ends no quiet");
+        assert!(
+            !screened(&started),
+            "the startup banner stays off the surface"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    // Only the 8 s limit ends this quiet when the line editor is ignored.
+    while state.startup_quiet() {
+        assert!(
+            began.elapsed() < Duration::from_secs(4),
+            "the line editor never ended the quiet"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let until = Instant::now() + Duration::from_secs(5);
+    while !screened(&started) {
+        assert!(Instant::now() < until, "the prompt never showed");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    drop(started);
+    drop(core);
+    let _ = std::fs::remove_dir_all(directory);
+}
+
 /// The person's own typing during the quiet ends it at once, and what they typed reaches the
 /// Session.
 #[test]

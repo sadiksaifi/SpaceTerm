@@ -1689,8 +1689,9 @@ pub(super) fn present(
                 .attach(lease.session);
             let mut demand = inbox::Demand::new(state.presentable.load(Ordering::Acquire), max_hz);
             // A shell this client just started keeps its surface quiet until the Session shows
-            // its first prompt, names itself or takes the person's input, or until the limit,
-            // so a shell without prompt markers is still shown.
+            // its first prompt, its line editor reads input, it names itself or it takes the
+            // person's input, or until the limit, so a shell without prompt markers is still
+            // shown.
             let mut quiet = state
                 .shell_starting
                 .load(Ordering::Acquire)
@@ -1700,6 +1701,10 @@ pub(super) fn present(
             // pointer, wheel and resize requests take Input serials too, but say nothing about
             // whether the person started working in the Pane.
             let mut typed = false;
+            // The line editor reads input once the prompt is on the screen. The channel reports
+            // that with the frame that shows the prompt, before the published Terminal Metadata
+            // can.
+            let mut line_editor = false;
             let attached = (|| loop {
                 if !alive.load(Ordering::Acquire) {
                     return Ok(());
@@ -1787,7 +1792,10 @@ pub(super) fn present(
                                     &events,
                                     request,
                                 )?,
-                                PaneEvent::Line(line) => effects.line(&state, &events, line)?,
+                                PaneEvent::Line(line) => {
+                                    line_editor |= line.mode.line_editor();
+                                    effects.line(&state, &events, line)?;
+                                }
                                 // The drain ends with it. Semantics publish first.
                                 PaneEvent::Ended => ended = true,
                                 // Another lease holds the Pane now; a new claim says how.
@@ -1899,7 +1907,11 @@ pub(super) fn present(
                 // skips it.
                 if let Some(until) = quiet {
                     let answered = state.session_ready(pane_id, lease.session);
-                    if typed || answered || std::time::Instant::now() >= until {
+                    if typed
+                        || line_editor
+                        || answered
+                        || std::time::Instant::now() >= until
+                    {
                         quiet = None;
                         state.set_startup_quiet(false);
                         if let Some((_, mapping)) = &mut latest_screen {
