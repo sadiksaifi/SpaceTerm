@@ -174,6 +174,94 @@ impl Drop for Writes {
         }
     }
 }
+/// Whether an `OpenTab` from `source` joins the Worktree its source Tab already belongs to, which
+/// `inventory`'s latest Git read lists with a work tree and Git's own files still link to the
+/// repository. Such a Tab joins no Worktree its source Tab has not, as a Split does, so it needs
+/// no Git read of its own.
+fn opens_in_source_worktree(
+    inventory: &spaceterm_core::hierarchy::Inventory,
+    workspace: Id,
+    source: Option<Id>,
+    root: &Path,
+    path: &Path,
+) -> bool {
+    let Some(source) = source else {
+        return false;
+    };
+    let member = inventory
+        .workspaces
+        .iter()
+        .find(|w| w.id == workspace)
+        .and_then(|w| {
+            w.tabs
+                .iter()
+                .find(|t| t.panes.iter().any(|p| p.id == source))
+        })
+        .is_some_and(|tab| {
+            tab.worktree.as_deref() == Some(path)
+                && tab.worktree_repository.as_deref() == Some(root)
+        });
+    let listed = inventory
+        .repositories
+        .as_ref()
+        .and_then(|snapshot| snapshot.repository_worktrees(root))
+        .is_some_and(|listing| {
+            listing.worktrees.iter().any(|record| {
+                record.root == path
+                    && !record.missing
+                    && record.head != spaceterm_core::repository::WorktreeHead::Bare
+            })
+        });
+    member
+        && listed
+        && local_filesystem().validate_directory(path).is_ok()
+        && linked_by_git(root, path)
+}
+
+/// Whether Git's own files still tie Worktree `path` to the repository whose Main Worktree is
+/// `root`: the Main Worktree's `.git` directory, or a linked Worktree's `.git` file naming an entry
+/// in the repository's `worktrees` directory whose `gitdir` file names `path` back. A Worktree
+/// moved or pruned since the last Git read, or an ordinary directory in its place, fails. So does
+/// any file that is missing, unreadable, a symbolic link or unexpectedly large.
+fn linked_by_git(root: &Path, path: &Path) -> bool {
+    const LIMIT: u64 = 4096;
+    let read = |file: &Path| {
+        let metadata = std::fs::symlink_metadata(file).ok()?;
+        if !metadata.is_file() || metadata.len() > LIMIT {
+            return None;
+        }
+        String::from_utf8(std::fs::read(file).ok()?).ok()
+    };
+    let canonical = |file: &Path| std::fs::canonicalize(file).ok();
+    let dot_git = root.join(".git");
+    let main_has_work_tree = std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_dir());
+    if path == root {
+        return main_has_work_tree;
+    }
+    // A bare Main Worktree is the repository's administrative directory itself.
+    let common = if main_has_work_tree {
+        dot_git
+    } else {
+        root.to_owned()
+    };
+    let Some(link) = read(&path.join(".git")) else {
+        return false;
+    };
+    let Some(entry) = link
+        .strip_prefix("gitdir: ")
+        .map(str::trim_end)
+        .and_then(|entry| canonical(&path.join(entry)))
+    else {
+        return false;
+    };
+    if entry.parent() != canonical(&common.join("worktrees")).as_deref() {
+        return false;
+    }
+    read(&entry.join("gitdir"))
+        .and_then(|back| canonical(&entry.join(back.trim_end())))
+        .is_some_and(|back| Some(back) == canonical(&path.join(".git")))
+}
+
 fn list(
     git: &LocalWorktreeGit,
     root: &Path,
@@ -308,38 +396,41 @@ impl WorkspaceHost {
             return Ok(Answer::Pending);
         }
         let lock = self.worktree_lock()?;
-        if self.opens_in_source_worktree(&operation)
-            && let Operation::OpenTab {
-                workspace,
-                source,
-                root,
-                path,
-                control,
-            } = operation.clone()
+        if let Operation::OpenTab {
+            workspace,
+            source,
+            root,
+            path,
+            control,
+        } = operation.clone()
         {
-            self.synchronize()?;
+            // As a Split does, read the source Pane's directory from the runtime inventory.
             let mut next = self.state.clone();
-            next.apply(
-                device,
-                sequence,
-                Mutation::Worktree(operation),
-                &self.prototype.directory,
-                |_| false,
-            )?;
-            self.open_worktree_tab(
-                &mut next, device, sequence, workspace, source, root, path, control,
-            )?;
-            let revision = self.commit(next)?;
-            let record = self
-                .state
-                .outcome(device, sequence)
-                .ok_or(Refusal::Missing)?
-                .clone();
-            self.reveal(&record);
-            return Ok(Answer::Outcome {
-                outcome: Box::new(record),
-                revision,
-            });
+            next.inventory = self.inventory();
+            if opens_in_source_worktree(&next.inventory, workspace, source, &root, &path) {
+                next.apply(
+                    device,
+                    sequence,
+                    Mutation::Worktree(operation),
+                    &self.prototype.directory,
+                    |_| false,
+                )?;
+                self.open_worktree_tab(
+                    &mut next, device, sequence, workspace, source, root, path, control,
+                )?;
+                let revision = self.commit(next)?;
+                let record = self
+                    .state
+                    .outcome(device, sequence)
+                    .ok_or(Refusal::Missing)?
+                    .clone();
+                // Reveal follows the commit, as it does for a created Tab or Split.
+                self.reveal(&record);
+                return Ok(Answer::Outcome {
+                    outcome: Box::new(record),
+                    revision,
+                });
+            }
         }
         let mut next = self.state.clone();
         next.apply(
@@ -413,49 +504,6 @@ impl WorkspaceHost {
                 .map_err(|_| Refusal::Capacity)?,
         );
         Ok(Answer::Pending)
-    }
-    /// Whether `operation` opens a Tab in the Worktree its source Tab already belongs to, which
-    /// the latest Git read lists with a work tree. Its directory is checked now. Such a Tab joins
-    /// no Worktree its source Tab has not, as a Split does, so it needs no Git read of its own.
-    fn opens_in_source_worktree(&self, operation: &Operation) -> bool {
-        let Operation::OpenTab {
-            workspace,
-            source: Some(source),
-            root,
-            path,
-            ..
-        } = operation
-        else {
-            return false;
-        };
-        let member = self
-            .state
-            .inventory
-            .workspaces
-            .iter()
-            .find(|w| w.id == *workspace)
-            .and_then(|w| {
-                w.tabs
-                    .iter()
-                    .find(|t| t.panes.iter().any(|p| p.id == *source))
-            })
-            .is_some_and(|tab| {
-                tab.worktree.as_deref() == Some(path.as_path())
-                    && tab.worktree_repository.as_deref() == Some(root.as_path())
-            });
-        member
-            && self
-                .repositories
-                .snapshot()
-                .repository_worktrees(root)
-                .is_some_and(|listing| {
-                    listing.worktrees.iter().any(|record| {
-                        record.root == *path
-                            && !record.missing
-                            && record.head != spaceterm_core::repository::WorktreeHead::Bare
-                    })
-                })
-            && local_filesystem().validate_directory(path).is_ok()
     }
     /// Adds the Tab of a confirmed `OpenTab` to `next` and settles its outcome there.
     #[expect(

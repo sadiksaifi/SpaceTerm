@@ -1311,6 +1311,68 @@ fn a_new_tab_in_its_source_tabs_listed_worktree_opens_without_waiting_for_git() 
     host.shutdown().unwrap();
 }
 
+/// A Worktree moved outside SpaceTerm, with an ordinary directory recreated at its old path,
+/// sends a new Tab from its source Tab through Git again, which refuses it, even while the latest
+/// Git read still lists the old path.
+#[test]
+fn a_new_tab_in_a_worktree_moved_since_the_last_git_read_waits_for_git() {
+    use spaceterm_core::hierarchy::{CreateControl, Mutation, Outcome};
+    use spaceterm_core::worktree::Operation;
+    let git = GitFixture::new();
+    let tree = git.0.join("linked");
+    git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
+    let mut prototype = host();
+    prototype.directory = git.0.clone();
+    let mut host = WorkspaceHost::new(prototype);
+    let workspace = create_workspace(&mut host, 1);
+    git_facts(&mut host, &git.0, |facts| {
+        facts
+            .worktrees
+            .as_ref()
+            .is_some_and(|listing| listing.worktrees.iter().any(|w| w.root == tree))
+    });
+    let open = |source| Operation::OpenTab {
+        workspace,
+        source,
+        root: git.0.clone(),
+        path: tree.clone(),
+        control: CreateControl::Creator,
+    };
+    let Outcome::Accepted { target: first } = finish_write(&mut host, 2, open(None)) else {
+        panic!("open a Tab in the linked Worktree")
+    };
+    let source = workspace_inventory(&mut host).workspaces[0]
+        .tabs
+        .iter()
+        .find(|tab| tab.id == first)
+        .unwrap()
+        .root_pane;
+    git.git(&[
+        "worktree",
+        "move",
+        tree.to_str().unwrap(),
+        git.0.join("moved").to_str().unwrap(),
+    ]);
+    std::fs::create_dir(&tree).unwrap();
+    let reply = host.request(
+        [1; 32],
+        [1; 32],
+        Request::Mutate {
+            sequence: 3,
+            mutation: Mutation::Worktree(open(Some(source))),
+        },
+    );
+    assert!(
+        matches!(reply, Reply::MutationPending),
+        "a moved Worktree is read through Git again: {reply:?}"
+    );
+    assert!(matches!(
+        finish_write(&mut host, 3, open(Some(source))),
+        Outcome::WorktreeFailed(_)
+    ));
+    host.shutdown().unwrap();
+}
+
 pub(super) fn finish_write(
     host: &mut WorkspaceHost,
     sequence: u64,
