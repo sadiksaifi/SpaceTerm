@@ -11,32 +11,34 @@ esac
 
 autoload -Uz add-zsh-hook
 # Encode protocol fields bytewise so delimiters and UTF-8 survive OSC parsing. The result goes in
-# `_spaceterm_encoded`. A field of safe bytes, or a short one, is encoded without a process.
-typeset -g _spaceterm_encoded=
+# `_spaceterm_encoded`, which each caller declares local and unexported. A field of safe bytes, or
+# a short one, is encoded without a process.
 _spaceterm_encode() {
     builtin emulate -L zsh
     builtin setopt no_multibyte
-    builtin local input=$1 char hex
-    builtin local -i index_
-    if [[ $input != *[!0-9A-Za-z._~/-]* ]]; then
-        _spaceterm_encoded=$input
-        return
+    builtin local _spaceterm_input=$1 _spaceterm_char _spaceterm_hex
+    builtin local -i _spaceterm_index
+    if [[ $_spaceterm_input != *[!0-9A-Za-z._~/-]* ]]; then
+        _spaceterm_encoded=$_spaceterm_input
+        return 0
     fi
-    # Encoding byte by byte in the shell grows faster than the pipeline for a long field.
-    if (( ${#input} > 128 )); then
-        _spaceterm_encoded=$(_spaceterm_encode_long "$input")
-        return
+    # Encoding byte by byte in the shell grows faster than the pipeline for a long field. A failed
+    # pipeline leaves the field empty and the shell running, even under ERR_EXIT.
+    if (( ${#_spaceterm_input} > 128 )); then
+        _spaceterm_encoded=$(_spaceterm_encode_long "$_spaceterm_input") || _spaceterm_encoded=
+        return 0
     fi
     _spaceterm_encoded=
-    for (( index_ = 1; index_ <= ${#input}; index_++ )); do
-        char=${input[index_]}
-        if [[ $char == [0-9A-Za-z._~/-] ]]; then
-            _spaceterm_encoded+=$char
+    for (( _spaceterm_index = 1; _spaceterm_index <= ${#_spaceterm_input}; _spaceterm_index++ )); do
+        _spaceterm_char=${_spaceterm_input[_spaceterm_index]}
+        if [[ $_spaceterm_char == [0-9A-Za-z._~/-] ]]; then
+            _spaceterm_encoded+=$_spaceterm_char
         else
-            builtin printf -v hex '%%%02X' "'$char"
-            _spaceterm_encoded+=$hex
+            builtin printf -v _spaceterm_hex '%%%02X' "'$_spaceterm_char"
+            _spaceterm_encoded+=$_spaceterm_hex
         fi
     done
+    return 0
 }
 _spaceterm_encode_long() (
     LC_ALL=C
@@ -65,6 +67,7 @@ _spaceterm_encode_long() (
     '
 )
 _spaceterm_report_directory() {
+    builtin local +x _spaceterm_encoded=
     _spaceterm_encode "$PWD"
     builtin printf '\e]7;file://localhost%s\a' "$_spaceterm_encoded"
 }
@@ -85,6 +88,7 @@ _spaceterm_before_prompt() {
     typeset -g _spaceterm_marked_ps1=$PS1
 }
 _spaceterm_before_command() {
+    builtin local +x _spaceterm_encoded=
     _spaceterm_encode "$1"
     builtin printf '\e]133;C;cmdline=%s%s\a' "$_spaceterm_encoded" "$_spaceterm_owner"
     _spaceterm_command_active=1

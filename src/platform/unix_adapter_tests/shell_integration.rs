@@ -153,13 +153,13 @@ fn integration_reports(shell: &str, script: &str, arguments: &[&str]) -> Vec<Str
 }
 
 #[test]
-fn zsh_and_bash_encode_a_short_directory_and_command_without_starting_a_process() {
-    // With PATH empty, the integration can start no `od` or `awk`.
+fn zsh_and_bash_encode_a_short_directory_and_command_without_od_or_awk() {
+    // With no command search path, the integration can run no `od` or `awk`.
     let directory = "/tmp/space #?;%20/हैलो";
     let command = "echo 'a b' # %20";
     let zsh = integration_reports(
         "zsh",
-        r#"builtin source -- "$1"; path=(); PWD=$2; _spaceterm_report_directory; _spaceterm_before_command "$3""#,
+        r#"builtin source -- "$1"; path=(/nonexistent); PWD=$2; _spaceterm_report_directory; _spaceterm_before_command "$3""#,
         &[directory, command],
     );
     assert_eq!(
@@ -172,7 +172,7 @@ fn zsh_and_bash_encode_a_short_directory_and_command_without_starting_a_process(
     );
     let bash = integration_reports(
         "bash",
-        r#"source "$1"; PATH=; PWD=$2; _spaceterm_prompt"#,
+        r#"source "$1"; PATH=/nonexistent; PWD=$2; _spaceterm_prompt"#,
         &[directory],
     );
     assert_eq!(
@@ -198,6 +198,85 @@ fn zsh_and_bash_encode_a_long_directory_of_reserved_characters_exactly() {
             "{shell}"
         );
     }
+}
+
+/// Under `set -a`, the encoded command line stays out of the environment of the command it reports.
+#[test]
+fn zsh_keeps_the_encoded_command_line_out_of_the_environment_under_allexport() {
+    let output = session_free_command("/bin/zsh")
+        .args([
+            "-dfi",
+            "-c",
+            r#"set -a; builtin source -- "$1"; _spaceterm_before_command 'a b'; /usr/bin/env"#,
+            "spaceterm",
+        ])
+        .arg(resource_root().join("shell-integration/zsh/spaceterm-integration"))
+        .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        !String::from_utf8_lossy(&output.stdout).contains("_spaceterm_encoded"),
+        "the encoded field was exported"
+    );
+}
+
+/// A long field whose encoding pipeline cannot run leaves its report empty, and a shell running
+/// under `set -e` goes on.
+#[test]
+fn a_failed_long_field_encoding_keeps_an_errexit_shell_running() {
+    let directory = format!("/tmp/{}", "a b/".repeat(40));
+    for (shell, script) in [
+        (
+            "zsh",
+            r#"set -e; builtin source -- "$1"; path=(/nonexistent); PWD=$2; _spaceterm_report_directory; builtin print -rn -- went-on"#,
+        ),
+        (
+            "bash",
+            r#"set -e; source "$1"; PATH=/nonexistent; PWD=$2; _spaceterm_prompt; builtin printf went-on"#,
+        ),
+    ] {
+        let (program, integration, flags): (_, _, &[&str]) = match shell {
+            "zsh" => (
+                "/bin/zsh",
+                "shell-integration/zsh/spaceterm-integration",
+                &["-dfi", "-c"],
+            ),
+            _ => (
+                "/bin/bash",
+                "shell-integration/bash/spaceterm.bash",
+                &["--noprofile", "--norc", "-ic"],
+            ),
+        };
+        let output = session_free_command(program)
+            .args(flags)
+            .arg(script)
+            .arg("spaceterm")
+            .arg(resource_root().join(integration))
+            .arg(&directory)
+            .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{shell}: {output:?}");
+        assert!(output.stdout.ends_with(b"went-on"), "{shell}: {output:?}");
+        assert_eq!(
+            osc_reports(&output.stdout)[0],
+            "7;file://localhost",
+            "{shell}"
+        );
+    }
+}
+
+/// Bash encodes the directory even when the person's configuration made common names readonly or
+/// aliased `local` before the integration loaded.
+#[test]
+fn bash_encoding_ignores_readonly_names_and_an_aliased_local() {
+    let reports = integration_reports(
+        "bash",
+        r#"readonly input=ambient char=x hex=y index_=1; alias local='local -r'; source "$1"; PWD=$2; _spaceterm_prompt"#,
+        &["/tmp/a b"],
+    );
+    assert_eq!(reports[0], "7;file://localhost/tmp/a%20b");
 }
 
 #[test]

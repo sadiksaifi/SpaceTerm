@@ -41,34 +41,36 @@ if [[ $- == *i* && "$SPACETERM_SHELL_INTEGRATION_VERSION" == 1 && -z "${_SPACETE
         *) _spaceterm_owner=";spaceterm=$SPACETERM_PROMPT_OWNER" ;;
     esac
     # Encode protocol fields bytewise so delimiters and UTF-8 survive OSC parsing. The result
-    # goes in `_spaceterm_encoded`. A field of safe bytes, or a short one, is encoded without a
-    # process.
-    _spaceterm_encoded=
+    # goes in `_spaceterm_encoded`, which the caller declares local. A field of safe bytes, or a
+    # short one, is encoded without a process.
     _spaceterm_encode() {
-        local LC_ALL=C input=$1 char hex
-        local -i index_
-        case $input in
+        builtin local LC_ALL=C _spaceterm_input="$1" _spaceterm_char _spaceterm_hex \
+            _spaceterm_index || builtin return 0
+        case $_spaceterm_input in
             *[!0-9A-Za-z._~/-]*) ;;
-            *) _spaceterm_encoded=$input; return ;;
+            *) _spaceterm_encoded=$_spaceterm_input; builtin return 0 ;;
         esac
-        # Encoding byte by byte in the shell grows faster than the pipeline for a long field.
-        if (( ${#input} > 128 )); then
-            _spaceterm_encoded=$(_spaceterm_encode_long "$input")
-            return
+        # Encoding byte by byte in the shell grows faster than the pipeline for a long field. Under
+        # function tracing, a DEBUG trap the person set would also run for every byte. A failed
+        # pipeline leaves the field empty and the shell running, even under errexit.
+        if (( ${#_spaceterm_input} > 128 )) || [[ $- == *T* ]] || builtin shopt -q extdebug; then
+            _spaceterm_encoded=$(_spaceterm_encode_long "$_spaceterm_input") || _spaceterm_encoded=
+            builtin return 0
         fi
         _spaceterm_encoded=
-        for (( index_ = 0; index_ < ${#input}; index_++ )); do
-            char=${input:index_:1}
-            case $char in
-                [0-9A-Za-z._~/-]) _spaceterm_encoded+=$char ;;
+        for (( _spaceterm_index = 0; _spaceterm_index < ${#_spaceterm_input}; _spaceterm_index++ )); do
+            _spaceterm_char=${_spaceterm_input:_spaceterm_index:1}
+            case $_spaceterm_char in
+                [0-9A-Za-z._~/-]) _spaceterm_encoded+=$_spaceterm_char ;;
                 *)
                     # Bash 3.2 reads a byte above 127 as negative.
-                    builtin printf -v hex '%d' "'$char"
-                    builtin printf -v hex '%%%02X' "$(( hex & 255 ))"
-                    _spaceterm_encoded+=$hex
+                    builtin printf -v _spaceterm_hex '%d' "'$_spaceterm_char"
+                    builtin printf -v _spaceterm_hex '%%%02X' "$(( _spaceterm_hex & 255 ))"
+                    _spaceterm_encoded+=$_spaceterm_hex
                     ;;
             esac
         done
+        builtin return 0
     }
     _spaceterm_encode_long() (
         LC_ALL=C
@@ -101,6 +103,7 @@ if [[ $- == *i* && "$SPACETERM_SHELL_INTEGRATION_VERSION" == 1 && -z "${_SPACETE
         if (( _spaceterm_command_active )); then
             printf '\e]133;D;%d%s\a' "$status" "$_spaceterm_owner"
         fi
+        builtin local _spaceterm_encoded=
         _spaceterm_encode "$PWD"
         printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$_spaceterm_encoded" "$_spaceterm_owner"
         _spaceterm_command_active=1
