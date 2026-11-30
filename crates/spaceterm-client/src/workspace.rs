@@ -559,15 +559,7 @@ mod tests {
     }
 
     fn sent(link: &CoreLink, wake: &mpsc::Receiver<()>) -> ClientMessage {
-        let mut assembler = frame::Assembler::default();
-        loop {
-            wake.recv_timeout(Duration::from_secs(2)).unwrap();
-            while let Some((bytes, _)) = link.next_frame() {
-                if let Some(message) = assembler.client(RawFrame::parse(&bytes).unwrap()).unwrap() {
-                    return message;
-                }
-            }
-        }
+        Wire::new(link, wake).message()
     }
 
     fn mutation() -> Mutation {
@@ -578,35 +570,80 @@ mod tests {
         }
     }
 
-    fn answer_edit(
-        link: &CoreLink,
-        wake: &mpsc::Receiver<()>,
-        expected: &RetainedOutcome,
-        next_sequence: u64,
-    ) {
-        let ClientMessage::Request(request) = sent(link, wake) else {
-            panic!("expected the Workspace edit");
-        };
-        let Operation::Mutate { sequence, mutation } = request.operation else {
-            panic!("expected Mutate");
-        };
-        assert_eq!(sequence, expected.sequence);
-        assert_eq!(mutation, expected.mutation);
-        inventory_offering(link, next_sequence);
-        receive(
-            link,
-            CoreMessage::Reply(Box::new(Reply {
-                id: request.id,
-                result: Ok(ReplyBody::Outcome(expected.clone())),
-            })),
-        );
+    /// What a scripted Core reads from the link. Requests leave ahead of acknowledgements, so a
+    /// request can overtake an acknowledgement queued before it. Acknowledgements keep their own
+    /// order, which the link preserves, apart from requests.
+    struct Wire<'a> {
+        link: &'a CoreLink,
+        wake: &'a mpsc::Receiver<()>,
+        assembler: frame::Assembler,
+        acknowledged: Vec<u64>,
     }
 
-    fn expect_acknowledgement(link: &CoreLink, wake: &mpsc::Receiver<()>, sequence: u64) {
-        let ClientMessage::Acknowledge(ack) = sent(link, wake) else {
-            panic!("expected the edit acknowledgement");
-        };
-        assert_eq!(ack.sequence, sequence);
+    impl<'a> Wire<'a> {
+        fn new(link: &'a CoreLink, wake: &'a mpsc::Receiver<()>) -> Self {
+            Self {
+                link,
+                wake,
+                assembler: frame::Assembler::default(),
+                acknowledged: Vec::new(),
+            }
+        }
+
+        /// The next message, drained before waiting, since one wake can cover several frames.
+        fn message(&mut self) -> ClientMessage {
+            loop {
+                while let Some((bytes, _)) = self.link.next_frame() {
+                    if let Some(message) = self
+                        .assembler
+                        .client(RawFrame::parse(&bytes).unwrap())
+                        .unwrap()
+                    {
+                        return message;
+                    }
+                }
+                self.wake.recv_timeout(Duration::from_secs(2)).unwrap();
+            }
+        }
+
+        fn request(&mut self) -> crate::protocol::Request {
+            loop {
+                match self.message() {
+                    ClientMessage::Request(request) => return *request,
+                    ClientMessage::Acknowledge(ack) => self.acknowledged.push(ack.sequence),
+                    other => panic!("unexpected message: {other:?}"),
+                }
+            }
+        }
+
+        fn reply(&self, id: crate::protocol::RequestId, result: Result<ReplyBody, Refusal>) {
+            receive(
+                self.link,
+                CoreMessage::Reply(Box::new(Reply { id, result })),
+            );
+        }
+
+        fn answer_edit(&mut self, expected: &RetainedOutcome, next_sequence: u64) {
+            let request = self.request();
+            let Operation::Mutate { sequence, mutation } = request.operation else {
+                panic!("expected Mutate");
+            };
+            assert_eq!(sequence, expected.sequence);
+            assert_eq!(mutation, expected.mutation);
+            inventory_offering(self.link, next_sequence);
+            self.reply(request.id, Ok(ReplyBody::Outcome(expected.clone())));
+        }
+
+        /// Reads until the editor acknowledged as many receipts as `expected` lists, in order.
+        fn acknowledged(&mut self, expected: &[u64]) {
+            while self.acknowledged.len() < expected.len() {
+                match self.message() {
+                    ClientMessage::Acknowledge(ack) => self.acknowledged.push(ack.sequence),
+                    other => panic!("unexpected message: {other:?}"),
+                }
+            }
+            assert_eq!(self.acknowledged, expected);
+        }
     }
 
     #[test]
@@ -637,17 +674,13 @@ mod tests {
             let shared = &link;
             let expected_outcomes = &outcomes;
             scope.spawn(move || {
-                for (index, (expected, next_sequence)) in
-                    expected_outcomes.iter().zip([2, 3]).enumerate()
-                {
-                    // Core may have lost the previous acknowledgement's write, so the editor
-                    // repeats it, without waiting for a reply, before the next edit.
-                    if let Some(previous) = index.checked_sub(1) {
-                        expect_acknowledgement(shared, &wake, expected_outcomes[previous].sequence);
-                    }
-                    answer_edit(shared, &wake, expected, next_sequence);
-                    expect_acknowledgement(shared, &wake, expected.sequence);
+                let mut wire = Wire::new(shared, &wake);
+                for (expected, next_sequence) in expected_outcomes.iter().zip([2, 3]) {
+                    wire.answer_edit(expected, next_sequence);
                 }
+                // Core may have lost the first acknowledgement's write, so the editor repeats it,
+                // without waiting for a reply, before the second edit.
+                wire.acknowledged(&[1, 1, 2]);
             });
             for expected in &outcomes {
                 let receipt = editor
@@ -691,42 +724,26 @@ mod tests {
         std::thread::scope(|scope| {
             let (shared, first, second) = (&link, &first, &second);
             scope.spawn(move || {
-                answer_edit(shared, &wake, first, 2);
-                expect_acknowledgement(shared, &wake, 1);
-                expect_acknowledgement(shared, &wake, 1);
+                let mut wire = Wire::new(shared, &wake);
+                wire.answer_edit(first, 2);
                 // Requests go ahead of acknowledgements on the link, so Core received the edit
                 // while the first receipt still filled its last place.
-                let ClientMessage::Request(refused) = sent(shared, &wake) else {
-                    panic!("expected the second edit");
-                };
+                let refused = wire.request();
                 assert!(matches!(
                     refused.operation,
                     Operation::Mutate { sequence: 2, .. }
                 ));
-                receive(
-                    shared,
-                    CoreMessage::Reply(Box::new(Reply {
-                        id: refused.id,
-                        result: Err(Refusal::Capacity),
-                    })),
-                );
-                expect_acknowledgement(shared, &wake, 1);
-                let ClientMessage::Request(resolve) = sent(shared, &wake) else {
-                    panic!("expected the retirement check");
-                };
+                wire.reply(refused.id, Err(Refusal::Capacity));
+                let resolve = wire.request();
                 assert!(matches!(
                     resolve.operation,
                     Operation::Resolve { sequence: 1 }
                 ));
-                receive(
-                    shared,
-                    CoreMessage::Reply(Box::new(Reply {
-                        id: resolve.id,
-                        result: Err(Refusal::Missing),
-                    })),
-                );
-                answer_edit(shared, &wake, second, 3);
-                expect_acknowledgement(shared, &wake, 2);
+                wire.reply(resolve.id, Err(Refusal::Missing));
+                wire.answer_edit(second, 3);
+                // The edit's own, the repeat before the second edit, the confirmed one, then the
+                // second edit's.
+                wire.acknowledged(&[1, 1, 1, 2]);
             });
             for expected in [first, second] {
                 assert_eq!(
@@ -781,25 +798,24 @@ mod tests {
             std::thread::scope(|scope| {
                 let expected = &next;
                 scope.spawn(move || {
-                    let ClientMessage::Request(request) = sent(&link, &wake) else {
-                        panic!("expected reconciliation before acknowledging or mutating");
-                    };
+                    let mut wire = Wire::new(&link, &wake);
+                    let request = wire.request();
+                    assert!(
+                        wire.acknowledged.is_empty(),
+                        "reconciliation goes before acknowledging"
+                    );
                     assert!(matches!(
                         request.operation,
                         Operation::Resolve { sequence: 1 }
                     ));
                     inventory_offering(&link, current_offer);
-                    receive(
-                        &link,
-                        CoreMessage::Reply(Box::new(Reply {
-                            id: request.id,
-                            result: resolution,
-                        })),
-                    );
+                    wire.reply(request.id, resolution);
+                    wire.answer_edit(expected, current_offer + 1);
                     if current_offer == 2 {
-                        expect_acknowledgement(&link, &wake, 1);
+                        wire.acknowledged(&[1, 2]);
+                    } else {
+                        wire.acknowledged(&[1]);
                     }
-                    answer_edit(&link, &wake, expected, current_offer + 1);
                 });
                 assert_eq!(
                     editor.submit(

@@ -297,7 +297,7 @@ fn never_bare(config: &str) -> bool {
             return false;
         }
         match entry.strip_prefix("bare") {
-            Some(rest) if rest.is_empty() => false,
+            Some("") => false,
             Some(value) => value
                 .strip_prefix('=')
                 .is_none_or(|value| matches!(value, "false" | "no" | "off" | "0")),
