@@ -129,6 +129,9 @@ fn zsh_integration(script: &str, arguments: &[&str]) -> std::process::Output {
         .arg(resource_root().join("shell-integration/zsh/spaceterm-integration"))
         .args(arguments)
         .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
+        .env_remove("MATCH")
+        .env_remove("MBEGIN")
+        .env_remove("MEND")
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
@@ -173,14 +176,19 @@ fn zsh_runs_a_debug_trap_no_more_often_for_a_longer_field() {
     assert_eq!(short, long);
 }
 
-/// Under `set -a`, the encoded command line stays out of the environment of the command it reports.
+/// Under `set -a`, the encoded field stays out of the environment, even of a command a DEBUG
+/// trap runs inside the reporting hook.
 #[test]
-fn zsh_keeps_the_encoded_command_line_out_of_the_environment_under_allexport() {
+fn zsh_keeps_the_encoded_field_out_of_the_environment_under_allexport() {
     let output = zsh_integration(
-        r#"set -a; builtin source -- "$1"; _spaceterm_before_command 'a b'; /usr/bin/env"#,
+        r#"set -a; builtin source -- "$1"; TRAPDEBUG() { [[ $ZSH_DEBUG_CMD == *printf* ]] && /usr/bin/env; }; _spaceterm_before_command 'a b'; unfunction TRAPDEBUG"#,
         &[],
     );
     let environment = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        environment.contains("SPACETERM_SHELL_INTEGRATION_VERSION="),
+        "the trap printed no environment"
+    );
     for name in ["_spaceterm_encoded", "MATCH", "MBEGIN", "MEND"] {
         assert!(
             !environment
@@ -189,6 +197,41 @@ fn zsh_keeps_the_encoded_command_line_out_of_the_environment_under_allexport() {
             "{name} was exported"
         );
     }
+}
+
+/// A DEBUG trap set before the integration loads runs once for the encoding table, not once for
+/// each of its entries.
+#[test]
+fn zsh_loading_the_encoding_table_runs_a_debug_trap_once_for_it() {
+    let output = zsh_integration(
+        r#"probes=0; TRAPDEBUG() { (( ++probes )); }; builtin source -- "$1"; unfunction TRAPDEBUG; builtin print -rn -- "|$probes""#,
+        &[],
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let probes: usize = stdout.rsplit_once('|').unwrap().1.parse().unwrap();
+    // The table holds 190 entries; one command for each would exceed this bound.
+    assert!(probes < 190, "{probes} DEBUG trap runs while loading");
+}
+
+/// A NUL byte in a command line is reported as `%00`, and a field far over the in-shell limit is
+/// encoded exactly and in linear time.
+#[test]
+fn zsh_encodes_a_nul_byte_and_a_very_long_command_line() {
+    let long = "!".repeat(131_072);
+    let began = std::time::Instant::now();
+    let output = zsh_integration(
+        r#"builtin source -- "$1"; _spaceterm_before_command $'a\0b'; _spaceterm_before_command "$2""#,
+        &[&long],
+    );
+    let elapsed = began.elapsed();
+    let reports = osc_reports(&output.stdout);
+    assert_eq!(reports[0], "133;C;cmdline=a%00b");
+    assert_eq!(
+        reports[1],
+        format!("133;C;cmdline={}", percent_encoded(&long))
+    );
+    // The pipeline takes about 0.2 s; a substitution per byte took over 2 s.
+    assert!(elapsed < Duration::from_secs(2), "{elapsed:?}");
 }
 
 #[test]
