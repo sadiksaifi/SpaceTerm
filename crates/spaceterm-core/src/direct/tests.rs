@@ -2671,13 +2671,13 @@ fn paired_workspace_machine(
 fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() {
     use crate::hierarchy::{CreateControl, Mutation, Outcome, State, journal_writer};
     use crate::protocol::{Fatal, InventoryRevision};
-    use spaceterm_client::connection::link::CoreLink;
     use spaceterm_client::workspace::EditError;
 
     struct Runtime {
         state: Arc<Mutex<State>>,
         outbox: Option<Outbox>,
         lose_reply: bool,
+        retired: std::sync::mpsc::Sender<u64>,
     }
     impl PaneService for Runtime {
         fn admitted(&mut self, peer: &Peer, _: ClientName, outbox: Outbox) {
@@ -2691,19 +2691,8 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
             self.outbox = Some(outbox);
         }
         fn request(&mut self, peer: &Peer, _: RequestId, operation: Operation) -> Dispatch {
-            if let Operation::Resolve { sequence } = operation {
-                return Dispatch::reply(
-                    self.state
-                        .lock()
-                        .unwrap()
-                        .outcome(peer.client, sequence)
-                        .cloned()
-                        .map(ReplyBody::Outcome)
-                        .ok_or(crate::protocol::Refusal::Missing),
-                );
-            }
             let Operation::Mutate { sequence, mutation } = operation else {
-                panic!("expected the original Workspace mutation");
+                panic!("expected a Workspace mutation without a confirmation request");
             };
             let mut state = self.state.lock().unwrap();
             state
@@ -2733,6 +2722,7 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
                 .unwrap()
                 .acknowledge(peer.client, sequence)
                 .unwrap();
+            self.retired.send(sequence).unwrap();
         }
         fn disconnected(&mut self, _: &Peer) {}
         fn shutdown(&mut self) -> Result<(), CoreError> {
@@ -2744,10 +2734,12 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
     let (machine, credentials) = paired_workspace_machine(&fixture);
     let retained = machine.clone();
     let authority = Arc::new(Mutex::new(State::empty()));
+    let (retired, acknowledgements) = std::sync::mpsc::channel();
     let runtime = service(Runtime {
         state: Arc::clone(&authority),
         outbox: None,
         lose_reply: true,
+        retired,
     });
     let open = || {
         let directory = crate::Directory::open(&fixture.root.join("client"), true).unwrap();
@@ -2792,26 +2784,8 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
     assert_eq!(authority.lock().unwrap().inventory.workspaces.len(), 1);
     assert!(editor.journal().pending().is_none());
     assert_eq!(editor.journal().last().unwrap(), &receipt);
-    machine.disconnect();
-    second.join().unwrap().unwrap();
 
-    // This link received a global floor offer before the delayed Original Operation settled.
-    // Its offer differs from the retired sequence and is still stale.
-    let cached = CoreLink::new(Arc::new(|_| {}), Arc::new(|| {}), Instant::now());
-    let offer = crate::protocol::CoreMessage::Inventory(Box::new(InventoryRevision {
-        inventory: authority.lock().unwrap().inventory.clone(),
-        next_sequence: 7,
-    }));
-    for bytes in crate::protocol::frame::encode_core(&offer).unwrap().frames {
-        cached
-            .receive(
-                crate::protocol::RawFrame::parse(&bytes).unwrap(),
-                Instant::now(),
-            )
-            .unwrap();
-    }
-    machine.work().adopt(cached.clone());
-    let third = fixture.serve_next_with(runtime);
+    // This connection has already published the recovered outcome's next offer.
     let replacement = editor
         .submit(
             Mutation::CreateWorkspace {
@@ -2824,8 +2798,16 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
         .unwrap();
     assert_eq!(replacement.sequence, 2);
     assert!(matches!(replacement.outcome, Outcome::Accepted { .. }));
-    assert!(cached.next_frame().is_none());
-    third.join().unwrap().unwrap();
+    for sequence in [1, 2] {
+        assert_eq!(
+            acknowledgements
+                .recv_timeout(Duration::from_secs(2))
+                .unwrap(),
+            sequence
+        );
+    }
+    machine.disconnect();
+    second.join().unwrap().unwrap();
     assert!(
         authority
             .lock()
@@ -2833,8 +2815,6 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
             .outcome(machine.paired().client, 2)
             .is_none()
     );
-    machine.disconnect();
-
     drop(editor);
     drop(machine);
     let key = credentials.value.lock().unwrap().take().unwrap();

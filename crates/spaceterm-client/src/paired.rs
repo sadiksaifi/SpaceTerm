@@ -174,11 +174,6 @@ impl PairedMachine {
         link
     }
 
-    /// Admits an independent link so its initial inventory is newer than the caller's receipt.
-    pub(crate) fn fresh_work_link(&self, wait: &WaitLimit) -> Result<CoreLink, CoreError> {
-        self.open_work_link(wait, Arc::new(|_| {}))
-    }
-
     fn open_work_link(
         &self,
         wait: &WaitLimit,

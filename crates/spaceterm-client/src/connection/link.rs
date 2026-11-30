@@ -185,6 +185,10 @@ impl WeakLink {
     pub(crate) fn upgrade(&self) -> Option<CoreLink> {
         self.0.upgrade().map(|shared| CoreLink { shared })
     }
+
+    pub(crate) fn matches(&self, link: &CoreLink) -> bool {
+        std::ptr::eq(self.0.as_ptr(), Arc::as_ptr(&link.shared))
+    }
 }
 
 struct State {
