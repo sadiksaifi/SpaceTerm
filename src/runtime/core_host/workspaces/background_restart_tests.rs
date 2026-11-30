@@ -245,10 +245,15 @@ fn a_restarted_focused_shell_streams_at_once_and_its_name_waits_for_its_own() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // The restarted shell prints its own banner, so a screen of the first shell cannot pass.
+    // The restarted shell prints its own banner, so a screen of the first shell cannot pass. It
+    // names itself only once the test releases it, so a slow run cannot end the quiet early.
+    let release = directory.join("release");
     std::fs::write(
         &shell,
-        "#!/bin/sh\nprintf 'R3 restarted banner\\r\\n'\nsleep 2\nprintf '\\033]0;R3 Ready\\007$ '\nexec sleep 60\n",
+        format!(
+            "#!/bin/sh\nprintf 'R3 restarted banner\\r\\n'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nprintf '\\033]0;R3 Ready\\007$ '\nexec sleep 60\n",
+            release.display()
+        ),
     )
     .unwrap();
     core.stop_core();
@@ -278,6 +283,7 @@ fn a_restarted_focused_shell_streams_at_once_and_its_name_waits_for_its_own() {
         assert!(state.shell_starting(), "the name waits for the shell's own");
         std::thread::sleep(Duration::from_millis(25));
     }
+    std::fs::write(&release, b"").unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     while state.shell_starting() {
         assert!(
