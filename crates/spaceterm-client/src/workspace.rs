@@ -410,18 +410,30 @@ impl WorkspaceEditor {
                 |_, _, ()| Ok(()),
             )
         };
+        let pending = self.journal.pending().map(|pending| pending.sequence);
         let progress = match send(&mut self.journal) {
             // Requests go ahead of acknowledgements on the link, so the edit can reach Core before
-            // the acknowledgement that frees its receipt. Core refused it without applying it.
-            // Once Core confirms that receipt retired, the same Original Operation goes again.
+            // the acknowledgement that frees its receipt. Once Core confirms that receipt retired,
+            // the same Original Operation goes again, which Core replays if it recorded the first.
+            // A receipt whose sequence is not below the edit's, as after Core reset its sequences,
+            // covers the edit and is never acknowledged for it.
             Err(EditError::Request(RequestError::Refused(Refusal::Capacity)))
                 if self.journal.last().is_some_and(|last| {
-                    acknowledgement_confirmed(link, last.sequence, wait.deadline(), |op, until| {
-                        request_by(link, op, &wait.earlier(until))
-                    })
+                    pending.is_some_and(|pending| last.sequence < pending)
+                        && acknowledgement_confirmed(
+                            link,
+                            last.sequence,
+                            wait.deadline(),
+                            |op, until| request_by(link, op, &wait.earlier(until)),
+                        )
                 }) =>
             {
-                send(&mut self.journal)?
+                // Core may have recorded the refused dispatch, so the edit stays pending for
+                // recovery instead of being abandoned at the deadline.
+                send(&mut self.journal).map_err(|error| match error {
+                    EditError::Deadline => EditError::Unconfirmed,
+                    error => error,
+                })?
             }
             result => result?,
         };
@@ -756,6 +768,61 @@ mod tests {
             }
         });
         assert!(editor.journal().pending().is_none());
+    }
+
+    /// After Core reset its sequences, the previous receipt's sequence covers the new edit, so a
+    /// refusal for capacity must not acknowledge it: that would retire the new edit's outcome.
+    #[test]
+    fn a_refused_edit_never_acknowledges_a_receipt_that_covers_it() {
+        let machine = machine(NoConnector);
+        let (link, wake) = link(&machine);
+        inventory_offering(&link, 1);
+        let store = JournalBytes::default();
+        let prior = RetainedOutcome {
+            sequence: 1,
+            mutation: mutation(),
+            outcome: Outcome::Conflict,
+        };
+        let mut previous = ClientJournal::open(Box::new(store.clone()), [2; 32], [6; 32]).unwrap();
+        previous
+            .submit(prior.sequence, prior.mutation.clone())
+            .unwrap();
+        previous.retire(prior).unwrap();
+        drop(previous);
+        let mut editor = machine.workspace_edits(Box::new(store)).unwrap();
+        let next = Mutation::CreateWorkspace {
+            name: "Second".into(),
+            directory: None,
+            control: CreateControl::Creator,
+        };
+        std::thread::scope(|scope| {
+            let shared = &link;
+            scope.spawn(move || {
+                let mut wire = Wire::new(shared, &wake);
+                let resolve = wire.request();
+                assert!(matches!(
+                    resolve.operation,
+                    Operation::Resolve { sequence: 1 }
+                ));
+                wire.reply(resolve.id, Err(Refusal::Missing));
+                let refused = wire.request();
+                assert!(matches!(
+                    refused.operation,
+                    Operation::Mutate { sequence: 1, .. }
+                ));
+                wire.reply(refused.id, Err(Refusal::Capacity));
+                assert!(wire.acknowledged.is_empty());
+            });
+            assert_eq!(
+                editor.submit(next, Instant::now() + Duration::from_secs(2)),
+                Err(EditError::Request(RequestError::Refused(Refusal::Capacity)))
+            );
+        });
+        assert!(
+            link.next_frame().is_none(),
+            "nothing acknowledges or confirms the covering receipt"
+        );
+        assert_eq!(editor.journal().pending().unwrap().sequence, 1);
     }
 
     #[test]
