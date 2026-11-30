@@ -2565,8 +2565,7 @@ fn hiding_a_pane_keeps_its_semantic_demand_and_document() {
     );
 }
 
-/// A shell this client started stays blank while its startup prints: its screens reach the view
-/// only once the worker ends the quiet, and then the latest one does.
+/// A shell this client started streams what its startup prints, while its name stays quiet.
 #[test]
 fn a_starting_shells_output_reaches_the_surface_while_its_name_is_quiet() {
     let mut pane = PushedPane::new(4);

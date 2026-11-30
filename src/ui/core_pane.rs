@@ -1731,8 +1731,8 @@ mod connection {
                             || self.start_in_flight(),
                         offered: self.can_start_shell(),
                     },
-                    // An ordinary shell start keeps the Pane blank and steady until its prompt
-                    // arrives. Only an ended Session or an unconfirmed start explains itself.
+                    // An ordinary shell start keeps the Pane blank and steady until its shell's
+                    // output arrives. Only an ended Session or an unconfirmed start explains itself.
                     Dormant::Restored
                         if !(self.start_unconfirmed && self.restart.is_none())
                             && (self.selecting
