@@ -308,12 +308,13 @@ impl CorePaneState {
         self.shell_starting.load(Ordering::Acquire) || self.startup_quiet()
     }
 
-    /// Whether the shell this client started keeps its surface quiet until its first prompt.
+    /// Whether the shell this client started keeps its name quiet until its first prompt. Its
+    /// output reaches the surface from the start.
     pub(crate) fn startup_quiet(&self) -> bool {
         self.startup_quiet.load(Ordering::Acquire)
     }
 
-    /// Starts or ends the quiet of the shell this client started.
+    /// Starts or ends the name quiet of the shell this client started.
     pub(crate) fn set_startup_quiet(&self, quiet: bool) {
         if self.startup_quiet.swap(quiet, Ordering::AcqRel) != quiet {
             self.changed();

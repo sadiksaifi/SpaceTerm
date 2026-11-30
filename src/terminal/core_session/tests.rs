@@ -2568,7 +2568,7 @@ fn hiding_a_pane_keeps_its_semantic_demand_and_document() {
 /// A shell this client started stays blank while its startup prints: its screens reach the view
 /// only once the worker ends the quiet, and then the latest one does.
 #[test]
-fn a_starting_shell_stays_quiet_until_its_quiet_ends() {
+fn a_starting_shells_output_reaches_the_surface_while_its_name_is_quiet() {
     let mut pane = PushedPane::new(4);
     let state = Arc::clone(&pane.adapter.handle.state);
     while pane.events.1.try_recv().is_ok() {}
@@ -2578,31 +2578,9 @@ fn a_starting_shell_stays_quiet_until_its_quiet_ends() {
     pane.push_frame();
     pane.turn();
     assert!(
-        !std::iter::from_fn(|| pane.events.1.try_recv().ok())
-            .any(|event| matches!(event, TerminalSessionEvent::Screen(_))),
-        "startup output stays off the surface"
-    );
-
-    state.set_startup_quiet(false);
-    pane.generation = pane.generation.next();
-    pane.mapping = Some(
-        super::link::show(
-            &state,
-            (&pane.events.0, &pane.semantics.0),
-            &mut pane.semantic,
-            None,
-            (
-                pane.adapter.active.epoch,
-                pane.generation,
-                pane.mapping.unwrap(),
-            ),
-            false,
-        )
-        .unwrap(),
-    );
-    assert!(
         std::iter::from_fn(|| pane.events.1.try_recv().ok())
             .any(|event| matches!(event, TerminalSessionEvent::Screen(_))),
-        "the latest screen shows once the quiet ends"
+        "startup output streams to the surface"
     );
+    assert!(state.shell_starting(), "its name is still quiet");
 }

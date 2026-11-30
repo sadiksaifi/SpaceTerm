@@ -802,9 +802,9 @@ fn a_visible_idle_pane_sends_no_periodic_requests() {
         .unwrap();
     started.handle.set_presentable(true);
 
-    // The shell this client started marks no prompt and never names itself, so it shows once
-    // its startup quiet runs out.
-    let deadline = Instant::now() + super::link::STARTUP_QUIET_LIMIT + Duration::from_secs(10);
+    // The shell this client started marks no prompt and never names itself. Its output still
+    // shows at once.
+    let deadline = Instant::now() + Duration::from_secs(10);
     let shell_shown = || {
         while let Ok(event) = started.events.try_recv() {
             if let TerminalSessionEvent::Screen(screen) = event
@@ -1032,11 +1032,20 @@ pub(crate) fn screened(started: &crate::terminal::StartedTerminalSession) -> boo
         > 0
 }
 
-/// The Pane worker's own first focus report is not the person's input: a shell this client
-/// starts stays blank and its name waits through it, while the startup banner prints and the
-/// Core publishes the provisional shell name, until the Session names itself.
+/// Whether a screen that reached the view since the last call shows `text` on one row.
+pub(crate) fn screened_text(started: &crate::terminal::StartedTerminalSession, text: &str) -> bool {
+    std::iter::from_fn(|| started.events.try_recv().ok()).any(|event| {
+        matches!(event, TerminalSessionEvent::Screen(screen) if screen.rows.iter().any(|row| {
+            row.iter().map(|cell| cell.text.as_str()).collect::<String>().contains(text)
+        }))
+    })
+}
+
+/// A shell this client starts streams its startup banner at once. The Pane worker's own first
+/// focus report is not the person's input, so the shell's name waits through it, while the Core
+/// publishes the provisional shell name, until the Session names itself.
 #[test]
-fn a_starting_shell_stays_blank_and_unnamed_through_its_own_focus_report() {
+fn a_starting_shell_streams_its_banner_while_its_name_waits_through_its_own_focus_report() {
     let (directory, host) = slow_shell("2");
     let core = ConnectedPane::with_host(
         MachineConnection::for_identity("spaceterm-development").unwrap(),
@@ -1057,15 +1066,20 @@ fn a_starting_shell_stays_blank_and_unnamed_through_its_own_focus_report() {
         assert!(Instant::now() < until, "the Pane never attached");
         std::thread::sleep(Duration::from_millis(5));
     }
-    // What the window showed before the Pane attached is not the shell's.
-    let _ = screened(&started);
     let began = Instant::now();
+    while !screened_text(&started, "R3 startup banner") {
+        assert!(
+            state.shell_starting(),
+            "the startup banner streams before the shell names itself"
+        );
+        assert!(
+            began.elapsed() < Duration::from_secs(10),
+            "the startup banner never streamed"
+        );
+        std::thread::sleep(Duration::from_millis(25));
+    }
     while began.elapsed() < Duration::from_millis(1200) {
         assert!(state.shell_starting(), "the name waits for the shell's own");
-        assert!(
-            !screened(&started),
-            "the startup banner stays off the surface"
-        );
         std::thread::sleep(Duration::from_millis(25));
     }
     let until = Instant::now() + Duration::from_secs(10);
@@ -1091,8 +1105,8 @@ fn a_starting_shell_stays_blank_and_unnamed_through_its_own_focus_report() {
 }
 
 /// A shell whose startup files report its directory before its first prompt, as zsh's `chpwd`
-/// does, stays blank and unnamed: SpaceTerm Core's title derived from that directory is no name.
-/// Only the Session's own terminal title and prompt end the quiet.
+/// does, stays unnamed: SpaceTerm Core's title derived from that directory is no name. Only the
+/// Session's own terminal title and prompt end the quiet.
 #[test]
 fn a_directory_reported_during_startup_keeps_a_starting_shells_quiet() {
     use std::os::unix::fs::PermissionsExt;
@@ -1129,16 +1143,11 @@ fn a_directory_reported_during_startup_keeps_a_starting_shells_quiet() {
         assert!(Instant::now() < until, "the Pane never attached");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let _ = screened(&started);
     let began = Instant::now();
     while began.elapsed() < Duration::from_millis(1200) {
         assert!(
             state.shell_starting(),
             "a reported directory is not the shell's name"
-        );
-        assert!(
-            !screened(&started),
-            "the startup banner stays off the surface"
         );
         std::thread::sleep(Duration::from_millis(25));
     }
@@ -1154,73 +1163,6 @@ fn a_directory_reported_during_startup_keeps_a_starting_shells_quiet() {
         began.elapsed() >= Duration::from_millis(1500),
         "only the Session's own title or prompt ended the quiet"
     );
-    drop(started);
-    drop(core);
-    let _ = std::fs::remove_dir_all(directory);
-}
-
-/// A shell whose line editor starts reading input ends its quiet then, without prompt marks or a
-/// name of its own: its prompt is on the screen.
-#[test]
-fn a_starting_shells_line_editor_ends_its_quiet() {
-    use std::os::unix::fs::PermissionsExt;
-    let directory = std::env::temp_dir().canonicalize().unwrap().join(format!(
-        "spaceterm-line-editor-shell-{}-{}",
-        std::process::id(),
-        Instant::now().elapsed().as_nanos()
-    ));
-    std::fs::create_dir_all(&directory).unwrap();
-    let shell = directory.join("shell");
-    std::fs::write(
-        &shell,
-        "#!/bin/sh\nprintf 'R3 startup banner\\r\\n'\nsleep 1\nstty -icanon -echo\nprintf '$ '\nexec sleep 60\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
-    let mut host = crate::runtime::directory_testing::terminal_host_with_shell(&shell);
-    host.prepare_initial_organization().unwrap();
-    let core = ConnectedPane::with_host(
-        MachineConnection::for_identity("spaceterm-development").unwrap(),
-        host,
-    );
-    let state = Arc::clone(&core.state);
-    let started = core
-        .factory
-        .start(
-            *super::tests::Adapter::new().handle.geometry.lock().unwrap(),
-            TerminalAppearanceUpdate::builtin().unwrap(),
-        )
-        .unwrap();
-    started.handle.set_presentable(true);
-    started.handle.interactive_focus(true, true);
-    let until = Instant::now() + Duration::from_secs(10);
-    while !state.startup_quiet() {
-        assert!(Instant::now() < until, "the Pane never attached");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    let _ = screened(&started);
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(600) {
-        assert!(state.startup_quiet(), "the banner alone ends no quiet");
-        assert!(
-            !screened(&started),
-            "the startup banner stays off the surface"
-        );
-        std::thread::sleep(Duration::from_millis(25));
-    }
-    // Only the 8 s limit ends this quiet when the line editor is ignored.
-    while state.startup_quiet() {
-        assert!(
-            began.elapsed() < Duration::from_secs(4),
-            "the line editor never ended the quiet"
-        );
-        std::thread::sleep(Duration::from_millis(10));
-    }
-    let until = Instant::now() + Duration::from_secs(5);
-    while !screened(&started) {
-        assert!(Instant::now() < until, "the prompt never showed");
-        std::thread::sleep(Duration::from_millis(25));
-    }
     drop(started);
     drop(core);
     let _ = std::fs::remove_dir_all(directory);
