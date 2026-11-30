@@ -219,24 +219,25 @@ fn opens_in_source_worktree(
 }
 
 /// Whether Git's own files still tie Worktree `path` to the repository whose Main Worktree is
-/// `root`: the Main Worktree's `.git` directory, or a linked Worktree's `.git` file naming an entry
-/// in the repository's `worktrees` directory whose `gitdir` file names `path` back. A Worktree
-/// moved or pruned since the last Git read, or an ordinary directory in its place, fails. So does
-/// any file that is missing, unreadable, a symbolic link or unexpectedly large.
+/// `root`. `path` must be physical, as Git records it. The Main Worktree needs its `.git`
+/// directory and a configuration that cannot make the repository bare. A linked Worktree needs
+/// its `.git` file to name an entry in the repository's `worktrees` directory whose `gitdir` file
+/// names `path` back exactly. A Worktree moved or pruned since the last Git read, a link or an
+/// ordinary directory in its place, and any file that is missing, unreadable, a symbolic link or
+/// unexpectedly large fail, so Git decides instead.
 fn linked_by_git(root: &Path, path: &Path) -> bool {
-    const LIMIT: u64 = 4096;
-    let read = |file: &Path| {
-        let metadata = std::fs::symlink_metadata(file).ok()?;
-        if !metadata.is_file() || metadata.len() > LIMIT {
-            return None;
-        }
-        String::from_utf8(std::fs::read(file).ok()?).ok()
-    };
     let canonical = |file: &Path| std::fs::canonicalize(file).ok();
+    if canonical(path).as_deref() != Some(path) {
+        return false;
+    }
     let dot_git = root.join(".git");
     let main_has_work_tree = std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_dir());
     if path == root {
-        return main_has_work_tree;
+        return main_has_work_tree
+            && read_git_file(&dot_git.join("config")).is_some_and(|config| {
+                !std::fs::exists(dot_git.join("config.worktree")).unwrap_or(true)
+                    && never_bare(&config)
+            });
     }
     // A bare Main Worktree is the repository's administrative directory itself.
     let common = if main_has_work_tree {
@@ -244,22 +245,80 @@ fn linked_by_git(root: &Path, path: &Path) -> bool {
     } else {
         root.to_owned()
     };
-    let Some(link) = read(&path.join(".git")) else {
-        return false;
-    };
-    let Some(entry) = link
-        .strip_prefix("gitdir: ")
-        .map(str::trim_end)
-        .and_then(|entry| canonical(&path.join(entry)))
+    let Some(entry) = read_git_file(&path.join(".git"))
+        .as_deref()
+        .and_then(|link| link.strip_prefix("gitdir: "))
+        .and_then(|entry| canonical(&path.join(entry.trim_end())))
     else {
         return false;
     };
     if entry.parent() != canonical(&common.join("worktrees")).as_deref() {
         return false;
     }
-    read(&entry.join("gitdir"))
-        .and_then(|back| canonical(&entry.join(back.trim_end())))
-        .is_some_and(|back| Some(back) == canonical(&path.join(".git")))
+    read_git_file(&entry.join("gitdir"))
+        .is_some_and(|back| lexical(&entry.join(back.trim_end())) == path.join(".git"))
+}
+
+/// Reads one small Git administrative file without following a symbolic link or waiting on a
+/// special file. The size limit applies to the open handle, so a replaced file cannot evade it.
+fn read_git_file(file: &Path) -> Option<String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    const LIMIT: u64 = 64 * 1024;
+    let handle = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(file)
+        .ok()?;
+    if !handle.metadata().ok()?.is_file() {
+        return None;
+    }
+    let mut bytes = Vec::new();
+    handle.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
+    if bytes.len() as u64 > LIMIT {
+        return None;
+    }
+    String::from_utf8(bytes).ok()
+}
+
+/// Whether a repository configuration certainly leaves `core.bare` false. An include, which could
+/// set it elsewhere, or any `bare` entry whose value is not false counts as possibly bare.
+fn never_bare(config: &str) -> bool {
+    config.lines().all(|line| {
+        let entry = line
+            .split(['#', ';'])
+            .next()
+            .unwrap_or_default()
+            .chars()
+            .filter(|c| !c.is_whitespace())
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if entry.starts_with("[include") {
+            return false;
+        }
+        match entry.strip_prefix("bare") {
+            Some(rest) if rest.is_empty() => false,
+            Some(value) => value
+                .strip_prefix('=')
+                .is_none_or(|value| matches!(value, "false" | "no" | "off" | "0")),
+            None => true,
+        }
+    })
+}
+
+/// `path` with `.` and `..` resolved by name only, as Git resolves a relative `gitdir` file.
+fn lexical(path: &Path) -> PathBuf {
+    let mut resolved = PathBuf::new();
+    for component in path.components() {
+        match component {
+            std::path::Component::CurDir => {}
+            std::path::Component::ParentDir => {
+                resolved.pop();
+            }
+            other => resolved.push(other),
+        }
+    }
+    resolved
 }
 
 fn list(
@@ -404,9 +463,22 @@ impl WorkspaceHost {
             control,
         } = operation.clone()
         {
-            // As a Split does, read the source Pane's directory from the runtime inventory.
+            // As a Split does, read the source Pane from the runtime inventory, with the
+            // directory its shell reported most recently, which the next tick would synchronize.
             let mut next = self.state.clone();
             next.inventory = self.inventory();
+            if let Some(source) = source
+                && let Some(metadata) = self
+                    .panes
+                    .get(&source)
+                    .and_then(|host| host.pane.as_ref())
+                    .and_then(|pane| pane.runtime.metadata_snapshot())
+            {
+                next.present_repository_directory(
+                    source,
+                    metadata.repository_directory.as_ref().into(),
+                );
+            }
             if opens_in_source_worktree(&next.inventory, workspace, source, &root, &path) {
                 next.apply(
                     device,
