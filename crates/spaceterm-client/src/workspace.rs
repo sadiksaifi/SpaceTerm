@@ -5,8 +5,9 @@ pub use journal::{ClientJournal, ClientOperation, JournalStore};
 
 use crate::{
     CoreError, PairedMachine, WaitLimit,
-    connection::link::{CoreLink, LinkError, RequestError, supports_work},
+    connection::link::{CoreLink, LinkError, RequestError, WeakLink, supports_work},
     hierarchy::{Mutation, Outcome, RetainedOutcome},
+    protocol::capability::Capability,
     protocol::{InventoryRevision, Operation, Refusal, ReplyBody},
 };
 use std::sync::Arc;
@@ -207,6 +208,8 @@ fn acknowledgement_confirmed(
 pub struct WorkspaceEditor {
     machine: PairedMachine,
     journal: ClientJournal,
+    /// The link ordered after the last retired outcome, with any safe acknowledgement queued.
+    reconciled: Option<WeakLink>,
 }
 
 impl WorkspaceEditor {
@@ -219,7 +222,11 @@ impl WorkspaceEditor {
             .agent()
             .map_or(paired.client, |agent| agent.client(&paired.client));
         let journal = ClientJournal::open(store, paired.pin.core, client)?;
-        Ok(Self { machine, journal })
+        Ok(Self {
+            machine,
+            journal,
+            reconciled: None,
+        })
     }
 
     /// Records and dispatches a new edit after work admission and initial inventory. A pending
@@ -239,10 +246,7 @@ impl WorkspaceEditor {
         if self.journal.pending().is_some() {
             return Err(EditError::Unconfirmed);
         }
-        // A cached offer may predate retirement even when its sequence differs from the
-        // retired one. Admission after retirement gives the edit its own current offer.
-        let fresh = self.journal.last().is_some();
-        let (link, inventory) = self.reconciled_link(&wait, fresh)?;
+        let (link, inventory) = self.edit_link(&wait)?;
         check_wait(&wait, EditError::Deadline)?;
         if mutation
             .required_capability()
@@ -251,7 +255,7 @@ impl WorkspaceEditor {
             return Err(CoreError::Unsupported.into());
         }
         self.journal.submit(inventory.next_sequence, mutation)?;
-        let result = self.dispatch(&link, &wait, fresh);
+        let result = self.dispatch(&link, &wait);
         if matches!(result, Err(EditError::Deadline)) {
             self.journal.abandon()?;
         }
@@ -264,11 +268,11 @@ impl WorkspaceEditor {
         wait: impl Into<WaitLimit>,
     ) -> Result<Option<RetainedOutcome>, EditError> {
         let wait = wait.into();
-        let (link, _) = self.reconciled_link(&wait, false)?;
+        let link = self.recovery_link(&wait)?;
         if self.journal.pending().is_none() {
             return Ok(None);
         }
-        self.dispatch(&link, &wait, false).map(Some)
+        self.dispatch(&link, &wait).map(Some)
     }
 
     /// Resolves a pending edit without dispatching it again. Missing leaves the edit pending
@@ -278,18 +282,17 @@ impl WorkspaceEditor {
         wait: impl Into<WaitLimit>,
     ) -> Result<Option<EditProgress>, EditError> {
         let wait = wait.into();
-        let (link, _) = self.reconciled_link(&wait, false)?;
+        let link = self.recovery_link(&wait)?;
         if self.journal.pending().is_none() {
             return Ok(None);
         }
-        match resolve_original(
+        let progress = resolve_original(
             &mut self.journal,
             |operation| request_by(&link, operation, &wait),
-            |_, outcome| {
-                let _ = link.acknowledge(outcome.sequence);
-                Ok(())
-            },
-        )? {
+            |_, _| Ok(()),
+        )?;
+        self.acknowledge(&link, &progress);
+        match progress {
             EditProgress::Missing => Err(EditError::Unconfirmed),
             outcome => Ok(Some(outcome)),
         }
@@ -303,18 +306,61 @@ impl WorkspaceEditor {
         self.journal.presented(sequence)
     }
 
-    fn reconciled_link(
-        &self,
+    fn edit_link(
+        &mut self,
         wait: &WaitLimit,
-        fresh: bool,
     ) -> Result<(CoreLink, Arc<InventoryRevision>), EditError> {
+        let (link, mut inventory) = self.work_link(wait)?;
+        if let Some(last) = self.journal.last()
+            && !self
+                .reconciled
+                .as_ref()
+                .is_some_and(|ready| ready.matches(&link))
+        {
+            // When another link delivered the outcome, this link's cached offer can still
+            // predate that edit. Core orders the edit's inventory before this reconciliation
+            // reply. Acknowledging the outcome leaves the offer intact and need not push one.
+            match request_by(
+                &link,
+                Operation::Resolve {
+                    sequence: last.sequence,
+                },
+                wait,
+            ) {
+                Ok(ReplyBody::Outcome(outcome))
+                    if outcome.sequence == last.sequence
+                        && outcome.mutation == last.mutation
+                        && outcome.outcome != Outcome::Pending => {}
+                // Core can answer Missing before its acknowledgement write is durable.
+                Err(EditError::Request(RequestError::Refused(Refusal::Missing))) => {}
+                // Core sends this in place of the ordered outcome on older work minors.
+                Err(EditError::Request(RequestError::Refused(Refusal::Unsupported)))
+                    if last.mutation.required_capability() == Some(Capability::ReorderTab)
+                        && !supports_work(link.work(), Capability::ReorderTab) => {}
+                Err(EditError::Unconfirmed) => return Err(EditError::Deadline),
+                Err(error) => return Err(error),
+                Ok(_) => return Err(CoreError::Protocol.into()),
+            }
+            inventory = link.inventory().ok_or(CoreError::Protocol)?.1;
+            self.reconciled = Some(link.downgrade());
+        }
+        // Core retires outcomes without waiting for the write, and a failed write keeps the
+        // receipt. Repeating the cumulative acknowledgement before every edit retires it again
+        // ahead of the edit on this link, so a full receipt list cannot refuse the edit.
+        self.acknowledge_prior(&link, inventory.next_sequence)?;
+        Ok((link, inventory))
+    }
+
+    fn recovery_link(&self, wait: &WaitLimit) -> Result<CoreLink, EditError> {
+        let (link, inventory) = self.work_link(wait)?;
+        self.acknowledge_prior(&link, inventory.next_sequence)?;
+        Ok(link)
+    }
+
+    fn work_link(&self, wait: &WaitLimit) -> Result<(CoreLink, Arc<InventoryRevision>), EditError> {
         self.journal.verify_storage()?;
         check_wait(wait, EditError::Deadline)?;
-        let link = if fresh {
-            self.machine.fresh_work_link(wait)
-        } else {
-            self.machine.link_with_limit(wait)
-        };
+        let link = self.machine.link_with_limit(wait);
         check_wait(wait, EditError::Deadline)?;
         let link = link?;
         let inventory = loop {
@@ -324,42 +370,75 @@ impl WorkspaceEditor {
                 break inventory;
             }
         };
+        Ok((link, inventory))
+    }
+
+    fn acknowledge_prior(&self, link: &CoreLink, offered_sequence: u64) -> Result<(), LinkError> {
         acknowledge_prior_outcome(
-            &link,
+            link,
             self.journal.last(),
             self.journal.pending(),
-            inventory.next_sequence,
-        )?;
-        Ok((link, inventory))
+            offered_sequence,
+        )
+    }
+
+    fn acknowledge(&mut self, link: &CoreLink, progress: &EditProgress) {
+        if let EditProgress::Outcome {
+            outcome,
+            reconciled: Some(()),
+        } = progress
+        {
+            // Core published its next offer before this reply, and the receipt is durable
+            // locally. Keep it until superseded so a lost acknowledgement can be repeated.
+            self.reconciled = link
+                .acknowledge(outcome.sequence)
+                .ok()
+                .map(|()| link.downgrade());
+        }
     }
 
     fn dispatch(
         &mut self,
         link: &CoreLink,
         wait: &WaitLimit,
-        confirm: bool,
     ) -> Result<RetainedOutcome, EditError> {
-        match dispatch_original(
-            &mut self.journal,
-            |operation| request_by(link, operation, wait),
-            || (),
-            |_, outcome, ()| {
-                // The receipt is already durable. If this link cannot accept the ack,
-                // the next usable link sends it again from the same journal.
-                if confirm {
-                    // Keep the independent link alive while its acknowledgement leaves.
-                    acknowledgement_confirmed(
-                        link,
-                        outcome.sequence,
-                        wait.deadline(),
-                        |op, until| request_by(link, op, &wait.earlier(until)),
-                    );
-                } else {
-                    let _ = link.acknowledge(outcome.sequence);
-                }
-                Ok(())
-            },
-        )? {
+        let send = |journal: &mut ClientJournal| {
+            dispatch_original(
+                journal,
+                |operation| request_by(link, operation, wait),
+                || (),
+                |_, _, ()| Ok(()),
+            )
+        };
+        let pending = self.journal.pending().map(|pending| pending.sequence);
+        let progress = match send(&mut self.journal) {
+            // Requests go ahead of acknowledgements on the link, so the edit can reach Core before
+            // the acknowledgement that frees its receipt. Once Core confirms that receipt retired,
+            // the same Original Operation goes again, which Core replays if it recorded the first.
+            // A receipt whose sequence is not below the edit's, as after Core reset its sequences,
+            // covers the edit and is never acknowledged for it.
+            Err(EditError::Request(RequestError::Refused(Refusal::Capacity)))
+                if self.journal.last().is_some_and(|last| {
+                    pending.is_some_and(|pending| last.sequence < pending)
+                        && acknowledgement_confirmed(
+                            link,
+                            last.sequence,
+                            wait.deadline(),
+                            |op, until| request_by(link, op, &wait.earlier(until)),
+                        )
+                }) =>
+            {
+                // Core may have recorded the refused dispatch, so the edit stays pending for
+                // recovery instead of being abandoned at the deadline.
+                send(&mut self.journal).map_err(|error| match error {
+                    EditError::Deadline => EditError::Unconfirmed,
+                    error => error,
+                })?
+            }
+            result => result?,
+        };
+        self.acknowledge(link, &progress);
+        match progress {
             EditProgress::Outcome { outcome, .. } => Ok(*outcome),
             EditProgress::Missing => Err(CoreError::Protocol.into()),
         }
@@ -402,20 +481,19 @@ mod tests {
     use crate::protocol::{ClientMessage, CoreMessage, RawFrame, Reply, frame};
     use std::cell::Cell;
     use std::sync::{
+        Mutex,
         atomic::{AtomicBool, Ordering},
         mpsc,
     };
 
-    #[derive(Default)]
-    struct JournalBytes(Cell<Option<Vec<u8>>>);
+    #[derive(Clone, Default)]
+    struct JournalBytes(Arc<Mutex<Option<Vec<u8>>>>);
     impl JournalStore for JournalBytes {
         fn read(&self) -> Result<Option<Vec<u8>>, CoreError> {
-            let bytes = self.0.take();
-            self.0.set(bytes.clone());
-            Ok(bytes)
+            Ok(self.0.lock().unwrap().clone())
         }
         fn replace(&self, bytes: &[u8]) -> Result<(), CoreError> {
-            self.0.set(Some(bytes.to_vec()));
+            *self.0.lock().unwrap() = Some(bytes.to_vec());
             Ok(())
         }
     }
@@ -493,15 +571,7 @@ mod tests {
     }
 
     fn sent(link: &CoreLink, wake: &mpsc::Receiver<()>) -> ClientMessage {
-        let mut assembler = frame::Assembler::default();
-        loop {
-            wake.recv_timeout(Duration::from_secs(2)).unwrap();
-            while let Some((bytes, _)) = link.next_frame() {
-                if let Some(message) = assembler.client(RawFrame::parse(&bytes).unwrap()).unwrap() {
-                    return message;
-                }
-            }
-        }
+        Wire::new(link, wake).message()
     }
 
     fn mutation() -> Mutation {
@@ -509,6 +579,320 @@ mod tests {
             name: "Original".into(),
             directory: None,
             control: CreateControl::Creator,
+        }
+    }
+
+    /// What a scripted Core reads from the link. Requests leave ahead of acknowledgements, so a
+    /// request can overtake an acknowledgement queued before it. Acknowledgements keep their own
+    /// order, which the link preserves, apart from requests.
+    struct Wire<'a> {
+        link: &'a CoreLink,
+        wake: &'a mpsc::Receiver<()>,
+        assembler: frame::Assembler,
+        acknowledged: Vec<u64>,
+    }
+
+    impl<'a> Wire<'a> {
+        fn new(link: &'a CoreLink, wake: &'a mpsc::Receiver<()>) -> Self {
+            Self {
+                link,
+                wake,
+                assembler: frame::Assembler::default(),
+                acknowledged: Vec::new(),
+            }
+        }
+
+        /// The next message, drained before waiting, since one wake can cover several frames.
+        fn message(&mut self) -> ClientMessage {
+            loop {
+                while let Some((bytes, _)) = self.link.next_frame() {
+                    if let Some(message) = self
+                        .assembler
+                        .client(RawFrame::parse(&bytes).unwrap())
+                        .unwrap()
+                    {
+                        return message;
+                    }
+                }
+                self.wake.recv_timeout(Duration::from_secs(2)).unwrap();
+            }
+        }
+
+        fn request(&mut self) -> crate::protocol::Request {
+            loop {
+                match self.message() {
+                    ClientMessage::Request(request) => return *request,
+                    ClientMessage::Acknowledge(ack) => self.acknowledged.push(ack.sequence),
+                    other => panic!("unexpected message: {other:?}"),
+                }
+            }
+        }
+
+        fn reply(&self, id: crate::protocol::RequestId, result: Result<ReplyBody, Refusal>) {
+            receive(
+                self.link,
+                CoreMessage::Reply(Box::new(Reply { id, result })),
+            );
+        }
+
+        fn answer_edit(&mut self, expected: &RetainedOutcome, next_sequence: u64) {
+            let request = self.request();
+            let Operation::Mutate { sequence, mutation } = request.operation else {
+                panic!("expected Mutate");
+            };
+            assert_eq!(sequence, expected.sequence);
+            assert_eq!(mutation, expected.mutation);
+            inventory_offering(self.link, next_sequence);
+            self.reply(request.id, Ok(ReplyBody::Outcome(expected.clone())));
+        }
+
+        /// Reads until the editor acknowledged as many receipts as `expected` lists, in order.
+        fn acknowledged(&mut self, expected: &[u64]) {
+            while self.acknowledged.len() < expected.len() {
+                match self.message() {
+                    ClientMessage::Acknowledge(ack) => self.acknowledged.push(ack.sequence),
+                    other => panic!("unexpected message: {other:?}"),
+                }
+            }
+            assert_eq!(self.acknowledged, expected);
+        }
+    }
+
+    #[test]
+    fn consecutive_workspace_edits_use_the_live_link_without_confirmation_requests() {
+        let machine = machine(NoConnector);
+        let (link, wake) = link(&machine);
+        inventory(&link);
+        let mut editor = machine
+            .workspace_edits(Box::<JournalBytes>::default())
+            .unwrap();
+        let outcomes = [
+            RetainedOutcome {
+                sequence: 1,
+                mutation: mutation(),
+                outcome: Outcome::Accepted { target: [7; 32] },
+            },
+            RetainedOutcome {
+                sequence: 2,
+                mutation: Mutation::CreateWorkspace {
+                    name: "Second".into(),
+                    directory: None,
+                    control: CreateControl::Creator,
+                },
+                outcome: Outcome::Accepted { target: [8; 32] },
+            },
+        ];
+        std::thread::scope(|scope| {
+            let shared = &link;
+            let expected_outcomes = &outcomes;
+            scope.spawn(move || {
+                let mut wire = Wire::new(shared, &wake);
+                for (expected, next_sequence) in expected_outcomes.iter().zip([2, 3]) {
+                    wire.answer_edit(expected, next_sequence);
+                }
+                // Core may have lost the first acknowledgement's write, so the editor repeats it,
+                // without waiting for a reply, before the second edit.
+                wire.acknowledged(&[1, 1, 2]);
+            });
+            for expected in &outcomes {
+                let receipt = editor
+                    .submit(
+                        expected.mutation.clone(),
+                        Instant::now() + Duration::from_secs(2),
+                    )
+                    .unwrap();
+                assert_eq!(&receipt, expected);
+                assert_eq!(editor.journal().last(), Some(expected));
+            }
+        });
+        assert!(
+            link.next_frame().is_none(),
+            "unexpected confirmation request"
+        );
+    }
+
+    #[test]
+    fn an_edit_that_overtook_its_acknowledgement_is_sent_again_once_the_receipt_retires() {
+        let machine = machine(NoConnector);
+        let (link, wake) = link(&machine);
+        inventory(&link);
+        let mut editor = machine
+            .workspace_edits(Box::<JournalBytes>::default())
+            .unwrap();
+        let first = RetainedOutcome {
+            sequence: 1,
+            mutation: mutation(),
+            outcome: Outcome::Accepted { target: [7; 32] },
+        };
+        let second = RetainedOutcome {
+            sequence: 2,
+            mutation: Mutation::CreateWorkspace {
+                name: "Second".into(),
+                directory: None,
+                control: CreateControl::Creator,
+            },
+            outcome: Outcome::Accepted { target: [8; 32] },
+        };
+        std::thread::scope(|scope| {
+            let (shared, first, second) = (&link, &first, &second);
+            scope.spawn(move || {
+                let mut wire = Wire::new(shared, &wake);
+                wire.answer_edit(first, 2);
+                // Requests go ahead of acknowledgements on the link, so Core received the edit
+                // while the first receipt still filled its last place.
+                let refused = wire.request();
+                assert!(matches!(
+                    refused.operation,
+                    Operation::Mutate { sequence: 2, .. }
+                ));
+                wire.reply(refused.id, Err(Refusal::Capacity));
+                let resolve = wire.request();
+                assert!(matches!(
+                    resolve.operation,
+                    Operation::Resolve { sequence: 1 }
+                ));
+                wire.reply(resolve.id, Err(Refusal::Missing));
+                wire.answer_edit(second, 3);
+                // The edit's own, the repeat before the second edit, the confirmed one, then the
+                // second edit's.
+                wire.acknowledged(&[1, 1, 1, 2]);
+            });
+            for expected in [first, second] {
+                assert_eq!(
+                    editor.submit(
+                        expected.mutation.clone(),
+                        Instant::now() + Duration::from_secs(2)
+                    ),
+                    Ok(expected.clone())
+                );
+            }
+        });
+        assert!(editor.journal().pending().is_none());
+    }
+
+    /// After Core reset its sequences, the previous receipt's sequence covers the new edit, so a
+    /// refusal for capacity must not acknowledge it: that would retire the new edit's outcome.
+    #[test]
+    fn a_refused_edit_never_acknowledges_a_receipt_that_covers_it() {
+        let machine = machine(NoConnector);
+        let (link, wake) = link(&machine);
+        inventory_offering(&link, 1);
+        let store = JournalBytes::default();
+        let prior = RetainedOutcome {
+            sequence: 1,
+            mutation: mutation(),
+            outcome: Outcome::Conflict,
+        };
+        let mut previous = ClientJournal::open(Box::new(store.clone()), [2; 32], [6; 32]).unwrap();
+        previous
+            .submit(prior.sequence, prior.mutation.clone())
+            .unwrap();
+        previous.retire(prior).unwrap();
+        drop(previous);
+        let mut editor = machine.workspace_edits(Box::new(store)).unwrap();
+        let next = Mutation::CreateWorkspace {
+            name: "Second".into(),
+            directory: None,
+            control: CreateControl::Creator,
+        };
+        std::thread::scope(|scope| {
+            let shared = &link;
+            scope.spawn(move || {
+                let mut wire = Wire::new(shared, &wake);
+                let resolve = wire.request();
+                assert!(matches!(
+                    resolve.operation,
+                    Operation::Resolve { sequence: 1 }
+                ));
+                wire.reply(resolve.id, Err(Refusal::Missing));
+                let refused = wire.request();
+                assert!(matches!(
+                    refused.operation,
+                    Operation::Mutate { sequence: 1, .. }
+                ));
+                wire.reply(refused.id, Err(Refusal::Capacity));
+                assert!(wire.acknowledged.is_empty());
+            });
+            assert_eq!(
+                editor.submit(next, Instant::now() + Duration::from_secs(2)),
+                Err(EditError::Request(RequestError::Refused(Refusal::Capacity)))
+            );
+        });
+        assert!(
+            link.next_frame().is_none(),
+            "nothing acknowledges or confirms the covering receipt"
+        );
+        assert_eq!(editor.journal().pending().unwrap().sequence, 1);
+    }
+
+    #[test]
+    fn reopened_workspace_editor_reconciles_a_stale_offer_on_the_live_link() {
+        let prior = RetainedOutcome {
+            sequence: 1,
+            mutation: mutation(),
+            outcome: Outcome::Conflict,
+        };
+        // The prior edit used an Original Operation below the global floor. A link that
+        // subscribed before that edit settled can still have the global floor's offer of 7.
+        // If Core reset, its current offer can instead reuse the prior sequence.
+        for (cached_offer, current_offer, resolution) in [
+            (7, 2, Ok(ReplyBody::Outcome(prior.clone()))),
+            (7, 2, Err(Refusal::Missing)),
+            (1, 1, Err(Refusal::Missing)),
+        ] {
+            let machine = machine(NoConnector);
+            let (link, wake) = link(&machine);
+            inventory_offering(&link, cached_offer);
+            let store = JournalBytes::default();
+            let mut previous =
+                ClientJournal::open(Box::new(store.clone()), [2; 32], [6; 32]).unwrap();
+            previous
+                .submit(prior.sequence, prior.mutation.clone())
+                .unwrap();
+            previous.retire(prior.clone()).unwrap();
+            drop(previous);
+
+            let mut editor = machine.workspace_edits(Box::new(store)).unwrap();
+            let next = RetainedOutcome {
+                sequence: current_offer,
+                mutation: Mutation::CreateWorkspace {
+                    name: "Second".into(),
+                    directory: None,
+                    control: CreateControl::Creator,
+                },
+                outcome: Outcome::Accepted { target: [8; 32] },
+            };
+            std::thread::scope(|scope| {
+                let expected = &next;
+                scope.spawn(move || {
+                    let mut wire = Wire::new(&link, &wake);
+                    let request = wire.request();
+                    assert!(
+                        wire.acknowledged.is_empty(),
+                        "reconciliation goes before acknowledging"
+                    );
+                    assert!(matches!(
+                        request.operation,
+                        Operation::Resolve { sequence: 1 }
+                    ));
+                    inventory_offering(&link, current_offer);
+                    wire.reply(request.id, resolution);
+                    wire.answer_edit(expected, current_offer + 1);
+                    if current_offer == 2 {
+                        wire.acknowledged(&[1, 2]);
+                    } else {
+                        wire.acknowledged(&[1]);
+                    }
+                });
+                assert_eq!(
+                    editor.submit(
+                        next.mutation.clone(),
+                        Instant::now() + Duration::from_secs(2)
+                    ),
+                    Ok(next.clone())
+                );
+            });
+            assert_eq!(editor.journal().unseen(), std::slice::from_ref(&prior));
         }
     }
 

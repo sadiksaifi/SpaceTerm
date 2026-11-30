@@ -208,11 +208,11 @@ fn three_panes_observe_restart_after_the_window_reopens_offline() {
 }
 
 /// After a Core replacement, the focused Pane that was attached starts its shell again at once.
-/// That restarted shell stays blank and its name waits, through the worker's own focus report,
-/// until the Session names itself.
+/// That restarted shell streams its own startup banner, and its name waits, through the worker's
+/// own focus report, until the Session names itself.
 #[test]
-fn a_restarted_focused_shell_stays_blank_until_it_names_itself() {
-    use crate::terminal::core_session::push_tests::{screened, slow_shell, write_slow_shell};
+fn a_restarted_focused_shell_streams_at_once_and_its_name_waits_for_its_own() {
+    use crate::terminal::core_session::push_tests::{screened_text, slow_shell};
     let (directory, original) = slow_shell("0");
     let shell = directory.join("shell");
     let organization: Organization =
@@ -245,7 +245,17 @@ fn a_restarted_focused_shell_stays_blank_until_it_names_itself() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    write_slow_shell(&shell, "2");
+    // The restarted shell prints its own banner, so a screen of the first shell cannot pass. It
+    // names itself only once the test releases it, so a slow run cannot end the quiet early.
+    let release = directory.join("release");
+    std::fs::write(
+        &shell,
+        format!(
+            "#!/bin/sh\nprintf 'R3 restarted banner\\r\\n'\nwhile [ ! -e '{}' ]; do sleep 0.05; done\nprintf '\\033]0;R3 Ready\\007$ '\nexec sleep 60\n",
+            release.display()
+        ),
+    )
+    .unwrap();
     core.stop_core();
     let mut restored = crate::runtime::directory_testing::terminal_host_with_shell(&shell);
     restored.restore_organization(Some(&organization));
@@ -256,16 +266,24 @@ fn a_restarted_focused_shell_stays_blank_until_it_names_itself() {
         assert!(Instant::now() < until, "the restarted shell never attached");
         std::thread::sleep(Duration::from_millis(5));
     }
-    let _ = screened(&started);
-    let began = Instant::now();
-    while began.elapsed() < Duration::from_millis(1200) {
-        assert!(state.shell_starting(), "the name waits for the shell's own");
+    let until = Instant::now() + Duration::from_secs(10);
+    while !screened_text(&started, "R3 restarted banner") {
         assert!(
-            !screened(&started),
-            "the startup banner stays off the surface"
+            state.shell_starting(),
+            "the restarted shell's banner streams before it names itself"
+        );
+        assert!(
+            Instant::now() < until,
+            "the restarted shell's banner never streamed"
         );
         std::thread::sleep(Duration::from_millis(25));
     }
+    let began = Instant::now();
+    while began.elapsed() < Duration::from_millis(1200) {
+        assert!(state.shell_starting(), "the name waits for the shell's own");
+        std::thread::sleep(Duration::from_millis(25));
+    }
+    std::fs::write(&release, b"").unwrap();
     let until = Instant::now() + Duration::from_secs(10);
     while state.shell_starting() {
         assert!(

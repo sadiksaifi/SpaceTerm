@@ -1688,9 +1688,9 @@ pub(super) fn present(
                 .scrollback
                 .attach(lease.session);
             let mut demand = inbox::Demand::new(state.presentable.load(Ordering::Acquire), max_hz);
-            // A shell this client just started keeps its surface quiet until the Session shows
-            // its first prompt, names itself or takes the person's input, or until the limit,
-            // so a shell without prompt markers is still shown.
+            // A shell this client just started streams its output from the start. Its name stays
+            // quiet until the Session shows its first prompt, names itself or takes the person's
+            // input, or until the limit, so a shell without prompt markers is still named.
             let mut quiet = state
                 .shell_starting
                 .load(Ordering::Acquire)
@@ -1902,17 +1902,6 @@ pub(super) fn present(
                     if typed || answered || std::time::Instant::now() >= until {
                         quiet = None;
                         state.set_startup_quiet(false);
-                        if let Some((_, mapping)) = &mut latest_screen {
-                            generation = generation.next();
-                            *mapping = show(
-                                &state,
-                                (&events, &semantics),
-                                &mut semantic,
-                                None,
-                                (epoch, generation, *mapping),
-                                paste_unconfirmed,
-                            )?;
-                        }
                     }
                 }
                 // Graphics transfers continue one chunk per turn without waiting.

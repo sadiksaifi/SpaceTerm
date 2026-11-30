@@ -1249,6 +1249,210 @@ fn worktree_write_retries_resolve_the_original_and_never_recreate_removed_state(
     host.shutdown().unwrap();
 }
 
+/// A new Tab that joins its source Tab's own linked Worktree, which the latest Git read lists,
+/// opens in the same request without running git again.
+#[test]
+fn a_new_tab_in_its_source_tabs_listed_worktree_opens_without_waiting_for_git() {
+    a_new_tab_opens_without_waiting_for_git(linked_worktree);
+}
+
+/// So does a new Tab in its source Tab's Main Worktree.
+#[test]
+fn a_new_tab_in_its_source_tabs_main_worktree_opens_without_waiting_for_git() {
+    a_new_tab_opens_without_waiting_for_git(|git| git.0.clone());
+}
+
+fn a_new_tab_opens_without_waiting_for_git(path: impl FnOnce(&GitFixture) -> std::path::PathBuf) {
+    use spaceterm_core::hierarchy::{CreateControl, Mutation, Outcome, WorktreeMembership};
+    use spaceterm_core::worktree::Operation;
+    let git = GitFixture::new();
+    let tree = path(&git);
+    let mut prototype = host();
+    prototype.directory = git.0.clone();
+    let mut host = WorkspaceHost::new(prototype);
+    let workspace = create_workspace(&mut host, 1);
+    git_facts(&mut host, &git.0, |facts| {
+        facts
+            .worktrees
+            .as_ref()
+            .is_some_and(|listing| listing.worktrees.iter().any(|w| w.root == tree))
+    });
+    let open = |source| Operation::OpenTab {
+        workspace,
+        source,
+        root: git.0.clone(),
+        path: tree.clone(),
+        control: CreateControl::Creator,
+    };
+    let Outcome::Accepted { target: first } = finish_write(&mut host, 2, open(None)) else {
+        panic!("open a Tab in the linked Worktree")
+    };
+    let source = workspace_inventory(&mut host).workspaces[0]
+        .tabs
+        .iter()
+        .find(|tab| tab.id == first)
+        .unwrap()
+        .root_pane;
+    let reply = host.request(
+        [1; 32],
+        [1; 32],
+        Request::Mutate {
+            sequence: 3,
+            mutation: Mutation::Worktree(open(Some(source))),
+        },
+    );
+    let Reply::Outcome(record) = reply else {
+        panic!("the new Tab waited for git: {reply:?}")
+    };
+    let Outcome::Accepted { target: second } = record.outcome else {
+        panic!("the new Tab was refused: {:?}", record.outcome)
+    };
+    let inventory = workspace_inventory(&mut host);
+    let tab = inventory.workspaces[0]
+        .tabs
+        .iter()
+        .find(|tab| tab.id == second)
+        .unwrap();
+    assert_eq!(tab.worktree.as_ref(), Some(&tree));
+    assert_eq!(tab.worktree_repository.as_ref(), Some(&git.0));
+    assert_eq!(tab.worktree_membership, WorktreeMembership::Opened);
+    assert_eq!(tab.panes[0].starting_directory, tree);
+    host.shutdown().unwrap();
+}
+
+/// Opens a Tab in Worktree `path` of a fresh repository through Git, applies `change`, which
+/// Git's next read would refuse, and checks that a new Tab from the first one is read through Git
+/// again and refused, even while the latest Git read still lists `path`.
+fn a_new_tab_after_a_change_waits_for_git(
+    path: impl FnOnce(&GitFixture) -> std::path::PathBuf,
+    change: impl FnOnce(&GitFixture, &std::path::Path),
+) {
+    use spaceterm_core::hierarchy::{CreateControl, Mutation, Outcome};
+    use spaceterm_core::worktree::Operation;
+    let git = GitFixture::new();
+    let tree = path(&git);
+    let mut prototype = host();
+    prototype.directory = git.0.clone();
+    let mut host = WorkspaceHost::new(prototype);
+    let workspace = create_workspace(&mut host, 1);
+    git_facts(&mut host, &git.0, |facts| {
+        facts
+            .worktrees
+            .as_ref()
+            .is_some_and(|listing| listing.worktrees.iter().any(|w| w.root == tree))
+    });
+    let open = |source| Operation::OpenTab {
+        workspace,
+        source,
+        root: git.0.clone(),
+        path: tree.clone(),
+        control: CreateControl::Creator,
+    };
+    let Outcome::Accepted { target: first } = finish_write(&mut host, 2, open(None)) else {
+        panic!("open a Tab in the Worktree")
+    };
+    let source = workspace_inventory(&mut host).workspaces[0]
+        .tabs
+        .iter()
+        .find(|tab| tab.id == first)
+        .unwrap()
+        .root_pane;
+    change(&git, &tree);
+    let reply = host.request(
+        [1; 32],
+        [1; 32],
+        Request::Mutate {
+            sequence: 3,
+            mutation: Mutation::Worktree(open(Some(source))),
+        },
+    );
+    assert!(
+        matches!(reply, Reply::MutationPending),
+        "the changed Worktree is read through Git again: {reply:?}"
+    );
+    assert!(matches!(
+        finish_write(&mut host, 3, open(Some(source))),
+        Outcome::WorktreeFailed(_)
+    ));
+    host.shutdown().unwrap();
+}
+
+fn linked_worktree(git: &GitFixture) -> std::path::PathBuf {
+    let tree = git.0.join("linked");
+    git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
+    tree
+}
+
+fn move_worktree(git: &GitFixture, tree: &std::path::Path) -> std::path::PathBuf {
+    let moved = git.0.join("moved");
+    git.git(&[
+        "worktree",
+        "move",
+        tree.to_str().unwrap(),
+        moved.to_str().unwrap(),
+    ]);
+    moved
+}
+
+/// A Worktree moved outside SpaceTerm, with an ordinary directory recreated at its old path,
+/// sends a new Tab from its source Tab through Git again.
+#[test]
+fn a_new_tab_in_a_worktree_moved_since_the_last_git_read_waits_for_git() {
+    a_new_tab_after_a_change_waits_for_git(linked_worktree, |git, tree| {
+        move_worktree(git, tree);
+        std::fs::create_dir(tree).unwrap();
+    });
+}
+
+/// A symbolic link at a moved Worktree's old path leads to the same files, but Git lists only
+/// the new path, so a new Tab at the old one is read through Git again.
+#[test]
+fn a_new_tab_at_a_symlink_to_a_moved_worktree_waits_for_git() {
+    a_new_tab_after_a_change_waits_for_git(linked_worktree, |git, tree| {
+        let moved = move_worktree(git, tree);
+        std::os::unix::fs::symlink(moved, tree).unwrap();
+    });
+}
+
+/// A setting on the same line as its section header is valid Git configuration, so a Main
+/// Worktree made bare that way is read through Git again.
+#[test]
+fn a_new_tab_in_a_main_worktree_made_bare_on_its_header_line_waits_for_git() {
+    a_new_tab_after_a_change_waits_for_git(
+        |git| git.0.clone(),
+        |git, _| {
+            use std::io::Write as _;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(git.0.join(".git/config"))
+                .unwrap()
+                .write_all(b"[core] bare = true\n")
+                .unwrap();
+        },
+    );
+}
+
+/// Git treats a linked Worktree whose recorded path goes through a missing directory as prunable,
+/// even when the path resolves to the Worktree by name, so a new Tab there is read through Git.
+#[test]
+fn a_new_tab_in_a_worktree_recorded_through_a_missing_directory_waits_for_git() {
+    a_new_tab_after_a_change_waits_for_git(linked_worktree, |git, tree| {
+        let entry = git.0.join(".git/worktrees/linked/gitdir");
+        let recorded = format!("{}/missing/../.git\n", tree.display());
+        std::fs::write(entry, recorded).unwrap();
+    });
+}
+
+/// A Main Worktree whose repository became bare since the last Git read has no work tree, so a
+/// new Tab there is read through Git again.
+#[test]
+fn a_new_tab_in_a_main_worktree_made_bare_waits_for_git() {
+    a_new_tab_after_a_change_waits_for_git(
+        |git| git.0.clone(),
+        |git, _| git.git(&["config", "core.bare", "true"]),
+    );
+}
+
 pub(super) fn finish_write(
     host: &mut WorkspaceHost,
     sequence: u64,
