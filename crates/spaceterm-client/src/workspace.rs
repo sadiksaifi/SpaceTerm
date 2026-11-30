@@ -342,9 +342,12 @@ impl WorkspaceEditor {
                 Ok(_) => return Err(CoreError::Protocol.into()),
             }
             inventory = link.inventory().ok_or(CoreError::Protocol)?.1;
-            self.acknowledge_prior(&link, inventory.next_sequence)?;
             self.reconciled = Some(link.downgrade());
         }
+        // Core retires outcomes without waiting for the write, and a failed write keeps the
+        // receipt. Repeating the cumulative acknowledgement before every edit retires it again
+        // ahead of the edit on this link, so a full receipt list cannot refuse the edit.
+        self.acknowledge_prior(&link, inventory.next_sequence)?;
         Ok((link, inventory))
     }
 
@@ -617,7 +620,14 @@ mod tests {
             let shared = &link;
             let expected_outcomes = &outcomes;
             scope.spawn(move || {
-                for (expected, next_sequence) in expected_outcomes.iter().zip([2, 3]) {
+                for (index, (expected, next_sequence)) in
+                    expected_outcomes.iter().zip([2, 3]).enumerate()
+                {
+                    // Core may have lost the previous acknowledgement's write, so the editor
+                    // repeats it, without waiting for a reply, before the next edit.
+                    if let Some(previous) = index.checked_sub(1) {
+                        expect_acknowledgement(shared, &wake, expected_outcomes[previous].sequence);
+                    }
                     answer_edit(shared, &wake, expected, next_sequence);
                     expect_acknowledgement(shared, &wake, expected.sequence);
                 }

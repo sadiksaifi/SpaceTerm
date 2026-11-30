@@ -2798,7 +2798,8 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
         .unwrap();
     assert_eq!(replacement.sequence, 2);
     assert!(matches!(replacement.outcome, Outcome::Accepted { .. }));
-    for sequence in [1, 2] {
+    // The recovered outcome's acknowledgement is repeated ahead of the next edit.
+    for sequence in [1, 1, 2] {
         assert_eq!(
             acknowledgements
                 .recv_timeout(Duration::from_secs(2))
