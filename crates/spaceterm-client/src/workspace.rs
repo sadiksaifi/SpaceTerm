@@ -402,12 +402,29 @@ impl WorkspaceEditor {
         link: &CoreLink,
         wait: &WaitLimit,
     ) -> Result<RetainedOutcome, EditError> {
-        let progress = dispatch_original(
-            &mut self.journal,
-            |operation| request_by(link, operation, wait),
-            || (),
-            |_, _, ()| Ok(()),
-        )?;
+        let send = |journal: &mut ClientJournal| {
+            dispatch_original(
+                journal,
+                |operation| request_by(link, operation, wait),
+                || (),
+                |_, _, ()| Ok(()),
+            )
+        };
+        let progress = match send(&mut self.journal) {
+            // Requests go ahead of acknowledgements on the link, so the edit can reach Core before
+            // the acknowledgement that frees its receipt. Core refused it without applying it.
+            // Once Core confirms that receipt retired, the same Original Operation goes again.
+            Err(EditError::Request(RequestError::Refused(Refusal::Capacity)))
+                if self.journal.last().is_some_and(|last| {
+                    acknowledgement_confirmed(link, last.sequence, wait.deadline(), |op, until| {
+                        request_by(link, op, &wait.earlier(until))
+                    })
+                }) =>
+            {
+                send(&mut self.journal)?
+            }
+            result => result?,
+        };
         self.acknowledge(link, &progress);
         match progress {
             EditProgress::Outcome { outcome, .. } => Ok(*outcome),
@@ -647,6 +664,81 @@ mod tests {
             link.next_frame().is_none(),
             "unexpected confirmation request"
         );
+    }
+
+    #[test]
+    fn an_edit_that_overtook_its_acknowledgement_is_sent_again_once_the_receipt_retires() {
+        let machine = machine(NoConnector);
+        let (link, wake) = link(&machine);
+        inventory(&link);
+        let mut editor = machine
+            .workspace_edits(Box::<JournalBytes>::default())
+            .unwrap();
+        let first = RetainedOutcome {
+            sequence: 1,
+            mutation: mutation(),
+            outcome: Outcome::Accepted { target: [7; 32] },
+        };
+        let second = RetainedOutcome {
+            sequence: 2,
+            mutation: Mutation::CreateWorkspace {
+                name: "Second".into(),
+                directory: None,
+                control: CreateControl::Creator,
+            },
+            outcome: Outcome::Accepted { target: [8; 32] },
+        };
+        std::thread::scope(|scope| {
+            let (shared, first, second) = (&link, &first, &second);
+            scope.spawn(move || {
+                answer_edit(shared, &wake, first, 2);
+                expect_acknowledgement(shared, &wake, 1);
+                expect_acknowledgement(shared, &wake, 1);
+                // Requests go ahead of acknowledgements on the link, so Core received the edit
+                // while the first receipt still filled its last place.
+                let ClientMessage::Request(refused) = sent(shared, &wake) else {
+                    panic!("expected the second edit");
+                };
+                assert!(matches!(
+                    refused.operation,
+                    Operation::Mutate { sequence: 2, .. }
+                ));
+                receive(
+                    shared,
+                    CoreMessage::Reply(Box::new(Reply {
+                        id: refused.id,
+                        result: Err(Refusal::Capacity),
+                    })),
+                );
+                expect_acknowledgement(shared, &wake, 1);
+                let ClientMessage::Request(resolve) = sent(shared, &wake) else {
+                    panic!("expected the retirement check");
+                };
+                assert!(matches!(
+                    resolve.operation,
+                    Operation::Resolve { sequence: 1 }
+                ));
+                receive(
+                    shared,
+                    CoreMessage::Reply(Box::new(Reply {
+                        id: resolve.id,
+                        result: Err(Refusal::Missing),
+                    })),
+                );
+                answer_edit(shared, &wake, second, 3);
+                expect_acknowledgement(shared, &wake, 2);
+            });
+            for expected in [first, second] {
+                assert_eq!(
+                    editor.submit(
+                        expected.mutation.clone(),
+                        Instant::now() + Duration::from_secs(2)
+                    ),
+                    Ok(expected.clone())
+                );
+            }
+        });
+        assert!(editor.journal().pending().is_none());
     }
 
     #[test]
