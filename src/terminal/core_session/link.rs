@@ -1907,11 +1907,7 @@ pub(super) fn present(
                 // skips it.
                 if let Some(until) = quiet {
                     let answered = state.session_ready(pane_id, lease.session);
-                    if typed
-                        || line_editor
-                        || answered
-                        || std::time::Instant::now() >= until
-                    {
+                    if typed || line_editor || answered || std::time::Instant::now() >= until {
                         quiet = None;
                         state.set_startup_quiet(false);
                         if let Some((_, mapping)) = &mut latest_screen {

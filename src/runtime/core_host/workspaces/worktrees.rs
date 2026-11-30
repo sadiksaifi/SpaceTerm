@@ -434,7 +434,11 @@ impl WorkspaceHost {
             .workspaces
             .iter()
             .find(|w| w.id == *workspace)
-            .and_then(|w| w.tabs.iter().find(|t| t.panes.iter().any(|p| p.id == *source)))
+            .and_then(|w| {
+                w.tabs
+                    .iter()
+                    .find(|t| t.panes.iter().any(|p| p.id == *source))
+            })
             .is_some_and(|tab| {
                 tab.worktree.as_deref() == Some(path.as_path())
                     && tab.worktree_repository.as_deref() == Some(root.as_path())
