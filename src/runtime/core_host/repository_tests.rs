@@ -1414,6 +1414,35 @@ fn a_new_tab_at_a_symlink_to_a_moved_worktree_waits_for_git() {
     });
 }
 
+/// A setting on the same line as its section header is valid Git configuration, so a Main
+/// Worktree made bare that way is read through Git again.
+#[test]
+fn a_new_tab_in_a_main_worktree_made_bare_on_its_header_line_waits_for_git() {
+    a_new_tab_after_a_change_waits_for_git(
+        |git| git.0.clone(),
+        |git, _| {
+            use std::io::Write as _;
+            std::fs::OpenOptions::new()
+                .append(true)
+                .open(git.0.join(".git/config"))
+                .unwrap()
+                .write_all(b"[core] bare = true\n")
+                .unwrap();
+        },
+    );
+}
+
+/// Git treats a linked Worktree whose recorded path goes through a missing directory as prunable,
+/// even when the path resolves to the Worktree by name, so a new Tab there is read through Git.
+#[test]
+fn a_new_tab_in_a_worktree_recorded_through_a_missing_directory_waits_for_git() {
+    a_new_tab_after_a_change_waits_for_git(linked_worktree, |git, tree| {
+        let entry = git.0.join(".git/worktrees/linked/gitdir");
+        let recorded = format!("{}/missing/../.git\n", tree.display());
+        std::fs::write(entry, recorded).unwrap();
+    });
+}
+
 /// A Main Worktree whose repository became bare since the last Git read has no work tree, so a
 /// new Tab there is read through Git again.
 #[test]

@@ -174,10 +174,10 @@ impl Drop for Writes {
         }
     }
 }
-/// Whether an `OpenTab` from `source` joins the Worktree its source Tab already belongs to, which
-/// `inventory`'s latest Git read lists with a work tree and Git's own files still link to the
-/// repository. Such a Tab joins no Worktree its source Tab has not, as a Split does, so it needs
-/// no Git read of its own.
+/// Whether an `OpenTab` from `source` joins the Worktree its source Tab already belongs to, while
+/// the source shell is still inside it, `inventory`'s latest Git read lists it with a work tree,
+/// and Git's own files still link it to the repository. Such a Tab joins no Worktree its source
+/// Tab has not, as a Split does, so it needs no Git read of its own.
 fn opens_in_source_worktree(
     inventory: &spaceterm_core::hierarchy::Inventory,
     workspace: Id,
@@ -188,7 +188,7 @@ fn opens_in_source_worktree(
     let Some(source) = source else {
         return false;
     };
-    let member = inventory
+    let Some(tab) = inventory
         .workspaces
         .iter()
         .find(|w| w.id == workspace)
@@ -197,10 +197,23 @@ fn opens_in_source_worktree(
                 .iter()
                 .find(|t| t.panes.iter().any(|p| p.id == source))
         })
-        .is_some_and(|tab| {
-            tab.worktree.as_deref() == Some(path)
-                && tab.worktree_repository.as_deref() == Some(root)
-        });
+    else {
+        return false;
+    };
+    // A shell that left the Worktree can move its Workspace at the next synchronization, which
+    // the Git preflight runs first, so only a shell still inside it skips that.
+    let member = tab.worktree.as_deref() == Some(path)
+        && tab.worktree_repository.as_deref() == Some(root)
+        && tab
+            .panes
+            .iter()
+            .find(|p| p.id == source)
+            .is_some_and(|pane| {
+                local_filesystem().physically_contains(
+                    path,
+                    crate::runtime::core_host::repositories::pane_directory(pane),
+                )
+            });
     let listed = inventory
         .repositories
         .as_ref()
@@ -219,15 +232,15 @@ fn opens_in_source_worktree(
 }
 
 /// Whether Git's own files still tie Worktree `path` to the repository whose Main Worktree is
-/// `root`. `path` must be physical, as Git records it. The Main Worktree needs its `.git`
-/// directory and a configuration that cannot make the repository bare. A linked Worktree needs
-/// its `.git` file to name an entry in the repository's `worktrees` directory whose `gitdir` file
-/// names `path` back exactly. A Worktree moved or pruned since the last Git read, a link or an
-/// ordinary directory in its place, and any file that is missing, unreadable, a symbolic link or
-/// unexpectedly large fail, so Git decides instead.
+/// `root`. Both must be physical, as Git records them. The Main Worktree needs its `.git`
+/// directory and a configuration that certainly leaves it non-bare. A linked Worktree needs its
+/// `.git` file to name an entry in the repository's `worktrees` directory whose `gitdir` file
+/// names `path` back, spelled exactly as Git writes it. A Worktree moved or pruned since the last
+/// Git read, a link or an ordinary directory in its place, and any file that is missing,
+/// unreadable, a symbolic link or unexpectedly large fail, so Git decides instead.
 fn linked_by_git(root: &Path, path: &Path) -> bool {
     let canonical = |file: &Path| std::fs::canonicalize(file).ok();
-    if canonical(path).as_deref() != Some(path) {
+    if canonical(path).as_deref() != Some(path) || canonical(root).as_deref() != Some(root) {
         return false;
     }
     let dot_git = root.join(".git");
@@ -255,8 +268,12 @@ fn linked_by_git(root: &Path, path: &Path) -> bool {
     if entry.parent() != canonical(&common.join("worktrees")).as_deref() {
         return false;
     }
-    read_git_file(&entry.join("gitdir"))
-        .is_some_and(|back| lexical(&entry.join(back.trim_end())) == path.join(".git"))
+    // Git writes the absolute path followed by one newline. Any other spelling, including a
+    // relative path, goes to Git, which decides whether it still names this Worktree.
+    read_git_file(&entry.join("gitdir")).is_some_and(|back| {
+        back.strip_suffix('\n')
+            .is_some_and(|back| Path::new(back) == path.join(".git") && back.ends_with("/.git"))
+    })
 }
 
 /// Reads one small Git administrative file without following a symbolic link or waiting on a
@@ -281,44 +298,38 @@ fn read_git_file(file: &Path) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Whether a repository configuration certainly leaves `core.bare` false. An include, which could
-/// set it elsewhere, or any `bare` entry whose value is not false counts as possibly bare.
+/// Whether a repository configuration certainly leaves `core.bare` false. Only plain lines are
+/// understood: blank lines and comments, a section header alone on its line, and `key = value`
+/// entries. Any other line, an include, or a `bare` entry whose value is not false counts as
+/// possibly bare, so Git decides.
 fn never_bare(config: &str) -> bool {
+    let plain_key =
+        |key: &str| !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
     config.lines().all(|line| {
-        let entry = line
-            .split(['#', ';'])
-            .next()
-            .unwrap_or_default()
-            .chars()
-            .filter(|c| !c.is_whitespace())
-            .collect::<String>()
-            .to_ascii_lowercase();
-        if entry.starts_with("[include") {
+        let line = line.trim();
+        if line.is_empty() || line.starts_with(['#', ';']) {
+            return true;
+        }
+        if let Some(header) = line.strip_prefix('[') {
+            // `[section]` or `[section "subsection"]` with nothing after it.
+            return header.find(']') == Some(header.len() - 1)
+                && !header.to_ascii_lowercase().starts_with("include");
+        }
+        let Some((key, value)) = line.split_once('=') else {
+            // A key alone is true.
+            return plain_key(line) && !line.eq_ignore_ascii_case("bare");
+        };
+        let key = key.trim();
+        // A trailing backslash continues the value on the next line, which is not read alone.
+        if !plain_key(key) || value.ends_with('\\') {
             return false;
         }
-        match entry.strip_prefix("bare") {
-            Some("") => false,
-            Some(value) => value
-                .strip_prefix('=')
-                .is_none_or(|value| matches!(value, "false" | "no" | "off" | "0")),
-            None => true,
-        }
+        !key.eq_ignore_ascii_case("bare")
+            || matches!(
+                value.trim().to_ascii_lowercase().as_str(),
+                "false" | "no" | "off" | "0"
+            )
     })
-}
-
-/// `path` with `.` and `..` resolved by name only, as Git resolves a relative `gitdir` file.
-fn lexical(path: &Path) -> PathBuf {
-    let mut resolved = PathBuf::new();
-    for component in path.components() {
-        match component {
-            std::path::Component::CurDir => {}
-            std::path::Component::ParentDir => {
-                resolved.pop();
-            }
-            other => resolved.push(other),
-        }
-    }
-    resolved
 }
 
 fn list(
@@ -783,6 +794,59 @@ mod tests {
 
     mod close_fallback {
         include!("worktrees/close_fallback_tests.rs");
+    }
+
+    /// A new Tab from a shell that left its Tab's Worktree goes through the Git preflight, which
+    /// synchronizes first, because that shell can move its Workspace to another repository.
+    #[test]
+    fn a_new_tab_from_a_shell_outside_its_worktree_waits_for_git() {
+        use spaceterm_core::hierarchy::CreateControl;
+        let git = GitFixture::new();
+        let elsewhere = GitFixture::new();
+        let tree = git.0.join("linked");
+        git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
+        let mut prototype = host();
+        prototype.directory = git.0.clone();
+        let mut host = WorkspaceHost::new(prototype);
+        let workspace = create_workspace(&mut host, 1);
+        git_facts(&mut host, &git.0, |facts| {
+            facts
+                .worktrees
+                .as_ref()
+                .is_some_and(|listing| listing.worktrees.iter().any(|w| w.root == tree))
+        });
+        let open = |source| Operation::OpenTab {
+            workspace,
+            source,
+            root: git.0.clone(),
+            path: tree.clone(),
+            control: CreateControl::Creator,
+        };
+        let Outcome::Accepted { target: first } = finish_write(&mut host, 2, open(None)) else {
+            panic!("open a Tab in the linked Worktree")
+        };
+        let source = workspace_inventory(&mut host).workspaces[0]
+            .tabs
+            .iter()
+            .find(|tab| tab.id == first)
+            .unwrap()
+            .root_pane;
+        host.state
+            .present_repository_directory(source, elsewhere.0.clone());
+        let reply = host.request(
+            [1; 32],
+            [1; 32],
+            Request::Mutate {
+                sequence: 3,
+                mutation: Mutation::Worktree(open(Some(source))),
+            },
+        );
+        assert!(
+            matches!(reply, Reply::MutationPending),
+            "a shell outside the Worktree waits for synchronization: {reply:?}"
+        );
+        host.finish_worktrees(true).unwrap();
+        host.shutdown().unwrap();
     }
 
     #[test]
