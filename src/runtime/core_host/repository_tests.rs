@@ -1249,6 +1249,68 @@ fn worktree_write_retries_resolve_the_original_and_never_recreate_removed_state(
     host.shutdown().unwrap();
 }
 
+/// A new Tab that joins its source Tab's own Worktree, which the latest Git read lists, opens in
+/// the same request without running git again.
+#[test]
+fn a_new_tab_in_its_source_tabs_listed_worktree_opens_without_waiting_for_git() {
+    use spaceterm_core::hierarchy::{CreateControl, Mutation, Outcome, WorktreeMembership};
+    use spaceterm_core::worktree::Operation;
+    let git = GitFixture::new();
+    let tree = git.0.join("linked");
+    git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
+    let mut prototype = host();
+    prototype.directory = git.0.clone();
+    let mut host = WorkspaceHost::new(prototype);
+    let workspace = create_workspace(&mut host, 1);
+    git_facts(&mut host, &git.0, |facts| {
+        facts
+            .worktrees
+            .as_ref()
+            .is_some_and(|listing| listing.worktrees.iter().any(|w| w.root == tree))
+    });
+    let open = |source| Operation::OpenTab {
+        workspace,
+        source,
+        root: git.0.clone(),
+        path: tree.clone(),
+        control: CreateControl::Creator,
+    };
+    let Outcome::Accepted { target: first } = finish_write(&mut host, 2, open(None)) else {
+        panic!("open a Tab in the linked Worktree")
+    };
+    let source = workspace_inventory(&mut host).workspaces[0]
+        .tabs
+        .iter()
+        .find(|tab| tab.id == first)
+        .unwrap()
+        .root_pane;
+    let reply = host.request(
+        [1; 32],
+        [1; 32],
+        Request::Mutate {
+            sequence: 3,
+            mutation: Mutation::Worktree(open(Some(source))),
+        },
+    );
+    let Reply::Outcome(record) = reply else {
+        panic!("the new Tab waited for git: {reply:?}")
+    };
+    let Outcome::Accepted { target: second } = record.outcome else {
+        panic!("the new Tab was refused: {:?}", record.outcome)
+    };
+    let inventory = workspace_inventory(&mut host);
+    let tab = inventory.workspaces[0]
+        .tabs
+        .iter()
+        .find(|tab| tab.id == second)
+        .unwrap();
+    assert_eq!(tab.worktree.as_ref(), Some(&tree));
+    assert_eq!(tab.worktree_repository.as_ref(), Some(&git.0));
+    assert_eq!(tab.worktree_membership, WorktreeMembership::Opened);
+    assert_eq!(tab.panes[0].starting_directory, tree);
+    host.shutdown().unwrap();
+}
+
 pub(super) fn finish_write(
     host: &mut WorkspaceHost,
     sequence: u64,

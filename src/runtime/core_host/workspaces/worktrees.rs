@@ -308,6 +308,39 @@ impl WorkspaceHost {
             return Ok(Answer::Pending);
         }
         let lock = self.worktree_lock()?;
+        if self.opens_in_source_worktree(&operation)
+            && let Operation::OpenTab {
+                workspace,
+                source,
+                root,
+                path,
+                control,
+            } = operation.clone()
+        {
+            self.synchronize()?;
+            let mut next = self.state.clone();
+            next.apply(
+                device,
+                sequence,
+                Mutation::Worktree(operation),
+                &self.prototype.directory,
+                |_| false,
+            )?;
+            self.open_worktree_tab(
+                &mut next, device, sequence, workspace, source, root, path, control,
+            )?;
+            let revision = self.commit(next)?;
+            let record = self
+                .state
+                .outcome(device, sequence)
+                .ok_or(Refusal::Missing)?
+                .clone();
+            self.reveal(&record);
+            return Ok(Answer::Outcome {
+                outcome: Box::new(record),
+                revision,
+            });
+        }
         let mut next = self.state.clone();
         next.apply(
             device,
@@ -381,6 +414,76 @@ impl WorkspaceHost {
         );
         Ok(Answer::Pending)
     }
+    /// Whether `operation` opens a Tab in the Worktree its source Tab already belongs to, which
+    /// the latest Git read lists with a work tree. Its directory is checked now. Such a Tab joins
+    /// no Worktree its source Tab has not, as a Split does, so it needs no Git read of its own.
+    fn opens_in_source_worktree(&self, operation: &Operation) -> bool {
+        let Operation::OpenTab {
+            workspace,
+            source: Some(source),
+            root,
+            path,
+            ..
+        } = operation
+        else {
+            return false;
+        };
+        let member = self
+            .state
+            .inventory
+            .workspaces
+            .iter()
+            .find(|w| w.id == *workspace)
+            .and_then(|w| w.tabs.iter().find(|t| t.panes.iter().any(|p| p.id == *source)))
+            .is_some_and(|tab| {
+                tab.worktree.as_deref() == Some(path.as_path())
+                    && tab.worktree_repository.as_deref() == Some(root.as_path())
+            });
+        member
+            && self
+                .repositories
+                .snapshot()
+                .repository_worktrees(root)
+                .is_some_and(|listing| {
+                    listing.worktrees.iter().any(|record| {
+                        record.root == *path
+                            && !record.missing
+                            && record.head != spaceterm_core::repository::WorktreeHead::Bare
+                    })
+                })
+            && local_filesystem().validate_directory(path).is_ok()
+    }
+    /// Adds the Tab of a confirmed `OpenTab` to `next` and settles its outcome there.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "the fields of one OpenTab operation"
+    )]
+    fn open_worktree_tab(
+        &self,
+        next: &mut State,
+        device: Id,
+        sequence: u64,
+        workspace: Id,
+        source: Option<Id>,
+        root: PathBuf,
+        path: PathBuf,
+        control: spaceterm_core::hierarchy::CreateControl,
+    ) -> Result<(), Refusal> {
+        let creator = control.creator(device, &self.inventory());
+        let selected = next
+            .inventory
+            .workspaces
+            .iter()
+            .find(|w| w.id == workspace)
+            .ok_or(Refusal::Missing)
+            .and_then(|w| starting_directory(w, source, &path))
+            .and_then(|start| next.add_worktree_tab(creator, workspace, root, path, start));
+        let outcome = match selected {
+            Ok(target) => Outcome::Accepted { target },
+            Err(_) => Outcome::WorktreeFailed(Error::Unavailable),
+        };
+        next.finish_worktree(device, sequence, outcome)
+    }
     fn start_prepared(
         &mut self,
         device: Id,
@@ -397,20 +500,9 @@ impl WorkspaceHost {
                 path,
                 control,
             } => {
-                let creator = control.creator(device, &self.inventory());
-                let selected = next
-                    .inventory
-                    .workspaces
-                    .iter()
-                    .find(|w| w.id == workspace)
-                    .ok_or(Refusal::Missing)
-                    .and_then(|w| starting_directory(w, source, &path))
-                    .and_then(|start| next.add_worktree_tab(creator, workspace, root, path, start));
-                let outcome = match selected {
-                    Ok(target) => Outcome::Accepted { target },
-                    Err(_) => Outcome::WorktreeFailed(Error::Unavailable),
-                };
-                next.finish_worktree(device, sequence, outcome)?;
+                self.open_worktree_tab(
+                    &mut next, device, sequence, workspace, source, root, path, control,
+                )?;
                 self.commit_retained(next)?;
                 self.writes.operation = None;
                 if let Some(record) = self.state.outcome(device, sequence).cloned() {
