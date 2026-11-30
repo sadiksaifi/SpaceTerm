@@ -10,62 +10,27 @@ case "${SPACETERM_PROMPT_OWNER:-}" in
 esac
 
 autoload -Uz add-zsh-hook
-# Encode protocol fields bytewise so delimiters and UTF-8 survive OSC parsing. The result goes in
-# `_spaceterm_encoded`, which each caller declares local and unexported. A field of safe bytes, or
-# a short one, is encoded without a process.
-_spaceterm_encode() {
+# Encode protocol fields bytewise so delimiters and UTF-8 survive OSC parsing. Each byte outside
+# [0-9A-Za-z._~/-] becomes its percent encoding from this table, in one parameter expansion, so
+# encoding starts no process and runs no command per byte.
+builtin typeset -gA _spaceterm_percent
+() {
     builtin emulate -L zsh
     builtin setopt no_multibyte
-    builtin local _spaceterm_input=$1 _spaceterm_char _spaceterm_hex
-    builtin local -i _spaceterm_index
-    if [[ $_spaceterm_input != *[!0-9A-Za-z._~/-]* ]]; then
-        _spaceterm_encoded=$_spaceterm_input
-        return 0
-    fi
-    # Encoding byte by byte in the shell grows faster than the pipeline for a long field. A failed
-    # pipeline leaves the field empty and the shell running, even under ERR_EXIT.
-    if (( ${#_spaceterm_input} > 128 )); then
-        _spaceterm_encoded=$(_spaceterm_encode_long "$_spaceterm_input") || _spaceterm_encoded=
-        return 0
-    fi
-    _spaceterm_encoded=
-    for (( _spaceterm_index = 1; _spaceterm_index <= ${#_spaceterm_input}; _spaceterm_index++ )); do
-        _spaceterm_char=${_spaceterm_input[_spaceterm_index]}
-        if [[ $_spaceterm_char == [0-9A-Za-z._~/-] ]]; then
-            _spaceterm_encoded+=$_spaceterm_char
-        else
-            builtin printf -v _spaceterm_hex '%%%02X' "'$_spaceterm_char"
-            _spaceterm_encoded+=$_spaceterm_hex
-        fi
+    builtin local -i _spaceterm_byte
+    builtin local _spaceterm_hex
+    for (( _spaceterm_byte = 1; _spaceterm_byte < 256; _spaceterm_byte++ )); do
+        builtin printf -v _spaceterm_hex '%%%02X' $_spaceterm_byte
+        _spaceterm_percent[${(#)_spaceterm_byte}]=$_spaceterm_hex
     done
-    return 0
 }
-_spaceterm_encode_long() (
-    LC_ALL=C
-    export LC_ALL
-    builtin printf '%s' "$1" | command od -An -v -tx1 | command awk '
-        function byte_value(hex, digits) {
-            digits = "0123456789abcdef"
-            hex = tolower(hex)
-            return (index(digits, substr(hex, 1, 1)) - 1) * 16 \
-                + index(digits, substr(hex, 2, 1)) - 1
-        }
-        {
-            for (index_ = 1; index_ <= NF; index_++) {
-                byte = byte_value($index_)
-                if ((byte >= 48 && byte <= 57) \
-                        || (byte >= 65 && byte <= 90) \
-                        || (byte >= 97 && byte <= 122) \
-                        || byte == 45 || byte == 46 || byte == 47 \
-                        || byte == 95 || byte == 126) {
-                    printf "%c", byte
-                } else {
-                    printf "%%%s", toupper($index_)
-                }
-            }
-        }
-    '
-)
+# Sets `_spaceterm_encoded`, which each caller declares local and unexported.
+_spaceterm_encode() {
+    builtin emulate -L zsh
+    builtin setopt no_multibyte extended_glob
+    builtin local MATCH MBEGIN MEND
+    _spaceterm_encoded=${1//(#m)[^0-9A-Za-z._~\/-]/${_spaceterm_percent[$MATCH]}}
+}
 _spaceterm_report_directory() {
     builtin local +x _spaceterm_encoded=
     _spaceterm_encode "$PWD"

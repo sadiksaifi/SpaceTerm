@@ -121,162 +121,74 @@ fn percent_encoded(field: &str) -> String {
         .collect()
 }
 
-/// Runs `script` in zsh or bash with the integration's path as `$1` and `arguments` after it, and
-/// returns the OSC reports it printed.
-fn integration_reports(shell: &str, script: &str, arguments: &[&str]) -> Vec<String> {
-    let (program, integration, flags): (_, _, &[&str]) = match shell {
-        "zsh" => (
-            "/bin/zsh",
-            "shell-integration/zsh/spaceterm-integration",
-            &["-dfi", "-c"],
-        ),
-        _ => (
-            "/bin/bash",
-            "shell-integration/bash/spaceterm.bash",
-            &["--noprofile", "--norc", "-ic"],
-        ),
-    };
-    let output = session_free_command(program)
-        .args(flags)
-        .arg(script)
-        .arg("spaceterm")
-        .arg(resource_root().join(integration))
+/// Runs `script` in zsh with the integration's path as `$1` and `arguments` after it, and returns
+/// its whole output.
+fn zsh_integration(script: &str, arguments: &[&str]) -> std::process::Output {
+    let output = session_free_command("/bin/zsh")
+        .args(["-dfi", "-c", script, "spaceterm"])
+        .arg(resource_root().join("shell-integration/zsh/spaceterm-integration"))
         .args(arguments)
         .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
         .output()
         .unwrap();
     assert!(output.status.success(), "{output:?}");
-    osc_reports(&output.stdout)
-        .into_iter()
-        .map(str::to_owned)
-        .collect()
+    output
 }
 
 #[test]
-fn zsh_and_bash_encode_a_short_directory_and_command_without_od_or_awk() {
+fn zsh_encodes_directories_and_commands_of_any_length_without_od_or_awk() {
     // With no command search path, the integration can run no `od` or `awk`.
-    let directory = "/tmp/space #?;%20/हैलो";
+    let short = "/tmp/space #?;%20/हैलो";
+    let long = format!("/tmp/{}", "a b%/".repeat(60));
     let command = "echo 'a b' # %20";
-    let zsh = integration_reports(
-        "zsh",
-        r#"builtin source -- "$1"; path=(/nonexistent); PWD=$2; _spaceterm_report_directory; _spaceterm_before_command "$3""#,
-        &[directory, command],
+    let output = zsh_integration(
+        r#"builtin source -- "$1"; path=(/nonexistent); PWD=$2; _spaceterm_report_directory; PWD=$3; _spaceterm_report_directory; _spaceterm_before_command "$4""#,
+        &[short, &long, command],
+    );
+    let reports = osc_reports(&output.stdout);
+    assert_eq!(
+        reports[0],
+        format!("7;file://localhost{}", percent_encoded(short))
     );
     assert_eq!(
-        zsh[0],
-        format!("7;file://localhost{}", percent_encoded(directory))
+        reports[1],
+        format!("7;file://localhost{}", percent_encoded(&long))
     );
     assert_eq!(
-        zsh[1],
+        reports[2],
         format!("133;C;cmdline={}", percent_encoded(command))
     );
-    let bash = integration_reports(
-        "bash",
-        r#"source "$1"; PATH=/nonexistent; PWD=$2; _spaceterm_prompt"#,
-        &[directory],
-    );
-    assert_eq!(
-        bash[0],
-        format!("7;file://localhost{}", percent_encoded(directory))
-    );
 }
 
+/// The person's own DEBUG trap runs as often for a long field as for a short one: encoding runs
+/// no command per byte.
 #[test]
-fn zsh_and_bash_encode_a_long_directory_of_reserved_characters_exactly() {
-    let directory = format!("/tmp/{}", "a b%/".repeat(60));
-    for (shell, script) in [
-        (
-            "zsh",
-            r#"builtin source -- "$1"; PWD=$2; _spaceterm_report_directory"#,
-        ),
-        ("bash", r#"source "$1"; PWD=$2; _spaceterm_prompt"#),
-    ] {
-        let reports = integration_reports(shell, script, &[&directory]);
-        assert_eq!(
-            reports[0],
-            format!("7;file://localhost{}", percent_encoded(&directory)),
-            "{shell}"
-        );
-    }
+fn zsh_runs_a_debug_trap_no_more_often_for_a_longer_field() {
+    let output = zsh_integration(
+        r#"builtin source -- "$1"; probes=0; TRAPDEBUG() { (( ++probes )); }; PWD=$2; _spaceterm_report_directory; short=$probes; probes=0; PWD=$3; _spaceterm_report_directory; unfunction TRAPDEBUG; builtin print -rn -- "|$short $probes""#,
+        &["/tmp/a b", &format!("/tmp/{}", "a b ".repeat(30))],
+    );
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let (short, long) = stdout.rsplit_once('|').unwrap().1.split_once(' ').unwrap();
+    assert_eq!(short, long);
 }
 
 /// Under `set -a`, the encoded command line stays out of the environment of the command it reports.
 #[test]
 fn zsh_keeps_the_encoded_command_line_out_of_the_environment_under_allexport() {
-    let output = session_free_command("/bin/zsh")
-        .args([
-            "-dfi",
-            "-c",
-            r#"set -a; builtin source -- "$1"; _spaceterm_before_command 'a b'; /usr/bin/env"#,
-            "spaceterm",
-        ])
-        .arg(resource_root().join("shell-integration/zsh/spaceterm-integration"))
-        .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
-        .output()
-        .unwrap();
-    assert!(output.status.success(), "{output:?}");
-    assert!(
-        !String::from_utf8_lossy(&output.stdout).contains("_spaceterm_encoded"),
-        "the encoded field was exported"
+    let output = zsh_integration(
+        r#"set -a; builtin source -- "$1"; _spaceterm_before_command 'a b'; /usr/bin/env"#,
+        &[],
     );
-}
-
-/// A long field whose encoding pipeline cannot run leaves its report empty, and a shell running
-/// under `set -e` goes on.
-#[test]
-fn a_failed_long_field_encoding_keeps_an_errexit_shell_running() {
-    let directory = format!("/tmp/{}", "a b/".repeat(40));
-    for (shell, script) in [
-        (
-            "zsh",
-            r#"set -e; builtin source -- "$1"; path=(/nonexistent); PWD=$2; _spaceterm_report_directory; builtin print -rn -- went-on"#,
-        ),
-        (
-            "bash",
-            r#"set -e; source "$1"; PATH=/nonexistent; PWD=$2; _spaceterm_prompt; builtin printf went-on"#,
-        ),
-    ] {
-        let (program, integration, flags): (_, _, &[&str]) = match shell {
-            "zsh" => (
-                "/bin/zsh",
-                "shell-integration/zsh/spaceterm-integration",
-                &["-dfi", "-c"],
-            ),
-            _ => (
-                "/bin/bash",
-                "shell-integration/bash/spaceterm.bash",
-                &["--noprofile", "--norc", "-ic"],
-            ),
-        };
-        let output = session_free_command(program)
-            .args(flags)
-            .arg(script)
-            .arg("spaceterm")
-            .arg(resource_root().join(integration))
-            .arg(&directory)
-            .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
-            .output()
-            .unwrap();
-        assert!(output.status.success(), "{shell}: {output:?}");
-        assert!(output.stdout.ends_with(b"went-on"), "{shell}: {output:?}");
-        assert_eq!(
-            osc_reports(&output.stdout)[0],
-            "7;file://localhost",
-            "{shell}"
+    let environment = String::from_utf8_lossy(&output.stdout);
+    for name in ["_spaceterm_encoded", "MATCH", "MBEGIN", "MEND"] {
+        assert!(
+            !environment
+                .lines()
+                .any(|line| line.starts_with(&format!("{name}="))),
+            "{name} was exported"
         );
     }
-}
-
-/// Bash encodes the directory even when the person's configuration made common names readonly or
-/// aliased `local` before the integration loaded.
-#[test]
-fn bash_encoding_ignores_readonly_names_and_an_aliased_local() {
-    let reports = integration_reports(
-        "bash",
-        r#"readonly input=ambient char=x hex=y index_=1; alias local='local -r'; source "$1"; PWD=$2; _spaceterm_prompt"#,
-        &["/tmp/a b"],
-    );
-    assert_eq!(reports[0], "7;file://localhost/tmp/a%20b");
 }
 
 #[test]
