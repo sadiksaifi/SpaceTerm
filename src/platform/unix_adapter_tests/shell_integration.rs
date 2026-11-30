@@ -93,7 +93,7 @@ fn zsh_metadata_encoding_ignores_a_user_defined_printf_function() {
         .args([
             "-dfi",
             "-c",
-            r#"printf() { builtin print -rn -- compromised; }; builtin source -- "$1"; _spaceterm_encode '/tmp/a b'"#,
+            r#"printf() { builtin print -rn -- compromised; }; builtin source -- "$1"; _spaceterm_encode '/tmp/a b'; builtin print -rn -- "$_spaceterm_encoded""#,
             "spaceterm",
         ])
         .arg(integration)
@@ -105,6 +105,99 @@ fn zsh_metadata_encoding_ignores_a_user_defined_printf_function() {
         (output.status.success(), output.stderr, output.stdout),
         (true, Vec::new(), b"/tmp/a%20b".to_vec()),
     );
+}
+
+/// Percent-encodes every byte outside the unreserved path characters, as the shell
+/// integrations encode protocol fields.
+fn percent_encoded(field: &str) -> String {
+    field
+        .bytes()
+        .map(|byte| match byte {
+            b'0'..=b'9' | b'A'..=b'Z' | b'a'..=b'z' | b'-' | b'.' | b'/' | b'_' | b'~' => {
+                char::from(byte).to_string()
+            }
+            byte => format!("%{byte:02X}"),
+        })
+        .collect()
+}
+
+/// Runs `script` in zsh or bash with the integration's path as `$1` and `arguments` after it, and
+/// returns the OSC reports it printed.
+fn integration_reports(shell: &str, script: &str, arguments: &[&str]) -> Vec<String> {
+    let (program, integration, flags): (_, _, &[&str]) = match shell {
+        "zsh" => (
+            "/bin/zsh",
+            "shell-integration/zsh/spaceterm-integration",
+            &["-dfi", "-c"],
+        ),
+        _ => (
+            "/bin/bash",
+            "shell-integration/bash/spaceterm.bash",
+            &["--noprofile", "--norc", "-ic"],
+        ),
+    };
+    let output = session_free_command(program)
+        .args(flags)
+        .arg(script)
+        .arg("spaceterm")
+        .arg(resource_root().join(integration))
+        .args(arguments)
+        .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    osc_reports(&output.stdout)
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+}
+
+#[test]
+fn zsh_and_bash_encode_a_short_directory_and_command_without_starting_a_process() {
+    // With PATH empty, the integration can start no `od` or `awk`.
+    let directory = "/tmp/space #?;%20/हैलो";
+    let command = "echo 'a b' # %20";
+    let zsh = integration_reports(
+        "zsh",
+        r#"builtin source -- "$1"; path=(); PWD=$2; _spaceterm_report_directory; _spaceterm_before_command "$3""#,
+        &[directory, command],
+    );
+    assert_eq!(
+        zsh[0],
+        format!("7;file://localhost{}", percent_encoded(directory))
+    );
+    assert_eq!(
+        zsh[1],
+        format!("133;C;cmdline={}", percent_encoded(command))
+    );
+    let bash = integration_reports(
+        "bash",
+        r#"source "$1"; PATH=; PWD=$2; _spaceterm_prompt"#,
+        &[directory],
+    );
+    assert_eq!(
+        bash[0],
+        format!("7;file://localhost{}", percent_encoded(directory))
+    );
+}
+
+#[test]
+fn zsh_and_bash_encode_a_long_directory_of_reserved_characters_exactly() {
+    let directory = format!("/tmp/{}", "a b%/".repeat(60));
+    for (shell, script) in [
+        (
+            "zsh",
+            r#"builtin source -- "$1"; PWD=$2; _spaceterm_report_directory"#,
+        ),
+        ("bash", r#"source "$1"; PWD=$2; _spaceterm_prompt"#),
+    ] {
+        let reports = integration_reports(shell, script, &[&directory]);
+        assert_eq!(
+            reports[0],
+            format!("7;file://localhost{}", percent_encoded(&directory)),
+            "{shell}"
+        );
+    }
 }
 
 #[test]

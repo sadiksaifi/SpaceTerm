@@ -10,8 +10,35 @@ case "${SPACETERM_PROMPT_OWNER:-}" in
 esac
 
 autoload -Uz add-zsh-hook
-# Encode protocol fields bytewise so delimiters and UTF-8 survive OSC parsing.
-_spaceterm_encode() (
+# Encode protocol fields bytewise so delimiters and UTF-8 survive OSC parsing. The result goes in
+# `_spaceterm_encoded`. A field of safe bytes, or a short one, is encoded without a process.
+typeset -g _spaceterm_encoded=
+_spaceterm_encode() {
+    builtin emulate -L zsh
+    builtin setopt no_multibyte
+    builtin local input=$1 char hex
+    builtin local -i index_
+    if [[ $input != *[!0-9A-Za-z._~/-]* ]]; then
+        _spaceterm_encoded=$input
+        return
+    fi
+    # Encoding byte by byte in the shell grows faster than the pipeline for a long field.
+    if (( ${#input} > 128 )); then
+        _spaceterm_encoded=$(_spaceterm_encode_long "$input")
+        return
+    fi
+    _spaceterm_encoded=
+    for (( index_ = 1; index_ <= ${#input}; index_++ )); do
+        char=${input[index_]}
+        if [[ $char == [0-9A-Za-z._~/-] ]]; then
+            _spaceterm_encoded+=$char
+        else
+            builtin printf -v hex '%%%02X' "'$char"
+            _spaceterm_encoded+=$hex
+        fi
+    done
+}
+_spaceterm_encode_long() (
     LC_ALL=C
     export LC_ALL
     builtin printf '%s' "$1" | command od -An -v -tx1 | command awk '
@@ -38,7 +65,8 @@ _spaceterm_encode() (
     '
 )
 _spaceterm_report_directory() {
-    builtin printf '\e]7;file://localhost%s\a' "$(_spaceterm_encode "$PWD")"
+    _spaceterm_encode "$PWD"
+    builtin printf '\e]7;file://localhost%s\a' "$_spaceterm_encoded"
 }
 _spaceterm_before_prompt() {
     builtin local -i cmd_status=$?
@@ -57,7 +85,8 @@ _spaceterm_before_prompt() {
     typeset -g _spaceterm_marked_ps1=$PS1
 }
 _spaceterm_before_command() {
-    builtin printf '\e]133;C;cmdline=%s%s\a' "$(_spaceterm_encode "$1")" "$_spaceterm_owner"
+    _spaceterm_encode "$1"
+    builtin printf '\e]133;C;cmdline=%s%s\a' "$_spaceterm_encoded" "$_spaceterm_owner"
     _spaceterm_command_active=1
 }
 add-zsh-hook chpwd _spaceterm_report_directory

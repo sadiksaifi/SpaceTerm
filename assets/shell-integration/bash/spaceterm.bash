@@ -40,8 +40,37 @@ if [[ $- == *i* && "$SPACETERM_SHELL_INTEGRATION_VERSION" == 1 && -z "${_SPACETE
         ''|*[!0-9a-f]*) _spaceterm_owner= ;;
         *) _spaceterm_owner=";spaceterm=$SPACETERM_PROMPT_OWNER" ;;
     esac
-    # Encode protocol fields bytewise so delimiters and UTF-8 survive OSC parsing.
-    _spaceterm_encode() (
+    # Encode protocol fields bytewise so delimiters and UTF-8 survive OSC parsing. The result
+    # goes in `_spaceterm_encoded`. A field of safe bytes, or a short one, is encoded without a
+    # process.
+    _spaceterm_encoded=
+    _spaceterm_encode() {
+        local LC_ALL=C input=$1 char hex
+        local -i index_
+        case $input in
+            *[!0-9A-Za-z._~/-]*) ;;
+            *) _spaceterm_encoded=$input; return ;;
+        esac
+        # Encoding byte by byte in the shell grows faster than the pipeline for a long field.
+        if (( ${#input} > 128 )); then
+            _spaceterm_encoded=$(_spaceterm_encode_long "$input")
+            return
+        fi
+        _spaceterm_encoded=
+        for (( index_ = 0; index_ < ${#input}; index_++ )); do
+            char=${input:index_:1}
+            case $char in
+                [0-9A-Za-z._~/-]) _spaceterm_encoded+=$char ;;
+                *)
+                    # Bash 3.2 reads a byte above 127 as negative.
+                    builtin printf -v hex '%d' "'$char"
+                    builtin printf -v hex '%%%02X' "$(( hex & 255 ))"
+                    _spaceterm_encoded+=$hex
+                    ;;
+            esac
+        done
+    }
+    _spaceterm_encode_long() (
         LC_ALL=C
         export LC_ALL
         builtin printf '%s' "$1" | command od -An -v -tx1 | command awk '
@@ -72,7 +101,8 @@ if [[ $- == *i* && "$SPACETERM_SHELL_INTEGRATION_VERSION" == 1 && -z "${_SPACETE
         if (( _spaceterm_command_active )); then
             printf '\e]133;D;%d%s\a' "$status" "$_spaceterm_owner"
         fi
-        printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$(_spaceterm_encode "$PWD")" "$_spaceterm_owner"
+        _spaceterm_encode "$PWD"
+        printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$_spaceterm_encoded" "$_spaceterm_owner"
         _spaceterm_command_active=1
     }
     PROMPT_COMMAND="_spaceterm_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
