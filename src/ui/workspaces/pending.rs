@@ -406,9 +406,11 @@ impl PendingEdits {
                 } else if let Some(ids) = edit.creation {
                     self.reject_dependencies(ids);
                 }
-                // An awaited Settings or Worktree write has its own consumer and needs no
-                // retained presentation completion when no Workspace Window exists.
-                if !awaited || edit.creation.is_some() {
+                // Accepted batch closes still tell the Workspace Window whose removal this is.
+                // Other awaited answers have their own surface.
+                let accepted_close = matches!(edit.mutation, Mutation::Close { .. })
+                    && matches!(outcome.outcome, Outcome::Accepted { .. });
+                if !awaited || edit.creation.is_some() || accepted_close {
                     self.completed.push_back(Completion {
                         outcome: outcome.clone(),
                         inventory: snapshot.inventory.clone(),

@@ -19,8 +19,8 @@ use crate::domain::{MachineConnectionPhase, WorkspaceId, WorktreeId};
 use gpui::prelude::*;
 use gpui::{
     AnyElement, App, Context, DispatchPhase, Entity, EntityId, EventEmitter, FocusHandle,
-    KeyDownEvent, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render, ScrollHandle,
-    SharedString, WeakEntity, Window, canvas, div, point, px,
+    KeyDownEvent, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, Pixels, Render,
+    ScrollHandle, SharedString, WeakEntity, Window, canvas, div, point, px,
 };
 use spaceterm_ui::{
     AnchoredAlignment, AnchoredPlacement, AnchoredPlacementConfig, ButtonSize, ButtonVariant,
@@ -29,7 +29,7 @@ use spaceterm_ui::{
     ResizeHandleEvent, ResizeHandleTarget, ResizeInputSource, ScrollMetrics, TextInput,
     TextInputEvent, TextInputVariant, Tooltip, TooltipTargetVisibility, dismiss_active_menu,
 };
-use std::ops::RangeInclusive;
+use std::{collections::BTreeSet, ops::RangeInclusive};
 
 const CHROME_DIVIDER_SIZE: f32 = super::control_theme::resize_handle::VISIBLE_THICKNESS;
 const SIDEBAR_FOOTER_HORIZONTAL_PADDING: f32 = 4.0;
@@ -43,6 +43,10 @@ pub(super) enum SidebarEvent {
     Command {
         workspace_id: WorkspaceId,
         command: WorkspaceMenuCommand,
+    },
+    BatchCommand {
+        workspaces: Vec<WorkspaceId>,
+        command: WorkspaceBatchCommand,
     },
     /// Shows a Worktree's Tabs, opening its first Tab when it has none.
     ActivateWorktree {
@@ -105,6 +109,12 @@ pub(super) enum WorkspaceMenuCommand {
     /// Sessions running on its server. It has no default Shortcut.
     Detach,
     Close,
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum WorkspaceBatchCommand {
+    Detach,
+    Kill,
 }
 
 /// A SpaceTerm Server, by the route this client reaches it.
@@ -211,6 +221,8 @@ pub(super) struct WorkspaceRow {
     pub(super) edits: bool,
     /// Why a shared edit is unavailable, for a disabled command and its row status.
     pub(super) edits_reason: &'static str,
+    /// Why a batch Kill cannot capture this Workspace's current Terminal Sessions yet.
+    pub(super) batch_kill_blocked: Option<&'static str>,
     /// The short status line 2 shows in place of the directory while an edit that changes this
     /// row waits, or after the server connection was lost.
     pub(super) status: Option<crate::ui::workspaces::WorkspaceRowStatus>,
@@ -615,6 +627,9 @@ pub(super) struct WorkspaceSidebar {
     /// The row the keyboard stands on when it is not the derived selection: a Worktree with no
     /// Tabs yet, or a Workspace whose Active Worktree's row is disclosed.
     cursor: Option<SidebarRowKey>,
+    /// An explicit selection may be empty after the person toggles off the last marked row.
+    batch_selection: Option<BTreeSet<WorkspaceId>>,
+    range_anchor: Option<WorkspaceId>,
     create_workspace_menu_open: bool,
     rename: Option<WorkspaceRenameState>,
     resize_origin: Option<SidebarLayout>,
@@ -690,6 +705,8 @@ impl WorkspaceSidebar {
             menu: None,
             menu_from_sidebar: false,
             cursor: None,
+            batch_selection: None,
+            range_anchor: None,
             create_workspace_menu_open: false,
             rename: None,
             resize_origin: None,
@@ -1128,6 +1145,12 @@ impl WorkspaceSidebar {
             );
         }
         self.rows = rows;
+        if let Some(selection) = &mut self.batch_selection {
+            selection.retain(|id| self.rows.iter().any(|row| row.workspace_id == *id));
+        }
+        self.range_anchor = self
+            .range_anchor
+            .filter(|id| self.row_position(*id).is_some());
         if self
             .cursor
             .is_some_and(|cursor| !self.visible_keys().iter().any(|(key, _)| *key == cursor))
@@ -1505,8 +1528,126 @@ impl WorkspaceSidebar {
 }
 
 impl WorkspaceSidebar {
+    fn activate_workspace_row(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
+        self.batch_selection = None;
+        self.range_anchor = Some(workspace_id);
+        self.cursor = None;
+        cx.emit(SidebarEvent::Activate {
+            workspace_id,
+            focus_pane: true,
+        });
+        cx.notify();
+    }
+
+    fn select_workspace_rows(
+        &mut self,
+        workspace_id: WorkspaceId,
+        extend: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if extend {
+            let anchor = self
+                .range_anchor
+                .or_else(|| self.keyboard_key().map(SidebarRowKey::workspace_id))
+                .unwrap_or(workspace_id);
+            let Some(first) = self.row_position(anchor) else {
+                return;
+            };
+            let Some(last) = self.row_position(workspace_id) else {
+                return;
+            };
+            self.range_anchor = Some(anchor);
+            self.batch_selection = Some(
+                self.rows[first.min(last)..=first.max(last)]
+                    .iter()
+                    .map(|row| row.workspace_id)
+                    .collect(),
+            );
+        } else {
+            self.range_anchor = Some(workspace_id);
+            let initial = self.keyboard_key().map(SidebarRowKey::workspace_id);
+            let selection = self
+                .batch_selection
+                .get_or_insert_with(|| initial.into_iter().collect());
+            if !selection.remove(&workspace_id) {
+                selection.insert(workspace_id);
+            }
+        }
+        self.cursor = Some(SidebarRowKey::Workspace(workspace_id));
+        cx.notify();
+    }
+
+    fn click_workspace_row(
+        &mut self,
+        workspace_id: WorkspaceId,
+        modifiers: Modifiers,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if modifiers.shift || spaceterm_ui::PointerConventions::get(cx).activates_link(modifiers) {
+            self.select_workspace_rows(workspace_id, modifiers.shift, cx);
+            self.take_keyboard(false, window, cx);
+        } else {
+            self.activate_workspace_row(workspace_id, cx);
+        }
+    }
+
+    fn select_with_keyboard(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let Some(key) = self.keyboard_key() else {
+            return false;
+        };
+        let workspace = key.workspace_id();
+        let modifiers = event.keystroke.modifiers;
+        let keystroke = event.keystroke.key.as_str();
+        let toggle = modifiers.number_of_modifiers() == 1
+            && spaceterm_ui::PointerConventions::get(cx).activates_link(modifiers);
+        let direction = match keystroke {
+            "up" => -1,
+            "down" => 1,
+            _ => 0,
+        };
+        let extend = modifiers == Modifiers::shift();
+        if direction != 0 && (extend || toggle) {
+            let Some(position) = self.row_position(workspace) else {
+                return false;
+            };
+            if let Some(row) = position
+                .checked_add_signed(direction)
+                .and_then(|i| self.rows.get(i))
+            {
+                let target = row.workspace_id;
+                if extend {
+                    self.select_workspace_rows(target, true, cx);
+                } else {
+                    self.batch_selection
+                        .get_or_insert_with(|| BTreeSet::from([workspace]));
+                    self.cursor = Some(SidebarRowKey::Workspace(target));
+                }
+                self.reveal_key(SidebarRowKey::Workspace(target));
+            }
+        } else if keystroke == "space" && toggle {
+            self.select_workspace_rows(workspace, false, cx);
+            self.reveal_key(SidebarRowKey::Workspace(workspace));
+        } else {
+            return false;
+        }
+        self.focus_visible = true;
+        cx.notify();
+        window.prevent_default();
+        cx.stop_propagation();
+        true
+    }
+
     fn on_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.focus.is_focused(window) || event.keystroke.modifiers.modified() {
+        if !self.focus.is_focused(window)
+            || self.select_with_keyboard(event, window, cx)
+            || event.keystroke.modifiers.modified()
+        {
             return;
         }
         let keys = self.visible_keys();
@@ -1547,6 +1688,7 @@ impl WorkspaceSidebar {
             },
             "enter" | "space" => {
                 if let SidebarRowKey::Worktree(workspace_id, worktree_id) = key {
+                    self.clear_workspace_selection();
                     self.cursor = None;
                     cx.emit(SidebarEvent::ActivateWorktree {
                         workspace_id,
@@ -1568,7 +1710,13 @@ impl WorkspaceSidebar {
                 return;
             }
             "escape" => {
-                cx.emit(SidebarEvent::FocusPane);
+                if self.batch_selection.is_none() {
+                    cx.emit(SidebarEvent::FocusPane);
+                } else {
+                    self.clear_workspace_selection();
+                    self.cursor = None;
+                    cx.notify();
+                }
                 window.prevent_default();
                 cx.stop_propagation();
                 return;
@@ -1595,6 +1743,7 @@ impl WorkspaceSidebar {
         if !moved {
             return;
         }
+        self.clear_workspace_selection();
         self.cursor = None;
         match key {
             SidebarRowKey::Workspace(workspace_id) => {
@@ -1657,7 +1806,7 @@ impl WorkspaceSidebar {
     /// The row that carries the selection: the keyboard's row, else the Active Worktree's row
     /// when its Workspace is expanded, else the active Workspace's row.
     fn selected_key(&self) -> Option<SidebarRowKey> {
-        if self.cursor.is_some() {
+        if self.batch_selection.is_none() && self.cursor.is_some() {
             return self.cursor;
         }
         let row = self.rows.iter().find(|row| row.active)?;
@@ -1675,8 +1824,17 @@ impl WorkspaceSidebar {
         ))
     }
 
+    fn keyboard_key(&self) -> Option<SidebarRowKey> {
+        self.cursor.or_else(|| self.selected_key())
+    }
+
+    fn clear_workspace_selection(&mut self) {
+        self.batch_selection = None;
+        self.range_anchor = None;
+    }
+
     fn keyboard_position(&self, keys: &[(SidebarRowKey, bool)]) -> Option<usize> {
-        let selected = self.selected_key()?;
+        let selected = self.keyboard_key()?;
         keys.iter().position(|(key, _)| *key == selected)
     }
 }

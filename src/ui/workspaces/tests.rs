@@ -2698,6 +2698,7 @@ mod draft {
                 name_version,
                 edits: true,
                 edits_reason: "",
+                batch_kill_blocked: None,
                 status: None,
                 stopped: false,
             }),

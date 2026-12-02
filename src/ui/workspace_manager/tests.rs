@@ -10771,6 +10771,118 @@ fn the_empty_view_action_should_open_the_switcher_with_the_detached_workspaces(
 }
 
 #[gpui::test]
+fn workspace_batch_menu_should_target_the_range_without_activating_it(cx: &mut TestAppContext) {
+    let (harness, cx) = attachment_harness(cx);
+    open_workspace_batch_menu(&harness, cx);
+
+    assert_eq!(harness.active(cx), Some(WorkspaceId::new(1)));
+    assert_eq!(
+        menu_item_labels(cx),
+        ["Detach 2 Workspaces", "Kill 2 Workspaces…"]
+    );
+}
+
+fn open_workspace_batch_menu(harness: &AttachmentHarness, cx: &mut VisualTestContext) {
+    let second = workspace_row(&harness.manager, 2, cx);
+    let point = cx.debug_bounds(second).expect("Docs row").center();
+    cx.simulate_click(point, Modifiers::shift());
+    cx.run_until_parked();
+    right_click(second, cx);
+}
+
+#[gpui::test]
+fn workspace_batch_detach_should_work_offline_without_killing_either_workspace(
+    cx: &mut TestAppContext,
+) {
+    use spaceterm_ui::a11y_testing::A11yTree;
+
+    let (harness, cx) = attachment_harness(cx);
+    harness.edits.set_connected(false);
+    harness.sync(cx);
+    open_workspace_batch_menu(&harness, cx);
+
+    let tree = A11yTree::read(cx);
+    assert_eq!(tree.node("Kill 2 Workspaces…")["aria"]["disabled"], true);
+    click("workspace-menu-batch-detach", cx);
+
+    assert!(harness.presented(cx).is_empty());
+    assert!(harness.edits.submitted().is_empty());
+    assert!(cx.debug_bounds("modal-action-close-confirm").is_none());
+}
+
+#[gpui::test]
+fn workspace_batch_kill_should_confirm_both_then_report_a_partial_result(cx: &mut TestAppContext) {
+    use spaceterm_core::hierarchy::{CloseTarget, Mutation, Outcome};
+    use spaceterm_ui::a11y_testing::A11yTree;
+
+    let (harness, cx) = attachment_harness(cx);
+    open_workspace_batch_menu(&harness, cx);
+    click("workspace-menu-batch-kill", cx);
+    let tree = A11yTree::read(cx);
+    assert!(tree.find("Kill 2 Workspaces?").is_some());
+    let has_line = |prefix: &str| {
+        tree.with_role("Label").iter().any(|node| {
+            node["aria"]["value"]
+                .as_str()
+                .is_some_and(|value| value.starts_with(prefix))
+        })
+    };
+    assert!(has_line("“Build” ("));
+    assert!(has_line("“Docs” ("));
+    assert!(harness.edits.submitted().is_empty());
+
+    click("modal-action-close-confirm", cx);
+    assert!(
+        matches!(harness.edits.submitted().as_slice(), [Mutation::Close { target: CloseTarget::KillWorkspace { workspace }, .. }] if *workspace == ATTACHED_BUILD)
+    );
+    let mut remaining = attachment_inventory();
+    remaining.revision += 1;
+    remaining.workspaces.remove(0);
+    remaining.close.as_mut().unwrap().sessions.remove(0);
+    harness.edits.set_inventory(remaining);
+    harness.edits.answer(Outcome::Accepted {
+        target: ATTACHED_BUILD,
+    });
+    harness.sync(cx);
+    assert!(
+        matches!(harness.edits.submitted().last(), Some(Mutation::Close { target: CloseTarget::KillWorkspace { workspace }, .. }) if *workspace == ATTACHED_DOCS)
+    );
+    harness.edits.answer(Outcome::StaleConfirmation);
+    harness.sync(cx);
+
+    let tree = A11yTree::read(cx);
+    assert!(tree.find("Kill Workspaces Result").is_some());
+    let has_result = |phrase: &str| {
+        tree.with_role("Label").iter().any(|node| {
+            node["aria"]["value"]
+                .as_str()
+                .is_some_and(|value| value.contains(phrase))
+        })
+    };
+    assert!(has_result("Killed."));
+    assert!(has_result("Its Panes or Terminal Sessions changed."));
+    assert_eq!(harness.presented(cx), vec![2]);
+    click("modal-action-close-dismiss", cx);
+    assert!(harness.edits.unseen().is_empty());
+}
+
+#[gpui::test]
+fn workspace_batch_kill_should_send_nothing_if_any_approval_changes(cx: &mut TestAppContext) {
+    let (harness, cx) = attachment_harness(cx);
+    open_workspace_batch_menu(&harness, cx);
+    click("workspace-menu-batch-kill", cx);
+    let mut changed = attachment_inventory();
+    changed.close.as_mut().unwrap().sessions[1].session = Some([35; 32]);
+    harness.edits.set_inventory(changed);
+    harness.sync(cx);
+    click("modal-action-close-confirm", cx);
+
+    let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+    assert!(harness.edits.submitted().is_empty());
+    assert!(tree.find("Workspace change unavailable").is_some());
+}
+
+#[gpui::test]
 fn detach_workspace_should_be_named_apart_from_kill_and_carry_no_shortcut(cx: &mut TestAppContext) {
     use spaceterm_ui::a11y_testing::A11yTree;
 

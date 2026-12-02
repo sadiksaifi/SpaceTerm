@@ -24,10 +24,10 @@ pub(crate) use core_workspaces::{CloseConsent, CloseKeyboard};
 pub(crate) use core_workspaces::{
     DirectMachine, DrawnAnswer, OutcomeNotice, OutcomeOwner, OutcomeTicket, WorkspaceAcceptance,
     WorkspaceAttachmentFailure, WorkspaceCloseApproval, WorkspaceCloseIntent, WorkspaceCloseReview,
-    WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditSource,
-    WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost, WorkspacePaneOpener,
-    WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes, WorkspacePlan,
-    WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
+    WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditNotifications,
+    WorkspaceEditSource, WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost,
+    WorkspacePaneOpener, WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes,
+    WorkspacePlan, WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
     WorkspaceSubmission, WorkspaceTabs, Workspaces, close_changed_title, presenting_window,
 };
 #[cfg(test)]
@@ -2615,6 +2615,24 @@ mod core_workspaces {
             self.edits.editability()
         }
 
+        pub(crate) fn batch_kill_blocker(&self, facts: &WorkspaceFacts) -> Option<&'static str> {
+            let editability = self.editability();
+            if !self.edits.transport().availability().0 {
+                Some(WorkspaceEditability::Offline.explanation())
+            } else if !editability.available() {
+                Some(editability.explanation())
+            } else if !facts.confirmed
+                || self
+                    .latest
+                    .as_ref()
+                    .is_none_or(|inventory| inventory.close.is_none())
+            {
+                Some("Wait for SpaceTerm to check its Terminal Sessions, then try again.")
+            } else {
+                None
+            }
+        }
+
         /// Whether a new edit can go to the server now: its connection is up, its first
         /// inventory is read and reconciled, and this client's retained views are applied, so an
         /// accepted creation is attached to a view that a later reading won't replace.
@@ -2807,6 +2825,27 @@ mod core_workspaces {
                 }
                 Err(reason) => WorkspaceSubmission::Refused(reason),
             }
+        }
+
+        /// Submits already reviewed targets through the same pending close pipeline. The batch
+        /// owns the answer so a refusal can be presented alongside the other outcomes.
+        pub(crate) fn close_for_batch(
+            &mut self,
+            approval: WorkspaceCloseApproval,
+            owner: OutcomeTicket,
+        ) -> Result<
+            async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
+            WorkspaceRefusalReason,
+        > {
+            let completion = self.edits.submit_owned(
+                Mutation::Close {
+                    target: approval.target,
+                    confirmation: approval.confirmation,
+                },
+                owner,
+            )?;
+            self.record_submission();
+            Ok(completion)
         }
 
         /// The oldest failed Worktree operation still to present, and its alert's presentation.
