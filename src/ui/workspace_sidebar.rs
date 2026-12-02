@@ -1529,8 +1529,7 @@ impl WorkspaceSidebar {
 
 impl WorkspaceSidebar {
     fn activate_workspace_row(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
-        self.batch_selection = None;
-        self.range_anchor = Some(workspace_id);
+        self.clear_workspace_selection();
         self.cursor = None;
         cx.emit(SidebarEvent::Activate {
             workspace_id,
@@ -1547,7 +1546,9 @@ impl WorkspaceSidebar {
     ) {
         if extend {
             let anchor = self
-                .range_anchor
+                .batch_selection
+                .as_ref()
+                .and(self.range_anchor)
                 .or_else(|| self.keyboard_key().map(SidebarRowKey::workspace_id))
                 .unwrap_or(workspace_id);
             let Some(first) = self.row_position(anchor) else {

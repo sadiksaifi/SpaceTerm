@@ -10835,6 +10835,14 @@ fn workspace_batch_kill_should_confirm_both_then_report_a_partial_result(cx: &mu
     assert!(
         matches!(harness.edits.submitted().as_slice(), [Mutation::Close { target: CloseTarget::KillWorkspace { workspace }, .. }] if *workspace == ATTACHED_BUILD)
     );
+    cx.update(|window, cx| {
+        harness
+            .manager
+            .update(cx, |manager, cx| manager.request_window_close(window, cx));
+    });
+    redraw(cx);
+    assert_eq!(cx.windows().len(), 1);
+    click("modal-action-workspace-unavailable-ok", cx);
     let mut remaining = attachment_inventory();
     remaining.revision += 1;
     remaining.workspaces.remove(0);
@@ -10874,7 +10882,6 @@ fn workspace_batch_kill_should_send_nothing_if_any_approval_changes(cx: &mut Tes
     let mut changed = attachment_inventory();
     changed.close.as_mut().unwrap().sessions[1].session = Some([35; 32]);
     harness.edits.set_inventory(changed);
-    harness.sync(cx);
     click("modal-action-close-confirm", cx);
 
     let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);

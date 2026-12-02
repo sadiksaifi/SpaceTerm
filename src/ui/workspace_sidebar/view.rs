@@ -8,12 +8,101 @@ use crate::ui::drag_and_drop::{
     lift_shadow, prepaint_selection_last,
 };
 use crate::ui::selection_chip::{ChipPaint, ChipShape, SelectionChip};
-use gpui::accesskit;
+use gpui::{
+    Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Stateful,
+    accesskit,
+};
 use spaceterm_ui::{ContextMenuTarget, HoverFade};
 
 /// How far a new row grows in before it shows, fading in after. Its words sit clear of its
 /// growing edge by then, so its slot never cuts through them.
 pub(super) const ROW_REVEAL: f32 = 0.85;
+
+/// Adds the selection semantics to the existing scroll element so the tree keeps its row children.
+struct WorkspaceTree(Stateful<Div>);
+
+impl IntoElement for WorkspaceTree {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for WorkspaceTree {
+    type RequestLayoutState = <Stateful<Div> as Element>::RequestLayoutState;
+    type PrepaintState = <Stateful<Div> as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        Element::id(&self.0)
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn a11y_role(&self) -> Option<accesskit::Role> {
+        Some(accesskit::Role::Tree)
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        self.0.write_a11y_info(node);
+        node.set_multiselectable();
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.0.prepaint(id, inspector_id, bounds, state, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(
+            id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_tree_reports_multiselection_to_accesskit() {
+    let tree = WorkspaceTree(div().id("workspace-tree").aria_label("Workspaces"));
+    let mut node = accesskit::Node::new(tree.a11y_role().expect("workspace tree role"));
+    tree.write_a11y_info(&mut node);
+    assert!(node.is_multiselectable());
+    assert_eq!(node.label(), Some("Workspaces"));
+}
 
 /// Where the pointer stands over one row.
 pub(super) struct RowHover {
@@ -1247,7 +1336,6 @@ impl WorkspaceSidebar {
         let owner = sidebar.entity_id();
         let mut list = div()
             .id("workspace-list")
-            .role(accesskit::Role::Tree)
             .aria_label("Workspaces")
             .debug_selector(|| "workspace-list".to_owned())
             .w_full()
@@ -1511,7 +1599,7 @@ impl WorkspaceSidebar {
             .flex()
             .flex_col()
             .children(selection)
-            .child(list)
+            .child(WorkspaceTree(list))
             .with_dynamic_prepaint_order(move |_, _| prepaint_selection_last(children));
 
         let scrollbar = self.scrollbar.clone();

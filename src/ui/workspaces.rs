@@ -2740,16 +2740,7 @@ mod core_workspaces {
         /// Whether what an approval would end and remove is still exactly what the server
         /// reports now.
         pub(crate) fn close_state(&self, approval: &WorkspaceCloseApproval) -> WorkspaceCloseState {
-            let Some(inventory) = self.latest.as_ref() else {
-                return WorkspaceCloseState::Changed;
-            };
-            if !target_exists(inventory, approval.target) {
-                return WorkspaceCloseState::Missing;
-            }
-            match inventory.close_confirmation(approval.target) {
-                Some(current) if approval.ends_exactly(&current) => WorkspaceCloseState::Current,
-                _ => WorkspaceCloseState::Changed,
-            }
+            approval.state_in(self.latest.as_ref())
         }
 
         /// The title of the notice that replaces a confirmation of `approval` because what it
@@ -3671,6 +3662,19 @@ mod core_workspaces {
     }
 
     impl WorkspaceCloseApproval {
+        pub(crate) fn state_in(&self, inventory: Option<&Inventory>) -> WorkspaceCloseState {
+            let Some(inventory) = inventory else {
+                return WorkspaceCloseState::Changed;
+            };
+            if !target_exists(inventory, self.target) {
+                return WorkspaceCloseState::Missing;
+            }
+            match inventory.close_confirmation(self.target) {
+                Some(current) if self.ends_exactly(&current) => WorkspaceCloseState::Current,
+                _ => WorkspaceCloseState::Changed,
+            }
+        }
+
         /// Whether this approval ends exactly what `observed` names: the same boot, Panes and
         /// Terminal Sessions, and the same Tab and Workspace removals.
         pub(crate) fn ends_exactly(&self, observed: &CoreCloseConfirmation) -> bool {
@@ -4769,6 +4773,7 @@ mod core_workspaces {
                         shared_tab_order: false,
                         pending: false,
                         pending_operation: None,
+                        edit_queued: false,
                         rejected: None,
                         outcome: None,
                         unseen: Vec::new(),

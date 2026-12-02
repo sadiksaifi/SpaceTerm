@@ -5,6 +5,7 @@ use spaceterm_core::hierarchy::{CloseTarget as CoreCloseTarget, Outcome, Retaine
 use spaceterm_ui::{Dialog, DialogCloseDecision, DialogInitialFocus, DialogOutcome};
 
 use super::*;
+use crate::terminal::workspace_client::WorkspaceSnapshot;
 use crate::ui::workspaces::{
     OutcomeOwner, WorkspaceCloseApproval, WorkspaceCloseState, WorkspaceCloseUnavailable,
     WorkspaceEditNotifications, WorkspaceEditSource, WorkspaceRefusalReason, Workspaces,
@@ -65,6 +66,19 @@ impl Render for BatchWorkspaceList {
 }
 
 impl WorkspaceManager {
+    pub(super) const fn batch_kill_running(&self) -> bool {
+        matches!(self.batch_kill, BatchKillState::Running)
+    }
+
+    pub(super) fn show_batch_kill_in_progress(window: &mut Window, cx: &mut Context<Self>) {
+        Self::show_unavailable_with_title(
+            "Kill Workspaces in Progress",
+            "Wait for the current request to finish, then try again.",
+            window,
+            cx,
+        );
+    }
+
     pub(super) fn detach_workspaces(
         &mut self,
         mut workspaces: Vec<WorkspaceId>,
@@ -102,13 +116,8 @@ impl WorkspaceManager {
         if workspaces.len() < 2 || self.has_pending_close_confirmation() {
             return;
         }
-        if matches!(self.batch_kill, BatchKillState::Running) {
-            Self::show_unavailable_with_title(
-                "Kill Workspaces in Progress",
-                "Wait for the current request to finish, then try again.",
-                window,
-                cx,
-            );
+        if self.batch_kill_running() {
+            Self::show_batch_kill_in_progress(window, cx);
             return;
         }
         let reviewed = workspaces
@@ -230,12 +239,17 @@ impl WorkspaceManager {
     fn check_batch_workspace(
         &self,
         item: &ReviewedWorkspace,
+        snapshot: Option<&WorkspaceSnapshot>,
         cx: &App,
     ) -> Result<(), &'static str> {
         if self.binding.owner(item.local) != Some(item.machine)
             || self.close_target(CloseTarget::KillWorkspace(item.local), cx) != Some(item.target)
         {
             return Err("The Workspace is no longer in the sidebar.");
+        }
+        let snapshot = snapshot.ok_or("The Machine is no longer available.")?;
+        if !snapshot.connected {
+            return Err(WorkspaceRefusalReason::Offline.explanation());
         }
         let binding = self
             .binding
@@ -247,7 +261,7 @@ impl WorkspaceManager {
         if let Some(reason) = binding.batch_kill_blocker(facts) {
             return Err(reason);
         }
-        match binding.close_state(&item.approval) {
+        match item.approval.state_in(snapshot.inventory.as_ref()) {
             WorkspaceCloseState::Current => Ok(()),
             WorkspaceCloseState::Missing => Err("The Workspace is no longer available."),
             WorkspaceCloseState::Changed => {
@@ -256,16 +270,24 @@ impl WorkspaceManager {
         }
     }
 
+    fn batch_kill_snapshot(&self, machine: MachineKey) -> Option<WorkspaceSnapshot> {
+        Some(self.binding.get(machine)?.edits().transport().snapshot())
+    }
+
     fn submit_batch_kill(
         &mut self,
         reviewed: Vec<ReviewedWorkspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // Check the whole selection before submitting any part of it. Each owning Core also
-        // checks the original approval when it receives the request.
+        // Read each transport before dispatching any part of the batch. Its latest publication
+        // can be ahead of the inventory the window has applied.
+        let mut snapshots = BTreeMap::new();
         if let Some((item, reason)) = reviewed.iter().find_map(|item| {
-            self.check_batch_workspace(item, cx)
+            let snapshot = snapshots
+                .entry(item.machine)
+                .or_insert_with(|| self.batch_kill_snapshot(item.machine));
+            self.check_batch_workspace(item, snapshot.as_ref(), cx)
                 .err()
                 .map(|reason| (item, reason))
         }) {
@@ -354,7 +376,7 @@ impl WorkspaceManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<PendingKill, &'static str> {
-        self.check_batch_workspace(&item, cx)?;
+        self.check_batch_workspace(&item, self.batch_kill_snapshot(item.machine).as_ref(), cx)?;
         let held_keyboard = self.close_target_is_active(CloseTarget::KillWorkspace(item.local), cx)
             && self.content_holds_keyboard(window, cx);
         let binding = self

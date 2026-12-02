@@ -676,7 +676,7 @@ impl ApplicationQuitCoordinator {
 
     fn ready(&self, cx: &App) -> bool {
         *self.state.borrow() == ApplicationQuitCoordinatorState::Idle
-            && !application_has_pending_close_confirmation(cx)
+            && !application_holds_workspace_window_for_close(cx)
     }
 
     fn dismiss(self: &Rc<Self>, cx: &mut App) {
@@ -742,7 +742,7 @@ impl ApplicationQuitCoordinator {
         current: ApplicationQuitSnapshot,
         cx: &mut App,
     ) {
-        if application_has_pending_close_confirmation(cx) {
+        if application_holds_workspace_window_for_close(cx) {
             return;
         }
         if authorization
@@ -804,7 +804,7 @@ impl ApplicationQuitCoordinator {
                 return;
             }
             *coordinator.state.borrow_mut() = ApplicationQuitCoordinatorState::Idle;
-            if !application_has_pending_close_confirmation(cx) {
+            if !application_holds_workspace_window_for_close(cx) {
                 coordinator.observe(authorization, cx);
             }
         });
@@ -1276,11 +1276,11 @@ fn quit_prompt(
     }
 }
 
-fn application_has_pending_close_confirmation(cx: &App) -> bool {
+fn application_holds_workspace_window_for_close(cx: &App) -> bool {
     workspace_windows(cx).iter().any(|window| {
         window
             .read(cx)
-            .is_ok_and(WorkspaceManager::has_pending_close_confirmation)
+            .is_ok_and(WorkspaceManager::holds_window_for_close)
     })
 }
 

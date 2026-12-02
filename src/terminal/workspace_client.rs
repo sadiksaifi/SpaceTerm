@@ -94,8 +94,8 @@ impl PresentationJournal for ClientJournal {
 
 /// What wakes the edit loop.
 enum Event {
-    /// An edit `WorkspaceClient::submit` admitted.
-    Edit(Mutation),
+    /// The shared snapshot has an edit ready for the worker to claim.
+    Edit,
     /// The shared link received an inventory revision or ended.
     Link,
     /// A detached Workspace left a release to send.
@@ -141,6 +141,7 @@ pub(crate) struct WorkspaceSnapshot {
     pub shared_tab_order: bool,
     pub pending: bool,
     pub pending_operation: Option<Mutation>,
+    pub(crate) edit_queued: bool,
     pub rejected: Option<Mutation>,
     pub outcome: Option<RetainedOutcome>,
     /// Retired outcomes no surface has presented yet, oldest first, from this run or an earlier
@@ -158,6 +159,26 @@ pub(crate) struct WorkspaceSnapshot {
     pub failed_attempts: u64,
 }
 impl WorkspaceSnapshot {
+    fn claim_queued_edit(&mut self) -> Option<Mutation> {
+        if !std::mem::take(&mut self.edit_queued) {
+            return None;
+        }
+        self.pending_operation.clone()
+    }
+
+    fn disconnect(&mut self, error: CoreError) {
+        // Until the worker claims it, the edit has never entered the durable journal. Publish
+        // its refusal with the connection loss so observers can distinguish it from a lost reply.
+        if self.edit_queued {
+            self.edit_queued = false;
+            self.rejected = self.pending_operation.take();
+            self.pending = false;
+        }
+        self.connected = false;
+        self.error = Some(error);
+        self.failed_attempts = self.failed_attempts.wrapping_add(1);
+    }
+
     /// Publishes the journal's unseen outcomes, except those already presented.
     fn unseen_from(&mut self, journal: &impl PresentationJournal) {
         self.unseen = journal
@@ -232,6 +253,7 @@ impl WorkspaceClient {
             shared_tab_order: false,
             pending: false,
             pending_operation: None,
+            edit_queued: false,
             rejected: None,
             outcome: None,
             unseen: Vec::new(),
@@ -334,10 +356,12 @@ impl WorkspaceClient {
             state.pending = true;
             state.outcome = None;
             state.rejected = None;
-            state.pending_operation = Some(mutation.clone());
-            if self.commands.send(Event::Edit(mutation)).is_err() {
+            state.pending_operation = Some(mutation);
+            state.edit_queued = true;
+            if self.commands.send(Event::Edit).is_err() {
                 state.pending = false;
                 state.pending_operation = None;
+                state.edit_queued = false;
                 return false;
             }
             true
@@ -527,7 +551,15 @@ fn run(
             });
             loop {
                 match events.recv() {
-                    Ok(Event::Edit(mutation)) => {
+                    Ok(Event::Edit) => {
+                        let Some(mutation) = state
+                            .value
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .claim_queued_edit()
+                        else {
+                            continue;
+                        };
                         if !shared_tab_order
                             && mutation.required_capability()
                                 == Some(
@@ -600,19 +632,12 @@ fn run(
         let Err(error) = result else {
             return;
         };
-        state.publish(|s| {
-            s.connected = false;
-            s.error = Some(error);
-            s.failed_attempts = s.failed_attempts.wrapping_add(1);
-        });
-        // A command accepted just before loss is either in the durable journal or is rejected.
-        // Never carry an unsubmitted edit across a reconnect as a new operation.
+        state.publish(|s| s.disconnect(error));
         let deadline = std::time::Instant::now() + RECONNECT_DELAY;
         while let Some(wait) = deadline.checked_duration_since(std::time::Instant::now()) {
             match events.recv_timeout(wait) {
-                Ok(Event::Edit(mutation)) => reject(&state, mutation),
+                Ok(Event::Edit | Event::Released) => {}
                 Ok(Event::Link) => wakes.link.store(false, Ordering::Release),
-                Ok(Event::Released) => {}
                 // The journal needs no connection. A presentation it cannot record yet is
                 // recorded on the next connection.
                 Ok(Event::Presented(sequence)) => {
@@ -685,6 +710,7 @@ mod tests {
             shared_tab_order: false,
             pending: false,
             pending_operation: None,
+            edit_queued: false,
             rejected: None,
             outcome: None,
             unseen: Vec::new(),
@@ -729,6 +755,7 @@ mod tests {
             shared_tab_order: false,
             pending: false,
             pending_operation: None,
+            edit_queued: false,
             rejected: None,
             outcome: None,
             unseen: Vec::new(),
@@ -754,21 +781,20 @@ mod tests {
             .try_recv()
             .expect("submission publishes its pending state");
         assert!(client.snapshot().pending);
-        state.publish(|snapshot| snapshot.connected = false);
-        let Ok(Event::Edit(queued)) = receiver.try_recv() else {
-            panic!("the submission reaches the loop");
-        };
-        reject(&state, queued);
+        state.publish(|snapshot| snapshot.disconnect(CoreError::NotRunning));
         changes
             .try_recv()
-            .expect("disconnect and rejection wake the consumer");
+            .expect("one publication carries both disconnect and rejection");
         let snapshot = client.snapshot();
+        assert!(!snapshot.connected);
         assert_eq!(snapshot.rejected, Some(operation));
         assert!(!snapshot.pending);
         assert!(snapshot.pending_operation.is_none());
+        assert!(matches!(receiver.try_recv(), Ok(Event::Edit)));
         assert!(
-            receiver.try_recv().is_err(),
-            "reconnection cannot repeat the refused request"
+            state
+                .publish(|snapshot| snapshot.claim_queued_edit())
+                .is_none()
         );
     }
 

@@ -1933,6 +1933,12 @@ impl WorkspaceManager {
         if self.has_pending_close_confirmation() {
             return false;
         }
+        if self.batch_kill_running() {
+            if !window_modal_is_open(window, cx) {
+                Self::show_batch_kill_in_progress(window, cx);
+            }
+            return false;
+        }
         self.remember_view(window, cx);
         true
     }
@@ -1945,6 +1951,10 @@ impl WorkspaceManager {
     pub(crate) const fn has_pending_close_confirmation(&self) -> bool {
         self.close_confirmation.pending().is_some()
             || matches!(self.batch_kill, workspace_batch::BatchKillState::Confirming)
+    }
+
+    pub(crate) const fn holds_window_for_close(&self) -> bool {
+        self.has_pending_close_confirmation() || self.batch_kill_running()
     }
 
     /// Closes a Workspace. `activate_next` moves the keyboard into the Workspace that takes its

@@ -1455,6 +1455,56 @@ fn cancel_after_a_refused_own_pane_close_preserves_that_pane(cx: &mut TestAppCon
 const REMOTE_WORKSPACE: [u8; 32] = [61; 32];
 
 #[gpui::test]
+fn workspace_batch_range_should_start_at_the_current_workspace_after_switching(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = close_harness(cx);
+    let (_, remote_key) = present_paired_machine(&harness, cx);
+    let first = workspace_row(&harness.manager, WORKSPACE_ROW.get(), cx);
+    click(first, cx);
+    let (remote_id, middle_name) = cx.update(|window, cx| {
+        harness.manager.update(cx, |manager, cx| {
+            let middle = manager
+                .binding
+                .local()
+                .unwrap()
+                .local(CLOSE_OTHER_WORKSPACE)
+                .unwrap();
+            let remote = manager
+                .binding
+                .get(remote_key)
+                .unwrap()
+                .local(REMOTE_WORKSPACE)
+                .unwrap();
+            manager.activate_workspace(middle, window, cx);
+            (
+                remote,
+                manager
+                    .workspaces
+                    .workspace(middle)
+                    .unwrap()
+                    .name()
+                    .to_owned(),
+            )
+        })
+    });
+    redraw(cx);
+    let last = workspace_row(&harness.manager, remote_id.get(), cx);
+    let point = cx.debug_bounds(last).unwrap().center();
+    cx.simulate_click(point, Modifiers::shift());
+    redraw(cx);
+
+    let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+    let selected = tree
+        .with_role("TreeItem")
+        .into_iter()
+        .filter(|node| node["aria"]["selected"] == true)
+        .filter_map(|node| node["aria"]["label"].as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(selected, BTreeSet::from([middle_name.as_str(), "Remote"]));
+}
+
+#[gpui::test]
 fn workspace_batch_kill_should_report_a_lost_reply_on_the_owning_machine(cx: &mut TestAppContext) {
     use spaceterm_core::hierarchy::{CloseTarget, Mutation, Outcome};
     use spaceterm_ui::{PointerConventions, a11y_testing::A11yTree};

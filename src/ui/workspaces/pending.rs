@@ -31,6 +31,21 @@ struct Edit {
     owner: Option<Owner>,
 }
 
+impl Edit {
+    fn is_batch_close(&self) -> bool {
+        self.owner.is_some() && matches!(self.mutation, Mutation::Close { .. })
+    }
+
+    /// Returns whether the window still owes a disconnect notice for this edit.
+    fn reject_disconnected(&self) -> bool {
+        let delivered = self
+            .reply
+            .as_ref()
+            .is_some_and(|reply| reply.try_send(Err(WorkspaceRefusalReason::Offline)).is_ok());
+        !delivered || !self.is_batch_close()
+    }
+}
+
 /// The identities this client invented for what one edit creates, until the server answers
 /// with its own. A moved Pane keeps its identity, so its move creates only a Tab.
 #[derive(Clone, Copy)]
@@ -426,7 +441,12 @@ impl PendingEdits {
                 .front()
                 .is_some_and(|edit| edit.dispatched && &edit.mutation == rejected)
         {
-            if self.waiting_for_restart {
+            if self.waiting_for_restart
+                && self
+                    .edits
+                    .front()
+                    .is_some_and(|edit| !edit.is_batch_close())
+            {
                 self.edits
                     .front_mut()
                     .expect("matched rejected operation")
@@ -434,13 +454,10 @@ impl PendingEdits {
                 return owned;
             }
             let edit = self.edits.pop_front().expect("matched rejected operation");
-            if let Some(reply) = edit.reply {
-                let _ = reply.try_send(Err(WorkspaceRefusalReason::Offline));
-            }
+            self.disconnected |= edit.reject_disconnected();
             if let Some(ids) = edit.creation {
                 self.reject_dependencies(ids);
             }
-            self.disconnected = true;
         }
         if !snapshot.connected {
             self.disconnect();
@@ -549,19 +566,17 @@ impl PendingEdits {
     }
 
     pub fn disconnect(&mut self) {
-        if self.waiting_for_restart {
-            return;
-        }
         let before = self.edits.len();
-        let had_close_intents = !self.close_intents.is_empty();
-        self.close_intents.clear();
+        let had_close_intents = !self.waiting_for_restart && !self.close_intents.is_empty();
+        if had_close_intents {
+            self.close_intents.clear();
+        }
+        let mut needs_notice = had_close_intents;
         self.edits.retain(|edit| {
-            if edit.dispatched {
+            if edit.dispatched || (self.waiting_for_restart && !edit.is_batch_close()) {
                 return true;
             }
-            if let Some(reply) = &edit.reply {
-                let _ = reply.try_send(Err(WorkspaceRefusalReason::Offline));
-            }
+            needs_notice |= edit.reject_disconnected();
             false
         });
         if self.edits.len() != before || had_close_intents {
@@ -571,7 +586,7 @@ impl PendingEdits {
                     .filter_map(|e| e.creation)
                     .any(|ids| ids.target() == Some(event.target))
             });
-            self.disconnected = true;
+            self.disconnected |= needs_notice;
         }
     }
 
