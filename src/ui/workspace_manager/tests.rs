@@ -5212,6 +5212,10 @@ fn workspace_menu_closure_recomputes_remaining_focus_owners(cx: &mut TestAppCont
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     right_click("workspace-row-1-active", cx);
+    assert_eq!(
+        sidebar_chip_accent("workspace-row-selection-1", cx),
+        (true, false)
+    );
     assert!(manager.read_with(cx, |manager, cx| manager.sidebar.read(cx).menu_open()));
     assert!(!active_terminal_has_input_focus(&manager, cx));
     cx.simulate_keystrokes("escape");
@@ -10771,7 +10775,26 @@ fn the_empty_view_action_should_open_the_switcher_with_the_detached_workspaces(
 }
 
 #[gpui::test]
-fn workspace_batch_selection_should_use_the_sidebar_fill_and_menu_outline(cx: &mut TestAppContext) {
+fn workspace_context_menu_should_fill_its_row_until_dismissed(cx: &mut TestAppContext) {
+    let (harness, cx) = attachment_harness(cx);
+    let second = workspace_row(&harness.manager, 2, cx);
+    let chip = "workspace-row-selection-2";
+    let before = sidebar_chip_accent(chip, cx);
+    right_click(second, cx);
+    let open = sidebar_chip_accent(chip, cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let dismissed = sidebar_chip_accent(chip, cx);
+
+    assert_eq!(
+        (before, open, dismissed),
+        ((false, false), (true, false), (false, false))
+    );
+    assert_eq!(harness.active(cx), Some(WorkspaceId::new(1)));
+}
+
+#[gpui::test]
+fn workspace_context_menu_should_keep_the_selection_fill_on_the_batch(cx: &mut TestAppContext) {
     let (harness, cx) = attachment_harness(cx);
     let second = workspace_row(&harness.manager, 2, cx);
     let point = cx.debug_bounds(second).expect("Docs row").center();
@@ -10779,21 +10802,21 @@ fn workspace_batch_selection_should_use_the_sidebar_fill_and_menu_outline(cx: &m
     cx.run_until_parked();
 
     let chips = ["workspace-row-selection-1", "workspace-row-selection-2"];
-    let fills = chips.map(|selector| workspace_chip_accent(selector, cx).0);
+    let before = chips.map(|selector| sidebar_chip_accent(selector, cx));
     right_click(second, cx);
-    let outlines = chips.map(|selector| workspace_chip_accent(selector, cx).1);
+    let open = chips.map(|selector| sidebar_chip_accent(selector, cx));
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
-    let dismissed = chips.map(|selector| workspace_chip_accent(selector, cx).1);
+    let dismissed = chips.map(|selector| sidebar_chip_accent(selector, cx));
 
     assert_eq!(
-        (fills, outlines, dismissed),
-        ([true; 2], [true; 2], [false; 2])
+        (before, open, dismissed),
+        ([(true, false); 2], [(true, false); 2], [(true, false); 2])
     );
 }
 
-fn workspace_chip_accent(selector: &'static str, cx: &mut VisualTestContext) -> (bool, bool) {
-    let chip = cx.debug_bounds(selector).expect("Workspace chip");
+fn sidebar_chip_accent(selector: &'static str, cx: &mut VisualTestContext) -> (bool, bool) {
+    let chip = cx.debug_bounds(selector).expect("sidebar selection chip");
     cx.update(|window, cx| {
         let accent = gpui_color(
             crate::ui::appearance::chrome(cx)
@@ -14364,6 +14387,32 @@ mod workspace_repositories {
                 path: FEATURE_ROOT.into(),
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             })]
+        );
+    }
+
+    #[gpui::test]
+    fn worktree_context_menu_should_fill_its_row_until_dismissed(cx: &mut TestAppContext) {
+        let (harness, _, _, cx) = paired_harness(cx, published(1, "main", true));
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.activate_workspace(harness.binding, window, cx);
+            });
+        });
+        redraw(cx);
+        let (_, feature) = worktree_ids(&harness, cx);
+        let row = worktree_row(harness.binding, feature, cx);
+        let chip = format!("worktree-row-{}-{feature}-selection", harness.binding.get()).leak();
+        let before = sidebar_chip_accent(chip, cx);
+        right_click(row, cx);
+        let open = sidebar_chip_accent(chip, cx);
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        let dismissed = sidebar_chip_accent(chip, cx);
+
+        assert_eq!(
+            (before, open, dismissed),
+            ((false, false), (true, false), (false, false))
         );
     }
 
