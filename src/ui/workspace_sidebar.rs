@@ -314,6 +314,18 @@ enum SidebarRowKey {
     Worktree(WorkspaceId, WorktreeId),
 }
 
+struct OpenRowMenu {
+    anchor: SidebarRowKey,
+    batch: Option<BTreeSet<WorkspaceId>>,
+}
+
+impl OpenRowMenu {
+    fn targets(&self, key: SidebarRowKey) -> bool {
+        self.anchor == key
+            || matches!(key, SidebarRowKey::Workspace(id) if self.batch.as_ref().is_some_and(|batch| batch.contains(&id)))
+    }
+}
+
 impl SidebarRowKey {
     const fn workspace_id(self) -> WorkspaceId {
         match self {
@@ -617,10 +629,10 @@ pub(super) struct WorkspaceSidebar {
     row_spans: std::collections::HashMap<SidebarRowKey, (Pixels, Pixels)>,
     scrollbar: Entity<OverlayScrollbar<f32>>,
     focus: FocusHandle,
-    /// Whether the keyboard brought focus to the sidebar, so its selection is emphasized. Pointer
-    /// paths that focus the sidebar, like the scrollbar and a secondary click, clear it.
+    /// Whether sidebar focus emphasizes its selection. Keyboard navigation and explicit
+    /// selection request it, while interacting with the scrollbar does not.
     focus_visible: bool,
-    menu: Option<SidebarRowKey>,
+    menu: Option<OpenRowMenu>,
     /// Whether the sidebar had focus when the open menu was requested, so a rename it starts
     /// returns focus to where it was.
     menu_from_sidebar: bool,
@@ -825,6 +837,15 @@ impl WorkspaceSidebar {
 }
 
 impl WorkspaceSidebar {
+    fn batch_menu_selection(&self, key: SidebarRowKey) -> Option<&BTreeSet<WorkspaceId>> {
+        let SidebarRowKey::Workspace(id) = key else {
+            return None;
+        };
+        self.batch_selection
+            .as_ref()
+            .filter(|selection| selection.len() > 1 && selection.contains(&id))
+    }
+
     fn request_menu(
         &mut self,
         key: SidebarRowKey,
@@ -839,11 +860,14 @@ impl WorkspaceSidebar {
             return false;
         }
         // Like a source list, a secondary click leaves the selection and focus where they were and
-        // outlines the row its menu acts on, so closing the menu or its alert returns typing to
+        // outlines the rows its menu acts on, so closing the menu or its alert returns typing to
         // the Pane. The keyboard opens the menu only on the selected row of the focused sidebar.
         self.menu_from_sidebar = self.focus.is_focused(window);
         self.rename = None;
-        self.menu = Some(key);
+        self.menu = Some(OpenRowMenu {
+            anchor: key,
+            batch: self.batch_menu_selection(key).cloned(),
+        });
         cx.notify();
         true
     }
@@ -855,16 +879,15 @@ impl WorkspaceSidebar {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        match event {
-            MenuLifecycleEvent::Opened => self.menu = Some(key),
-            MenuLifecycleEvent::Closed(_) if self.menu == Some(key) => {
-                self.menu = None;
-                // The keyboard's row outlives the menu only in the sidebar that kept focus.
-                if !self.focus.is_focused(window) {
-                    self.cursor = None;
-                }
+        if self.menu.as_ref().is_none_or(|menu| menu.anchor != key) {
+            return;
+        }
+        if matches!(event, MenuLifecycleEvent::Closed(_)) {
+            self.menu = None;
+            // The keyboard's row outlives the menu only in the sidebar that kept focus.
+            if !self.focus.is_focused(window) {
+                self.cursor = None;
             }
-            MenuLifecycleEvent::Closed(_) => return,
         }
         cx.emit(SidebarEvent::FocusChanged);
         cx.notify();
@@ -1587,7 +1610,7 @@ impl WorkspaceSidebar {
     ) {
         if modifiers.shift || spaceterm_ui::PointerConventions::get(cx).activates_link(modifiers) {
             self.select_workspace_rows(workspace_id, modifiers.shift, cx);
-            self.take_keyboard(false, window, cx);
+            self.take_keyboard(true, window, cx);
         } else {
             self.activate_workspace_row(workspace_id, cx);
         }
@@ -1804,11 +1827,18 @@ impl WorkspaceSidebar {
         keys
     }
 
-    /// The row that carries the selection: the keyboard's row, else the Active Worktree's row
-    /// when its Workspace is expanded, else the active Workspace's row.
+    /// The row whose selection uses the moving chip. Explicit selections paint on their rows.
     fn selected_key(&self) -> Option<SidebarRowKey> {
-        if self.batch_selection.is_none() && self.cursor.is_some() {
-            return self.cursor;
+        if self.batch_selection.is_some() {
+            return None;
+        }
+        self.keyboard_key()
+    }
+
+    /// The keyboard's row, otherwise the visible row of the Active Workspace or Worktree.
+    fn keyboard_key(&self) -> Option<SidebarRowKey> {
+        if let Some(cursor) = self.cursor {
+            return Some(cursor);
         }
         let row = self.rows.iter().find(|row| row.active)?;
         if row.selected() {
@@ -1823,10 +1853,6 @@ impl WorkspaceSidebar {
             row.workspace_id,
             worktree.worktree_id,
         ))
-    }
-
-    fn keyboard_key(&self) -> Option<SidebarRowKey> {
-        self.cursor.or_else(|| self.selected_key())
     }
 
     fn clear_workspace_selection(&mut self) {

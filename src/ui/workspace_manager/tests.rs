@@ -10771,6 +10771,51 @@ fn the_empty_view_action_should_open_the_switcher_with_the_detached_workspaces(
 }
 
 #[gpui::test]
+fn workspace_batch_selection_should_use_the_sidebar_fill_and_menu_outline(cx: &mut TestAppContext) {
+    let (harness, cx) = attachment_harness(cx);
+    let second = workspace_row(&harness.manager, 2, cx);
+    let point = cx.debug_bounds(second).expect("Docs row").center();
+    cx.simulate_click(point, Modifiers::shift());
+    cx.run_until_parked();
+
+    let chips = ["workspace-row-selection-1", "workspace-row-selection-2"];
+    let fills = chips.map(|selector| workspace_chip_accent(selector, cx).0);
+    right_click(second, cx);
+    let outlines = chips.map(|selector| workspace_chip_accent(selector, cx).1);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    let dismissed = chips.map(|selector| workspace_chip_accent(selector, cx).1);
+
+    assert_eq!(
+        (fills, outlines, dismissed),
+        ([true; 2], [true; 2], [false; 2])
+    );
+}
+
+fn workspace_chip_accent(selector: &'static str, cx: &mut VisualTestContext) -> (bool, bool) {
+    let chip = cx.debug_bounds(selector).expect("Workspace chip");
+    cx.update(|window, cx| {
+        let accent = gpui_color(
+            crate::ui::appearance::chrome(cx)
+                .host_colors(spaceterm_ui::ControlHost::Panel)
+                .primary_background,
+        );
+        let scale = window.scale_factor();
+        let bounds = chip.scale(scale);
+        let quads = window.painted_quads();
+        let mut matching = quads.iter().filter(|quad| quad.bounds == bounds);
+        let fill = matching
+            .clone()
+            .any(|quad| quad.background == gpui::Background::from(accent));
+        let outline = matching.any(|quad| {
+            quad.border_color == gpui::Hsla::from(accent)
+                && quad.border_widths.top == px(2.).scale(scale)
+        });
+        (fill, outline)
+    })
+}
+
+#[gpui::test]
 fn workspace_batch_menu_should_target_the_range_without_activating_it(cx: &mut TestAppContext) {
     let (harness, cx) = attachment_harness(cx);
     open_workspace_batch_menu(&harness, cx);

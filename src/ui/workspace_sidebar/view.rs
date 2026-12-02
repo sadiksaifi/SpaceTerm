@@ -445,16 +445,17 @@ impl WorkspaceSidebar {
         let lifted = role == RowRole::Lifted;
         // A row outside the list takes no input and keeps the selection it showed.
         let detached = role != RowRole::InList;
-        let selected = match role {
+        let animated_selection = match role {
             RowRole::InList => self.selected_key() == Some(SidebarRowKey::Workspace(workspace_id)),
-            RowRole::Lifted => active,
+            RowRole::Lifted => active && self.batch_selection.is_none(),
             RowRole::Leaving { selected } => selected,
         };
-        let batch_selected = !detached
+        let batch_selected = !matches!(role, RowRole::Leaving { .. })
             && self
                 .batch_selection
                 .as_ref()
                 .is_some_and(|set| set.contains(&workspace_id));
+        let selected = animated_selection || batch_selected;
         let RowHover {
             level: hover,
             tracker,
@@ -466,12 +467,6 @@ impl WorkspaceSidebar {
             chip
         } else if self.workspace_reorder.motion(workspace_id, cx).lifted {
             chip.landing(row_colors.row_foreground)
-        } else if emphasized
-            && self.batch_selection.is_some()
-            && self.cursor == Some(SidebarRowKey::Workspace(workspace_id))
-            && !selected
-        {
-            chip.outlined(row_colors.primary_background)
         } else {
             self.outline_menu_target(chip, SidebarRowKey::Workspace(workspace_id), appearance)
         };
@@ -675,11 +670,10 @@ impl WorkspaceSidebar {
                         appearance,
                     ))
             });
-        // The list draws the selection of a row in it beneath every row, so nothing a row clips
-        // cuts it off. The row draws its own chip only as the place a release would land it.
-        // The selection a Workspace that left held fades where the list drew it.
+        // The moving single-selection chip paints beneath the list, clear of the row's clip.
+        // Explicit selections use the same chip paint on each Workspace row.
         let drawn_chip =
-            !selected || lifted || self.workspace_reorder.motion(workspace_id, cx).lifted;
+            !animated_selection || lifted || self.workspace_reorder.motion(workspace_id, cx).lifted;
         let row_content = div()
             .id((element_name, workspace_id.get()))
             .debug_selector(move || {
@@ -798,13 +792,6 @@ impl WorkspaceSidebar {
                                     row_text_appearance.clone(),
                                 )),
                             )
-                            .when(batch_selected, |line| {
-                                line.child(Icon::new(
-                                    IconName::Check,
-                                    appearance.icons.metrics(IconRole::Row).glyph_size,
-                                    gpui_color(row_colors.row_foreground),
-                                ))
-                            })
                             .children(trailing),
                     )
                     .when(shows_detail, |lines| {
@@ -859,11 +846,7 @@ impl WorkspaceSidebar {
         };
         let target = ContextMenuTarget::new(accesskit::Role::TreeItem, target_name)
             .description(target_detail)
-            .selected(if self.batch_selection.is_none() {
-                selected
-            } else {
-                batch_selected
-            })
+            .selected(selected)
             .level(1);
         let target = match expanded {
             Some(expanded) => target.expanded(expanded),
@@ -876,10 +859,7 @@ impl WorkspaceSidebar {
         });
         let key = SidebarRowKey::Workspace(workspace_id);
         let selector = format!("workspace-menu-controls-{}", workspace_id.get());
-        let menu = if let Some(selection) = &self.batch_selection
-            && batch_selected
-            && selection.len() > 1
-        {
+        let menu = if let Some(selection) = self.batch_menu_selection(key) {
             let rows: Vec<_> = self
                 .rows
                 .iter()
@@ -1207,15 +1187,14 @@ impl WorkspaceSidebar {
         )
     }
 
-    /// Outlines the row whose menu is open. A secondary click leaves the selection where it was,
-    /// so the outline is what names the row the menu acts on.
+    /// Outlines every row the open menu acts on, independently of the selection paint.
     fn outline_menu_target(
         &self,
         chip: SelectionChip,
         key: SidebarRowKey,
         appearance: &crate::ui::appearance::ChromeAppearance,
     ) -> SelectionChip {
-        if self.menu == Some(key) {
+        if self.menu.as_ref().is_some_and(|menu| menu.targets(key)) {
             chip.outlined(
                 appearance
                     .host_colors(spaceterm_ui::ControlHost::Panel)
