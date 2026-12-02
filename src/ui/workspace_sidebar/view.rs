@@ -8,12 +8,101 @@ use crate::ui::drag_and_drop::{
     lift_shadow, prepaint_selection_last,
 };
 use crate::ui::selection_chip::{ChipPaint, ChipShape, SelectionChip};
-use gpui::accesskit;
+use gpui::{
+    Bounds, Div, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId, Stateful,
+    accesskit,
+};
 use spaceterm_ui::{ContextMenuTarget, HoverFade};
 
 /// How far a new row grows in before it shows, fading in after. Its words sit clear of its
 /// growing edge by then, so its slot never cuts through them.
 pub(super) const ROW_REVEAL: f32 = 0.85;
+
+/// Adds the selection semantics to the existing scroll element so the tree keeps its row children.
+struct WorkspaceTree(Stateful<Div>);
+
+impl IntoElement for WorkspaceTree {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for WorkspaceTree {
+    type RequestLayoutState = <Stateful<Div> as Element>::RequestLayoutState;
+    type PrepaintState = <Stateful<Div> as Element>::PrepaintState;
+
+    fn id(&self) -> Option<ElementId> {
+        Element::id(&self.0)
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        self.0.source_location()
+    }
+
+    fn a11y_role(&self) -> Option<accesskit::Role> {
+        Some(accesskit::Role::Tree)
+    }
+
+    fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        self.0.write_a11y_info(node);
+        node.set_multiselectable();
+    }
+
+    fn request_layout(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.0.request_layout(id, inspector_id, window, cx)
+    }
+
+    fn prepaint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        state: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.0.prepaint(id, inspector_id, bounds, state, window, cx)
+    }
+
+    fn paint(
+        &mut self,
+        id: Option<&GlobalElementId>,
+        inspector_id: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        request_layout: &mut Self::RequestLayoutState,
+        prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.0.paint(
+            id,
+            inspector_id,
+            bounds,
+            request_layout,
+            prepaint,
+            window,
+            cx,
+        );
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn workspace_tree_reports_multiselection_to_accesskit() {
+    let tree = WorkspaceTree(div().id("workspace-tree").aria_label("Workspaces"));
+    let mut node = accesskit::Node::new(tree.a11y_role().expect("workspace tree role"));
+    tree.write_a11y_info(&mut node);
+    assert!(node.is_multiselectable());
+    assert_eq!(node.label(), Some("Workspaces"));
+}
 
 /// Where the pointer stands over one row.
 pub(super) struct RowHover {
@@ -356,11 +445,17 @@ impl WorkspaceSidebar {
         let lifted = role == RowRole::Lifted;
         // A row outside the list takes no input and keeps the selection it showed.
         let detached = role != RowRole::InList;
-        let selected = match role {
+        let animated_selection = match role {
             RowRole::InList => self.selected_key() == Some(SidebarRowKey::Workspace(workspace_id)),
-            RowRole::Lifted => active,
+            RowRole::Lifted => active && self.batch_selection.is_none(),
             RowRole::Leaving { selected } => selected,
         };
+        let batch_selected = !matches!(role, RowRole::Leaving { .. })
+            && self
+                .batch_selection
+                .as_ref()
+                .is_some_and(|set| set.contains(&workspace_id));
+        let selected = animated_selection || batch_selected;
         let RowHover {
             level: hover,
             tracker,
@@ -575,11 +670,10 @@ impl WorkspaceSidebar {
                         appearance,
                     ))
             });
-        // The list draws the selection of a row in it beneath every row, so nothing a row clips
-        // cuts it off. The row draws its own chip only as the place a release would land it.
-        // The selection a Workspace that left held fades where the list drew it.
+        // The moving single-selection chip paints beneath the list, clear of the row's clip.
+        // Explicit selections use the same chip paint on each Workspace row.
         let drawn_chip =
-            !selected || lifted || self.workspace_reorder.motion(workspace_id, cx).lifted;
+            !animated_selection || lifted || self.workspace_reorder.motion(workspace_id, cx).lifted;
         let row_content = div()
             .id((element_name, workspace_id.get()))
             .debug_selector(move || {
@@ -613,13 +707,9 @@ impl WorkspaceSidebar {
                 })
             })
             .when(!detached, |row| {
-                row.on_click(move |_, _, cx| {
+                row.on_click(move |event, window, cx| {
                     let _ = click_sidebar.update(cx, |sidebar, cx| {
-                        sidebar.cursor = None;
-                        cx.emit(SidebarEvent::Activate {
-                            workspace_id,
-                            focus_pane: true,
-                        });
+                        sidebar.click_workspace_row(workspace_id, event.modifiers(), window, cx);
                     });
                     cx.stop_propagation();
                 })
@@ -749,6 +839,11 @@ impl WorkspaceSidebar {
         }
 
         let press_sidebar = sidebar.clone();
+        let target_detail = if active && self.batch_selection.is_some() {
+            format!("Active Workspace, {target_detail}").into()
+        } else {
+            target_detail
+        };
         let target = ContextMenuTarget::new(accesskit::Role::TreeItem, target_name)
             .description(target_detail)
             .selected(selected)
@@ -759,21 +854,38 @@ impl WorkspaceSidebar {
         };
         let target = target.on_press(move |_, cx| {
             let _ = press_sidebar.update(cx, |sidebar, cx| {
-                sidebar.cursor = None;
-                cx.emit(SidebarEvent::Activate {
-                    workspace_id,
-                    focus_pane: true,
-                });
+                sidebar.activate_workspace_row(workspace_id, cx);
             });
         });
-        div()
-            .id(("workspace-menu", workspace_id.get()))
-            .debug_selector(move || format!("workspace-menu-{}", workspace_id.get()))
-            .w_full()
-            .flex_shrink_0()
-            .child(self.row_menu(
-                SidebarRowKey::Workspace(workspace_id),
-                format!("workspace-menu-controls-{}", workspace_id.get()),
+        let key = SidebarRowKey::Workspace(workspace_id);
+        let selector = format!("workspace-menu-controls-{}", workspace_id.get());
+        let menu = if let Some(selection) = self.batch_menu_selection(key) {
+            let rows: Vec<_> = self
+                .rows
+                .iter()
+                .filter(|row| selection.contains(&row.workspace_id))
+                .collect();
+            let workspaces: Vec<_> = rows.iter().map(|row| row.workspace_id).collect();
+            self.row_menu(
+                key,
+                selector,
+                format!("Actions for {} selected Workspaces", workspaces.len()),
+                row,
+                workspace_batch_menu_entries(&rows),
+                target,
+                sidebar,
+                window,
+                move |_, command, _, cx| {
+                    cx.emit(SidebarEvent::BatchCommand {
+                        workspaces: workspaces.clone(),
+                        command,
+                    });
+                },
+            )
+        } else {
+            self.row_menu(
+                key,
+                selector,
                 accessibility_name,
                 row,
                 // An expanded Workspace's Tabs belong to its Worktrees, whose rows open them.
@@ -792,7 +904,14 @@ impl WorkspaceSidebar {
                 move |sidebar, command, window, cx| {
                     sidebar.perform_menu_command(workspace_id, command, window, cx);
                 },
-            ))
+            )
+        };
+        div()
+            .id(("workspace-menu", workspace_id.get()))
+            .debug_selector(move || format!("workspace-menu-{}", workspace_id.get()))
+            .w_full()
+            .flex_shrink_0()
+            .child(menu)
             .into_any_element()
     }
 
@@ -1068,15 +1187,14 @@ impl WorkspaceSidebar {
         )
     }
 
-    /// Outlines the row whose menu is open. A secondary click leaves the selection where it was,
-    /// so the outline is what names the row the menu acts on.
+    /// Outlines every row the open menu acts on, independently of the selection paint.
     fn outline_menu_target(
         &self,
         chip: SelectionChip,
         key: SidebarRowKey,
         appearance: &crate::ui::appearance::ChromeAppearance,
     ) -> SelectionChip {
-        if self.menu == Some(key) {
+        if self.menu.as_ref().is_some_and(|menu| menu.targets(key)) {
             chip.outlined(
                 appearance
                     .host_colors(spaceterm_ui::ControlHost::Panel)
@@ -1107,7 +1225,7 @@ impl WorkspaceSidebar {
         let open_sidebar = sidebar.clone();
         let lifecycle_sidebar = sidebar.clone();
         let lifecycle_window = window.window_handle();
-        let keyboard = self.selected_key() == Some(key);
+        let keyboard = self.keyboard_key() == Some(key);
         ContextMenu::new(
             SharedString::from(selector.clone()),
             accessibility_name,
@@ -1197,7 +1315,6 @@ impl WorkspaceSidebar {
         let owner = sidebar.entity_id();
         let mut list = div()
             .id("workspace-list")
-            .role(accesskit::Role::Tree)
             .aria_label("Workspaces")
             .debug_selector(|| "workspace-list".to_owned())
             .w_full()
@@ -1461,7 +1578,7 @@ impl WorkspaceSidebar {
             .flex()
             .flex_col()
             .children(selection)
-            .child(list)
+            .child(WorkspaceTree(list))
             .with_dynamic_prepaint_order(move |_, _| prepaint_selection_last(children));
 
         let scrollbar = self.scrollbar.clone();
@@ -1898,8 +2015,16 @@ impl WorkspaceSidebar {
                 row.child(chip.render(format!("{selector}-selection"), hover))
             })
             .when(openable, |row| {
-                row.on_click(move |_, _, cx| {
+                row.on_click(move |event, _, cx| {
+                    let modifiers = event.modifiers();
+                    if modifiers.shift
+                        || spaceterm_ui::PointerConventions::get(cx).activates_link(modifiers)
+                    {
+                        cx.stop_propagation();
+                        return;
+                    }
                     let _ = click_sidebar.update(cx, |sidebar, cx| {
+                        sidebar.clear_workspace_selection();
                         sidebar.cursor = None;
                         cx.emit(SidebarEvent::ActivateWorktree {
                             workspace_id,
@@ -1993,13 +2118,14 @@ impl WorkspaceSidebar {
         .into_any_element();
         let target = ContextMenuTarget::new(accesskit::Role::TreeItem, worktree.name.clone())
             .description(description)
-            .selected(selected)
+            .selected(selected && self.batch_selection.is_none())
             .level(2)
             .set_position(position, size);
         // A Worktree that can't open keeps its menu, which still copies and removes it.
         let target = if openable {
             target.on_press(move |_, cx| {
                 let _ = press_sidebar.update(cx, |sidebar, cx| {
+                    sidebar.clear_workspace_selection();
                     sidebar.cursor = None;
                     cx.emit(SidebarEvent::ActivateWorktree {
                         workspace_id,
@@ -2308,6 +2434,52 @@ fn create_workspace_menu_entries(
                 .debug_selector(format!("create-workspace-menu-{}", creation.selector()))
         })
         .collect()
+}
+
+fn workspace_batch_menu_entries(
+    rows: &[&WorkspaceRowViewModel],
+) -> Vec<MenuEntry<WorkspaceBatchCommand>> {
+    let count = rows.len();
+    let detach_blocked = rows
+        .iter()
+        .find(|row| !row.binding.as_ref().is_some_and(|binding| binding.detaches));
+    let kill_blocked = rows.iter().find_map(|row| {
+        let reason = row
+            .binding
+            .as_ref()
+            .map_or(Some("This Workspace is unavailable."), |binding| {
+                binding.batch_kill_blocked
+            })?;
+        Some((*row, reason))
+    });
+    let mut detach = MenuEntry::action(
+        format!("Detach {count} Workspaces"),
+        WorkspaceBatchCommand::Detach,
+    )
+    .disabled(detach_blocked.is_some())
+    .icon(|foreground, size| Icon::new(IconName::Minus, size, foreground).into_any_element())
+    .debug_selector("workspace-menu-batch-detach");
+    if let Some(row) = detach_blocked {
+        detach = detach.detail(format!("{} is unavailable for Detach.", row.name));
+    }
+    let mut kill = MenuEntry::action(
+        format!("Kill {count} Workspaces…"),
+        WorkspaceBatchCommand::Kill,
+    )
+    .disabled(kill_blocked.is_some())
+    .destructive(kill_blocked.is_none())
+    .icon(|foreground, size| Icon::new(IconName::X, size, foreground).into_any_element())
+    .debug_selector("workspace-menu-batch-kill");
+    if let Some((row, reason)) = kill_blocked {
+        let target = row.machine.as_ref().map_or_else(
+            || row.name.to_string(),
+            |machine| format!("{} on {machine}", row.name),
+        );
+        kill = kill
+            .detail(format!("{target} unavailable"))
+            .description(format!("{target}: {reason}"));
+    }
+    vec![detach, MenuEntry::separator(), kill]
 }
 
 /// Every Workspace command carries a symbol, so all labels share the icon column.

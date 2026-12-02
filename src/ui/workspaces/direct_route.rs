@@ -308,6 +308,7 @@ impl WorkspaceEdits for UnavailableEdits {
             shared_tab_order: false,
             pending: false,
             pending_operation: None,
+            edit_queued: false,
             rejected: None,
             outcome: None,
             unseen: Vec::new(),

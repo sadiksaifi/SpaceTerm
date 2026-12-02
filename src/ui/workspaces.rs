@@ -24,10 +24,10 @@ pub(crate) use core_workspaces::{CloseConsent, CloseKeyboard};
 pub(crate) use core_workspaces::{
     DirectMachine, DrawnAnswer, OutcomeNotice, OutcomeOwner, OutcomeTicket, WorkspaceAcceptance,
     WorkspaceAttachmentFailure, WorkspaceCloseApproval, WorkspaceCloseIntent, WorkspaceCloseReview,
-    WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditSource,
-    WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost, WorkspacePaneOpener,
-    WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes, WorkspacePlan,
-    WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
+    WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditNotifications,
+    WorkspaceEditSource, WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost,
+    WorkspacePaneOpener, WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes,
+    WorkspacePlan, WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
     WorkspaceSubmission, WorkspaceTabs, Workspaces, close_changed_title, presenting_window,
 };
 #[cfg(test)]
@@ -112,6 +112,11 @@ mod core_workspaces {
     pub(crate) trait WorkspaceEdits {
         fn snapshot(&self) -> WorkspaceSnapshot;
 
+        /// Stops an unclaimed submission and reports the outgoing transport's last disposition.
+        fn snapshot_for_replacement(&self) -> WorkspaceSnapshot {
+            self.snapshot()
+        }
+
         /// Whether this client is connected, and whether an edit already waits for an answer.
         /// Rendering reads this for every control, so it copies no hierarchy.
         fn availability(&self) -> (bool, bool);
@@ -142,6 +147,10 @@ mod core_workspaces {
     impl WorkspaceEdits for WorkspaceClient {
         fn snapshot(&self) -> WorkspaceSnapshot {
             Self::snapshot(self)
+        }
+
+        fn snapshot_for_replacement(&self) -> WorkspaceSnapshot {
+            Self::snapshot_for_replacement(self)
         }
 
         fn availability(&self) -> (bool, bool) {
@@ -480,6 +489,16 @@ mod core_workspaces {
         /// An operation already dispatched resolves through the journal the new transport
         /// reads, and every follower hears of the change.
         pub(crate) fn replace_transport(&self, edits: Rc<dyn WorkspaceEdits>) {
+            if self.has_pending() {
+                let previous = self.transport();
+                if !Rc::ptr_eq(&previous, &edits) {
+                    self.follow_restart();
+                    self.observe(&WorkspaceSnapshot {
+                        connected: false,
+                        ..previous.snapshot_for_replacement()
+                    });
+                }
+            }
             self.generation.set(self.generation.get().wrapping_add(1));
             for sequence in self.acknowledged.borrow().iter() {
                 edits.presented(*sequence);
@@ -671,12 +690,16 @@ mod core_workspaces {
             if self.restart_expired() {
                 self.pending.borrow_mut().disconnect();
             }
-            let owned = self.pending.borrow_mut().observe(&snapshot);
+            self.observe(&snapshot);
+            self.dispatch();
+            (snapshot, standing_in)
+        }
+
+        fn observe(&self, snapshot: &WorkspaceSnapshot) {
+            let owned = self.pending.borrow_mut().observe(snapshot);
             for sequence in owned {
                 self.hold(sequence);
             }
-            self.dispatch();
-            (snapshot, standing_in)
         }
 
         pub(crate) fn presentation_inventory(&self) -> Option<Inventory> {
@@ -2615,6 +2638,24 @@ mod core_workspaces {
             self.edits.editability()
         }
 
+        pub(crate) fn batch_kill_blocker(&self, facts: &WorkspaceFacts) -> Option<&'static str> {
+            let editability = self.editability();
+            if !self.edits.transport().availability().0 {
+                Some(WorkspaceEditability::Offline.explanation())
+            } else if !editability.available() {
+                Some(editability.explanation())
+            } else if !facts.confirmed
+                || self
+                    .latest
+                    .as_ref()
+                    .is_none_or(|inventory| inventory.close.is_none())
+            {
+                Some("Wait for SpaceTerm to check its Terminal Sessions, then try again.")
+            } else {
+                None
+            }
+        }
+
         /// Whether a new edit can go to the server now: its connection is up, its first
         /// inventory is read and reconciled, and this client's retained views are applied, so an
         /// accepted creation is attached to a view that a later reading won't replace.
@@ -2722,16 +2763,7 @@ mod core_workspaces {
         /// Whether what an approval would end and remove is still exactly what the server
         /// reports now.
         pub(crate) fn close_state(&self, approval: &WorkspaceCloseApproval) -> WorkspaceCloseState {
-            let Some(inventory) = self.latest.as_ref() else {
-                return WorkspaceCloseState::Changed;
-            };
-            if !target_exists(inventory, approval.target) {
-                return WorkspaceCloseState::Missing;
-            }
-            match inventory.close_confirmation(approval.target) {
-                Some(current) if approval.ends_exactly(&current) => WorkspaceCloseState::Current,
-                _ => WorkspaceCloseState::Changed,
-            }
+            approval.state_in(self.latest.as_ref())
         }
 
         /// The title of the notice that replaces a confirmation of `approval` because what it
@@ -2807,6 +2839,27 @@ mod core_workspaces {
                 }
                 Err(reason) => WorkspaceSubmission::Refused(reason),
             }
+        }
+
+        /// Submits already reviewed targets through the same pending close pipeline. The batch
+        /// owns the answer so a refusal can be presented alongside the other outcomes.
+        pub(crate) fn close_for_batch(
+            &mut self,
+            approval: WorkspaceCloseApproval,
+            owner: OutcomeTicket,
+        ) -> Result<
+            async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
+            WorkspaceRefusalReason,
+        > {
+            let completion = self.edits.submit_owned(
+                Mutation::Close {
+                    target: approval.target,
+                    confirmation: approval.confirmation,
+                },
+                owner,
+            )?;
+            self.record_submission();
+            Ok(completion)
         }
 
         /// The oldest failed Worktree operation still to present, and its alert's presentation.
@@ -3632,6 +3685,19 @@ mod core_workspaces {
     }
 
     impl WorkspaceCloseApproval {
+        pub(crate) fn state_in(&self, inventory: Option<&Inventory>) -> WorkspaceCloseState {
+            let Some(inventory) = inventory else {
+                return WorkspaceCloseState::Changed;
+            };
+            if !target_exists(inventory, self.target) {
+                return WorkspaceCloseState::Missing;
+            }
+            match inventory.close_confirmation(self.target) {
+                Some(current) if self.ends_exactly(&current) => WorkspaceCloseState::Current,
+                _ => WorkspaceCloseState::Changed,
+            }
+        }
+
         /// Whether this approval ends exactly what `observed` names: the same boot, Panes and
         /// Terminal Sessions, and the same Tab and Workspace removals.
         pub(crate) fn ends_exactly(&self, observed: &CoreCloseConfirmation) -> bool {
@@ -4730,6 +4796,7 @@ mod core_workspaces {
                         shared_tab_order: false,
                         pending: false,
                         pending_operation: None,
+                        edit_queued: false,
                         rejected: None,
                         outcome: None,
                         unseen: Vec::new(),

@@ -1454,6 +1454,114 @@ fn cancel_after_a_refused_own_pane_close_preserves_that_pane(cx: &mut TestAppCon
 
 const REMOTE_WORKSPACE: [u8; 32] = [61; 32];
 
+#[gpui::test]
+fn workspace_batch_range_should_start_at_the_current_workspace_after_switching(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = close_harness(cx);
+    let (_, remote_key) = present_paired_machine(&harness, cx);
+    let first = workspace_row(&harness.manager, WORKSPACE_ROW.get(), cx);
+    click(first, cx);
+    cx.simulate_keystrokes("cmd-shift-e down up ctrl-2");
+    redraw(cx);
+    let (remote_id, middle_name) = cx.update(|window, cx| {
+        harness.manager.read_with(cx, |manager, cx| {
+            let middle = manager
+                .binding
+                .local()
+                .unwrap()
+                .local(CLOSE_OTHER_WORKSPACE)
+                .unwrap();
+            let remote = manager
+                .binding
+                .get(remote_key)
+                .unwrap()
+                .local(REMOTE_WORKSPACE)
+                .unwrap();
+            assert_eq!(manager.workspaces.active_workspace_id(), Some(middle));
+            assert!(manager.sidebar.read(cx).is_focused(window));
+            (
+                remote,
+                manager
+                    .workspaces
+                    .workspace(middle)
+                    .unwrap()
+                    .name()
+                    .to_owned(),
+            )
+        })
+    });
+    let last = workspace_row(&harness.manager, remote_id.get(), cx);
+    let point = cx.debug_bounds(last).unwrap().center();
+    cx.simulate_click(point, Modifiers::shift());
+    redraw(cx);
+
+    let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+    let selected = tree
+        .with_role("TreeItem")
+        .into_iter()
+        .filter(|node| node["aria"]["selected"] == true)
+        .filter_map(|node| node["aria"]["label"].as_str())
+        .collect::<BTreeSet<_>>();
+    assert_eq!(selected, BTreeSet::from([middle_name.as_str(), "Remote"]));
+}
+
+#[gpui::test]
+fn workspace_batch_kill_should_report_a_lost_reply_on_the_owning_machine(cx: &mut TestAppContext) {
+    use spaceterm_core::hierarchy::{CloseTarget, Mutation, Outcome};
+    use spaceterm_ui::{PointerConventions, a11y_testing::A11yTree};
+
+    let (harness, cx) = close_harness(cx);
+    let (remote, remote_key) = present_paired_machine(&harness, cx);
+    let remote_id = harness.manager.read_with(cx, |manager, _| {
+        manager
+            .binding
+            .get(remote_key)
+            .unwrap()
+            .local(REMOTE_WORKSPACE)
+            .unwrap()
+    });
+    let toggle = cx.update(|_, cx| match PointerConventions::get(cx) {
+        PointerConventions::ControlClickSecondary => Modifiers::command(),
+        PointerConventions::SecondaryButton => Modifiers::control(),
+    });
+    let last = workspace_row(&harness.manager, remote_id.get(), cx);
+    let point = cx.debug_bounds(last).unwrap().center();
+    cx.simulate_click(point, toggle);
+    cx.run_until_parked();
+    right_click(last, cx);
+    click("workspace-menu-batch-kill", cx);
+    assert!(A11yTree::read(cx).find_text("“Remote” (penguin)").is_some());
+    click("modal-action-close-confirm", cx);
+
+    assert!(
+        matches!(harness.closes().as_slice(), [Mutation::Close { target: CloseTarget::KillWorkspace { workspace }, .. }] if *workspace == CLOSE_WORKSPACE)
+    );
+    assert!(
+        matches!(remote.submitted().as_slice(), [Mutation::Close { target: CloseTarget::KillWorkspace { workspace }, .. }] if *workspace == REMOTE_WORKSPACE)
+    );
+    remote.set_connected(false);
+    let mut inventory = close_published();
+    inventory.revision += 1;
+    inventory
+        .workspaces
+        .retain(|workspace| workspace.id != CLOSE_WORKSPACE);
+    harness.edits.set_inventory(inventory);
+    harness.edits.answer(Outcome::Accepted {
+        target: CLOSE_WORKSPACE,
+    });
+    harness.sync(cx);
+
+    let tree = A11yTree::read(cx);
+    assert!(tree.find("Kill Workspaces Result").is_some());
+    assert!(tree.find_text("“Remote” (penguin): SpaceTerm couldn’t confirm the outcome. Check this Workspace when the Machine reconnects.").is_some());
+    assert!(tree.with_role("Label").iter().any(|node| {
+        node["aria"]["value"]
+            .as_str()
+            .is_some_and(|value| value.ends_with(": Killed."))
+    }));
+}
+
 /// Presents a paired Machine whose one Workspace runs a live Session of its own beside this
 /// computer's Workspaces, then returns to this computer's Workspace.
 fn present_paired_machine(

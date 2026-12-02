@@ -5,8 +5,9 @@ use super::workspace_chrome::{
     WorkspaceChromeStatusHosts,
 };
 use super::workspace_sidebar::{
-    CORE_WORKSPACE_BADGE, OUTSIDE_PANE_LABEL, SidebarEvent, WorkspaceMenuCommand,
-    WorkspaceRowViewModel, WorkspaceSidebar, WorktreeMenuCommand, remote_connection_status,
+    CORE_WORKSPACE_BADGE, OUTSIDE_PANE_LABEL, SidebarEvent, WorkspaceBatchCommand,
+    WorkspaceMenuCommand, WorkspaceRowViewModel, WorkspaceSidebar, WorktreeMenuCommand,
+    remote_connection_status,
 };
 #[cfg(test)]
 use super::workspace_sidebar::{SIDEBAR_MAXIMUM_WIDTH, TERMINAL_CONTENT_MINIMUM_WIDTH};
@@ -302,6 +303,7 @@ pub(crate) struct WorkspaceManager {
     pending_reveal: Option<PendingReveal>,
     close_empty_after_removal: bool,
     close_confirmation: CloseConfirmation,
+    batch_kill: workspace_batch::BatchKillState,
     /// Whether the Workspace a shared close names held the keyboard when the person asked for
     /// it. It is kept by confirmation generation, and a Review hands it to the fresh confirmation,
     /// because each confirmation takes the keyboard before an approved close moves it.
@@ -470,6 +472,7 @@ impl WorkspaceManager {
             pending_reveal: None,
             close_empty_after_removal: false,
             close_confirmation: CloseConfirmation::default(),
+            batch_kill: workspace_batch::BatchKillState::Idle,
             close_keyboard: WorkspaceCloseKeyboard::default(),
             close_start: CloseStartWait::default(),
             close_reviews: WaitingReviews::default(),
@@ -1860,6 +1863,7 @@ impl WorkspaceManager {
             }
             self.sidebar.update(cx, |sidebar, cx| {
                 sidebar.cancel_rename(cx);
+                sidebar.active_workspace_changed(workspace_id, cx);
             });
         }
         if !open_pane {
@@ -1927,7 +1931,13 @@ impl WorkspaceManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if self.close_confirmation.pending().is_some() {
+        if self.has_pending_close_confirmation() {
+            return false;
+        }
+        if self.batch_kill_running() {
+            if !window_modal_is_open(window, cx) {
+                Self::show_batch_kill_in_progress(window, cx);
+            }
             return false;
         }
         self.remember_view(window, cx);
@@ -1941,6 +1951,11 @@ impl WorkspaceManager {
 
     pub(crate) const fn has_pending_close_confirmation(&self) -> bool {
         self.close_confirmation.pending().is_some()
+            || matches!(self.batch_kill, workspace_batch::BatchKillState::Confirming)
+    }
+
+    pub(crate) const fn holds_window_for_close(&self) -> bool {
+        self.has_pending_close_confirmation() || self.batch_kill_running()
     }
 
     /// Closes a Workspace. `activate_next` moves the keyboard into the Workspace that takes its
@@ -2062,6 +2077,13 @@ impl WorkspaceManager {
                 workspace_id,
                 command,
             } => self.perform_workspace_menu_command(workspace_id, command, window, cx),
+            SidebarEvent::BatchCommand {
+                workspaces,
+                command,
+            } => match command {
+                WorkspaceBatchCommand::Detach => self.detach_workspaces(workspaces, window, cx),
+                WorkspaceBatchCommand::Kill => self.request_batch_kill(workspaces, window, cx),
+            },
             SidebarEvent::Rename {
                 workspace_id,
                 name,
@@ -3189,7 +3211,7 @@ impl WorkspaceManager {
         }
         self.revalidate_close(key, window, cx);
         if !spaceterm_ui::window_modal_is_open(window, cx)
-            && self.close_confirmation.pending().is_none()
+            && !self.has_pending_close_confirmation()
             && let Some(intent) = self.binding.get(key).and_then(|binding| binding.take_close_intent())
             // The local presentation must still name the exact creation this intent followed.
             && self.close_target(intent.local, cx) == Some(intent.core)
@@ -3221,7 +3243,7 @@ impl WorkspaceManager {
         }
         // A Review that waited for another confirmation asks about what its close ends now.
         if !spaceterm_ui::window_modal_is_open(window, cx)
-            && self.close_confirmation.pending().is_none()
+            && !self.has_pending_close_confirmation()
             && let Some((target, keyboard)) = self.close_reviews.next()
         {
             self.resume_close(
@@ -3272,17 +3294,7 @@ impl WorkspaceManager {
                 self.present_metadata(key, inventory, cx);
             }
         }
-        if std::mem::take(&mut self.close_empty_after_removal)
-            && self.workspaces.active_workspace_id().is_none()
-            && self.workspaces.parked_ids().next().is_none()
-        {
-            for (_, binding) in self.binding.iter() {
-                binding.edits().retain_until_settled(cx);
-            }
-            if cx.windows().len() == 1 {
-                crate::status_menu::show_in_dock(cx, false);
-            }
-            self.close_window(window, cx);
+        if self.close_empty_workspace_window(window, cx) {
             return;
         }
         self.reread_after_modal(window, cx);
@@ -3291,6 +3303,28 @@ impl WorkspaceManager {
         {
             self.follow_close_shortcuts(closed, repeats, window, cx);
         }
+    }
+
+    fn close_empty_workspace_window(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if !matches!(self.batch_kill, workspace_batch::BatchKillState::Idle)
+            || !std::mem::take(&mut self.close_empty_after_removal)
+            || self.workspaces.active_workspace_id().is_some()
+            || self.workspaces.parked_ids().next().is_some()
+        {
+            return false;
+        }
+        for (_, binding) in self.binding.iter() {
+            binding.edits().retain_until_settled(cx);
+        }
+        if cx.windows().len() == 1 {
+            crate::status_menu::show_in_dock(cx, false);
+        }
+        self.close_window(window, cx);
+        true
     }
 
     /// Each waiting shortcut takes the same path as a new press after the accepted close.
@@ -3864,7 +3898,7 @@ impl WorkspaceManager {
         }
         // One confirmation holds the window at a time. A Review waits for it to close, then asks
         // about what its close ends at that moment, never with that confirmation's approval.
-        if self.close_confirmation.pending().is_some() {
+        if self.has_pending_close_confirmation() {
             if request.review {
                 self.close_reviews.hold(target, request.keyboard);
                 self.reread_after_modal(window, cx);
@@ -4470,14 +4504,30 @@ impl WorkspaceManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<spaceterm_ui::ModalPresentationHandle, spaceterm_ui::ModalPresentationError> {
+        self.with_sidebar_rename_held(window, cx, on_result, |window, cx, on_result| {
+            alert.present_with_lifecycle(window, cx, on_result, on_lifecycle)
+        })
+    }
+
+    fn with_sidebar_rename_held<O, R>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        on_result: impl FnOnce(O, &mut App) + 'static,
+        present: impl FnOnce(
+            &mut Window,
+            &mut Context<Self>,
+            Box<dyn FnOnce(O, &mut App)>,
+        ) -> Result<R, spaceterm_ui::ModalPresentationError>,
+    ) -> Result<R, spaceterm_ui::ModalPresentationError> {
         let sidebar = self.sidebar.clone();
         let held = sidebar.update(cx, |sidebar, _| sidebar.hold_rename_for_modal(window));
         let release = sidebar.downgrade();
         let window_handle = window.window_handle();
-        let result = alert.present_with_lifecycle(
+        let result = present(
             window,
             cx,
-            move |outcome, cx| {
+            Box::new(move |outcome, cx| {
                 if held {
                     let _ = window_handle.update(cx, |_, window, _| {
                         // The modal returns focus as it next draws, so the hold ends after that
@@ -4492,8 +4542,7 @@ impl WorkspaceManager {
                     });
                 }
                 on_result(outcome, cx);
-            },
-            on_lifecycle,
+            }),
         );
         if held && result.is_err() {
             sidebar.update(cx, |sidebar, cx| sidebar.release_rename_hold(window, cx));
@@ -4523,7 +4572,7 @@ impl WorkspaceManager {
         // reading that follows that modal's close reviews it.
         if working.is_some()
             && local.is_some()
-            && (self.close_confirmation.pending().is_some()
+            && (self.has_pending_close_confirmation()
                 || spaceterm_ui::window_modal_is_open(window, cx))
         {
             return false;
@@ -5132,6 +5181,7 @@ impl WorkspaceManager {
                 name_version: facts.name_version,
                 edits: editability.available(),
                 edits_reason: editability.explanation(),
+                batch_kill_blocked: binding.batch_kill_blocker(facts),
                 status: binding.row_status(
                     facts.core,
                     self.workspace_inventory(workspace_id)
@@ -6130,6 +6180,7 @@ pub(crate) use desktop_requests::serve as serve_desktop_requests;
 mod direct_machines;
 mod display_order;
 mod remembered;
+mod workspace_batch;
 mod workspace_repositories;
 mod worktrees;
 
