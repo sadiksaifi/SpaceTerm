@@ -146,8 +146,7 @@ const ROW_CONTENT_GAP: f32 = 10.0;
 const SINGLE_LINE_ROW_HEIGHT: f32 = 32.0;
 const WORKTREE_LEVEL_INDENT: f32 = 14.0;
 
-/// The chip carrying a Workspace row's hover and persistent selection. An emphasized selection
-/// marks a sidebar with keyboard focus.
+/// The chip carrying a sidebar row's hover and selection paint.
 fn row_chip(
     selected: bool,
     emphasized: bool,
@@ -220,8 +219,7 @@ fn row_paint(
         .host_colors(spaceterm_ui::ControlHost::Panel)
         .clone();
     // The chip's paints are read before the selected colors are promoted below, because that
-    // promotion is what the row's text and icons consume. A keyboard-focused sidebar emphasizes
-    // its selection in the accent color, like an AppKit source list, and draws no focus ring.
+    // promotion is what the row's text and icons consume.
     let selection_colors = if emphasized {
         crate::ui::selection_chip::emphasized_selection_colors(&row_colors)
     } else if appearance.active {
@@ -441,12 +439,12 @@ impl WorkspaceSidebar {
             binding,
         } = row;
         let row_background = row_background(appearance);
-        let emphasized = appearance.active && self.has_visible_focus(window);
         let lifted = role == RowRole::Lifted;
         // A row outside the list takes no input and keeps the selection it showed.
         let detached = role != RowRole::InList;
+        let key = SidebarRowKey::Workspace(workspace_id);
         let animated_selection = match role {
-            RowRole::InList => self.selected_key() == Some(SidebarRowKey::Workspace(workspace_id)),
+            RowRole::InList => self.selected_key() == Some(key),
             RowRole::Lifted => active && self.batch_selection.is_none(),
             RowRole::Leaving { selected } => selected,
         };
@@ -456,19 +454,20 @@ impl WorkspaceSidebar {
                 .as_ref()
                 .is_some_and(|set| set.contains(&workspace_id));
         let selected = animated_selection || batch_selected;
+        let menu_target = !detached && self.menu_targets(key);
+        let highlighted = selected || menu_target;
+        let emphasized = menu_target || self.emphasizes_keyboard_selection(window, appearance);
         let RowHover {
             level: hover,
             tracker,
         } = hover;
         let hover = if appearance.active { hover } else { 0.0 };
         let level = f64::from(hover);
-        let (chip, row_colors) = row_paint(selected, emphasized, hover, appearance, cx);
-        let chip = if detached {
-            chip
-        } else if self.workspace_reorder.motion(workspace_id, cx).lifted {
+        let (chip, row_colors) = row_paint(highlighted, emphasized, hover, appearance, cx);
+        let chip = if !detached && self.workspace_reorder.motion(workspace_id, cx).lifted {
             chip.landing(row_colors.row_foreground)
         } else {
-            self.outline_menu_target(chip, SidebarRowKey::Workspace(workspace_id), appearance)
+            chip
         };
         let expanded = worktrees.as_ref().map(|section| section.expanded);
         // A disclosing row describes the Workspace: its pin moves to line 1, and while expanded
@@ -508,8 +507,8 @@ impl WorkspaceSidebar {
         // The Remote connection status takes line 2 from the repository, as it takes it from the
         // directory.
         let repository = repository.filter(|_| remote_status.is_none());
-        let pull_request_paint = appearance.colors.pull_request(if selected {
-            appearance.colors.row_selected_background
+        let pull_request_paint = appearance.colors.pull_request(if highlighted {
+            row_colors.row_selected_background
         } else {
             crate::ui::workspace_frame::base_surface(&appearance.colors)
         });
@@ -540,7 +539,7 @@ impl WorkspaceSidebar {
         let detail_paint = detail_color.map(|color| {
             under_pointer(workspace_row_status_paint(
                 color,
-                selected,
+                highlighted,
                 4.5,
                 &row_colors,
             ))
@@ -549,7 +548,7 @@ impl WorkspaceSidebar {
         let icon_paint = remote_color.map(|color| {
             under_pointer(workspace_row_status_paint(
                 color,
-                selected,
+                highlighted,
                 3.0,
                 &row_colors,
             ))
@@ -857,7 +856,6 @@ impl WorkspaceSidebar {
                 sidebar.activate_workspace_row(workspace_id, cx);
             });
         });
-        let key = SidebarRowKey::Workspace(workspace_id);
         let selector = format!("workspace-menu-controls-{}", workspace_id.get());
         let menu = if let Some(selection) = self.batch_menu_selection(key) {
             let rows: Vec<_> = self
@@ -1106,10 +1104,10 @@ impl WorkspaceSidebar {
         cx: &App,
     ) -> SelectionOverlay {
         let workspace_id = key.workspace_id();
-        let emphasized = appearance.active && self.has_visible_focus(window);
+        let emphasized =
+            self.menu_targets(key) || self.emphasizes_keyboard_selection(window, appearance);
         let hover = if appearance.active { hover } else { 0.0 };
         let (chip, _) = row_paint(true, emphasized, hover, appearance, cx);
-        let chip = self.outline_menu_target(chip, key, appearance);
         let motion = self.workspace_reorder.motion(workspace_id, cx);
         // A lifted Workspace shows where a release would land it instead. One that settles from
         // a drop carries the selection with what remains of its lift.
@@ -1187,22 +1185,17 @@ impl WorkspaceSidebar {
         )
     }
 
-    /// Outlines every row the open menu acts on, independently of the selection paint.
-    fn outline_menu_target(
+    fn menu_targets(&self, key: SidebarRowKey) -> bool {
+        self.menu.as_ref().is_some_and(|menu| menu.targets(key))
+    }
+
+    /// While a row menu is open, the accent identifies its targets.
+    fn emphasizes_keyboard_selection(
         &self,
-        chip: SelectionChip,
-        key: SidebarRowKey,
+        window: &Window,
         appearance: &crate::ui::appearance::ChromeAppearance,
-    ) -> SelectionChip {
-        if self.menu.as_ref().is_some_and(|menu| menu.targets(key)) {
-            chip.outlined(
-                appearance
-                    .host_colors(spaceterm_ui::ControlHost::Panel)
-                    .primary_background,
-            )
-        } else {
-            chip
-        }
+    ) -> bool {
+        self.menu.is_none() && appearance.active && self.has_visible_focus(window)
     }
 
     /// Decorates a row with its context menu, which the keyboard opens from the selected row.
@@ -1882,15 +1875,16 @@ impl WorkspaceSidebar {
         let key = SidebarRowKey::Worktree(workspace_id, worktree_id);
         // A row of a Workspace that left keeps whether it carried the selection.
         let selected = departed_selection.unwrap_or_else(|| self.selected_key() == Some(key));
-        let emphasized = appearance.active && self.has_visible_focus(window);
+        // A closing row draws its face alone, which takes no input.
+        let closing = fade.is_none();
+        let menu_target = !closing && self.menu_targets(key);
+        let highlighted = selected || menu_target;
+        let emphasized = menu_target || self.emphasizes_keyboard_selection(window, appearance);
         let hover = match &fade {
             Some(fade) if appearance.active => fade.level,
             _ => 0.0,
         };
-        let (chip, row_colors) = row_paint(selected, emphasized, hover, appearance, cx);
-        let chip = self.outline_menu_target(chip, key, appearance);
-        // A closing row draws its face alone, which takes no input.
-        let closing = fade.is_none();
+        let (chip, row_colors) = row_paint(highlighted, emphasized, hover, appearance, cx);
         let openable = worktree.openable() && !closing;
         // A Worktree with no Tabs reads as secondary until it is opened.
         let title_color = if worktree.has_tabs && !worktree.missing {
@@ -1956,7 +1950,7 @@ impl WorkspaceSidebar {
                 SharedString::from("Directory missing"),
                 Some(workspace_row_status_paint(
                     row_colors.warning,
-                    selected,
+                    highlighted,
                     4.5,
                     &row_colors,
                 )),
@@ -1973,8 +1967,8 @@ impl WorkspaceSidebar {
         } else {
             (worktree.directory.clone(), None, format!("{selector}-path"))
         };
-        let pull_request_paint = appearance.colors.pull_request(if selected {
-            appearance.colors.row_selected_background
+        let pull_request_paint = appearance.colors.pull_request(if highlighted {
+            row_colors.row_selected_background
         } else {
             crate::ui::workspace_frame::base_surface(&appearance.colors)
         });

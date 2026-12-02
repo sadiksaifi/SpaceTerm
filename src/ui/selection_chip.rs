@@ -102,7 +102,7 @@ impl ChipPaint {
     }
 }
 
-/// The selection paints of a collection with keyboard focus in an active window. The accent is
+/// The selection paints used for keyboard focus and sidebar context menu targets. The accent is
 /// opaque, so a chip painted from these colors skips the window's material.
 pub(crate) fn emphasized_selection_colors(
     colors: &crate::appearance::ChromeColors,
@@ -129,12 +129,9 @@ pub(crate) fn emphasized_selection_colors(
 pub(crate) struct SelectionChip {
     shape: ChipShape,
     paint: ChipPaint,
-    outline: Option<Color>,
     landing: Option<Color>,
 }
 
-/// The width of the outline that marks the item a context menu acts on.
-const MENU_TARGET_OUTLINE: f32 = 2.0;
 /// How much of its color's opacity the dashed edge of a landing place keeps, so it marks the
 /// place without competing with the item's faded face.
 const LANDING_EDGE_OPACITY: u8 = 77;
@@ -148,7 +145,6 @@ impl SelectionChip {
         Self {
             shape,
             paint,
-            outline: None,
             landing: None,
         }
     }
@@ -156,13 +152,6 @@ impl SelectionChip {
     /// Edges the chip with a dashed line in `color`, marking the place a dragged item would land.
     pub(crate) const fn landing(mut self, color: Color) -> Self {
         self.landing = Some(color);
-        self
-    }
-
-    /// Outlines the chip in `color`, as a source list marks the item its context menu acts on
-    /// without selecting it.
-    pub(crate) const fn outlined(mut self, color: Color) -> Self {
-        self.outline = Some(color);
         self
     }
 
@@ -212,13 +201,8 @@ impl SelectionChip {
                 }
             })
             .when_some(fill, |chip, fill| chip.bg(gpui_color(fill)))
-            .when_some(self.outline.or(rim), |chip, edge| {
-                let width = if self.outline.is_some() {
-                    MENU_TARGET_OUTLINE
-                } else {
-                    HAIRLINE
-                };
-                chip.border(px(width)).border_color(gpui_color(edge))
+            .when_some(rim, |chip, edge| {
+                chip.border(px(HAIRLINE)).border_color(gpui_color(edge))
             })
             .when_some(self.landing, |chip, edge| {
                 chip.child(dashed_edge(

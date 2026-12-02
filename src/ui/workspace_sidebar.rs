@@ -859,9 +859,8 @@ impl WorkspaceSidebar {
         {
             return false;
         }
-        // Like a source list, a secondary click leaves the selection and focus where they were and
-        // outlines the rows its menu acts on, so closing the menu or its alert returns typing to
-        // the Pane. The keyboard opens the menu only on the selected row of the focused sidebar.
+        // A secondary click highlights the menu targets while preserving selection and stored
+        // focus. The keyboard opens the menu from the selected row of the focused sidebar.
         self.menu_from_sidebar = self.focus.is_focused(window);
         self.rename = None;
         self.menu = Some(OpenRowMenu {
