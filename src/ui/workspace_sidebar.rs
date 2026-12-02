@@ -1834,6 +1834,21 @@ impl WorkspaceSidebar {
         self.range_anchor = None;
     }
 
+    pub(super) fn active_workspace_changed(
+        &mut self,
+        workspace: WorkspaceId,
+        cx: &mut Context<Self>,
+    ) {
+        if self.batch_selection.is_none()
+            && self
+                .cursor
+                .is_some_and(|key| key.workspace_id() != workspace)
+        {
+            self.cursor = None;
+            cx.notify();
+        }
+    }
+
     fn keyboard_position(&self, keys: &[(SidebarRowKey, bool)]) -> Option<usize> {
         let selected = self.keyboard_key()?;
         keys.iter().position(|(key, _)| *key == selected)

@@ -262,6 +262,78 @@ fn model(core: &Rc<DelayedCore>) -> (WorkspaceEditSource, Workspaces) {
 }
 
 #[test]
+fn workspace_transport_replacement_keeps_the_outgoing_rejection() {
+    let outgoing = DelayedCore::new();
+    let (source, mut window) = model(&outgoing);
+    let workspace = outgoing.inventory().workspaces[0].id;
+    let approval = window
+        .close_approval(spaceterm_core::hierarchy::CloseTarget::KillWorkspace { workspace })
+        .unwrap();
+    let owner = source.owner();
+    let reply = window.close_for_batch(approval, owner.ticket()).unwrap();
+    {
+        let mut delivery = outgoing.0.borrow_mut();
+        delivery.snapshot.connected = false;
+        delivery.snapshot.pending = false;
+        delivery.snapshot.rejected = delivery.snapshot.pending_operation.take();
+        delivery.original = None;
+    }
+
+    source.replace_transport(Rc::new(super::super::UnavailableEdits::default()));
+    assert_eq!(reply.try_recv(), Ok(Err(WorkspaceRefusalReason::Offline)));
+
+    let incoming = DelayedCore::new();
+    source.replace_transport(incoming.clone());
+    let rename = Mutation::RenameWorkspace {
+        workspace,
+        version: 0,
+        name: "Ready".to_owned(),
+    };
+    assert_eq!(
+        source.submit(rename.clone()),
+        WorkspaceSubmission::Submitted
+    );
+    assert_eq!(incoming.dispatched(), [rename]);
+}
+
+#[test]
+fn workspace_restart_rejects_a_batch_close_queued_behind_an_ordinary_edit() {
+    use super::super::pending::PendingEdits;
+    use spaceterm_core::hierarchy::CloseTarget;
+
+    let core = DelayedCore::new();
+    let inventory = core.inventory();
+    let workspace = inventory.workspaces[0].id;
+    let ordinary = Mutation::RenameWorkspace {
+        workspace,
+        version: 0,
+        name: "Waiting".to_owned(),
+    };
+    let target = CloseTarget::KillWorkspace { workspace };
+    let close = Mutation::Close {
+        target,
+        confirmation: inventory.close_confirmation(target).unwrap(),
+    };
+    let (reply, result) = async_channel::bounded(1);
+    let owner = Rc::new(std::cell::Cell::new(None));
+    let mut pending = PendingEdits::default();
+    pending.push(ordinary.clone(), None, None, None).unwrap();
+    pending.dispatched(ordinary.clone());
+    pending
+        .push(close, Some(reply), Some(Rc::downgrade(&owner)), None)
+        .unwrap();
+    pending.follow_restart(true, std::time::Instant::now());
+    let mut snapshot = core.snapshot();
+    snapshot.connected = false;
+    snapshot.rejected = Some(ordinary.clone());
+
+    let _ = pending.observe(&snapshot);
+
+    assert_eq!(result.try_recv(), Ok(Err(WorkspaceRefusalReason::Offline)));
+    assert_eq!(pending.next_dispatch(), Some(ordinary));
+}
+
+#[test]
 fn a_queued_direct_close_keeps_its_original_control_fence_and_requires_review_after_takeover() {
     use spaceterm_core::hierarchy::{CloseTarget, ConfirmedControl};
     for close_tab in [false, true] {

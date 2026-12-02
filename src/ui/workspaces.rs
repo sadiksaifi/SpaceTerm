@@ -112,6 +112,11 @@ mod core_workspaces {
     pub(crate) trait WorkspaceEdits {
         fn snapshot(&self) -> WorkspaceSnapshot;
 
+        /// Stops an unclaimed submission and reports the outgoing transport's last disposition.
+        fn snapshot_for_replacement(&self) -> WorkspaceSnapshot {
+            self.snapshot()
+        }
+
         /// Whether this client is connected, and whether an edit already waits for an answer.
         /// Rendering reads this for every control, so it copies no hierarchy.
         fn availability(&self) -> (bool, bool);
@@ -142,6 +147,10 @@ mod core_workspaces {
     impl WorkspaceEdits for WorkspaceClient {
         fn snapshot(&self) -> WorkspaceSnapshot {
             Self::snapshot(self)
+        }
+
+        fn snapshot_for_replacement(&self) -> WorkspaceSnapshot {
+            Self::snapshot_for_replacement(self)
         }
 
         fn availability(&self) -> (bool, bool) {
@@ -480,6 +489,16 @@ mod core_workspaces {
         /// An operation already dispatched resolves through the journal the new transport
         /// reads, and every follower hears of the change.
         pub(crate) fn replace_transport(&self, edits: Rc<dyn WorkspaceEdits>) {
+            if self.has_pending() {
+                let previous = self.transport();
+                if !Rc::ptr_eq(&previous, &edits) {
+                    self.follow_restart();
+                    self.observe(&WorkspaceSnapshot {
+                        connected: false,
+                        ..previous.snapshot_for_replacement()
+                    });
+                }
+            }
             self.generation.set(self.generation.get().wrapping_add(1));
             for sequence in self.acknowledged.borrow().iter() {
                 edits.presented(*sequence);
@@ -671,12 +690,16 @@ mod core_workspaces {
             if self.restart_expired() {
                 self.pending.borrow_mut().disconnect();
             }
-            let owned = self.pending.borrow_mut().observe(&snapshot);
+            self.observe(&snapshot);
+            self.dispatch();
+            (snapshot, standing_in)
+        }
+
+        fn observe(&self, snapshot: &WorkspaceSnapshot) {
+            let owned = self.pending.borrow_mut().observe(snapshot);
             for sequence in owned {
                 self.hold(sequence);
             }
-            self.dispatch();
-            (snapshot, standing_in)
         }
 
         pub(crate) fn presentation_inventory(&self) -> Option<Inventory> {

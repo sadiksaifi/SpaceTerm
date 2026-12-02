@@ -1462,8 +1462,10 @@ fn workspace_batch_range_should_start_at_the_current_workspace_after_switching(
     let (_, remote_key) = present_paired_machine(&harness, cx);
     let first = workspace_row(&harness.manager, WORKSPACE_ROW.get(), cx);
     click(first, cx);
+    cx.simulate_keystrokes("cmd-shift-e down up ctrl-2");
+    redraw(cx);
     let (remote_id, middle_name) = cx.update(|window, cx| {
-        harness.manager.update(cx, |manager, cx| {
+        harness.manager.read_with(cx, |manager, cx| {
             let middle = manager
                 .binding
                 .local()
@@ -1476,7 +1478,8 @@ fn workspace_batch_range_should_start_at_the_current_workspace_after_switching(
                 .unwrap()
                 .local(REMOTE_WORKSPACE)
                 .unwrap();
-            manager.activate_workspace(middle, window, cx);
+            assert_eq!(manager.workspaces.active_workspace_id(), Some(middle));
+            assert!(manager.sidebar.read(cx).is_focused(window));
             (
                 remote,
                 manager
@@ -1488,7 +1491,6 @@ fn workspace_batch_range_should_start_at_the_current_workspace_after_switching(
             )
         })
     });
-    redraw(cx);
     let last = workspace_row(&harness.manager, remote_id.get(), cx);
     let point = cx.debug_bounds(last).unwrap().center();
     cx.simulate_click(point, Modifiers::shift());

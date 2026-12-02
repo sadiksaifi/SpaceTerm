@@ -451,12 +451,12 @@ impl PendingEdits {
                     .front_mut()
                     .expect("matched rejected operation")
                     .dispatched = false;
-                return owned;
-            }
-            let edit = self.edits.pop_front().expect("matched rejected operation");
-            self.disconnected |= edit.reject_disconnected();
-            if let Some(ids) = edit.creation {
-                self.reject_dependencies(ids);
+            } else {
+                let edit = self.edits.pop_front().expect("matched rejected operation");
+                self.disconnected |= edit.reject_disconnected();
+                if let Some(ids) = edit.creation {
+                    self.reject_dependencies(ids);
+                }
             }
         }
         if !snapshot.connected {

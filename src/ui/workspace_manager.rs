@@ -1863,6 +1863,7 @@ impl WorkspaceManager {
             }
             self.sidebar.update(cx, |sidebar, cx| {
                 sidebar.cancel_rename(cx);
+                sidebar.active_workspace_changed(workspace_id, cx);
             });
         }
         if !open_pane {
