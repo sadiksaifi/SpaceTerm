@@ -696,6 +696,11 @@ fn execute(
                 else {
                     return Err(Code::ProtocolError.into());
                 };
+                // The preview shows the inventory, so it may sign only a review naming exactly
+                // the Tabs, Panes and Terminal Sessions that inventory shows.
+                if !removal.matches_inventory(&initial.inventory) {
+                    return Err(Code::Changed.into());
+                }
                 let effects = removal_effects(&initial, &removal, journal.client_id())?;
                 let (token, expires_at) = consent::issue(
                     initial.core,

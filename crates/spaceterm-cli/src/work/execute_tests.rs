@@ -686,6 +686,48 @@ fn worktree_removal_targets_the_worktree_its_workspace_is_pinned_in() {
 }
 
 #[test]
+fn worktree_removal_preview_refuses_a_review_that_names_sessions_it_did_not_show() {
+    use spaceterm_core::worktree::AffectedTab;
+    // Another client starts a Terminal Session in the affected Tab after the CLI read the
+    // inventory and before the Core reviewed the removal.
+    let mut initial = worktree_workspace();
+    let sessions = &mut initial.close.as_mut().unwrap().sessions;
+    sessions
+        .iter_mut()
+        .find(|s| s.id == id(22))
+        .unwrap()
+        .session = None;
+    let removal = Removal {
+        boot: id(9),
+        confirmation: id(70),
+        root: "/repo".into(),
+        path: "/trees/feature".into(),
+        changes: false,
+        submodules: false,
+        tabs: vec![AffectedTab {
+            workspace: id(3),
+            tab: id(12),
+            panes: vec![ConfirmedPane {
+                id: id(22),
+                session: Some(id(22)),
+            }],
+        }],
+    };
+    let script = Rc::new(RefCell::new(Script {
+        inventories: VecDeque::from([initial]),
+        replies: VecDeque::from([ReadReply::Removal(removal)]),
+        ..Default::default()
+    }));
+    let output = run_script(
+        &["worktree", "remove", "--workspace", "feature"],
+        &env(),
+        &script,
+    );
+    assert_eq!(output.envelope.error.unwrap().code, Code::Changed);
+    assert!(output.envelope.data.body.get("confirmation").is_none());
+}
+
+#[test]
 fn worktree_removal_needs_a_workspace_pinned_in_a_worktree() {
     let mut initial = worktree_workspace();
     initial.workspaces[2].pinned_directory = None;
