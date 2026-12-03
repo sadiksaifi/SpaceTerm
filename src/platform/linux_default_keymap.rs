@@ -474,6 +474,8 @@ mod tests {
                     Command::KillWorkspace
                         | Command::ShowRepositoryStatus
                         | Command::NewWorktree
+                        | Command::NewWorkspaceInGroup
+                        | Command::NewScratchWorkspaceInGroup
                         | Command::About
                 ) {
                     KeybindingState::Unassigned
