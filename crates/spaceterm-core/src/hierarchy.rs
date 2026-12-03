@@ -261,6 +261,89 @@ impl State {
         record.outcome = outcome;
         Ok(())
     }
+    /// Creates the Workspace of the new Worktree `path`, pinned there, with one Tab whose Root Pane
+    /// starts there. `creator` controls that Pane, or nobody until first selection.
+    ///
+    /// The Workspace joins the Group of the Workspace `source` it was created from. When `source`
+    /// is in no Group, both join a new Group named for the repository whose Main Worktree is
+    /// `root`, with `named_at` as its naming time.
+    pub fn add_worktree_workspace(
+        &mut self,
+        creator: Option<Id>,
+        source: Id,
+        root: &Path,
+        path: PathBuf,
+        named_at: u64,
+    ) -> Result<Id, Refusal> {
+        if self.full() {
+            return Err(Refusal::Capacity);
+        }
+        let new_id = || crate::protocol::random().map_err(|_| Refusal::Failed);
+        let (id, tab, pane) = (new_id()?, new_id()?, new_id()?);
+        let group = match self
+            .inventory
+            .workspaces
+            .iter_mut()
+            .find(|w| w.id == source)
+        {
+            Some(source) => {
+                if source.group.is_none() {
+                    source.group = Some(Group {
+                        id: new_id()?,
+                        name: directory_name(name_directory(root)),
+                        named_at,
+                    });
+                    source.group_version += 1;
+                }
+                source.group.clone()
+            }
+            None => None,
+        };
+        self.names.push(WorkspaceName {
+            workspace: id,
+            custom: None,
+            automatic_base: String::new(),
+        });
+        self.inventory.workspaces.push(Workspace {
+            id,
+            name: String::new(),
+            name_version: 0,
+            pin_version: 0,
+            pinned_directory: Some(path.clone()),
+            root_tab: tab,
+            group,
+            group_version: 0,
+            tabs: vec![Tab {
+                worktree_membership: WorktreeMembership::Following,
+                worktree: None,
+                worktree_repository: None,
+                id: tab,
+                root_pane: pane,
+                panes: vec![Pane {
+                    id: pane,
+                    source: None,
+                    side: Side::Right,
+                    starting_directory: path,
+                    current_directory: None,
+                    repository_directory: None,
+                    presentation: None,
+                    observers: Default::default(),
+                    activity: None,
+                    confirmed_directory: None,
+                    creator,
+                }],
+            }],
+        });
+        self.recalculate_names();
+        self.inventory.revision = self.inventory.revision.saturating_add(1);
+        Ok(id)
+    }
+    /// Whether this Core holds as many Workspaces, Tabs or Panes as it can.
+    fn full(&self) -> bool {
+        self.inventory.workspaces.len() >= MAX_WORKSPACES
+            || self.tab_count() >= MAX_TABS
+            || self.pane_count() >= MAX_PANES
+    }
     /// Opens a Tab whose Pane `creator` controls, or nobody until first selection.
     pub fn add_worktree_tab(
         &mut self,
@@ -429,6 +512,9 @@ impl State {
                 target: CloseTarget::Worktree { .. },
                 ..
             } => return Ok(Outcome::Invalid),
+            Mutation::Worktree(crate::worktree::Operation::Create { .. }) if self.full() => {
+                return Ok(Outcome::Limit);
+            }
             Mutation::Worktree(_) => return Ok(Outcome::Pending),
             Mutation::Close {
                 target,
@@ -505,10 +591,7 @@ impl State {
                 {
                     return Ok(Outcome::Invalid);
                 }
-                if self.inventory.workspaces.len() >= MAX_WORKSPACES
-                    || self.pane_count() >= MAX_PANES
-                    || self.tab_count() >= MAX_TABS
-                {
+                if self.full() {
                     return Ok(Outcome::Limit);
                 }
                 let id = new_id()?;
@@ -972,21 +1055,12 @@ impl State {
                 .as_deref()
                 .or_else(|| root.map(Pane::presented_directory))
                 .map(name_directory);
-            let mut base = match directory {
-                Some(directory) if Some(directory) != self.home_directory.as_deref() => directory
-                    .file_name()
-                    .map(|n| n.to_string_lossy().into_owned())
-                    .unwrap_or_else(|| "/".into()),
+            let base = match directory {
+                Some(directory) if Some(directory) != self.home_directory.as_deref() => {
+                    directory_name(directory)
+                }
                 _ => "Default".into(),
             };
-            // Leave room for the largest collision suffix within the protocol name bound.
-            base.retain(|character| !character.is_control());
-            while base.len() > 251 {
-                base.pop();
-            }
-            if base.trim().is_empty() {
-                base = "/".into();
-            }
             // Reserve unchanged identities before allocating names for moving Workspaces.
             if naming.automatic_base == base && occupied.insert(workspace.name.clone()) {
                 continue;
@@ -1132,6 +1206,22 @@ fn name_directory(directory: &Path) -> &Path {
         .parent()
         .filter(|parent| kept_inside && parent.file_name().is_some())
         .unwrap_or(directory)
+}
+
+/// The automatic name `directory` gives. It leaves room for the largest collision suffix within
+/// the protocol name bound.
+fn directory_name(directory: &Path) -> String {
+    let mut name = directory
+        .file_name()
+        .map_or_else(|| "/".into(), |n| n.to_string_lossy().into_owned());
+    name.retain(|character| !character.is_control());
+    while name.len() > 251 {
+        name.pop();
+    }
+    if name.trim().is_empty() {
+        name = "/".into();
+    }
+    name
 }
 
 /// Whether `name` can name a Workspace or a Workspace Group.
@@ -1515,6 +1605,169 @@ mod tests {
                 .unwrap(),
             Outcome::StaleConfirmation
         );
+    }
+
+    /// One Workspace pinned to `/repo`, the Main Worktree, as device `[1; 32]` created it.
+    fn repository_workspace(state: &mut State) -> Id {
+        let create = Mutation::CreateWorkspace {
+            name: String::new(),
+            directory: Some("/repo".into()),
+            control: CreateControl::Creator,
+        };
+        let sequence = state.next_sequence([1; 32]);
+        match state.apply([1; 32], sequence, create, "/home/test".as_ref(), |_| true) {
+            Ok(Outcome::Accepted { target }) => target,
+            other => panic!("create a Workspace: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_new_worktree_gets_its_own_pinned_workspace_in_a_group_with_its_source() {
+        let mut state = State::empty();
+        let source = repository_workspace(&mut state);
+
+        let created = state
+            .add_worktree_workspace(
+                Some([2; 32]),
+                source,
+                "/repo".as_ref(),
+                "/trees/feature".into(),
+                40,
+            )
+            .unwrap();
+
+        let [source, created] = [source, created].map(|id| {
+            state
+                .inventory
+                .workspaces
+                .iter()
+                .find(|w| w.id == id)
+                .unwrap()
+                .clone()
+        });
+        let group = source
+            .group
+            .clone()
+            .expect("the source joins the new Group");
+        assert_eq!((group.name.as_str(), group.named_at), ("repo", 40));
+        assert_eq!(source.group_version, 1);
+        assert_eq!(created.group, Some(group));
+        assert_eq!(
+            (created.name.as_str(), created.pinned_directory.as_deref()),
+            ("feature", Some(Path::new("/trees/feature")))
+        );
+        let [tab] = created.tabs.as_slice() else {
+            panic!("one Tab")
+        };
+        assert_eq!(created.root_tab, tab.id);
+        assert_eq!(
+            (
+                tab.panes.len(),
+                tab.panes[0].id == tab.root_pane,
+                tab.panes[0].starting_directory.as_path(),
+                tab.panes[0].creator
+            ),
+            (1, true, Path::new("/trees/feature"), Some([2; 32]))
+        );
+        state.validate().unwrap();
+    }
+
+    #[test]
+    fn a_new_worktree_joins_its_sources_group_and_leaves_the_source_as_it_was() {
+        let mut state = State::empty();
+        let source = repository_workspace(&mut state);
+        let group = Group {
+            id: [6; 32],
+            name: "work".into(),
+            named_at: 7,
+        };
+        state
+            .apply(
+                [1; 32],
+                2,
+                Mutation::SetWorkspaceGroup {
+                    workspace: source,
+                    version: 0,
+                    group: Some(group.clone()),
+                },
+                "/home/test".as_ref(),
+                |_| true,
+            )
+            .unwrap();
+
+        state
+            .add_worktree_workspace(None, source, "/proj/.bare".as_ref(), "/proj/b".into(), 40)
+            .unwrap();
+        state
+            .add_worktree_workspace(None, [9; 32], "/proj/.bare".as_ref(), "/proj/c".into(), 40)
+            .unwrap();
+
+        let groups: Vec<_> = state
+            .inventory
+            .workspaces
+            .iter()
+            .map(|w| (w.group.clone(), w.group_version))
+            .collect();
+        assert_eq!(
+            groups,
+            [(Some(group.clone()), 1), (Some(group), 0), (None, 0)],
+            "a source gone since creation started leaves the new Workspace in no Group"
+        );
+    }
+
+    /// `git clone --bare <url> /proj/.bare` names its Group for the project.
+    #[test]
+    fn a_new_group_is_named_for_the_parent_of_a_bare_main_worktree() {
+        let mut state = State::empty();
+        let source = repository_workspace(&mut state);
+        state
+            .add_worktree_workspace(None, source, "/proj/.bare".as_ref(), "/proj/b".into(), 1)
+            .unwrap();
+        assert_eq!(
+            state.inventory.workspaces[0]
+                .group
+                .as_ref()
+                .map(|g| g.name.as_str()),
+            Some("proj")
+        );
+    }
+
+    #[test]
+    fn worktree_creation_is_limited_to_the_workspaces_a_core_holds() {
+        let mut state = State::empty();
+        let source = repository_workspace(&mut state);
+        for index in 1..MAX_WORKSPACES {
+            state
+                .add_worktree_workspace(
+                    None,
+                    source,
+                    "/repo".as_ref(),
+                    format!("/t/{index}").into(),
+                    1,
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            state.add_worktree_workspace(None, source, "/repo".as_ref(), "/t/over".into(), 1),
+            Err(Refusal::Capacity)
+        );
+        let create = Mutation::Worktree(crate::worktree::Operation::Create {
+            workspace: source,
+            root: "/repo".into(),
+            path: "/t/over".into(),
+            branch: crate::worktree::Branch::Existing {
+                name: "main".into(),
+            },
+            control: CreateControl::Creator,
+        });
+        let sequence = state.next_sequence([1; 32]);
+        assert_eq!(
+            state
+                .apply([1; 32], sequence, create, "/home/test".as_ref(), |_| true)
+                .unwrap(),
+            Outcome::Limit
+        );
+        assert_eq!(state.inventory.workspaces.len(), MAX_WORKSPACES);
     }
 
     #[test]

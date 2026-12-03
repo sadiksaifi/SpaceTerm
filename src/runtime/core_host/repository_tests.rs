@@ -458,7 +458,13 @@ fn git_reads_publish_external_changes_to_two_clients_and_keep_a_workspace_whose_
     let envelope = retained.envelope();
     let restored = *envelope.shared;
     assert!(restored.inventory.repositories.is_none());
-    assert!(restored.inventory.workspaces.iter().any(|w| w.id == workspace));
+    assert!(
+        restored
+            .inventory
+            .workspaces
+            .iter()
+            .any(|w| w.id == workspace)
+    );
     assert!(!tree.exists());
     assert!(missing.workspaces.iter().any(|w| w.id == workspace));
     host.shutdown().unwrap();
@@ -1154,7 +1160,7 @@ fn machine_removal_protects_pins_in_unattached_workspaces_and_rechecks_missing_l
 }
 
 #[test]
-fn created_worktrees_use_gits_physical_directory_in_saved_membership() {
+fn a_created_worktree_gets_a_workspace_pinned_to_gits_physical_directory_in_a_group() {
     use spaceterm_core::{
         hierarchy::Outcome,
         worktree::{Branch, BranchName, Operation},
@@ -1186,13 +1192,20 @@ fn created_worktrees_use_gits_physical_directory_in_saved_membership() {
         panic!("creation through alias: {result:?}")
     };
     let inventory = workspace_inventory(&mut host);
-    let tab = inventory
-        .workspaces
-        .iter()
-        .flat_map(|w| &w.tabs)
-        .find(|t| t.id == target)
-        .unwrap();
-    assert_eq!(tab.panes[0].starting_directory, actual.join("created"));
+    let [source, created] = inventory.workspaces.as_slice() else {
+        panic!("the Worktree has its own Workspace")
+    };
+    assert_eq!(created.id, target);
+    let physical = actual.join("created");
+    assert_eq!(created.pinned_directory.as_ref(), Some(&physical));
+    assert_eq!(created.tabs[0].panes[0].starting_directory, physical);
+    assert_eq!(created.name, "created");
+    let group = source.group.as_ref().expect("the source forms a Group");
+    assert_eq!(created.group.as_ref(), Some(group));
+    assert_eq!(
+        Some(group.name.as_str()),
+        git.0.file_name().and_then(|n| n.to_str())
+    );
     host.shutdown().unwrap();
 }
 

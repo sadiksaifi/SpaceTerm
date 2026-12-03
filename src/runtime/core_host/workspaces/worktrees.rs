@@ -361,7 +361,9 @@ impl WorkspaceHost {
             preparing::Prepared::Write(write) => {
                 let checked = (|| {
                     if let Some(removal) = &write.removal {
-                        removal.apply(device, &self.inventory(), &mut next)?;
+                        removal
+                            .apply(device, &self.inventory(), &mut next)
+                            .map_err(Outcome::WorktreeFailed)?;
                     }
                     if let Some(Mutation::Worktree(Operation::Create {
                         workspace,
@@ -373,21 +375,17 @@ impl WorkspaceHost {
                         .outcome(device, sequence)
                         .map(|record| &record.mutation)
                     {
-                        // Reserve capacity before Git starts, without publishing a speculative Tab.
+                        // Reserve capacity before Git starts, without publishing a speculative
+                        // Workspace.
                         next.clone()
-                            .add_worktree_tab(
-                                Some(device),
-                                *workspace,
-                                root.clone(),
-                                path.clone(),
-                                path.clone(),
-                            )
-                            .map_err(|_| Error::Unavailable)?;
+                            .add_worktree_workspace(Some(device), *workspace, root, path.clone(), 0)
+                            .map_err(created_outcome)?;
                     }
                     Ok(())
                 })();
-                if let Err(error) = checked {
-                    return self.settle_worktree(device, sequence, Err(error));
+                if let Err(outcome) = checked {
+                    let unchanged = self.state.clone();
+                    return self.conclude_worktree(device, sequence, unchanged, outcome);
                 }
                 // Durable closure precedes ending reviewed Sessions and starting the Git write.
                 self.commit_retained(next)?;
@@ -468,11 +466,10 @@ impl WorkspaceHost {
                 }) = operation
                 {
                     let creator = control.creator(device, &self.inventory());
-                    match path.and_then(|path| {
-                        next.add_worktree_tab(creator, workspace, root, path.clone(), path)
-                            .ok()
-                    }) {
-                        Some(target) => Outcome::Accepted { target },
+                    match path {
+                        Some(path) => next
+                            .add_worktree_workspace(creator, workspace, &root, path, unix_millis())
+                            .map_or_else(created_outcome, |target| Outcome::Accepted { target }),
                         None => Outcome::WorktreeFailed(Error::Interrupted),
                     }
                 } else {
@@ -480,6 +477,17 @@ impl WorkspaceHost {
                 }
             }
         };
+        self.conclude_worktree(device, sequence, next, outcome)
+    }
+    /// Records `outcome` for the Worktree operation in `next`, retains it, and reveals what it
+    /// created.
+    fn conclude_worktree(
+        &mut self,
+        device: Id,
+        sequence: u64,
+        mut next: State,
+        outcome: Outcome,
+    ) -> Result<(), Refusal> {
         next.finish_worktree(device, sequence, outcome)?;
         self.commit_retained(next)?;
         self.writes.operation = None;
@@ -489,6 +497,23 @@ impl WorkspaceHost {
         self.repositories.refresh();
         Ok(())
     }
+}
+
+/// The outcome of a Worktree's Workspace that could not be created.
+fn created_outcome(refusal: Refusal) -> Outcome {
+    match refusal {
+        Refusal::Capacity => Outcome::Limit,
+        _ => Outcome::WorktreeFailed(Error::Interrupted),
+    }
+}
+
+/// Now, in Unix milliseconds, as a Group's naming time.
+fn unix_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |since| {
+            u64::try_from(since.as_millis()).unwrap_or(u64::MAX)
+        })
 }
 
 fn removal_error(error: WorktreeRemoveError) -> Error {
@@ -507,7 +532,7 @@ mod tests {
     };
 
     #[test]
-    fn created_worktree_tabs_apply_creation_control_and_reveal_to_the_origin() {
+    fn created_worktree_workspaces_apply_creation_control_and_reveal_to_the_origin() {
         use crate::runtime::core_host::tests::{effects, focus};
         for (name, policy, expected) in [
             ("origin", 0, Some([1; 32])),
@@ -565,9 +590,13 @@ mod tests {
                 panic!("Worktree creation succeeds")
             };
             let updated = workspace_inventory(&mut host);
-            let tabs = &updated.workspaces[0].tabs;
-            assert_eq!(tabs.len(), initial.workspaces[0].tabs.len() + 1);
-            let tab = tabs.iter().find(|t| t.id == target).unwrap();
+            assert_eq!(updated.workspaces.len(), initial.workspaces.len() + 1);
+            let tabs = |inventory: &Inventory| -> Vec<Id> {
+                inventory.workspaces[0].tabs.iter().map(|t| t.id).collect()
+            };
+            assert_eq!(tabs(&updated), tabs(&initial));
+            let created = updated.workspaces.iter().find(|w| w.id == target).unwrap();
+            let tab = &created.tabs[0];
             let pane = tab.panes.iter().find(|p| p.id == tab.root_pane).unwrap();
             assert_eq!(pane.creator, expected);
             let reveals: Vec<_> = effects(&mut host, lease, usize::from(policy == 0))
@@ -579,7 +608,10 @@ mod tests {
                 .collect();
             if policy == 0 {
                 assert_eq!(reveals.len(), 1);
-                assert_eq!((reveals[0].tab, reveals[0].pane), (tab.id, pane.id));
+                assert_eq!(
+                    (reveals[0].workspace, reveals[0].tab, reveals[0].pane),
+                    (target, tab.id, pane.id)
+                );
             } else {
                 assert!(reveals.is_empty());
             }
@@ -630,6 +662,37 @@ mod tests {
         assert!(host.state.outcome([1; 32], 2).is_none());
         assert_eq!(host.state.next_sequence([1; 32]), 1);
         assert!(host.forgetting.is_empty());
+        host.shutdown().unwrap();
+    }
+
+    /// A Tab belongs to its Workspace only, so a Tab never opens in a Worktree, and no Git runs.
+    #[test]
+    fn opening_a_tab_in_a_worktree_is_invalid_at_once() {
+        let git = GitFixture::new();
+        let mut prototype = host();
+        prototype.directory = git.0.clone();
+        let mut host = WorkspaceHost::new(prototype);
+        let workspace = create_workspace(&mut host, 1);
+        let reply = host.request(
+            [1; 32],
+            [1; 32],
+            Request::Mutate {
+                sequence: 2,
+                mutation: Mutation::Worktree(Operation::OpenTab {
+                    workspace,
+                    source: None,
+                    root: git.0.clone(),
+                    path: git.0.clone(),
+                    control: CreateControl::Creator,
+                }),
+            },
+        );
+        assert!(
+            matches!(&reply, Reply::Outcome(record) if record.outcome == Outcome::Invalid),
+            "{reply:?}"
+        );
+        assert!(!host.writes.busy());
+        assert_eq!(workspace_inventory(&mut host).workspaces[0].tabs.len(), 1);
         host.shutdown().unwrap();
     }
 
