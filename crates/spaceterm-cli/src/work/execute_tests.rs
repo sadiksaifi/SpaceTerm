@@ -285,6 +285,38 @@ fn list_output_keeps_operational_titles_and_paths_out_of_diagnostics() {
 }
 
 #[test]
+fn list_reports_each_workspace_group_and_every_tab() {
+    let mut initial = fixture().inventory;
+    initial.workspaces[0].group = Some(hierarchy::Group {
+        id: id(60),
+        name: "repo".into(),
+        named_at: 1,
+    });
+    for tab in initial.workspaces.iter_mut().flat_map(|w| &mut w.tabs) {
+        tab.worktree = None;
+        tab.worktree_repository = None;
+    }
+    let script = Rc::new(RefCell::new(Script {
+        inventories: VecDeque::from([initial]),
+        replies: VecDeque::from([ReadReply::MachineFacts(
+            spaceterm_core::worktree::MachineFacts::new("fixture", "test", "1").unwrap(),
+        )]),
+        ..Default::default()
+    }));
+    let output = run_script(&["list"], &env(), &script);
+    assert_eq!(output.envelope.exit(), 0);
+    assert_golden("work_list", &output.envelope);
+    let workspaces = &output.envelope.data.body["workspaces"];
+    assert_eq!(
+        workspaces[0]["group"],
+        serde_json::json!({"id": hex(&id(60)), "name": "repo"})
+    );
+    assert!(workspaces[1]["group"].is_null());
+    assert_eq!(workspaces[0]["tabs"].as_array().unwrap().len(), 2);
+    assert!(workspaces[0].get("worktrees").is_none());
+}
+
+#[test]
 fn recovery_failure_prevents_new_work() {
     let script = Rc::new(RefCell::new(Script {
         recovery_failure: Some(Failure::new(Code::OutcomeUnconfirmed)),

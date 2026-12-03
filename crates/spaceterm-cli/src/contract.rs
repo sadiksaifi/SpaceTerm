@@ -2161,10 +2161,21 @@ pub struct ListTab {
     pub panes: Vec<ListPane>,
 }
 
+/// A Workspace Group as one Workspace carries it. `id` is 64 hex and names the same Group on
+/// every Machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ListWorktree {
-    pub worktree: WorktreeRef,
-    pub tabs: Vec<ListTab>,
+pub struct WorkspaceGroup {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<&hierarchy::Group> for WorkspaceGroup {
+    fn from(group: &hierarchy::Group) -> Self {
+        Self {
+            id: group.id.iter().map(|b| format!("{b:02x}")).collect(),
+            name: group.name.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -2172,8 +2183,7 @@ pub struct ListWorkspace {
     #[serde(rename = "ref")]
     pub reference: Ref,
     pub directory: Option<String>,
-    pub worktrees: Vec<ListWorktree>,
-    /// Tabs outside any Worktree.
+    pub group: Option<WorkspaceGroup>,
     pub tabs: Vec<ListTab>,
 }
 

@@ -5,7 +5,7 @@ use crate::{
 };
 use spaceterm_core::{
     hierarchy::{self, Id},
-    labels, organize, repository,
+    labels,
 };
 
 /// Live session and control facts collected with the inventory, without taking Pane control.
@@ -36,12 +36,7 @@ pub fn collect(
             continue;
         }
         for tab in &workspace.tabs {
-            if target.tab.is_some_and(|id| id != tab.id)
-                || target
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|p| tab.worktree.as_ref() != Some(p))
-            {
+            if target.tab.is_some_and(|id| id != tab.id) {
                 continue;
             }
             for pane in &tab.panes {
@@ -127,73 +122,14 @@ pub fn build(
     machine: ListMachine,
     live: &[PaneFacts],
 ) -> Result<List, Code> {
-    let repos = snapshot
-        .repositories
-        .as_ref()
-        .or(snapshot.inventory.repositories.as_ref());
     let mut workspaces = Vec::new();
     for workspace in &snapshot.inventory.workspaces {
         if target.workspace.is_some_and(|id| id != workspace.id) {
             continue;
         }
-        let mut trees = Vec::new();
-        if let Some(trees_snapshot) = repos.and_then(|repos| {
-            organize::workspace_worktrees(&snapshot.inventory, repos, workspace.id)
-        }) {
-            for record in &trees_snapshot.worktrees {
-                if target.worktree.as_ref().is_some_and(|p| p != &record.root) {
-                    continue;
-                }
-                let tabs = workspace
-                    .tabs
-                    .iter()
-                    .filter(|t| t.worktree.as_ref() == Some(&record.root))
-                    .filter(|t| target.tab.is_none_or(|id| t.id == id))
-                    .map(|t| tab(t, target, live))
-                    .collect::<Result<Vec<_>, _>>()?;
-                trees.push(ListWorktree {
-                    worktree: WorktreeRef {
-                        path: record.root.to_string_lossy().into_owned(),
-                        branch: match &record.head {
-                            repository::WorktreeHead::Branch(b) => Some(b.clone()),
-                            _ => None,
-                        },
-                        main: record.root == trees_snapshot.main_root,
-                        missing: record.missing,
-                    },
-                    tabs,
-                });
-            }
-        }
-        // Retained membership remains visible even when Git no longer lists its Worktree.
-        for t in &workspace.tabs {
-            if let Some(path) = &t.worktree
-                && !trees
-                    .iter()
-                    .any(|t| t.worktree.path == path.to_string_lossy())
-                && target.worktree.as_ref().is_none_or(|p| p == path)
-            {
-                trees.push(ListWorktree {
-                    worktree: WorktreeRef {
-                        path: path.to_string_lossy().into_owned(),
-                        branch: None,
-                        main: t.worktree_repository.as_ref() == Some(path),
-                        missing: true,
-                    },
-                    tabs: workspace
-                        .tabs
-                        .iter()
-                        .filter(|t| t.worktree.as_ref() == Some(path))
-                        .filter(|t| target.tab.is_none_or(|id| t.id == id))
-                        .map(|t| tab(t, target, live))
-                        .collect::<Result<Vec<_>, _>>()?,
-                });
-            }
-        }
         let tabs = workspace
             .tabs
             .iter()
-            .filter(|t| t.worktree.is_none() && target.worktree.is_none())
             .filter(|t| target.tab.is_none_or(|id| t.id == id))
             .map(|t| tab(t, target, live))
             .collect::<Result<Vec<_>, _>>()?;
@@ -213,7 +149,7 @@ pub fn build(
                 .as_deref()
                 .or_else(|| root.map(|p| p.repository_directory()))
                 .map(|p| p.to_string_lossy().into_owned()),
-            worktrees: trees,
+            group: workspace.group.as_ref().map(WorkspaceGroup::from),
             tabs,
         });
     }
@@ -277,23 +213,8 @@ pub fn text(list: &List) -> String {
         if let Some(directory) = &workspace.directory {
             output.push_str(&format!("    {directory}\n"));
         }
-        for tree in &workspace.worktrees {
-            let name = tree
-                .worktree
-                .branch
-                .as_deref()
-                .unwrap_or(&tree.worktree.path);
-            output.push_str(&format!(
-                "    {}{} --worktree path:{}\n",
-                name,
-                if tree.worktree.missing {
-                    " (missing)"
-                } else {
-                    ""
-                },
-                tree.worktree.path
-            ));
-            text_tabs(&tree.tabs, "      ", &mut output);
+        if let Some(group) = &workspace.group {
+            output.push_str(&format!("    Group: {}\n", group.name));
         }
         text_tabs(&workspace.tabs, "    ", &mut output);
     }
@@ -350,9 +271,13 @@ mod tests {
     }
 
     #[test]
-    fn list_preserves_empty_and_missing_worktrees_and_live_control() {
+    fn list_text_names_the_group_and_live_control() {
         let mut snapshot = fixture();
-        snapshot.inventory.workspaces[0].tabs[1].worktree = Some("/removed".into());
+        snapshot.inventory.workspaces[0].group = Some(hierarchy::Group {
+            id: id(60),
+            name: "repo".into(),
+            named_at: 1,
+        });
         let target = scope::resolve(
             &snapshot,
             &ScopeArgs::default(),
@@ -374,21 +299,13 @@ mod tests {
         )
         .unwrap();
         let workspace = &list.workspaces[0];
-        assert!(
-            workspace
-                .worktrees
-                .iter()
-                .any(|w| w.worktree.path == "/trees/empty" && w.tabs.is_empty())
-        );
-        let missing = workspace
-            .worktrees
-            .iter()
-            .find(|w| w.worktree.path == "/removed")
-            .unwrap();
-        assert!(missing.worktree.missing);
-        assert_eq!(missing.tabs[0].panes[0].control.state, ControlState::Other);
-        assert!(text(&list).contains("--pane id:"));
-        assert!(text(&list).contains("/removed (missing)"));
         assert_eq!(workspace.reference.id, hex(&id(1)));
+        assert_eq!(
+            workspace.tabs[1].panes[0].control.state,
+            ControlState::Other
+        );
+        let text = text(&list);
+        assert!(text.contains("    Group: repo\n"));
+        assert!(text.contains("[desktop] --pane id:"));
     }
 }

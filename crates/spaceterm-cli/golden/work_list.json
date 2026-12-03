@@ -1,0 +1,120 @@
+{
+  "command": "list",
+  "data": {
+    "machine": {
+      "name": "fixture",
+      "os": "test",
+      "sessions": 0,
+      "version": "1"
+    },
+    "revision": 7,
+    "workspaces": [
+      {
+        "directory": "/repo",
+        "group": {
+          "id": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
+          "name": "repo"
+        },
+        "ref": {
+          "id": "0101010101010101010101010101010101010101010101010101010101010101",
+          "label": "api",
+          "line": "api"
+        },
+        "tabs": [
+          {
+            "panes": [
+              {
+                "control": {
+                  "state": "none"
+                },
+                "directory": "/repo",
+                "ref": {
+                  "id": "1515151515151515151515151515151515151515151515151515151515151515",
+                  "label": "cargo test",
+                  "line": "cargo test · repo"
+                },
+                "session": {
+                  "id": null,
+                  "state": "not_started"
+                }
+              }
+            ],
+            "ref": {
+              "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
+              "label": "cargo test",
+              "line": "cargo test · repo"
+            }
+          },
+          {
+            "panes": [
+              {
+                "control": {
+                  "state": "none"
+                },
+                "directory": "/trees/feature",
+                "ref": {
+                  "id": "1616161616161616161616161616161616161616161616161616161616161616",
+                  "label": "cargo test",
+                  "line": "cargo test · feature"
+                },
+                "session": {
+                  "id": null,
+                  "state": "not_started"
+                }
+              }
+            ],
+            "ref": {
+              "id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
+              "label": "cargo test",
+              "line": "cargo test · feature"
+            }
+          }
+        ]
+      },
+      {
+        "directory": "",
+        "group": null,
+        "ref": {
+          "id": "0202020202020202020202020202020202020202020202020202020202020202",
+          "label": "tools",
+          "line": "tools"
+        },
+        "tabs": [
+          {
+            "panes": [
+              {
+                "control": {
+                  "state": "none"
+                },
+                "directory": "",
+                "ref": {
+                  "id": "1717171717171717171717171717171717171717171717171717171717171717",
+                  "label": "Editor",
+                  "line": "Editor"
+                },
+                "session": {
+                  "id": null,
+                  "state": "not_started"
+                }
+              }
+            ],
+            "ref": {
+              "id": "0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d",
+              "label": "Editor",
+              "line": "Editor"
+            }
+          }
+        ]
+      }
+    ]
+  },
+  "error": null,
+  "machine": {
+    "id": "0909090909090909090909090909090909090909090909090909090909090909",
+    "name": "fixture",
+    "route": "local"
+  },
+  "schema": "spaceterm.cli.v2",
+  "status": "ok",
+  "warnings": []
+}
