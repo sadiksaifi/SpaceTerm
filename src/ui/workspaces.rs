@@ -4875,6 +4875,22 @@ mod core_workspaces {
                 self.answer_publishing(outcome, Some(inventory));
             }
 
+            /// Another client's edit, which the applying server applies and publishes.
+            pub(crate) fn apply_from_another_client(&self, mutation: Mutation) -> Outcome {
+                let (outcome, inventory) = {
+                    let mut hierarchy = self
+                        .applying
+                        .as_ref()
+                        .expect("only an applying server applies edits")
+                        .lock()
+                        .expect("hierarchy");
+                    let outcome = hierarchy.apply(mutation);
+                    (outcome, hierarchy.published())
+                };
+                self.set_inventory(inventory);
+                outcome
+            }
+
             /// The applying server ends the Terminal Session of `pane`, whose shell exited, and
             /// removes the Pane as ordinary shell exit does.
             pub(crate) fn exit_pane(&self, pane: spaceterm_core::hierarchy::Id) {
