@@ -30,6 +30,7 @@ from spaceterm_tasks.cargo import build_executable
 from spaceterm_tasks.core_package import (
     MAX_EXPANDED,
     MAX_MEMBERS,
+    PREVIOUS_MAJORS,
     PROTOCOLS,
     SHARED_RESOURCES,
     TARGETS,
@@ -156,20 +157,27 @@ def candidate_tag(published=release_floor.published_releases):
 LANES = {"list": "work", "status": "service"}
 
 
-def expected(candidate, release, current=PROTOCOLS):
-    """The outcome ADR 0035 allows each command of a pair, from both builds' `protocols`.
+def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS):
+    """The outcome ADR 0035 allows each command of a pair, from both builds' `protocols` and
+    the previous majors this commit's client speaks.
 
-    A client speaks its major and the previous one, and a Core speaks one, so this commit's CLI
-    works with a Core one major behind, while that release's CLI is refused as too old. An
-    outcome is `ok`, or `cli_too_old` for an `incompatible_protocol` refusal that names the
-    CLI's side as the older one.
+    A client speaks its major and usually the previous one, and a Core speaks one, so this
+    commit's CLI works with a Core one major behind, while that release's CLI is refused as too
+    old. Work 2 keeps no work 1 code (ADR 0067), so a work 1 Core refuses this commit's CLI as
+    the older side. An outcome is `ok`, or `cli_too_old` or `core_too_old` for an
+    `incompatible_protocol` refusal that names that side as the older one.
     """
     allowed = {}
     for command, lane in LANES.items():
         mine, theirs = current[lane]["major"], release[lane]["major"]
         if theirs not in (mine, mine - 1):
             raise TaskError(f"a paired release's {lane} major is this commit's or the previous one")
-        allowed[command] = "ok" if candidate == "client" or theirs == mine else "cli_too_old"
+        if theirs == mine:
+            allowed[command] = "ok"
+        elif candidate == "client":
+            allowed[command] = "ok" if previous[lane] == theirs else "core_too_old"
+        else:
+            allowed[command] = "cli_too_old"
     return allowed
 
 
