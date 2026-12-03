@@ -14264,6 +14264,40 @@ mod workspace_repositories {
         );
     }
 
+    /// A remote Core refused removing its Worktree at a path where This Mac keeps a checkout of
+    /// its own. Review is offered only for a Workspace on the refusing Machine pinned in that
+    /// Worktree of that repository, never for This Mac's checkout.
+    #[gpui::test]
+    fn a_failed_remote_removal_should_never_review_a_local_checkout_at_the_same_path(
+        cx: &mut TestAppContext,
+    ) {
+        let mut inventory = with_outside_read(grouped(None));
+        inventory.workspaces[1].pinned_directory = Some(FEATURE_ROOT.into());
+        let (harness, cx) = grouped_harness(cx, inventory);
+        let (_, penguin) = with_detached_penguin_member(&harness, cx);
+        let retry = |machine: MachineKey, root: &str, cx: &mut VisualTestContext| {
+            harness.manager.read_with(cx, |manager, _| {
+                manager
+                    .removal_retry(
+                        machine,
+                        std::path::Path::new(root),
+                        std::path::Path::new(FEATURE_ROOT),
+                    )
+                    .is_some()
+            })
+        };
+
+        assert!(
+            !retry(penguin, MAIN_ROOT, cx),
+            "penguin's refusal never reviews This Mac's checkout"
+        );
+        assert!(retry(MachineKey::LOCAL, MAIN_ROOT, cx));
+        assert!(
+            !retry(MachineKey::LOCAL, "/srv/other-repository", cx),
+            "another repository's Worktree at the same path is not the one reviewed"
+        );
+    }
+
     /// `inventory` with its server's reading of `/srv/third`, a directory outside every
     /// repository.
     fn with_outside_read(mut inventory: Inventory) -> Inventory {

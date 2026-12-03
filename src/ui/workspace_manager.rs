@@ -3220,6 +3220,7 @@ impl WorkspaceManager {
             .get(key)
             .and_then(super::workspaces::Workspaces::next_worktree_failure)
             && self.core_worktree_operation_failure(
+                key,
                 &failure.operation,
                 failure.error,
                 &notice,

@@ -6,11 +6,75 @@ use gpui::AppContext as _;
 use super::*;
 use crate::repository_status::presentation::{MAXIMUM_NAME_CHARS, sanitize_for_display};
 use crate::ui::core_worktrees::{Client, FormBackend, WriteError};
+use crate::ui::workspace_manager::MachineKey;
 use crate::ui::workspaces::OutcomeNotice;
 use crate::ui::worktree_form::WorktreeFormContext;
 use crate::worktrees::listing::{WorktreeHead, WorktreeRecord};
 use spaceterm_core::worktree::{Operation, Read, ReadReply};
+
+/// The removal a failed Worktree removal offers to review again: the Workspace pinned in the
+/// Worktree, on the Machine whose Core refused the removal, and the repository and Worktree it
+/// reviewed. Review opens only for that same Workspace, Machine, and Worktree, so a checkout
+/// another Machine keeps at the same path is never offered.
+#[derive(Clone, Debug)]
+pub(in crate::ui::workspace_manager) struct RemovalRetry {
+    machine: MachineKey,
+    workspace: WorkspaceId,
+    root: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
 impl WorkspaceManager {
+    /// The presented Workspace on `machine` pinned in the Worktree at `path` of the repository at
+    /// `root`, which a failed removal of that Worktree offers to review again.
+    pub(in crate::ui::workspace_manager) fn removal_retry(
+        &self,
+        machine: MachineKey,
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> Option<RemovalRetry> {
+        self.workspaces
+            .iter()
+            .map(|workspace| workspace.id())
+            .find(|id| self.retries_removal(*id, machine, root, path))
+            .map(|workspace| RemovalRetry {
+                machine,
+                workspace,
+                root: root.to_owned(),
+                path: path.to_owned(),
+            })
+    }
+
+    /// Whether `workspace_id` is on `machine` and pinned in the non-Main Worktree at `path` of
+    /// the repository at `root`, as its Core's git reads it now.
+    fn retries_removal(
+        &self,
+        workspace_id: WorkspaceId,
+        machine: MachineKey,
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> bool {
+        self.binding.owner(workspace_id) == Some(machine)
+            && self.pinned_worktree(workspace_id).is_some_and(|pinned| {
+                !pinned.main && pinned.main_root == root && pinned.root == path
+            })
+    }
+
+    /// Review in a failed removal's alert: reviews the same Worktree's removal again, unless
+    /// its Workspace left that Machine or that Worktree meanwhile.
+    fn retry_machine_worktree_removal(
+        &mut self,
+        retry: RemovalRetry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.retries_removal(retry.workspace, retry.machine, &retry.root, &retry.path) {
+            self.request_machine_worktree_removal(retry.workspace, window, cx);
+        } else {
+            self.core_worktree_failure("Worktree Changed", Error::Missing, None, None, window, cx);
+        }
+    }
+
     pub(in crate::ui::workspace_manager) fn new_core_worktree(
         &mut self,
         workspace_id: WorkspaceId,
@@ -470,6 +534,15 @@ impl WorkspaceManager {
             };
             self.sidebar_worktrees.removal = None;
             let _ = review.presentation.dismiss(window, cx);
+            let retry = self
+                .binding
+                .owner(review.workspace)
+                .map(|machine| RemovalRetry {
+                    machine,
+                    workspace: review.workspace,
+                    root: review.review.root.clone(),
+                    path: review.review.path.clone(),
+                });
             self.core_worktree_failure(
                 "Worktree Changed",
                 if missing {
@@ -477,7 +550,7 @@ impl WorkspaceManager {
                 } else {
                     Error::Changed
                 },
-                Some(review.workspace),
+                retry,
                 None,
                 window,
                 cx,
@@ -522,6 +595,7 @@ impl WorkspaceManager {
     /// presented or its alert admitted; `notice` records the presentation.
     pub(in crate::ui::workspace_manager) fn core_worktree_operation_failure(
         &mut self,
+        machine: MachineKey,
         operation: &Operation,
         error: Error,
         notice: &OutcomeNotice,
@@ -540,16 +614,10 @@ impl WorkspaceManager {
             return self.core_worktree_interrupted(creating, path, notice, window, cx);
         }
         let name = sanitize_for_display(&directory_name(path), MAXIMUM_NAME_CHARS);
-        if matches!(operation, Operation::Remove { .. }) {
-            // The Workspace pinned in the Worktree offers its removal again.
-            let review = self
-                .workspaces
-                .iter()
-                .map(|workspace| workspace.id())
-                .find(|id| {
-                    self.pinned_worktree(*id)
-                        .is_some_and(|pinned| pinned.root == *path)
-                });
+        if let Operation::Remove { root, .. } = operation {
+            // The Workspace pinned in the Worktree on the Machine that refused the removal
+            // offers it again.
+            let review = self.removal_retry(machine, root, path);
             return self.core_worktree_failure(
                 &format!("Couldn\u{2019}t Remove \u{201c}{name}\u{201d}"),
                 error,
@@ -666,7 +734,7 @@ impl WorkspaceManager {
         &mut self,
         title: &str,
         error: Error,
-        review: Option<WorkspaceId>,
+        review: Option<RemovalRetry>,
         notice: Option<&OutcomeNotice>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -756,11 +824,11 @@ impl WorkspaceManager {
                         action_id: true,
                         ..
                     }
-                ) && let Some(workspace) = review
+                ) && let Some(retry) = review.clone()
                 {
                     let _ = handle.update(cx, |_, window, cx| {
                         let _ = owner.update(cx, |m, cx| {
-                            m.request_machine_worktree_removal(workspace, window, cx)
+                            m.retry_machine_worktree_removal(retry, window, cx)
                         });
                     });
                 }
