@@ -11,5 +11,3 @@ Work 1.6 inventory reports the Machine's last observation of each Pane's foregro
 At admission, Core also checks for unanswered input and native processes that the close would end. This includes running, suspended, and disowned work in the terminal session. Core can skip confirmation for a verified helper launched exclusively from the owning zsh's automatic prompt hooks.
 
 Closing the last Pane closes its Tab. Closing the final Tab removes its Workspace and uses Workspace-level confirmation. The client activates another attached Workspace when one exists; otherwise it closes the Workspace Window and remains available in its menu bar or status area. Explicit Detach preserves Core-owned work and may leave an empty attachment view.
-
-Close Tabs in a Worktree establishes a usable Tab outside the target Worktree before closing its Tabs. If fallback creation fails, the existing Tabs remain. This operation keeps Worktree files and branches; [ADR 0019](0019-create-and-remove-worktrees-by-running-git.md) owns their removal.
