@@ -12874,6 +12874,82 @@ mod workspace_repositories {
         );
     }
 
+    /// New Worktree from the sidebar's menu opens the Workspace it creates as any explicit
+    /// opening does: its Focused Pane takes the keyboard once the form closes.
+    #[gpui::test]
+    fn the_workspace_new_worktree_creates_should_take_the_keyboard(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        const CREATED: [u8; 32] = [71; 32];
+        const CREATED_TAB: [u8; 32] = [72; 32];
+        const CREATED_PANE: [u8; 32] = [73; 32];
+        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
+        let row = harness.manager.read_with(cx, |manager, _| {
+            let position = manager
+                .numbered_workspaces()
+                .iter()
+                .position(|id| *id == harness.binding)
+                .expect("penguin's Workspace is presented");
+            let state = if manager.workspaces.active_workspace_id() == Some(harness.binding) {
+                "active"
+            } else {
+                "inactive"
+            };
+            &*format!("workspace-row-{}-{state}", position + 1).leak()
+        });
+        cx.update(|window, _| window.activate_window());
+        right_click(row, cx);
+        click("workspace-menu-row-new-worktree", cx);
+        cx.run_until_parked();
+        click("new-worktree-name", cx);
+        cx.simulate_input("topic/new");
+        cx.run_until_parked();
+        click("modal-action-new-worktree-create", cx);
+
+        let mut created = published(2, "main", true);
+        created.revision = 2;
+        created.workspaces.push(Workspace {
+            id: CREATED,
+            name: "topic-new".to_owned(),
+            name_version: 0,
+            group: None,
+            group_version: 0,
+            pin_version: 0,
+            pinned_directory: Some("/srv/home/topic-new".into()),
+            root_tab: CREATED_TAB,
+            tabs: vec![Tab {
+                id: CREATED_TAB,
+                root_pane: CREATED_PANE,
+                panes: vec![pane(CREATED_PANE, "/srv/home/topic-new")],
+            }],
+        });
+        edits.set_inventory(created);
+        edits.answer(Outcome::Accepted { target: CREATED });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        redraw(cx);
+
+        let (active, focused) = cx.update(|window, cx| {
+            let manager = harness.manager.read(cx);
+            let active = manager.workspaces.active_workspace_id().and_then(|id| {
+                manager
+                    .binding
+                    .owning(id)
+                    .and_then(|binding| binding.core_workspace(id))
+                    .map(|workspace| workspace.id)
+            });
+            let focused = manager
+                .workspaces
+                .active()
+                .payload()
+                .read(cx)
+                .focused_terminal_is_focused(window, cx);
+            (active, focused)
+        });
+        assert_eq!(active, Some(CREATED), "the created Workspace is active");
+        assert!(focused, "its Focused Pane takes the keyboard");
+    }
+
     /// Opens the New Worktree form for penguin's Workspace and asks git for `topic/new`.
     fn create_worktree(harness: &Harness, cx: &mut VisualTestContext) {
         create_named_worktree(harness, "topic/new", cx);
@@ -13611,6 +13687,53 @@ mod workspace_repositories {
             created_groups(&harness),
             [Some("app".to_owned()), None],
             "an ordinary creation never joins the Group an earlier one named"
+        );
+    }
+
+    /// The Group menu's creations open their Workspace as any explicit opening does: its
+    /// Focused Pane takes the keyboard.
+    #[gpui::test]
+    fn the_group_menus_creations_should_give_the_created_workspace_the_keyboard(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        const CREATED: [u8; 32] = [74; 32];
+        const CREATED_TAB: [u8; 32] = [75; 32];
+        const CREATED_PANE: [u8; 32] = [76; 32];
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&GROUP[..8]);
+        let number = u64::from_le_bytes(bytes) | (1 << 63);
+        let row = &*format!("group-row-name-{number}").leak();
+        cx.update(|window, _| window.activate_window());
+        right_click(row, cx);
+        click("group-menu-new-scratch-workspace", cx);
+        cx.run_until_parked();
+
+        let mut created = grouped(Some(group("app", 1)));
+        created.revision = 3;
+        created.workspaces.push(Workspace {
+            group: Some(group("app", 1)),
+            ..lone_workspace(CREATED, CREATED_TAB, CREATED_PANE, "Created")
+        });
+        harness.edits.set_inventory(created);
+        harness.edits.answer(Outcome::Accepted { target: CREATED });
+        redraw(cx);
+
+        let focused = cx.update(|window, cx| {
+            let manager = harness.manager.read(cx);
+            assert_eq!(manager.workspaces.active().name(), "Created");
+            manager
+                .workspaces
+                .active()
+                .payload()
+                .read(cx)
+                .focused_terminal_is_focused(window, cx)
+        });
+        assert!(
+            focused,
+            "the created Workspace's Focused Pane takes the keyboard"
         );
     }
 

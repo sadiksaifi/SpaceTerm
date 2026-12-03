@@ -323,6 +323,9 @@ pub(crate) struct WorkspaceManager {
     close_review: Option<RefusedCloseReview>,
     /// Reads every server again once the window's modal closes, while a reading waits on it.
     modal_reread: Option<gpui::Subscription>,
+    /// The Workspace this client's own creation opened while a modal was open, whose Focused
+    /// Pane takes the keyboard once the modal closes.
+    opened_focus: Option<(WorkspaceId, gpui::Subscription)>,
     sidebar_worktrees: worktrees::SidebarWorktrees,
     workspace_repositories: workspace_repositories::WorkspaceRepositories,
     /// Group edits waiting for their Cores, and the Group name repairs this window sent.
@@ -483,6 +486,7 @@ impl WorkspaceManager {
             close_reviews: WaitingReviews::default(),
             close_review: None,
             modal_reread: None,
+            opened_focus: None,
             sidebar_worktrees: worktrees::SidebarWorktrees::default(),
             workspace_repositories: workspace_repositories::WorkspaceRepositories::default(),
             groups: workspace_groups::GroupEdits::default(),
@@ -3389,6 +3393,33 @@ impl WorkspaceManager {
         }
     }
 
+    /// Gives the opened Workspace's Focused Pane the keyboard, as any explicit opening does. A
+    /// creation answered while a modal is open, as New Worktree's form waits for its Create,
+    /// focuses once the modal closes, so the modal returns no focus to where it opened. A later
+    /// Workspace selection wins.
+    fn focus_opened_workspace(
+        &mut self,
+        workspace_id: WorkspaceId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !spaceterm_ui::window_modal_is_open(window, cx) {
+            self.opened_focus = None;
+            self.focus(window, cx);
+            return;
+        }
+        self.opened_focus =
+            spaceterm_ui::when_window_modal_closes(window, cx, |manager, window, cx| {
+                let Some((opened, _)) = manager.opened_focus.take() else {
+                    return;
+                };
+                if manager.workspaces.active_workspace_id() == Some(opened) {
+                    manager.focus(window, cx);
+                }
+            })
+            .map(|subscription| (workspace_id, subscription));
+    }
+
     /// A reading defers what an open modal would cover, and an error notice is itself a modal.
     /// While one is open, every presented server is read again once it closes.
     fn reread_after_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -4843,7 +4874,7 @@ impl WorkspaceManager {
                 if self.quiet_creation != Some(key)
                     && self.activate_workspace(workspace_id, window, cx)
                 {
-                    self.focus(window, cx);
+                    self.focus_opened_workspace(workspace_id, window, cx);
                     self.scroll_active_workspace_into_view(cx);
                 }
             }
