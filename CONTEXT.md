@@ -18,7 +18,7 @@ SpaceTerm organizes terminal work into Workspaces, Tabs, Pane Layouts, and Pane-
 
 **Pinned Directory**: An explicitly selected directory that sets a Workspace's identity and the directory of its new Terminal Sessions.
 
-**Tab**: An ordered work area belonging to one Workspace and owning one Pane Layout. In a Workspace that lists Worktrees, each Tab also belongs to one Worktree.
+**Tab**: An ordered work area belonging to one Workspace and owning one Pane Layout.
 _Avoid_: Window, Terminal Session
 
 **Pane Layout**: The recursive arrangement of Panes and Splits in a Tab.
@@ -64,6 +64,11 @@ _Avoid_: shim, alias, CLI install
 
 **Workspace Window**: A desktop SpaceTerm Client's single main Operating-System Window presenting its Workspace Attachments.
 
+**Workspace Group**: A named set of Workspaces that the sidebar presents together under one disclosure row. Each Workspace is in at most one, and Workspace Groups never nest. A repository's Worktree Workspaces start in one.
+_Avoid_: folder, worktree group
+
+**Scratch Workspace**: A Workspace with no Pinned Directory.
+
 **Workspace Attachment**: A SpaceTerm Client's association with a Core-owned Workspace for presentation.
 
 **Attach Workspace**: The action that creates a Workspace Attachment.
@@ -72,7 +77,7 @@ _Avoid_: shim, alias, CLI install
 
 **Kill Workspace**: The action that removes a Core-owned Workspace and its saved organization, ending all of its Terminal Sessions.
 
-**Workspace Inventory**: A SpaceTerm Core's authoritative Workspaces, Tabs, Panes, Worktrees, and their shared organization, with the live Terminal Session and Pane control facts its clients reconcile against.
+**Workspace Inventory**: A SpaceTerm Core's authoritative Workspaces, Tabs, Panes, Worktrees, Workspace Groups, and their shared organization, with the live Terminal Session and Pane control facts its clients reconcile against.
 
 **SpaceTerm Protocol**: The versioned exchange of Core state, terminal presentation, and client operations between a SpaceTerm Client and SpaceTerm Core over one multiplexed connection, on which the Core pushes changes as they happen.
 
@@ -216,11 +221,13 @@ _Avoid_ in the interface: idle
 
 **Active Tab**: The Tab presented within a Workspace.
 
-**Next Tab** / **Previous Tab**: The Commands activating the neighboring Tab in Workspace order, within the Active Worktree.
+**Next Tab** / **Previous Tab**: The Commands activating the neighboring Tab in Workspace order.
 
-**Move Tab Right** / **Move Tab Left**: The Commands moving the Active Tab among its Workspace's Tabs, within the Active Worktree.
+**Move Tab Right** / **Move Tab Left**: The Commands moving the Active Tab among its Workspace's Tabs.
 
-**Next Worktree** / **Previous Worktree**: The Commands activating the neighboring Worktree that has Tabs, in sidebar order, wrapping at either end.
+**Next Workspace in Group** / **Previous Workspace in Group**: The Commands activating the neighboring Workspace in the Active Workspace's Workspace Group, in sidebar order, wrapping at either end.
+
+**New Workspace in Group** / **New Scratch Workspace in Group**: The Commands creating a Workspace, as New Workspace or New Scratch Workspace do, in the Active Workspace's Workspace Group.
 
 **Focused Pane**: The Pane selected by a Tab for Pane actions and focus restoration.
 
@@ -329,14 +336,10 @@ _Avoid_: shell token, session secret
 **Pull Request**: The open GitHub pull request whose head is a repository's current branch, found through the local GitHub CLI.
 _Avoid_: PR, merge request
 
-**Worktree**: One of a git repository's working trees, listed under the Workspace that is in that repository. Its Tabs start inside it and stay in it while their shells change directories.
+**Worktree**: One of a git repository's working trees. SpaceTerm presents each one as a Workspace pinned to its directory.
 _Avoid_: checkout, working copy
 
 **Main Worktree**: The Worktree git lists first, which holds the repository's own working tree. It cannot be removed.
-
-**Active Worktree**: The Worktree of the Active Tab. The tab strip shows only its Tabs.
-
-**Missing Worktree**: A Worktree git still lists whose directory no longer exists. It opens no Tabs.
 
 **Worktree Location**: The Settings template naming the directory of a new Worktree from its repository and branch.
 
