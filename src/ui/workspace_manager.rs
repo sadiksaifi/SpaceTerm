@@ -325,10 +325,7 @@ pub(crate) struct WorkspaceManager {
     modal_reread: Option<gpui::Subscription>,
     sidebar_worktrees: worktrees::SidebarWorktrees,
     workspace_repositories: workspace_repositories::WorkspaceRepositories,
-    /// The Workspace Groups the person collapsed in the sidebar, which every other Group is not.
-    collapsed_groups: BTreeSet<spaceterm_core::hierarchy::Id>,
-    /// Group edits waiting for their Cores, the Group a new Workspace joins once its Core
-    /// accepts it, and the names this window already repaired.
+    /// Group edits waiting for their Cores, and the Group name repairs this window sent.
     groups: workspace_groups::GroupEdits,
     /// Each presented SpaceTerm Server's Workspaces, their edit state, and the answers still to
     /// present. Adopting a server adds its Workspaces beside the others and changes none of them.
@@ -488,7 +485,6 @@ impl WorkspaceManager {
             modal_reread: None,
             sidebar_worktrees: worktrees::SidebarWorktrees::default(),
             workspace_repositories: workspace_repositories::WorkspaceRepositories::default(),
-            collapsed_groups: BTreeSet::new(),
             groups: workspace_groups::GroupEdits::default(),
             binding: CoreBindings::default(),
             _direct_machines: None,

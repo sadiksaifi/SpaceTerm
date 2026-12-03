@@ -13422,6 +13422,41 @@ mod workspace_repositories {
         assert_eq!(layout(&harness, cx), ["app [Build, Third]", "Other"]);
     }
 
+    /// A Group's collapse state is kept with this client's Workspace order, so the order a
+    /// later launch reads shows it collapsed again. A Group collapsed while that order was still
+    /// being read stays collapsed.
+    #[gpui::test]
+    fn a_collapsed_group_should_stay_collapsed_from_the_saved_order(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let mut saved = spaceterm_core::workspace_order::WorkspaceOrder::default();
+        saved.set_collapsed(GROUP, true).unwrap();
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.display_order_read(Some(saved.clone()), window, cx);
+            });
+        });
+        assert_eq!(
+            layout(&harness, cx),
+            ["Other", "app [Build, Third] collapsed"]
+        );
+
+        let mut other = spaceterm_core::workspace_order::WorkspaceOrder::default();
+        other.set_collapsed([99; 32], true).unwrap();
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.set_group_expanded(GROUP, true);
+                manager.read_display_order_later();
+                manager.set_group_expanded(GROUP, false);
+                manager.display_order_read(Some(other), window, cx);
+            });
+        });
+        assert_eq!(
+            layout(&harness, cx),
+            ["Other", "app [Build, Third] collapsed"],
+            "the collapse made while reading wins over the saved order"
+        );
+    }
+
     /// Next and Previous Workspace in Group step through the Active Workspace's Group in sidebar
     /// order and wrap. Outside a Group they do nothing.
     #[gpui::test]

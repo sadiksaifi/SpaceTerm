@@ -129,7 +129,7 @@ impl WorkspaceManager {
                     Some(SidebarItem::Group(GroupRowViewModel {
                         group: entry.id,
                         name,
-                        expanded: !self.collapsed_groups.contains(&entry.id),
+                        expanded: !self.collapsed_groups().contains(&entry.id),
                         members,
                         edits_reason,
                         creates,
@@ -140,17 +140,15 @@ impl WorkspaceManager {
     }
 
     pub(super) fn set_group_expanded(&mut self, group: GroupId, expanded: bool) {
-        if expanded {
-            self.collapsed_groups.remove(&group);
-        } else {
-            self.collapsed_groups.insert(group);
-        }
+        self.set_group_collapsed(group, !expanded);
     }
 
     /// Shows a Workspace a collapsed Group hides.
     pub(super) fn expand_group_of(&mut self, workspace_id: WorkspaceId) {
-        if let Some(group) = workspace_groups::group_of(&self.group_entries(), workspace_id) {
-            self.collapsed_groups.remove(&group.id);
+        if let Some(group) = workspace_groups::group_of(&self.group_entries(), workspace_id)
+            && self.collapsed_groups().contains(&group.id)
+        {
+            self.set_group_collapsed(group.id, false);
         }
     }
 

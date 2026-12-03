@@ -240,8 +240,6 @@ pub(crate) struct WindowView {
     pub(crate) sidebar: SidebarView,
     pub(crate) active_workspace: Option<WorkspaceReference>,
     pub(crate) workspaces: BTreeMap<WorkspaceReference, RememberedWorkspace>,
-    /// The Workspace Groups the person collapsed in the sidebar.
-    pub(crate) collapsed_groups: std::collections::BTreeSet<Id>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -485,7 +483,6 @@ mod tests {
                     tabs: HashMap::new(),
                 },
             )]),
-            collapsed_groups: std::collections::BTreeSet::from([[3; 32]]),
         }
     }
 

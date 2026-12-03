@@ -61,7 +61,6 @@ impl WorkspaceManager {
                 .active_workspace_id()
                 .and_then(|workspace_id| self.workspace_reference(workspace_id)),
             workspaces,
-            collapsed_groups: self.collapsed_groups.clone(),
         };
         self.restoration.carry_into(&mut view);
         view
@@ -89,7 +88,6 @@ impl WorkspaceManager {
                 workspace_sidebar.take_keyboard(sidebar.focus_visible, window, cx);
             }
         });
-        self.collapsed_groups.clone_from(&view.collapsed_groups);
         self.restoration = Restoration::new(view);
         self.follow_person_input(window, cx);
     }

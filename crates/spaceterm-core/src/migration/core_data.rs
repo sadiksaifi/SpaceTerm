@@ -187,7 +187,7 @@ mod tests {
     #[cfg(feature = "client")]
     #[test]
     fn a_migration_reader_refuses_client_records_the_store_would_refuse() {
-        let client = fixtures::directory("cli-state").join("gen-1/routes/local/base");
+        let client = fixtures::directory("cli-state").join("gen-2/routes/local/base");
         let order = std::fs::read(client.join("workspace-order.json")).unwrap();
         let rules = Registry {
             files: &[super::super::client_files::RULES],

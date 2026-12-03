@@ -79,7 +79,24 @@ pub const WORKSPACE_GROUPS: &[super::Step] = &[
         name: "attachments.json",
         apply: owe_group_adoption,
     },
+    super::Step::File {
+        name: "workspace-order.json",
+        apply: collapse_no_group,
+    },
 ];
+
+/// The Workspace order now keeps which Groups this client collapsed. An order from before Groups
+/// collapsed none.
+#[cfg(feature = "client")]
+fn collapse_no_group(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
+    record
+        .get_mut("order")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or(super::Unmigratable)?
+        .entry("collapsed_groups")
+        .or_insert_with(|| serde_json::Value::Array(Vec::new()));
+    Ok(())
+}
 
 /// A client that chose its attachments before Workspace Groups adopts the Group members of its
 /// attached Workspaces once, at its next inventory from that Machine. A client that never chose
@@ -299,6 +316,22 @@ mod tests {
             assert_eq!(migrated["choices"]["adopt_group_members"], initialized);
             assert!(crate::attachments::readable(&migrated));
         }
+    }
+
+    #[test]
+    fn a_workspace_order_from_before_groups_collapses_none() {
+        let reference = json!({ "owner": id(1), "workspace": id(2) });
+        let record = json!({
+            "version": 1,
+            "client": id(8),
+            "order": { "workspaces": [reference] },
+        });
+        let migrated = apply("workspace-order.json", record);
+        assert_eq!(
+            migrated["order"],
+            json!({ "workspaces": [reference], "collapsed_groups": [] })
+        );
+        assert!(crate::workspace_order::readable(&migrated));
     }
 
     /// SpaceTerm Core keeps the outcome of a Create Workspace it applied before the upgrade, so

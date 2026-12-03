@@ -2868,7 +2868,6 @@ fn a_reopened_window_keeps_the_keyboard_in_its_sidebar_through_launch(cx: &mut T
         },
         active_workspace: None,
         workspaces: std::collections::BTreeMap::new(),
-        collapsed_groups: std::collections::BTreeSet::new(),
     };
     let (harness, cx) = launch_harness_restoring(
         vec![ready()],
