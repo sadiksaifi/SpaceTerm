@@ -1,6 +1,6 @@
 # Open files and show work in the desktop over the Desktop Channel
 
-Inside a Local Terminal Session, `spaceterm open PATH` opens a local file with its default application, and `spaceterm open PATH --preview` presents its File Preview. `spaceterm show [--workspace W] [--worktree T] [--tab B] [--pane P]` brings the desktop's own view to a Workspace, Tab or Pane. The hidden `spaceterm diagnostics` reports the desktop's Terminal Diagnostics counters, for benchmarks. All three commands ask the desktop on the same computer and account over the Desktop Channel. SpaceTerm Core never relays them, and no other client's view moves. [The command tree](../../crates/spaceterm-cli/src/args.rs) owns the grammar; [the CLI desktop module](../../crates/spaceterm-cli/src/desktop.rs) owns the requests and their output.
+Inside a Local Terminal Session, `spaceterm open PATH` opens a local file with its default application, and `spaceterm open PATH --preview` presents its File Preview. `spaceterm show [--workspace W] [--tab B] [--pane P]` brings the desktop's own view to a Workspace, Tab or Pane. The hidden `spaceterm diagnostics` reports the desktop's Terminal Diagnostics counters, for benchmarks. All three commands ask the desktop on the same computer and account over the Desktop Channel. SpaceTerm Core never relays them, and no other client's view moves. [The command tree](../../crates/spaceterm-cli/src/args.rs) owns the grammar; [the CLI desktop module](../../crates/spaceterm-cli/src/desktop.rs) owns the requests and their output.
 
 ## Channel
 
@@ -20,7 +20,7 @@ Requests carry exact Machine, Workspace, Tab, Pane and Terminal Session IDs. The
 
 `open` reads `SPACETERM_IDENTITY`, `SPACETERM_MACHINE_ID`, `SPACETERM_PANE` and `SPACETERM_SESSION` from [ADR 0058](0058-derive-agent-identities-at-admission.md)'s Session context. It needs no connection to SpaceTerm Core. Without a complete context for this executable's identity it fails with `context_unavailable`. The desktop requires the Pane to hold that exact live Terminal Session, from the close facts in its latest inventory. A changed Session is `not_shown`.
 
-`show` resolves its target through [ADR 0055](0055-define-the-cli-output-contract-and-scope-model.md)'s scope resolver against the Machine's Workspace Inventory, as `list` does. It acts on the deepest explicit level: a Pane, a Tab, or a Workspace. A Worktree selects one of its Tabs. With no selector, the current Pane is shown. The desktop activates the Workspace with its restored Focused Pane, then the Tab or Pane when named, and brings its window forward. It never creates a Workspace Attachment: a Workspace this desktop has not attached is `not_shown`.
+`show` resolves its target through [ADR 0055](0055-define-the-cli-output-contract-and-scope-model.md)'s scope resolver against the Machine's Workspace Inventory, as `list` does. It acts on the deepest explicit level: a Pane, a Tab, or a Workspace. With no selector, the current Pane is shown. The desktop activates the Workspace with its restored Focused Pane, then the Tab or Pane when named, and brings its window forward. It never creates a Workspace Attachment: a Workspace this desktop has not attached is `not_shown`.
 
 `open` and `show` accept only the local route. A `--machine` or `SPACETERM_MACHINE` naming a paired Machine fails with `local_only` before any effect.
 
