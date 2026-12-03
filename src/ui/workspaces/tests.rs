@@ -96,6 +96,8 @@ pub(crate) fn inventory(revision: u64, tabs: Vec<Tab>) -> Inventory {
             id: WORKSPACE,
             name: "Build".to_owned(),
             name_version: 0,
+            group: None,
+            group_version: 0,
             pin_version: 0,
             pinned_directory: None,
             root_tab: ROOT_TAB,

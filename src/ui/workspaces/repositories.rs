@@ -659,6 +659,8 @@ mod tests {
             id: [9; 32],
             name: "Build".to_owned(),
             name_version: 0,
+            group: None,
+            group_version: 0,
             pin_version: 0,
             pinned_directory: None,
             root_tab: [1; 32],

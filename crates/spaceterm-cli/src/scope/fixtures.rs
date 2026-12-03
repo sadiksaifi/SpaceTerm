@@ -55,6 +55,8 @@ fn workspace(byte: u8, name: &str) -> Workspace {
         id: id(byte),
         name: name.into(),
         name_version: 2,
+        group: None,
+        group_version: 0,
         pin_version: 0,
         pinned_directory: None,
         root_tab: id(0),

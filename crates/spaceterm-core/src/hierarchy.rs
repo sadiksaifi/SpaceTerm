@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub use spaceterm_protocol::hierarchy::*;
 
+mod groups;
 mod membership;
 
 const MAX_OUTCOMES: usize = 32;
@@ -123,6 +124,8 @@ impl State {
                     id: workspace,
                     name: "Default".into(),
                     name_version: 0,
+                    group: None,
+                    group_version: 0,
                     pin_version: 0,
                     pinned_directory: None,
                     root_tab: tab,
@@ -397,9 +400,6 @@ impl State {
         self.home_directory
             .get_or_insert_with(|| directory.to_owned());
         let new_id = || crate::protocol::random().map_err(|_| Refusal::Failed);
-        let valid_name = |name: &str| {
-            !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
-        };
         let target = match mutation {
             Mutation::EndAllSessions { confirmation } => {
                 let Some(live) = &self.inventory.close else {
@@ -512,6 +512,8 @@ impl State {
                     id,
                     name: name.trim().to_owned(),
                     name_version: 0,
+                    group: None,
+                    group_version: 0,
                     pin_version: 0,
                     pinned_directory: pin.clone(),
                     root_tab: tab,
@@ -794,6 +796,14 @@ impl State {
                 w.pin_version += 1;
                 *workspace
             }
+            Mutation::SetWorkspaceGroup {
+                workspace,
+                version,
+                group,
+            } => match self.set_workspace_group(*workspace, *version, group.as_ref()) {
+                Ok(target) => target,
+                Err(outcome) => return Ok(outcome),
+            },
         };
         self.recalculate_names();
         self.inventory.revision = self
@@ -1062,6 +1072,9 @@ impl State {
                 || w.name.chars().any(char::is_control)
                 || !w.tabs.iter().any(|t| t.id == w.root_tab)
                 || w.pinned_directory.as_ref().is_some_and(|p| !valid_path(p))
+                || w.group
+                    .as_ref()
+                    .is_some_and(|g| g.id == [0; 32] || !valid_name(&g.name))
             {
                 return Err(invalid());
             }
@@ -1118,6 +1131,10 @@ impl State {
         }
         Ok(())
     }
+}
+/// Whether `name` can name a Workspace or a Workspace Group.
+fn valid_name(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
 }
 #[cfg(feature = "client")]
 mod client_journal;

@@ -853,6 +853,8 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
                     name.clone()
                 },
                 name_version: 0,
+                group: None,
+                group_version: 0,
                 pin_version: 0,
                 pinned_directory: directory.clone(),
                 root_tab: tab,

@@ -252,6 +252,32 @@ pub struct Workspace {
     pub pinned_directory: Option<PathBuf>,
     pub root_tab: Id,
     pub tabs: Vec<Tab>,
+    /// The Workspace Group this Workspace is in, under
+    /// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
+    // Organization retained before Workspace Groups lacks both fields.
+    #[serde(default)]
+    pub group: Option<Group>,
+    /// Counts changes of `group`. A Group's name converges by its naming time instead.
+    #[serde(default)]
+    pub group_version: u64,
+}
+
+/// A Workspace Group as one Workspace carries it. Every Workspace that carries the same `id` is in
+/// the same Group, on any Machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: Id,
+    pub name: String,
+    /// When a person set `name`, in Unix milliseconds of the naming client's clock.
+    pub named_at: u64,
+}
+
+impl Group {
+    /// Whether this name was set after `other`'s. At equal times the lexically larger name counts
+    /// as newer, so every Core and client settles on the same name.
+    pub fn named_after(&self, other: &Self) -> bool {
+        (self.named_at, &self.name) > (other.named_at, &other.name)
+    }
 }
 impl Workspace {
     /// Moves a Tab in this Workspace, keeping its identity, Panes, and Worktree membership.
@@ -713,6 +739,13 @@ pub enum Mutation {
         tab: Id,
         position: TabPosition,
     },
+    /// Put a Workspace in `group`, or in no Group. A Group whose `id` no Workspace carries yet
+    /// starts with this one. `version` is the Workspace's `group_version`.
+    SetWorkspaceGroup {
+        workspace: Id,
+        version: u64,
+        group: Option<Group>,
+    },
 }
 
 /// A Tab's destination in its Workspace.
@@ -786,6 +819,9 @@ impl Mutation {
                 name, directory, ..
             } => name.len() <= 256 && directory.as_deref().is_none_or(valid_path),
             Self::RenameWorkspace { name, .. } => name.len() <= 256,
+            Self::SetWorkspaceGroup {
+                group: Some(group), ..
+            } => group.name.len() <= 256,
             Self::PinWorkspace {
                 directory: Some(path),
                 ..
