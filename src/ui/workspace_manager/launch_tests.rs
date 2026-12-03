@@ -517,6 +517,7 @@ fn the_persons_launch_creates_one_workspace_when_none_is_attached(cx: &mut TestA
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "one launch creates one Workspace"
@@ -552,6 +553,7 @@ fn a_cold_launch_creates_its_workspace_once_the_core_can_take_it(cx: &mut TestAp
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "the launch creates one Workspace once"
@@ -1496,6 +1498,7 @@ fn new_workspace_presents_a_pending_creation_without_core_authority(cx: &mut Tes
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "the server allocates the automatic name"
@@ -1548,6 +1551,7 @@ fn new_workspace_without_a_window_creates_once_the_core_presents_its_workspaces(
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "one request creates one Workspace"
@@ -1585,6 +1589,7 @@ fn new_workspace_creates_a_core_workspace_rooted_there(cx: &mut TestAppContext) 
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(chosen.clone()),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
@@ -2141,6 +2146,7 @@ fn new_workspace_from_the_sidebar_names_by_directory_or_creates_nothing(cx: &mut
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(project.clone()),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );

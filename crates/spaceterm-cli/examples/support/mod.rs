@@ -143,6 +143,7 @@ pub fn first_pane(link: &CoreLink, create: bool) -> Result<Id> {
     let mutation = Mutation::CreateWorkspace {
         name: "Workspace".into(),
         directory: None,
+        group: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     };
     mutate(link, sequence, mutation)?;

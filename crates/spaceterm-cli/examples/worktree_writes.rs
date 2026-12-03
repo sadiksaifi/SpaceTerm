@@ -105,6 +105,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Worktree writes smoke".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;

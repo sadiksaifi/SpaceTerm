@@ -140,6 +140,7 @@ mod tests {
                 let create = Mutation::CreateWorkspace {
                     name: format!("w{index}"),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 };
                 let sequence = state.next_sequence([1; 32]);
@@ -225,6 +226,37 @@ mod tests {
         );
         assert_eq!(groups(&state), [Some(group("new", 20))]);
         assert_eq!(state.inventory.workspaces[0].group_version, 2);
+    }
+
+    /// New Workspace in Group names the Group on the creation itself.
+    #[test]
+    fn a_created_workspace_carries_its_group_under_the_newest_name() {
+        let (mut state, ids) = workspaces(1);
+        apply(&mut state, [1; 32], set(ids[0], 0, Some(group("web", 20))));
+        let create = |name: &str, group: Group| Mutation::CreateWorkspace {
+            name: name.into(),
+            directory: None,
+            group: Some(group),
+            control: CreateControl::Creator,
+        };
+        let Outcome::Accepted { target } =
+            apply(&mut state, [1; 32], create("w1", group("api", 10)))
+        else {
+            panic!("create a Workspace in a Group");
+        };
+        assert_eq!(state.inventory.workspaces[1].id, target);
+        assert_eq!(groups(&state), vec![Some(group("web", 20)); 2]);
+        assert_eq!(state.inventory.workspaces[1].group_version, 0);
+
+        let unnamed = Group {
+            name: " ".into(),
+            ..group("web", 30)
+        };
+        assert_eq!(
+            apply(&mut state, [1; 32], create("w2", unnamed)),
+            Outcome::Invalid
+        );
+        assert_eq!(state.inventory.workspaces.len(), 2);
     }
 
     fn rename(name: &str, named_at: u64) -> Mutation {

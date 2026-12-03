@@ -8280,6 +8280,7 @@ fn routes_paired_separately_to_one_machine_should_stay_independent(cx: &mut Test
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(std::path::PathBuf::from("/srv/new")),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
@@ -14166,6 +14167,7 @@ fn new_remote_workspace_should_pin_on_its_machine_and_reuse_a_workspace_pinned_t
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(PathBuf::from("/srv/other")),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
@@ -14213,6 +14215,7 @@ fn a_late_directory_creation_should_never_override_newer_navigation(cx: &mut Tes
             vec![Mutation::CreateWorkspace {
                 name: String::new(),
                 directory: Some(PathBuf::from("/srv/new")),
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             }]
         )
@@ -14464,6 +14467,7 @@ fn new_remote_workspace_should_wait_for_the_machines_edits(cx: &mut TestAppConte
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(PathBuf::from("/srv/app")),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );

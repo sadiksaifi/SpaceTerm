@@ -78,6 +78,7 @@ fn attachment_workflow(a: &MachineConnection, b: &MachineConnection) -> Result<(
         Mutation::CreateWorkspace {
             name: "Attachments smoke".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;
@@ -182,6 +183,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Shared smoke".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;
@@ -337,6 +339,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Survivor".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;

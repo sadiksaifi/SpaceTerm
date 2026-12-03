@@ -214,6 +214,7 @@ mod exercise {
             Mutation::CreateWorkspace {
                 name: name.clone(),
                 directory: Some(directory.clone()),
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         )?;

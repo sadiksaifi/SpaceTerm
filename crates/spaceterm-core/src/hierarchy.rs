@@ -91,6 +91,7 @@ impl State {
                 &Mutation::CreateWorkspace {
                     name: "Development".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 directory,
@@ -516,9 +517,13 @@ impl State {
             Mutation::CreateWorkspace {
                 name,
                 directory: pin,
+                group,
                 control,
             } => {
                 let creator = control.creator(device, &self.inventory);
+                let Ok(group) = group.as_ref().map(groups::usable).transpose() else {
+                    return Ok(Outcome::Invalid);
+                };
                 if (!name.trim().is_empty() && !valid_name(name))
                     || pin.as_deref().is_some_and(|path| !validate_pin(path))
                 {
@@ -562,6 +567,9 @@ impl State {
                         }],
                     }],
                 });
+                if let Some(group) = group {
+                    self.join(id, group);
+                }
                 id
             }
             Mutation::CreateTab {
@@ -1464,6 +1472,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -1539,6 +1548,7 @@ mod tests {
         let create = Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some("/repo".into()),
+            group: None,
             control: CreateControl::Creator,
         };
         let sequence = state.next_sequence([1; 32]);
@@ -1708,6 +1718,7 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: String::new(),
                         directory: None,
+                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/home/test".as_ref(),
@@ -1797,6 +1808,7 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: String::new(),
                         directory: Some(pin.into()),
+                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/home/test".as_ref(),
@@ -1826,6 +1838,7 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: String::new(),
                         directory: pin.map(Into::into),
+                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/home/test".as_ref(),
@@ -1893,6 +1906,7 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: String::new(),
                         directory: None,
+                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/home/test".as_ref(),
@@ -1909,6 +1923,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: String::new(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -1961,6 +1976,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: Some(pin.into()),
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 home,
@@ -2023,6 +2039,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -2111,6 +2128,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2178,6 +2196,7 @@ mod tests {
         let create = Mutation::CreateWorkspace {
             name: "Build".into(),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         };
         let Outcome::Accepted { target: workspace } = state
@@ -2231,6 +2250,7 @@ mod tests {
         let create = Mutation::CreateWorkspace {
             name: "Build".into(),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         };
         let first = state
@@ -2262,6 +2282,7 @@ mod tests {
         let create = |name: &str| Mutation::CreateWorkspace {
             name: name.into(),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         };
         state
@@ -2283,6 +2304,7 @@ mod tests {
         let create = |sequence: u64| Mutation::CreateWorkspace {
             name: format!("Build {sequence}"),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         };
         state
@@ -2322,6 +2344,7 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: "Build".into(),
                         directory: None,
+                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/tmp".as_ref(),
@@ -2332,6 +2355,7 @@ mod tests {
         let create = Mutation::CreateWorkspace {
             name: "More".into(),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         };
         assert!(matches!(
@@ -2461,6 +2485,7 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: "Build".into(),
                         directory: None,
+                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/tmp".as_ref(),
@@ -2480,6 +2505,7 @@ mod tests {
         let create = Mutation::CreateWorkspace {
             name: "Other".into(),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         };
         assert!(matches!(
@@ -2507,6 +2533,7 @@ mod tests {
         let create = |directory: &str| Mutation::CreateWorkspace {
             name: "Site".into(),
             directory: Some(directory.into()),
+            group: None,
             control: CreateControl::Creator,
         };
         assert_eq!(
@@ -2540,6 +2567,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2591,6 +2619,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2635,6 +2664,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2705,6 +2735,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2837,6 +2868,7 @@ mod tests {
             Mutation::CreateWorkspace {
                 name: "Build".into(),
                 directory: None,
+                group: None,
                 control: CreateControl::Creator,
             },
         ) else {
@@ -3098,6 +3130,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Unclaimed,
                 },
                 "/tmp".as_ref(),

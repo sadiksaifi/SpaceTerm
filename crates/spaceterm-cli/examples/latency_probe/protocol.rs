@@ -320,6 +320,7 @@ impl EchoPane {
         let mutation = Mutation::CreateWorkspace {
             name: format!("Latency probe {}", std::process::id()),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         };
         let outcome = mutate(&link, next_sequence, mutation)?;

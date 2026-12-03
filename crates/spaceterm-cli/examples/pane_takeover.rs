@@ -63,6 +63,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Pane takeover check".into(),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         },
     )?;

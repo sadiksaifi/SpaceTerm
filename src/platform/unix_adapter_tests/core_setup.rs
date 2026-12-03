@@ -112,6 +112,7 @@ fn native_core_owned_work(
             Mutation::CreateWorkspace {
                 name: "QUIC native semantics".into(),
                 directory: None,
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         ),

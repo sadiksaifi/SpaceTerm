@@ -883,6 +883,7 @@ mod tests {
         let other = Mutation::CreateWorkspace {
             name: "Other client".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         };
         assert!(matches!(
@@ -1168,6 +1169,7 @@ mod tests {
                 mutation: Mutation::CreateWorkspace {
                     name: String::new(),
                     directory: Some(directory.to_owned()),
+                    group: None,
                     control: CreateControl::Creator,
                 },
             },

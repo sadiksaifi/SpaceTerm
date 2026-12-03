@@ -732,6 +732,7 @@ fn a_machines_account_is_learned_from_a_workspace_nobody_presents() {
                 Mutation::CreateWorkspace {
                     name: "Elsewhere".into(),
                     directory: None,
+                    group: None,
                     control: spaceterm_core::hierarchy::CreateControl::Creator,
                 },
                 std::path::Path::new("/fixture/home"),
@@ -819,6 +820,7 @@ fn an_optimistic_unpinned_workspace_starts_where_core_starts_it() {
         source.submit(Mutation::CreateWorkspace {
             name: "Second".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Submitted
@@ -1209,6 +1211,7 @@ fn batched_independent_conflicts_keep_both_drafts_and_their_reviewed_values() {
     source.submit(Mutation::CreateWorkspace {
         name: "Second".into(),
         directory: None,
+        group: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     core.finish(true, true);

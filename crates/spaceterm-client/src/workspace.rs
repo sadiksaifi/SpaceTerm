@@ -567,6 +567,7 @@ mod tests {
         Mutation::CreateWorkspace {
             name: "Original".into(),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         }
     }
@@ -666,6 +667,7 @@ mod tests {
                 mutation: Mutation::CreateWorkspace {
                     name: "Second".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 outcome: Outcome::Accepted { target: [8; 32] },
@@ -718,6 +720,7 @@ mod tests {
             mutation: Mutation::CreateWorkspace {
                 name: "Second".into(),
                 directory: None,
+                group: None,
                 control: CreateControl::Creator,
             },
             outcome: Outcome::Accepted { target: [8; 32] },
@@ -782,6 +785,7 @@ mod tests {
         let next = Mutation::CreateWorkspace {
             name: "Second".into(),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         };
         std::thread::scope(|scope| {
@@ -847,6 +851,7 @@ mod tests {
                 mutation: Mutation::CreateWorkspace {
                     name: "Second".into(),
                     directory: None,
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 outcome: Outcome::Accepted { target: [8; 32] },
@@ -897,6 +902,7 @@ mod tests {
         let invalid = Mutation::CreateWorkspace {
             name: "Original".into(),
             directory: Some(PathBuf::from(OsString::from_vec(vec![b'/', 0xff]))),
+            group: None,
             control: CreateControl::Creator,
         };
         assert!(invalid.is_bounded());
@@ -1110,6 +1116,7 @@ mod tests {
         let oversized = Mutation::CreateWorkspace {
             name: "x".repeat(257),
             directory: None,
+            group: None,
             control: CreateControl::Creator,
         };
         assert_eq!(
@@ -1300,6 +1307,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "New Workspace".into(),
                     directory: None,
+                    group: None,
                     control: crate::hierarchy::CreateControl::Creator,
                 }
             ),

@@ -128,12 +128,22 @@ fn drop_work_1_edits(journal: &mut serde_json::Value) -> Result<(), super::Unmig
             || edit.pointer("/mutation/Worktree/OpenTab").is_some()
             || edit.pointer("/outcome/WorktreeFailed") == Some(&Value::from("Pinned"))
     };
+    // Create Workspace now names a Group, and an edit from before Groups names none.
+    let in_no_group = |edit: &mut Value| {
+        if let Some(create) = edit
+            .pointer_mut("/mutation/CreateWorkspace")
+            .and_then(Value::as_object_mut)
+        {
+            create.entry("group").or_insert(Value::Null);
+        }
+    };
     let journal = journal.as_object_mut().ok_or(super::Unmigratable)?;
     for field in ["pending", "last"] {
         let edit = journal.get_mut(field).ok_or(super::Unmigratable)?;
         if retired(edit) {
             *edit = Value::Null;
         }
+        in_no_group(edit);
     }
     let unseen = journal
         .get_mut("unseen")
@@ -141,6 +151,7 @@ fn drop_work_1_edits(journal: &mut serde_json::Value) -> Result<(), super::Unmig
         .ok_or(super::Unmigratable)?;
     let before = unseen.len();
     unseen.retain(|edit| !retired(edit));
+    unseen.iter_mut().for_each(in_no_group);
     let dropped = (before - unseen.len()) as u64;
     let forgotten = journal
         .get("forgotten")
@@ -288,6 +299,31 @@ mod tests {
             assert_eq!(migrated["choices"]["adopt_group_members"], initialized);
             assert!(crate::attachments::readable(&migrated));
         }
+    }
+
+    /// SpaceTerm Core keeps the outcome of a Create Workspace it applied before the upgrade, so
+    /// the pending edit stays for its retry, with the Group it names: none.
+    #[test]
+    fn a_pending_create_workspace_stays_for_its_retry_in_no_group() {
+        let create = |group: Option<Value>| {
+            let mut fields = json!({ "name": "web", "directory": null, "control": "Creator" });
+            if let Some(group) = group {
+                fields["group"] = group;
+            }
+            json!({ "sequence": 5, "mutation": { "CreateWorkspace": fields } })
+        };
+        let journal = json!({
+            "core": id(7),
+            "client": id(8),
+            "pending": create(None),
+            "last": null,
+            "unseen": [],
+            "forgotten": 0,
+            "forgotten_presented": 0,
+        });
+        let migrated = apply("operations.json", journal);
+        assert_eq!(migrated["pending"], create(Some(Value::Null)));
+        assert!(crate::hierarchy::readable_journal(&migrated));
     }
 
     #[test]

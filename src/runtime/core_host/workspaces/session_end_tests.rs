@@ -488,6 +488,7 @@ fn end_all_sessions_preserves_independent_grants_unclaimed_panes_and_other_machi
         Mutation::CreateWorkspace {
             name: "Second".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     );
@@ -852,6 +853,7 @@ fn end_all_sessions_directory_repair_requires_the_preserved_controller() {
         Mutation::CreateWorkspace {
             name: "Repair".into(),
             directory: Some(root.clone()),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     );

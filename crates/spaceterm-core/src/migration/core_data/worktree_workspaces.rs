@@ -178,6 +178,13 @@ fn retire_outcomes(shared: &mut Map<String, Value>) -> Result<(), Unmigratable> 
             if let Some(failure) = failure.filter(|failure| *failure == "Pinned") {
                 *failure = json!("Changed");
             }
+            // Create Workspace now names a Group, and an edit from before Groups names none.
+            if let Some(create) = outcome
+                .pointer_mut("/mutation/CreateWorkspace")
+                .and_then(Value::as_object_mut)
+            {
+                create.entry("group").or_insert(Value::Null);
+            }
         }
         device.insert("retired".into(), json!(retired));
         device.insert("pending".into(), Value::Array(outcomes));
@@ -584,7 +591,12 @@ mod tests {
         };
         let mut organization = retaining(
             4,
-            vec![create_workspace(5), open_tab(6), rename(7), rename(8)],
+            vec![
+                create_workspace(5),
+                open_tab(6),
+                rename(7),
+                create_workspace(8),
+            ],
         );
         organization["shared"]["devices"]
             .as_array_mut()
@@ -593,11 +605,13 @@ mod tests {
                 json!({ "device": id(8), "retired": 1, "pending": [close_worktree] }),
                 json!({ "device": id(7), "retired": 2, "pending": [remove("Pinned")] }),
             ]);
+        let mut in_no_group = create_workspace(8);
+        in_no_group["mutation"]["CreateWorkspace"]["group"] = Value::Null;
         let shared = &migrated(organization)["shared"];
         assert_eq!(
             shared["devices"],
             json!([
-                { "device": id(9), "retired": 6, "pending": [rename(7), rename(8)] },
+                { "device": id(9), "retired": 6, "pending": [rename(7), in_no_group] },
                 { "device": id(8), "retired": 2, "pending": [] },
                 { "device": id(7), "retired": 2, "pending": [remove("Changed")] },
             ])
@@ -613,6 +627,7 @@ mod tests {
         let retry = crate::hierarchy::Mutation::CreateWorkspace {
             name: "web".into(),
             directory: None,
+            group: None,
             control: crate::hierarchy::CreateControl::Creator,
         };
         assert_eq!(
@@ -639,6 +654,7 @@ mod tests {
         let retry = crate::hierarchy::Mutation::CreateWorkspace {
             name: "web".into(),
             directory: None,
+            group: None,
             control: crate::hierarchy::CreateControl::Creator,
         };
         assert_eq!(

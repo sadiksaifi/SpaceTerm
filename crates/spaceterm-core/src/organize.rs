@@ -115,6 +115,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "api".into(),
                     directory: pin.map(Into::into),
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 Path::new("/home/account"),

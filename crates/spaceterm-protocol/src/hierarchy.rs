@@ -601,6 +601,9 @@ pub enum Mutation {
         name: String,
         /// Pins the new Workspace here, and its first Pane starts here.
         directory: Option<PathBuf>,
+        /// Puts the new Workspace in this Group. A Group this Core's other Workspaces carry keeps
+        /// its newest name, as [`Mutation::SetWorkspaceGroup`] joins it.
+        group: Option<Group>,
         control: CreateControl,
     },
     CreateTab {
@@ -719,8 +722,15 @@ impl Mutation {
                         .is_none_or(|c| c.len() <= MAX_PANES)
             }
             Self::CreateWorkspace {
-                name, directory, ..
-            } => name.len() <= 256 && directory.as_deref().is_none_or(valid_path),
+                name,
+                directory,
+                group,
+                ..
+            } => {
+                name.len() <= 256
+                    && directory.as_deref().is_none_or(valid_path)
+                    && group.as_ref().is_none_or(|group| group.name.len() <= 256)
+            }
             Self::RenameWorkspace { name, .. } => name.len() <= 256,
             Self::SetWorkspaceGroup {
                 group: Some(group), ..

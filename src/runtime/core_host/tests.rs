@@ -191,6 +191,7 @@ pub(super) fn create_workspace(host: &mut WorkspaceHost, sequence: u64) -> [u8; 
             mutation: Mutation::CreateWorkspace {
                 name: "Build".into(),
                 directory: None,
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         },
@@ -521,6 +522,7 @@ fn membership_preserves_independent_pane_grants_and_lazy_startup() {
             mutation: Mutation::CreateWorkspace {
                 name: "Build".into(),
                 directory: None,
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         },

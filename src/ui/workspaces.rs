@@ -3538,6 +3538,7 @@ mod core_workspaces {
             self.ask(Mutation::CreateWorkspace {
                 name,
                 directory,
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             })
         }
@@ -4661,6 +4662,7 @@ mod core_workspaces {
                 let created = hierarchy.apply(Mutation::CreateWorkspace {
                     name: String::new(),
                     directory: None,
+                    group: None,
                     control: spaceterm_core::hierarchy::CreateControl::Creator,
                 });
                 assert!(

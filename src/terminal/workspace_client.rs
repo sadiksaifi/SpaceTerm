@@ -1050,6 +1050,7 @@ mod tests {
                 mutation: Mutation::CreateWorkspace {
                     name: name.into(),
                     directory: None,
+                    group: None,
                     control: spaceterm_core::hierarchy::CreateControl::Creator,
                 },
             })
@@ -1092,6 +1093,7 @@ mod tests {
             Mutation::CreateWorkspace {
                 name: "Kept".into(),
                 directory: None,
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         );
@@ -1210,6 +1212,7 @@ mod tests {
         let creation = |name: &str| Mutation::CreateWorkspace {
             name: name.into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         };
         let retired = RetainedOutcome {
