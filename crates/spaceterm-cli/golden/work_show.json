@@ -9,12 +9,6 @@
         "source": "current"
       },
       {
-        "label": "feature/x",
-        "level": "worktree",
-        "path": "/trees/feature",
-        "source": "current"
-      },
-      {
         "id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
         "label": "cargo test · feature",
         "level": "tab",

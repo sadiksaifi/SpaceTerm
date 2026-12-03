@@ -294,10 +294,6 @@ fn list_reports_each_workspace_group_and_every_tab() {
         name: "repo".into(),
         named_at: 1,
     });
-    for tab in initial.workspaces.iter_mut().flat_map(|w| &mut w.tabs) {
-        tab.worktree = None;
-        tab.worktree_repository = None;
-    }
     let script = Rc::new(RefCell::new(Script {
         inventories: VecDeque::from([initial]),
         replies: VecDeque::from([ReadReply::MachineFacts(

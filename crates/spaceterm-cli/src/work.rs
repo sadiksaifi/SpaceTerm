@@ -95,10 +95,9 @@ mod tests {
     };
     use spaceterm_core::hierarchy::Axis;
 
-    fn args(workspace: Option<&str>, worktree: Option<&str>, tab: Option<&str>) -> ScopeArgs {
+    fn args(workspace: Option<&str>, tab: Option<&str>) -> ScopeArgs {
         ScopeArgs {
             workspace: workspace.map(|s| Selector::parse(s).unwrap()),
-            worktree: worktree.map(|s| Selector::parse(s).unwrap()),
             tab: tab.map(|s| Selector::parse(s).unwrap()),
             pane: None,
         }
@@ -106,18 +105,14 @@ mod tests {
 
     #[test]
     fn tab_creation_in_the_current_workspace_opens_from_the_current_pane() {
-        let mut snapshot = fixture();
-        for tab in &mut snapshot.inventory.workspaces[0].tabs {
-            tab.worktree = None;
-            tab.worktree_repository = None;
-        }
+        let snapshot = fixture();
         let current = Current {
             core: id(9),
             pane: id(22),
         };
         let plan = tab::create(
             &snapshot,
-            &args(Some("api"), None, None),
+            &args(Some("api"), None),
             Some(&current),
             CreateControl::Creator,
         )
@@ -132,7 +127,7 @@ mod tests {
         );
         let split = pane::split(
             &snapshot,
-            &args(None, None, Some("id:0b0b0b")),
+            &args(None, Some("id:0b0b0b")),
             None,
             Axis::Down,
             CreateControl::Unclaimed,

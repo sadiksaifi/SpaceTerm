@@ -6,7 +6,6 @@ use crate::contract::{
     TargetDetails,
 };
 use spaceterm_core::hierarchy::{Id, Inventory};
-use std::path::PathBuf;
 
 /// A full ID or a unique prefix of at least 6 lowercase hex characters.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -34,15 +33,13 @@ impl IdPrefix {
     }
 }
 
-/// One `--workspace`, `--worktree`, `--tab` or `--pane` value.
+/// One `--workspace`, `--tab` or `--pane` value.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Selector {
     /// The level containing the calling Pane.
     Current,
     /// `id:HEX`.
     Id(IdPrefix),
-    /// `path:P`, Worktrees only.
-    Path(PathBuf),
     /// A human handle.
     Text(String),
 }
@@ -59,12 +56,6 @@ impl Selector {
         if let Some(id) = text.strip_prefix("id:") {
             return IdPrefix::parse(id).map(Self::Id).ok_or(InvalidSelector);
         }
-        if let Some(path) = text.strip_prefix("path:") {
-            if path.is_empty() {
-                return Err(InvalidSelector);
-            }
-            return Ok(Self::Path(PathBuf::from(path)));
-        }
         if text.is_empty() {
             return Err(InvalidSelector);
         }
@@ -76,7 +67,6 @@ impl Selector {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ScopeArgs {
     pub workspace: Option<Selector>,
-    pub worktree: Option<Selector>,
     pub tab: Option<Selector>,
     pub pane: Option<Selector>,
 }
@@ -103,7 +93,6 @@ pub struct Current {
 pub enum Want {
     Core,
     Workspace,
-    Worktree,
     Tab,
     Pane,
 }
@@ -122,7 +111,6 @@ pub enum Effect {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Sources {
     pub workspace: Option<Source>,
-    pub worktree: Option<Source>,
     pub tab: Option<Source>,
     pub pane: Option<Source>,
 }
@@ -131,8 +119,6 @@ pub struct Sources {
 pub struct Resolved {
     pub core: [u8; 32],
     pub workspace: Option<Id>,
-    /// Worktrees have path identity.
-    pub worktree: Option<PathBuf>,
     pub tab: Option<Id>,
     pub pane: Option<Id>,
     pub sources: Sources,
@@ -207,37 +193,29 @@ impl TargetError {
     }
 }
 
-use spaceterm_core::{labels, organize, repository};
+use spaceterm_core::labels;
 use std::path::Path;
 
 #[derive(Clone)]
 struct Node {
     level: usize,
     workspace: Id,
-    worktree: Option<PathBuf>,
     tab: Option<Id>,
     pane: Option<Id>,
     candidate: Candidate,
     handles: Vec<labels::Label>,
-    branch: Option<String>,
-    main: bool,
 }
 
 impl Node {
     fn compatible(&self, other: &Self) -> bool {
         self.workspace == other.workspace
-            && (self.level < 1 || other.level < 1 || self.worktree == other.worktree)
-            && (self.level < 2 || other.level < 2 || self.tab == other.tab)
-            && (self.level < 3 || other.level < 3 || self.pane == other.pane)
+            && (self.level < 1 || other.level < 1 || self.tab == other.tab)
+            && (self.level < 2 || other.level < 2 || self.pane == other.pane)
     }
 
-    fn id(&self) -> Option<Id> {
-        match self.level {
-            0 => Some(self.workspace),
-            2 => self.tab,
-            3 => self.pane,
-            _ => None,
-        }
+    /// The ID of this node's own level.
+    fn id(&self) -> Id {
+        self.pane.or(self.tab).unwrap_or(self.workspace)
     }
 }
 
@@ -246,35 +224,27 @@ pub(crate) fn hex(id: &Id) -> String {
 }
 
 fn level(index: usize) -> Level {
-    [Level::Workspace, Level::Worktree, Level::Tab, Level::Pane][index]
+    [Level::Workspace, Level::Tab, Level::Pane][index]
 }
 
 fn candidate(
     level: Level,
-    id: Option<Id>,
-    path: Option<&Path>,
+    id: Id,
     label: String,
     directory: Option<&Path>,
-    worktree: Option<&Path>,
     panes: usize,
 ) -> Candidate {
     Candidate {
         level,
-        id: id.as_ref().map(hex),
-        path: path.map(|p| p.to_string_lossy().into_owned()),
+        id: Some(hex(&id)),
         label,
         directory: directory.map(|p| p.to_string_lossy().into_owned()),
-        worktree: worktree.map(|p| p.to_string_lossy().into_owned()),
         panes: panes.try_into().unwrap_or(u32::MAX),
     }
 }
 
 fn nodes(snapshot: &Snapshot) -> Vec<Node> {
     let mut nodes = Vec::new();
-    let repos = snapshot
-        .repositories
-        .as_ref()
-        .or(snapshot.inventory.repositories.as_ref());
     for w in &snapshot.inventory.workspaces {
         let root = w
             .tabs
@@ -288,76 +258,17 @@ fn nodes(snapshot: &Snapshot) -> Vec<Node> {
         nodes.push(Node {
             level: 0,
             workspace: w.id,
-            worktree: None,
             tab: None,
             pane: None,
             candidate: candidate(
                 Level::Workspace,
-                Some(w.id),
-                None,
+                w.id,
                 w.name.clone(),
                 directory,
-                None,
                 w.tabs.iter().map(|t| t.panes.len()).sum(),
             ),
             handles: Vec::new(),
-            branch: None,
-            main: false,
         });
-        let trees =
-            repos.and_then(|repos| organize::workspace_worktrees(&snapshot.inventory, repos, w.id));
-        let mut paths = Vec::new();
-        if let Some(trees) = trees {
-            for tree in &trees.worktrees {
-                paths.push((tree.root.clone(), Some(tree), tree.root == trees.main_root));
-            }
-        }
-        for tab in &w.tabs {
-            if let Some(path) = &tab.worktree
-                && !paths.iter().any(|(p, _, _)| p == path)
-            {
-                paths.push((
-                    path.clone(),
-                    None,
-                    tab.worktree_repository.as_ref() == Some(path),
-                ));
-            }
-        }
-        for (path, record, main) in paths {
-            let branch = record.and_then(|r| match &r.head {
-                repository::WorktreeHead::Branch(b) => Some(b.clone()),
-                _ => None,
-            });
-            let label = branch.clone().unwrap_or_else(|| {
-                path.file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .into_owned()
-            });
-            nodes.push(Node {
-                level: 1,
-                workspace: w.id,
-                worktree: Some(path.clone()),
-                tab: None,
-                pane: None,
-                candidate: candidate(
-                    Level::Worktree,
-                    None,
-                    Some(&path),
-                    label,
-                    Some(&path),
-                    Some(&path),
-                    w.tabs
-                        .iter()
-                        .filter(|t| t.worktree.as_ref() == Some(&path))
-                        .map(|t| t.panes.len())
-                        .sum(),
-                ),
-                handles: Vec::new(),
-                branch,
-                main,
-            });
-        }
         for tab in &w.tabs {
             let handles: Vec<_> = tab.panes.iter().map(labels::pane).collect();
             let label = labels::tab(tab);
@@ -367,43 +278,27 @@ fn nodes(snapshot: &Snapshot) -> Vec<Node> {
                 .find(|p| p.id == tab.root_pane)
                 .map(|p| p.presented_directory());
             nodes.push(Node {
-                level: 2,
+                level: 1,
                 workspace: w.id,
-                worktree: tab.worktree.clone(),
                 tab: Some(tab.id),
                 pane: None,
-                candidate: candidate(
-                    Level::Tab,
-                    Some(tab.id),
-                    None,
-                    label.line,
-                    directory,
-                    tab.worktree.as_deref(),
-                    tab.panes.len(),
-                ),
+                candidate: candidate(Level::Tab, tab.id, label.line, directory, tab.panes.len()),
                 handles: handles.clone(),
-                branch: None,
-                main: false,
             });
             for (pane, label) in tab.panes.iter().zip(handles) {
                 nodes.push(Node {
-                    level: 3,
+                    level: 2,
                     workspace: w.id,
-                    worktree: tab.worktree.clone(),
                     tab: Some(tab.id),
                     pane: Some(pane.id),
                     candidate: candidate(
                         Level::Pane,
-                        Some(pane.id),
-                        None,
+                        pane.id,
                         label.line.clone(),
                         Some(pane.presented_directory()),
-                        tab.worktree.as_deref(),
                         1,
                     ),
                     handles: vec![label],
-                    branch: None,
-                    main: false,
                 });
             }
         }
@@ -435,12 +330,10 @@ fn matching(
             let current = current.ok_or(TargetError::ContextUnavailable)?;
             Ok(select(&|n| n.compatible(&nodes[current])))
         }
-        Selector::Id(prefix) => Ok(select(&|n| n.id().is_some_and(|id| prefix.matches(&id)))),
-        Selector::Path(path) => Ok(select(&|n| index == 1 && n.worktree.as_ref() == Some(path))),
+        Selector::Id(prefix) => Ok(select(&|n| prefix.matches(&n.id()))),
         Selector::Text(text) => {
             let exact = select(&|n| match index {
                 0 => n.candidate.label == *text,
-                1 => n.branch.as_ref() == Some(text),
                 _ => n
                     .handles
                     .iter()
@@ -449,23 +342,7 @@ fn matching(
             if !exact.is_empty() {
                 return Ok(exact);
             }
-            if index == 1 {
-                // A branch literally named main-worktree always wins over the reserved handle.
-                if !destructive && text == "main-worktree" {
-                    let main = select(&|n| n.main);
-                    if !main.is_empty() {
-                        return Ok(main);
-                    }
-                }
-                if !destructive {
-                    return Ok(select(&|n| {
-                        n.worktree
-                            .as_deref()
-                            .and_then(Path::file_name)
-                            .is_some_and(|p| p == text.as_str())
-                    }));
-                }
-            } else if !destructive {
+            if !destructive {
                 let lower = text.to_lowercase();
                 let folded = select(&|n| {
                     if index == 0 {
@@ -480,7 +357,7 @@ fn matching(
                     return Ok(folded);
                 }
                 if let Some(prefix) = IdPrefix::parse(text) {
-                    return Ok(select(&|n| n.id().is_some_and(|id| prefix.matches(&id))));
+                    return Ok(select(&|n| prefix.matches(&n.id())));
                 }
             }
             Ok(Vec::new())
@@ -494,7 +371,6 @@ fn mismatch(node: &Node, selected: usize) -> TargetError {
         actual: Actual {
             level: node.candidate.level,
             id: node.candidate.id.clone(),
-            path: node.candidate.path.clone(),
             label: node.candidate.label.clone(),
         },
     }
@@ -502,11 +378,11 @@ fn mismatch(node: &Node, selected: usize) -> TargetError {
 
 fn bind(
     nodes: &[Node],
-    fixed: &mut [Option<usize>; 4],
-    sources: &mut [Option<Source>; 4],
+    fixed: &mut [Option<usize>; 3],
+    sources: &mut [Option<Source>; 3],
     selected: usize,
     source: Source,
-    explicit: &[bool; 4],
+    explicit: &[bool; 3],
 ) -> Result<(), TargetError> {
     let node = &nodes[selected];
     for index in (0..node.level).rev() {
@@ -521,7 +397,6 @@ fn bind(
                     actual: Actual {
                         level: level(index),
                         id: None,
-                        path: None,
                         label: String::new(),
                     },
                 },
@@ -529,20 +404,6 @@ fn bind(
         }
     }
     for index in 0..=node.level {
-        if index == 1 && node.worktree.is_none() {
-            if fixed[index].is_some() {
-                return Err(TargetError::Mismatch {
-                    level: level(node.level),
-                    actual: Actual {
-                        level: Level::Worktree,
-                        id: None,
-                        path: None,
-                        label: String::new(),
-                    },
-                });
-            }
-            continue;
-        }
         let ancestor = nodes
             .iter()
             .enumerate()
@@ -578,7 +439,7 @@ pub fn resolve(
     effect: Effect,
 ) -> Result<Resolved, TargetError> {
     let nodes = nodes(snapshot);
-    let selectors = [&args.workspace, &args.worktree, &args.tab, &args.pane];
+    let selectors = [&args.workspace, &args.tab, &args.pane];
     let explicit = selectors.map(|selector| selector.is_some());
     let current = current
         .filter(|c| c.core == snapshot.core)
@@ -586,13 +447,12 @@ pub fn resolve(
     let acted = match want {
         Want::Core => None,
         Want::Workspace => Some(0),
-        Want::Worktree => Some(1),
-        Want::Tab => Some(2),
-        Want::Pane => Some(3),
+        Want::Tab => Some(1),
+        Want::Pane => Some(2),
     };
-    let mut fixed = [None; 4];
-    let mut sources = [None; 4];
-    let mut pending: [Option<Vec<usize>>; 4] = Default::default();
+    let mut fixed = [None; 3];
+    let mut sources = [None; 3];
+    let mut pending: [Option<Vec<usize>>; 3] = Default::default();
     for (index, selector) in selectors.iter().enumerate() {
         if let Some(selector) = selector {
             let matches = matching(
@@ -666,7 +526,7 @@ pub fn resolve(
     if acted.is_some()
         && let Some(current) = current
     {
-        for index in 0..4 {
+        for index in 0..3 {
             if fixed[index].is_none() && selectors[index..].iter().all(|s| s.is_none()) {
                 let context = nodes
                     .iter()
@@ -718,10 +578,6 @@ pub fn resolve(
                 })
                 .map(|(i, _)| i)
                 .collect();
-            // Non-repository Tabs and Workspaces have no Worktree level.
-            if index == 1 && candidates.is_empty() && acted != Some(1) {
-                continue;
-            }
             if candidates.len() == 1 {
                 bind(
                     &nodes,
@@ -745,14 +601,12 @@ pub fn resolve(
     Ok(Resolved {
         core: snapshot.core,
         workspace: fixed[0].map(|i| nodes[i].workspace),
-        worktree: fixed[1].and_then(|i| nodes[i].worktree.clone()),
-        tab: fixed[2].and_then(|i| nodes[i].tab),
-        pane: fixed[3].and_then(|i| nodes[i].pane),
+        tab: fixed[1].and_then(|i| nodes[i].tab),
+        pane: fixed[2].and_then(|i| nodes[i].pane),
         sources: Sources {
             workspace: sources[0],
-            worktree: sources[1],
-            tab: sources[2],
-            pane: sources[3],
+            tab: sources[1],
+            pane: sources[2],
         },
     })
 }
@@ -761,7 +615,6 @@ pub fn target_steps(snapshot: &Snapshot, target: &Resolved) -> Vec<crate::contra
     let all = nodes(snapshot);
     let sources = [
         target.sources.workspace,
-        target.sources.worktree,
         target.sources.tab,
         target.sources.pane,
     ];
@@ -772,8 +625,7 @@ pub fn target_steps(snapshot: &Snapshot, target: &Resolved) -> Vec<crate::contra
             n.level == index
                 && match index {
                     0 => Some(n.workspace) == target.workspace,
-                    1 => Some(n.workspace) == target.workspace && n.worktree == target.worktree,
-                    2 => n.tab == target.tab,
+                    1 => n.tab == target.tab,
                     _ => n.pane == target.pane,
                 }
         });
@@ -781,7 +633,6 @@ pub fn target_steps(snapshot: &Snapshot, target: &Resolved) -> Vec<crate::contra
             steps.push(crate::contract::TargetStep {
                 level: level(index),
                 id: node.candidate.id.clone(),
-                path: node.candidate.path.clone(),
                 label: Some(node.candidate.label.clone()),
                 source,
             });
@@ -795,7 +646,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn selectors_parse_their_four_forms() {
+    fn selectors_parse_their_three_forms() {
         assert_eq!(Selector::parse("current"), Ok(Selector::Current));
         assert_eq!(
             Selector::parse("id:0BE4F3"),
@@ -804,7 +655,7 @@ mod tests {
         assert_eq!(Selector::parse("id:0be4f"), Err(InvalidSelector));
         assert_eq!(
             Selector::parse("path:/srv/api"),
-            Ok(Selector::Path("/srv/api".into()))
+            Ok(Selector::Text("path:/srv/api".into()))
         );
         assert_eq!(
             Selector::parse("feature/x"),

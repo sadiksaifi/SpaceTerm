@@ -15,7 +15,6 @@ fn target() -> Vec<TargetStep> {
     vec![TargetStep {
         level: Level::Pane,
         id: Some("02".repeat(32)),
-        path: None,
         label: Some("Terminal".into()),
         source: Source::Flag,
     }]

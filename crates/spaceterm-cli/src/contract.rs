@@ -551,7 +551,7 @@ pub struct TargetDetails {
     /// How many candidates matched, for `ambiguous_target`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
-    /// The candidates' IDs, 64 hex, for `ambiguous_target`. Worktrees have none.
+    /// The candidates' IDs, 64 hex, for `ambiguous_target`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<String>,
 }
@@ -595,11 +595,8 @@ const fn not_found_message(level: Level) -> &'static str {
 
 const fn mismatch_message(level: Level, parent: Level) -> Option<&'static str> {
     Some(match (level, parent) {
-        (Level::Worktree, Level::Workspace) => "The Worktree is not in the given Workspace.",
         (Level::Tab, Level::Workspace) => "The Tab is not in the given Workspace.",
-        (Level::Tab, Level::Worktree) => "The Tab is not in the given Worktree.",
         (Level::Pane, Level::Workspace) => "The Pane is not in the given Workspace.",
-        (Level::Pane, Level::Worktree) => "The Pane is not in the given Worktree.",
         (Level::Pane, Level::Tab) => "The Pane is not in the given Tab.",
         _ => return None,
     })
@@ -1495,8 +1492,6 @@ pub struct TargetStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub source: Source,
 }
@@ -1507,11 +1502,8 @@ pub struct Candidate {
     pub level: Level,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
     pub label: String,
     pub directory: Option<String>,
-    pub worktree: Option<String>,
     pub panes: u32,
 }
 
@@ -1527,8 +1519,6 @@ pub struct Actual {
     pub level: Level,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
     pub label: String,
 }
 
@@ -2902,10 +2892,8 @@ mod tests {
                 candidates: vec![Candidate {
                     level: Level::Tab,
                     id: Some("0b".repeat(32)),
-                    path: None,
                     label: "cargo test".into(),
                     directory: Some("/home/build/api".into()),
-                    worktree: None,
                     panes: 1,
                 }],
             },

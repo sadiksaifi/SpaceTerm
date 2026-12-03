@@ -50,7 +50,7 @@ Machines this CLI reaches. These commands reject --machine.
   machine           Add, list, rename and remove machines
 
 Work on the selected machine:
-  list              Show Workspaces, Worktrees, Tabs and Panes
+  list              Show Workspaces, Tabs and Panes
   workspace         Create, rename, pin, unpin and kill Workspaces
   worktree          Create and remove Worktrees
   tab               Create and close Tabs
@@ -102,7 +102,7 @@ pub enum Command {
     /// Add, list, rename and remove machines.
     #[command(subcommand)]
     Machine(MachineCommand),
-    /// Show Workspaces, Worktrees, Tabs and Panes.
+    /// Show Workspaces, Tabs and Panes.
     List(ListArgs),
     /// Create, rename, pin, unpin and kill Workspaces.
     #[command(subcommand)]
@@ -395,15 +395,12 @@ pub enum MachineCommand {
     },
 }
 
-/// `--workspace`, `--worktree`, `--tab` and `--pane`.
+/// `--workspace`, `--tab` and `--pane`.
 #[derive(Debug, Args)]
 pub struct Scope {
     /// A Workspace: `current`, `id:HEX` or its name.
     #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
     pub workspace: Option<Selector>,
-    /// A Worktree: `current`, `path:DIR`, a branch or `main-worktree`.
-    #[arg(long, value_name = "WORKTREE", value_parser = selector)]
-    pub worktree: Option<Selector>,
     /// A Tab: `current`, `id:HEX` or what one of its Panes shows.
     #[arg(long, value_name = "TAB", value_parser = selector)]
     pub tab: Option<Selector>,
@@ -416,7 +413,6 @@ impl Scope {
     pub fn args(&self) -> ScopeArgs {
         ScopeArgs {
             workspace: self.workspace.clone(),
-            worktree: self.worktree.clone(),
             tab: self.tab.clone(),
             pane: self.pane.clone(),
         }
@@ -633,7 +629,7 @@ pub struct ShowArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum WorktreeCommand {
-    /// Create a Worktree.
+    /// Create a Worktree as its own Workspace, in the Workspace Group of `--workspace`.
     Create {
         branch: String,
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
@@ -1059,6 +1055,9 @@ mod tests {
             &["tab", "create", "--worktree", "main-worktree"],
             &["tab", "close", "--all"],
             &["worktree", "remove", "--worktree", "feature-x"],
+            &["list", "--worktree", "main-worktree"],
+            &["show", "--worktree", "feature-x"],
+            &["pane", "split", "--worktree", "feature-x"],
             &[
                 "tab",
                 "close",

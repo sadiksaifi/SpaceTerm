@@ -1,6 +1,5 @@
 use super::*;
 use crate::contract::TargetStep;
-use crate::shell::quote;
 use std::fmt::Write;
 
 /// Diagnostics report only bounded classifications and IDs, even in verbose mode.
@@ -34,13 +33,6 @@ pub(super) fn data_text(data: &TargetData) -> String {
                 let _ = write!(output, "{}", candidate.label);
                 if let Some(id) = &candidate.id {
                     let _ = write!(output, " --{} id:{id}", name(candidate.level));
-                } else if let Some(path) = &candidate.path {
-                    let _ = write!(
-                        output,
-                        " --{} {}",
-                        name(candidate.level),
-                        quote(&format!("path:{path}"))
-                    );
                 }
                 if let Some(directory) = &candidate.directory {
                     let _ = write!(output, "\n  {directory}");
@@ -57,14 +49,6 @@ pub(super) fn data_text(data: &TargetData) -> String {
             );
             if let Some(id) = &data.actual.id {
                 let _ = writeln!(output, "  --{} id:{id}", name(data.actual.level));
-            }
-            if let Some(path) = &data.actual.path {
-                let _ = writeln!(
-                    output,
-                    "  --{} {}",
-                    name(data.actual.level),
-                    quote(&format!("path:{path}"))
-                );
             }
         }
     }
@@ -94,10 +78,8 @@ mod tests {
             candidates: vec![Candidate {
                 level: Level::Pane,
                 id: Some("ab".repeat(32)),
-                path: None,
                 label: marker.into(),
                 directory: Some(format!("/{marker}")),
-                worktree: Some(format!("/{marker}")),
                 panes: 1,
             }],
         };
@@ -118,9 +100,8 @@ mod tests {
         assert!(json["data"].to_string().contains(marker));
         assert!(
             !verbose(&[TargetStep {
-                level: Level::Worktree,
-                id: None,
-                path: Some(format!("/{marker}")),
+                level: Level::Workspace,
+                id: Some("ab".repeat(32)),
                 label: Some(marker.into()),
                 source: Source::Flag
             }])

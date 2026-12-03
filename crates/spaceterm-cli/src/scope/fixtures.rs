@@ -1,5 +1,5 @@
 use super::*;
-use spaceterm_core::hierarchy::{Pane, Side, Tab, Workspace, WorktreeMembership};
+use spaceterm_core::hierarchy::{Pane, Side, Tab, Workspace};
 use spaceterm_core::repository::{self, WorktreeHead, WorktreeRecord};
 
 pub(crate) fn id(byte: u8) -> Id {
@@ -85,9 +85,9 @@ fn tab(byte: u8, pane: u8, path: &str, activity: &str) -> Tab {
     Tab {
         id: id(byte),
         root_pane: id(pane),
-        worktree_membership: WorktreeMembership::Following,
-        worktree: (!path.is_empty()).then(|| path.into()),
-        worktree_repository: (!path.is_empty()).then(|| "/repo".into()),
+        worktree_membership: Default::default(),
+        worktree: None,
+        worktree_repository: None,
         panes: vec![Pane {
             id: id(pane),
             source: None,

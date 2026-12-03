@@ -10,7 +10,7 @@ use crate::{
     args::{Command, Global, PaneCommand, TabCommand, WorkspaceCommand, WorktreeCommand},
     contract::*,
     list,
-    scope::{self, ScopeArgs, Selector, TargetData},
+    scope::{self, ScopeArgs, TargetData},
 };
 use spaceterm_core::{
     hierarchy::{self, CloseTarget, Outcome},
@@ -92,21 +92,6 @@ pub fn validate(command: &Command, local: bool) -> Result<(), Failure> {
             path(p.as_deref(), local, "--path")?
         }
         _ => {}
-    }
-    let scope = command_scope(command);
-    for (index, selector) in [&scope.workspace, &scope.worktree, &scope.tab, &scope.pane]
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(Selector::Path(p)) = selector {
-            if index != 1 {
-                return Err(Failure::new(Code::InvalidArguments));
-            }
-            path(Some(p), local, "--worktree")?;
-        }
-        if index == 1 && matches!(selector, Some(Selector::Id(_))) {
-            return Err(Failure::new(Code::InvalidArguments));
-        }
     }
     Ok(())
 }
@@ -270,7 +255,7 @@ fn execute(
         cwd: env.cwd,
         home: &home,
     };
-    let args = paths.scope(&command_scope(command))?;
+    let args = command_scope(command);
     let control = create_control(env.agent, current.as_ref(), &initial);
     let path = command.path();
     match command {
@@ -318,11 +303,9 @@ fn execute(
         }
         Command::Show(_) => {
             // The deepest explicit level is shown. Without one, the current Pane is.
-            let want = if args.pane.is_some()
-                || (args.workspace.is_none() && args.worktree.is_none() && args.tab.is_none())
-            {
+            let want = if args.pane.is_some() || (args.workspace.is_none() && args.tab.is_none()) {
                 scope::Want::Pane
-            } else if args.tab.is_some() || args.worktree.is_some() {
+            } else if args.tab.is_some() {
                 scope::Want::Tab
             } else {
                 scope::Want::Workspace
@@ -376,7 +359,6 @@ fn execute(
             let steps = vec![TargetStep {
                 level: Level::Workspace,
                 id: Some(hex(&id)),
-                path: None,
                 label: Some(workspace.name.clone()),
                 source: Source::Created,
             }];
@@ -665,7 +647,6 @@ fn execute(
             steps.push(TargetStep {
                 level: Level::Workspace,
                 id: Some(hex(&id)),
-                path: None,
                 label: Some(created.name.clone()),
                 source: Source::Created,
             });

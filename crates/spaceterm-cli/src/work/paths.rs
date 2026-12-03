@@ -1,6 +1,5 @@
 //! Path authority comes from the selected route. Snapshot paths never authorize local I/O.
 use crate::contract::Code;
-use crate::scope::{ScopeArgs, Selector};
 use std::path::{Path, PathBuf};
 
 pub struct Paths<'a> {
@@ -31,27 +30,6 @@ impl Paths<'_> {
         } else {
             Err(Code::InvalidArguments)
         }
-    }
-
-    pub fn scope(&self, args: &ScopeArgs) -> Result<ScopeArgs, Code> {
-        let mut args = args.clone();
-        for (index, selector) in [
-            &mut args.workspace,
-            &mut args.worktree,
-            &mut args.tab,
-            &mut args.pane,
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            if let Some(Selector::Path(path)) = selector {
-                if index != 1 {
-                    return Err(Code::InvalidArguments);
-                }
-                *path = self.resolve(path)?;
-            }
-        }
-        Ok(args)
     }
 }
 

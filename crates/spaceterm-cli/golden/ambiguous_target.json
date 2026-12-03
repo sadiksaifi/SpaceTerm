@@ -7,8 +7,7 @@
         "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
         "label": "cargo test",
         "level": "tab",
-        "panes": 1,
-        "worktree": null
+        "panes": 1
       }
     ],
     "recovered_operations": [
