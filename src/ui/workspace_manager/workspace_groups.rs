@@ -113,10 +113,7 @@ impl WorkspaceManager {
                             row
                         })
                         .collect();
-                    let edits_reason = members
-                        .iter()
-                        .find_map(|member| member.binding.as_ref().filter(|binding| !binding.edits))
-                        .map(|binding| binding.edits_reason);
+                    let edits_reason = self.group_holders_blocker(entry.id);
                     Some(SidebarItem::Group(GroupRowViewModel {
                         group: entry.id,
                         name,
@@ -575,7 +572,7 @@ impl WorkspaceManager {
                 self.create_workspace_in_group(entry.name, WorkspaceCreation::Scratch, window, cx);
             }
             GroupMenuCommand::Rename => {
-                if let Some(reason) = self.group_edit_blocker(&entry.members) {
+                if let Some(reason) = self.group_holders_blocker(group) {
                     Self::show_unavailable_with_title(
                         "Couldn\u{2019}t Rename Group",
                         reason,
@@ -596,26 +593,18 @@ impl WorkspaceManager {
                 );
             }
             GroupMenuCommand::Ungroup => {
-                if let Some(reason) = self.group_edit_blocker(&entry.members) {
-                    Self::show_unavailable_with_title(
-                        "Couldn\u{2019}t Ungroup",
-                        reason,
-                        window,
-                        cx,
-                    );
-                    return;
-                }
                 let name = entry.name.name.clone();
-                let edits = self
-                    .holder_machines(group)
-                    .into_iter()
-                    .map(|machine| GroupEdit {
+                self.submit_to_group_holders(
+                    "Couldn\u{2019}t Ungroup",
+                    group,
+                    |machine| GroupEdit {
                         machine,
                         label: format!("\u{201c}{name}\u{201d}"),
                         mutation: Mutation::Ungroup { group },
-                    })
-                    .collect();
-                self.submit_group_edits("Couldn\u{2019}t Ungroup", edits, window, cx);
+                    },
+                    window,
+                    cx,
+                );
             }
             GroupMenuCommand::Detach => self.detach_workspaces(entry.members, window, cx),
             GroupMenuCommand::Kill => match entry.members.as_slice() {
@@ -638,7 +627,39 @@ impl WorkspaceManager {
         machines
     }
 
-    /// Renames a Group on every Core this window reaches that holds it.
+    /// Why a Core this window reaches that holds `group` can't take an edit now: the first such
+    /// Machine's reason. Rename Group and Ungroup change every holder or none, so one holder
+    /// that isn't connected holds them all.
+    pub(super) fn group_holders_blocker(&self, group: Id) -> Option<&'static str> {
+        self.holder_machines(group).into_iter().find_map(|machine| {
+            let Some(binding) = self.binding.get(machine) else {
+                return Some("The Machine is no longer available.");
+            };
+            let editability = binding.editability();
+            (!editability.available()).then(|| editability.explanation())
+        })
+    }
+
+    /// Sends `edit`'s change to every Core this window reaches that holds `group`, checking
+    /// each one's connection first. While any isn't connected, nothing is sent and its reason
+    /// is presented under `title`.
+    fn submit_to_group_holders(
+        &mut self,
+        title: &'static str,
+        group: Id,
+        edit: impl Fn(MachineKey) -> GroupEdit,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(reason) = self.group_holders_blocker(group) {
+            Self::show_unavailable_with_title(title, reason, window, cx);
+            return;
+        }
+        let edits = self.holder_machines(group).into_iter().map(edit).collect();
+        self.submit_group_edits(title, edits, window, cx);
+    }
+
+    /// Renames a Group on every Core this window reaches that holds it, or on none.
     fn rename_group(
         &mut self,
         group: Id,
@@ -647,10 +668,10 @@ impl WorkspaceManager {
         cx: &mut Context<Self>,
     ) {
         let named_at = now_millis();
-        let edits = self
-            .holder_machines(group)
-            .into_iter()
-            .map(|machine| GroupEdit {
+        self.submit_to_group_holders(
+            "Couldn\u{2019}t Rename Group",
+            group,
+            |machine| GroupEdit {
                 machine,
                 label: format!("\u{201c}{name}\u{201d}"),
                 mutation: Mutation::RenameGroup {
@@ -658,9 +679,10 @@ impl WorkspaceManager {
                     name: name.clone(),
                     named_at,
                 },
-            })
-            .collect();
-        self.submit_group_edits("Couldn\u{2019}t Rename Group", edits, window, cx);
+            },
+            window,
+            cx,
+        );
     }
 
     /// Copies each Group's newest name to every Core this window reaches that holds an older

@@ -13610,6 +13610,129 @@ mod workspace_repositories {
         assert_eq!(layout(&harness, cx), ["Other", "old [Build, Third]"]);
     }
 
+    /// Penguin holds a member of the Group that this window keeps detached, behind a Workspace in
+    /// no Group that it presents. Returns penguin's edits and key.
+    fn with_detached_penguin_member(
+        harness: &Harness,
+        cx: &mut VisualTestContext,
+    ) -> (Rc<ScriptedEdits>, MachineKey) {
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![
+            lone_workspace([72; 32], [73; 32], [74; 32], "Lone"),
+            Workspace {
+                group: Some(group("app", 1)),
+                ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+            },
+        ];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let key = harness.manager.read_with(cx, |manager, _| {
+            manager
+                .binding
+                .keys()
+                .into_iter()
+                .find(|key| *key != MachineKey::LOCAL)
+                .expect("penguin is presented")
+        });
+        (penguin, key)
+    }
+
+    /// Whether any Core was sent a Rename Group or an Ungroup.
+    fn sent_group_wide_edits(edits: &[&Rc<ScriptedEdits>]) -> bool {
+        edits.iter().any(|edits| {
+            edits.submitted().iter().any(|mutation| {
+                matches!(
+                    mutation,
+                    spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
+                        | spaceterm_core::hierarchy::Mutation::Ungroup { .. }
+                )
+            })
+        })
+    }
+
+    /// Rename Group and Ungroup change every Core that holds the Group, detached members
+    /// included, or none. A holder whose Machine disconnects while the name dialog is open
+    /// holds the rename at confirmation, and holds Ungroup, so nothing applies partly.
+    #[gpui::test]
+    fn group_wide_edits_should_wait_for_every_holder_including_detached_members(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::workspace_sidebar::GroupMenuCommand;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let (penguin, key) = with_detached_penguin_member(&harness, cx);
+        assert_eq!(
+            layout(&harness, cx),
+            ["Other", "app [Build, Third]", "Lone"],
+            "penguin's member stays detached"
+        );
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(GROUP, GroupMenuCommand::Rename, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        penguin.set_connected(false);
+        penguin.set_error(spaceterm_core::CoreError::NotRunning);
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(key, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Renamed");
+        click("modal-action-group-name-confirm", cx);
+        cx.run_until_parked();
+        assert!(
+            !sent_group_wide_edits(&[&harness.edits, &penguin]),
+            "the rename waits for penguin"
+        );
+        click("modal-action-workspace-unavailable-ok", cx);
+
+        let reason = cx.update(|_, cx| {
+            harness
+                .manager
+                .read(cx)
+                .sidebar_items(cx)
+                .into_iter()
+                .find_map(|item| match item {
+                    crate::ui::workspace_sidebar::SidebarItem::Group(group) => {
+                        Some(group.edits_reason)
+                    }
+                    crate::ui::workspace_sidebar::SidebarItem::Workspace(_) => None,
+                })
+                .expect("the Group is presented")
+        });
+        assert!(
+            reason.is_some(),
+            "the Group's menu says penguin isn't connected"
+        );
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            !sent_group_wide_edits(&[&harness.edits, &penguin]),
+            "Ungroup waits for penguin"
+        );
+    }
+
     /// Unpin Directory needs a pinned Workspace on This Mac whose Pinned Directory is not a
     /// Worktree. Remove Worktree needs a Workspace pinned to a Worktree other than the Main
     /// Worktree.
