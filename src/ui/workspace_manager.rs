@@ -3660,6 +3660,20 @@ impl WorkspaceManager {
     ) -> bool {
         use super::workspaces::{WorkspaceRefusalReason, WorkspaceSubmission};
 
+        // A Group chosen before a directory picker opened is read again: it may have ended or
+        // been renamed meanwhile.
+        let group = match group.map(|group| self.current_group(&group)).transpose() {
+            Ok(group) => group,
+            Err(reason) => {
+                Self::show_unavailable_with_title(
+                    "Couldn\u{2019}t Create Workspace",
+                    &reason,
+                    window,
+                    cx,
+                );
+                return false;
+            }
+        };
         let Some(binding) = self.binding.local_mut() else {
             // The launch screen already says why the server is not ready, and offers its step.
             if self.workspaces.active_workspace_id().is_none() {

@@ -1602,7 +1602,7 @@ fn new_workspace_creates_a_core_workspace_rooted_there(cx: &mut TestAppContext) 
 }
 
 /// New Workspace in Group creates the Workspace for the directory the Directory Picker chose,
-/// already in the Group.
+/// already in the Group its presented Workspace is in.
 #[gpui::test]
 fn new_workspace_in_group_creates_its_workspace_in_the_group(cx: &mut TestAppContext) {
     use spaceterm_core::hierarchy::{Group, Mutation};
@@ -1612,14 +1612,21 @@ fn new_workspace_in_group_creates_its_workspace_in_the_group(cx: &mut TestAppCon
         .unwrap()
         .join(format!("st-launch-group-{}", std::process::id()));
     std::fs::create_dir_all(&chosen).unwrap();
-    let (harness, cx) = launch_harness_choosing(vec![ready()], [Ok(Some(chosen.clone()))], cx);
-    cx.run_until_parked();
-    sync(&harness, cx);
     let group = Group {
         id: [71; 32],
         name: "app".into(),
         named_at: 1,
     };
+    let mut grouped = inventory();
+    grouped.workspaces[0].group = Some(group.clone());
+    let (harness, cx) = launch_harness_with(
+        vec![ready()],
+        ScriptedEdits::new(Some(grouped)),
+        [Ok(Some(chosen.clone()))],
+        cx,
+    );
+    cx.run_until_parked();
+    sync(&harness, cx);
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
             manager.create_workspace_in_group(

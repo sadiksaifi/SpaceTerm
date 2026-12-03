@@ -14840,6 +14840,75 @@ mod workspace_repositories {
         );
     }
 
+    /// New Workspace in Group chose its Group before its directory picker opened. At
+    /// confirmation the creation takes the Group's current name, and once another client has
+    /// moved the Group's last member out, it is refused rather than bringing the Group back.
+    #[gpui::test]
+    fn a_creation_in_a_group_should_read_the_group_again_when_it_is_confirmed(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let create = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                harness.manager.update(cx, |manager, cx| {
+                    manager.create_workspace(String::new(), None, Some(group("app", 1)), window, cx)
+                })
+            })
+        };
+        let mut renamed = grouped(Some(group("renamed", 2)));
+        renamed.revision = 3;
+        publish_local(&harness, renamed, cx);
+        assert!(create(cx));
+        assert_eq!(created_groups(&harness), [Some("renamed".to_owned())]);
+        harness
+            .edits
+            .answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [90; 32] });
+
+        let mut ended = grouped(None);
+        ended.revision = 4;
+        publish_local(&harness, ended, cx);
+        cx.update(|window, _| window.activate_window());
+
+        assert!(!create(cx), "the ended Group is refused");
+        cx.run_until_parked();
+        assert_eq!(created_groups(&harness).len(), 1, "nothing more is created");
+        assert!(
+            cx.debug_bounds("modal-action-workspace-unavailable-ok")
+                .is_some(),
+            "the refusal says why"
+        );
+    }
+
+    /// Move to Group chose a Group that another client ended while the dialog was open. The
+    /// move is refused rather than bringing the Group back.
+    #[gpui::test]
+    fn move_to_group_should_refuse_a_group_that_ended_while_its_dialog_was_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let other = named(&harness, "Other", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_move_to_group(other, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let mut ended = grouped(None);
+        ended.revision = 3;
+        publish_local(&harness, ended, cx);
+        click("move-to-group-choice-0", cx);
+        click("modal-action-move-to-group-move", cx);
+        cx.run_until_parked();
+
+        assert_eq!(grouped_edits(&harness), 0, "nothing is sent");
+        assert!(
+            cx.debug_bounds("modal-action-workspace-unavailable-ok")
+                .is_some(),
+            "the refusal says why"
+        );
+    }
+
     /// Ungroup changes every holder or none. This Mac's Core is still finishing another edit
     /// while penguin's is free, so nothing is sent to either and the reason is presented.
     #[gpui::test]

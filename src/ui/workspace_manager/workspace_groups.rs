@@ -247,6 +247,24 @@ impl WorkspaceManager {
         cx.notify();
     }
 
+    /// `group` as this window presents it now, with its newest name, or why it can't be used: a
+    /// Group chosen in a dialog may have ended while the dialog was open, when another client
+    /// moved its last member this window reaches out of it.
+    pub(super) fn current_group(&self, group: &Group) -> Result<Group, String> {
+        self.group_entries()
+            .into_iter()
+            .find_map(|entry| match entry {
+                Entry::Group(entry) if entry.id == group.id => Some(entry.name),
+                _ => None,
+            })
+            .ok_or_else(|| {
+                format!(
+                    "The Group \u{201c}{}\u{201d} has ended: no Workspace is in it anymore.",
+                    group.name
+                )
+            })
+    }
+
     /// The Group the Active Workspace is in, with its newest name.
     pub(super) fn active_group(&self) -> Option<Group> {
         let active = self.workspaces.active_workspace_id()?;
@@ -493,9 +511,17 @@ impl WorkspaceManager {
                 };
                 let chosen = result_body.read(cx).chosen();
                 let _ = handle.update(cx, |manager, window, cx| match (action, chosen) {
-                    (MoveAction::Move, Some(group)) => {
-                        manager.put_in_group(&[workspace_id], &group, window, cx);
-                    }
+                    (MoveAction::Move, Some(group)) => match manager.current_group(&group) {
+                        Ok(group) => manager.put_in_group(&[workspace_id], &group, window, cx),
+                        Err(reason) => {
+                            Self::show_unavailable_with_title(
+                                "Couldn\u{2019}t Move to Group",
+                                &reason,
+                                window,
+                                cx,
+                            );
+                        }
+                    },
                     (MoveAction::NewGroup, _) => {
                         // The name dialog opens once this one has closed.
                         cx.defer_in(window, move |manager, window, cx| {
