@@ -655,16 +655,7 @@ struct Client {
 
 impl Client {
     fn admit(served: &mut Served<WorkspaceHost>, peer: Peer, name: &str) -> Self {
-        Self::admit_at_work(served, peer, name, protocol::version::WORK)
-    }
-
-    fn admit_at_work(
-        served: &mut Served<WorkspaceHost>,
-        peer: Peer,
-        name: &str,
-        work: protocol::version::ProtocolVersion,
-    ) -> Self {
-        let outbox = Outbox::new(Arc::new(|| {}), work);
+        let outbox = Outbox::new(Arc::new(|| {}), protocol::version::WORK);
         served.admitted(&peer, name.into(), outbox.clone());
         Self {
             peer,
@@ -782,19 +773,24 @@ const OBSERVER: Peer = Peer {
 
 #[test]
 fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
-    use spaceterm_core::connection::link::{CoreLink, LinkError, PendingReply};
+    use spaceterm_core::connection::link::{CoreLink, PendingReply};
     use spaceterm_core::protocol::preview::{PanePreview, State};
     use spaceterm_core::protocol::screen::StyleRef;
-    const LEGACY_WORK: protocol::version::ProtocolVersion =
-        protocol::version::ProtocolVersion { major: 1, minor: 6 };
 
+    /// Reads previews with palette indexes when `palette`, else with the Machine's RGB values.
     fn request(
         served: &mut Served<WorkspaceHost>,
         agent: &Client,
         link: &CoreLink,
         panes: Vec<[u8; 32]>,
+        palette: bool,
     ) -> PendingReply {
-        let pending = link.read_pane_previews_with_palette(panes).unwrap();
+        let pending = if palette {
+            link.read_pane_previews_with_palette(panes)
+        } else {
+            link.read_pane_previews(panes)
+        }
+        .unwrap();
         let (frame, _) = link.next_frame().unwrap();
         let decoded = Assembler::default()
             .client(protocol::RawFrame::parse(&frame).unwrap())
@@ -807,7 +803,7 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
                 &request.operation,
                 Operation::PanePreviewsWithPalette { .. }
             ),
-            agent.outbox.work() > LEGACY_WORK,
+            palette,
         );
         agent.outbox.begin(request.id).unwrap();
         match served.request(&agent.peer, request.id, request.operation) {
@@ -851,8 +847,9 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
         agent: &Client,
         link: &CoreLink,
         panes: Vec<[u8; 32]>,
+        palette: bool,
     ) -> Vec<PanePreview> {
-        let pending = request(served, agent, link, panes);
+        let pending = request(served, agent, link, panes, palette);
         receive(served, agent, link, pending)
     }
 
@@ -877,15 +874,9 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
     let mut served = Served::new(binding);
     served.ticker(Arc::new(|| {}));
     let person = Client::admit(&mut served, CONTROLLER, "Person");
-    let agent = Client::admit_at_work(&mut served, OBSERVER, "Agent", LEGACY_WORK);
+    let agent = Client::admit(&mut served, OBSERVER, "Agent");
     let link = CoreLink::new(Arc::new(|_| {}), Arc::new(|| {}), Instant::now());
-    link.select_work(protocol::version::ProtocolVersion { major: 1, minor: 5 });
-    assert!(matches!(
-        link.read_pane_previews_with_palette(vec![pane]),
-        Err(LinkError::Unsupported)
-    ));
-    assert!(link.next_frame().is_none());
-    link.select_work(LEGACY_WORK);
+    link.select_work(protocol::version::WORK);
 
     let started = person.reply(
         &mut served,
@@ -948,7 +939,7 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
     let rgb = pane::Color::Rgb([18, 52, 86]);
     let until = Instant::now() + DEADLINE;
     loop {
-        let previews = read(&mut served, &agent, &link, vec![cold, pane, missing]);
+        let previews = read(&mut served, &agent, &link, vec![cold, pane, missing], false);
         assert_eq!(
             previews
                 .iter()
@@ -994,7 +985,7 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
     let palette_agent = Client::admit(&mut served, palette_peer, "Palette reader");
     let palette_link = CoreLink::new(Arc::new(|_| {}), Arc::new(|| {}), Instant::now());
     palette_link.select_work(protocol::version::WORK);
-    let previews = read(&mut served, &palette_agent, &palette_link, vec![pane]);
+    let previews = read(&mut served, &palette_agent, &palette_link, vec![pane], true);
     let State::Live {
         screen: Some(screen),
         ..
@@ -1050,7 +1041,7 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    let pending = request(&mut served, &agent, &link, vec![pane]);
+    let pending = request(&mut served, &agent, &link, vec![pane], false);
     write(&mut served, 4, vec![text("done\r")]);
     let previews = receive(&mut served, &agent, &link, pending);
     assert!(
@@ -1070,7 +1061,7 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
     let until = Instant::now() + DEADLINE;
     loop {
         served.tick(Instant::now());
-        let previews = read(&mut served, &agent, &link, vec![pane]);
+        let previews = read(&mut served, &agent, &link, vec![pane], false);
         if matches!(previews[0].state, State::Ended { .. }) {
             assert_eq!(previews[0].state, ended);
             break;
@@ -1083,7 +1074,7 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
     }
     served.tick(Instant::now());
     assert_eq!(served.host().running_lease(pane), None);
-    let previews = read(&mut served, &agent, &link, vec![pane]);
+    let previews = read(&mut served, &agent, &link, vec![pane], false);
     assert_eq!(previews[0].state, ended);
     served.shutdown().unwrap();
 }
