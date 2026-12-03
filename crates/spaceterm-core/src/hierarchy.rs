@@ -804,6 +804,14 @@ impl State {
                 Ok(target) => target,
                 Err(outcome) => return Ok(outcome),
             },
+            Mutation::RenameGroup {
+                group,
+                name,
+                named_at,
+            } => match self.rename_group(*group, name, *named_at) {
+                Ok(target) => target,
+                Err(outcome) => return Ok(outcome),
+            },
         };
         self.recalculate_names();
         self.inventory.revision = self

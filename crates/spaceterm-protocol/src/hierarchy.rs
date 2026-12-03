@@ -746,6 +746,13 @@ pub enum Mutation {
         version: u64,
         group: Option<Group>,
     },
+    /// Name the Group on every Workspace of this Core that carries it, unless its name there was
+    /// set later, as [`Group::named_after`] orders names.
+    RenameGroup {
+        group: Id,
+        name: String,
+        named_at: u64,
+    },
 }
 
 /// A Tab's destination in its Workspace.
@@ -822,6 +829,7 @@ impl Mutation {
             Self::SetWorkspaceGroup {
                 group: Some(group), ..
             } => group.name.len() <= 256,
+            Self::RenameGroup { name, .. } => name.len() <= 256,
             Self::PinWorkspace {
                 directory: Some(path),
                 ..

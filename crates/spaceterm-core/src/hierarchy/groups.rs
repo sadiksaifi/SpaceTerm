@@ -56,6 +56,37 @@ impl State {
         }
         Ok(workspace)
     }
+
+    /// Gives `name` to every Workspace that carries `group`, unless its name there was set later.
+    pub(super) fn rename_group(
+        &mut self,
+        group: Id,
+        name: &str,
+        named_at: u64,
+    ) -> Result<Id, Outcome> {
+        if !valid_name(name) {
+            return Err(Outcome::Invalid);
+        }
+        let renamed = Group {
+            id: group,
+            name: name.trim().to_owned(),
+            named_at,
+        };
+        let mut members = self
+            .inventory
+            .workspaces
+            .iter_mut()
+            .filter_map(|w| w.group.as_mut())
+            .filter(|member| member.id == group)
+            .peekable();
+        if members.peek().is_none() {
+            return Err(Outcome::Missing);
+        }
+        for member in members.filter(|member| renamed.named_after(member)) {
+            member.clone_from(&renamed);
+        }
+        Ok(group)
+    }
 }
 
 #[cfg(test)]
@@ -152,6 +183,67 @@ mod tests {
 
         apply(&mut state, [1; 32], set(ids[2], 0, Some(group("new", 20))));
         assert_eq!(groups(&state), vec![Some(group("new", 20)); 3]);
+    }
+
+    fn rename(name: &str, named_at: u64) -> Mutation {
+        Mutation::RenameGroup {
+            group: GROUP,
+            name: name.into(),
+            named_at,
+        }
+    }
+
+    #[test]
+    fn the_newest_rename_wins_whatever_order_renames_arrive_in() {
+        let (mut state, ids) = workspaces(2);
+        apply(&mut state, [1; 32], set(ids[0], 0, Some(group("api", 10))));
+        apply(&mut state, [1; 32], set(ids[1], 0, Some(group("api", 10))));
+        let versions = |state: &State| -> Vec<u64> {
+            state
+                .inventory
+                .workspaces
+                .iter()
+                .map(|w| w.group_version)
+                .collect()
+        };
+
+        assert_eq!(
+            apply(&mut state, [1; 32], rename("web", 30)),
+            Outcome::Accepted { target: GROUP }
+        );
+        assert_eq!(
+            apply(&mut state, [2; 32], rename("old", 20)),
+            Outcome::Accepted { target: GROUP }
+        );
+        assert_eq!(groups(&state), vec![Some(group("web", 30)); 2]);
+        assert_eq!(versions(&state), [1, 1], "a rename moves no Workspace");
+    }
+
+    #[test]
+    fn renames_set_at_the_same_time_keep_the_larger_name_on_every_core() {
+        for order in [["alpha", "beta"], ["beta", "alpha"]] {
+            let (mut state, ids) = workspaces(1);
+            apply(&mut state, [1; 32], set(ids[0], 0, Some(group("api", 10))));
+            for name in order {
+                apply(&mut state, [1; 32], rename(name, 30));
+            }
+            assert_eq!(groups(&state), [Some(group("beta", 30))]);
+        }
+    }
+
+    #[test]
+    fn renaming_a_group_no_workspace_carries_is_missing() {
+        let (mut state, ids) = workspaces(1);
+        assert_eq!(
+            apply(&mut state, [1; 32], rename("web", 1)),
+            Outcome::Missing
+        );
+        apply(&mut state, [1; 32], set(ids[0], 0, Some(group("api", 10))));
+        assert_eq!(
+            apply(&mut state, [1; 32], rename(" ", 20)),
+            Outcome::Invalid
+        );
+        assert_eq!(groups(&state), [Some(group("api", 10))]);
     }
 
     #[test]
