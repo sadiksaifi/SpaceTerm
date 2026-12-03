@@ -12644,10 +12644,7 @@ mod workspace_repositories {
             path: FEATURE_ROOT.into(),
             changes: false,
             submodules: false,
-            tabs: initial.affected_worktree_tabs(
-                std::path::Path::new(MAIN_ROOT),
-                std::path::Path::new(FEATURE_ROOT),
-            ),
+            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
         });
         let feature = harness
             .row(cx)
@@ -12742,10 +12739,7 @@ mod workspace_repositories {
             path: FEATURE_ROOT.into(),
             changes: false,
             submodules: false,
-            tabs: initial.affected_worktree_tabs(
-                std::path::Path::new(MAIN_ROOT),
-                std::path::Path::new(FEATURE_ROOT),
-            ),
+            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
         });
         let removal = |cx: &mut VisualTestContext| {
             harness
@@ -12857,10 +12851,7 @@ mod workspace_repositories {
         let mut initial = published(1, "main", true);
         initial.close = Some(close.clone());
         let (harness, edits, reads, cx) = paired_harness(cx, initial.clone());
-        let tabs = initial.affected_worktree_tabs(
-            std::path::Path::new(MAIN_ROOT),
-            std::path::Path::new(FEATURE_ROOT),
-        );
+        let tabs = initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT));
         assert!(!tabs.is_empty(), "the feature Worktree has a Tab");
         reads.review_removals_as(spaceterm_core::worktree::Removal {
             boot: close.boot,

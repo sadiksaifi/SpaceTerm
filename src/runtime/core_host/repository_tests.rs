@@ -629,7 +629,7 @@ pub(super) fn read_worktree(
     }
 }
 #[test]
-fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_before_git() {
+fn removal_revalidates_other_workspace_sessions_and_kills_the_workspaces_pinned_in_it() {
     use spaceterm_core::{
         hierarchy::Outcome,
         worktree::{Error, Operation},
@@ -640,8 +640,15 @@ fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_befor
     let mut prototype = host();
     prototype.directory = tree.clone();
     let mut host = WorkspaceHost::new(prototype);
-    create_workspace(&mut host, 1);
-    create_workspace(&mut host, 2);
+    // Two Workspaces pinned at and inside the Worktree, and one whose shell only sits in it.
+    let pinned = [
+        create_workspace(&mut host, 1),
+        create_workspace(&mut host, 2),
+    ];
+    let unpinned = create_workspace(&mut host, 3);
+    std::fs::create_dir(tree.join("src")).unwrap();
+    pin_workspace(&mut host, 4, pinned[0], &tree);
+    pin_workspace(&mut host, 5, pinned[1], &tree.join("src"));
     git_facts(&mut host, &tree, |facts| facts.worktrees.is_some());
     let review = review_removal(&mut host, &git.0, &tree);
     assert_eq!(review.tabs.len(), 2);
@@ -684,7 +691,7 @@ fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_befor
         confirmation: review.confirmation,
     };
     assert_eq!(
-        finish_write(&mut host, 3, operation),
+        finish_write(&mut host, 6, operation),
         Outcome::WorktreeFailed(Error::Changed)
     );
     assert!(tree.exists());
@@ -705,7 +712,7 @@ fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_befor
         confirmation: review.confirmation,
     };
     assert!(matches!(
-        finish_write(&mut host, 4, operation),
+        finish_write(&mut host, 7, operation),
         Outcome::Accepted { .. }
     ));
     assert!(!tree.exists());
@@ -718,14 +725,40 @@ fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_befor
             .all(|p| p.session.is_none())
     );
     let inventory = workspace_inventory(&mut host);
-    assert_eq!(inventory.workspaces.len(), 2);
-    assert!(
-        inventory
-            .workspaces
-            .iter()
-            .all(|w| w.tabs.len() == 1 && w.tabs[0].panes[0].starting_directory == git.0)
-    );
+    let survivors: Vec<_> = inventory.workspaces.iter().map(|w| w.id).collect();
+    assert_eq!(survivors, [unpinned]);
     host.shutdown().unwrap();
+}
+
+/// Pins `workspace` to `directory` as client `[1; 32]`'s edit `sequence`.
+fn pin_workspace(
+    host: &mut WorkspaceHost,
+    sequence: u64,
+    workspace: [u8; 32],
+    directory: &std::path::Path,
+) {
+    let version = workspace_inventory(host)
+        .workspaces
+        .iter()
+        .find(|w| w.id == workspace)
+        .unwrap()
+        .pin_version;
+    let reply = host.request(
+        [1; 32],
+        [1; 32],
+        Request::Mutate {
+            sequence,
+            mutation: spaceterm_core::hierarchy::Mutation::PinWorkspace {
+                workspace,
+                version,
+                directory: Some(directory.to_owned()),
+            },
+        },
+    );
+    assert!(
+        matches!(&reply, Reply::Outcome(record) if matches!(record.outcome, spaceterm_core::hierarchy::Outcome::Accepted { .. })),
+        "{reply:?}"
+    );
 }
 #[test]
 fn replaced_worktree_and_main_worktree_are_preserved_after_confirmation() {
@@ -1018,10 +1051,10 @@ fn worktree_location_uses_machine_defaults_and_validates_explicit_edits() {
 }
 
 #[test]
-fn machine_removal_protects_pins_in_unattached_workspaces_and_rechecks_missing_locations() {
+fn machine_removal_reviews_linked_pins_in_unattached_workspaces_and_rechecks_missing_locations() {
     use spaceterm_core::{
         hierarchy::{Mutation, Outcome},
-        worktree::{Error, Operation, Read},
+        worktree::{Error, Operation},
     };
     let git = GitFixture::new();
     let tree = git.0.join("linked");
@@ -1065,16 +1098,10 @@ fn machine_removal_protects_pins_in_unattached_workspaces_and_rechecks_missing_l
             .contains(&tree),
         "the server publishes physical containment for a pin in another Workspace"
     );
-    assert!(matches!(
-        read_worktree(
-            &mut host,
-            Read::CheckRemoval {
-                root: git.0.clone(),
-                path: tree.clone()
-            }
-        ),
-        Err(Error::Pinned)
-    ));
+    // The Workspace pinned inside the Worktree through a link is reviewed for closing.
+    let review = review_removal(&mut host, &git.0, &tree);
+    assert!(!review.tabs.is_empty());
+    assert!(review.tabs.iter().all(|tab| tab.workspace == other));
     host.request(
         [1; 32],
         [1; 32],
@@ -1093,9 +1120,10 @@ fn machine_removal_protects_pins_in_unattached_workspaces_and_rechecks_missing_l
             .unwrap()
             .pinned_worktrees
             .contains(&tree),
-        "unpinning removes the server's removal restriction"
+        "unpinning ends the physical containment the server publishes"
     );
     let review = review_removal(&mut host, &git.0, &tree);
+    assert!(review.tabs.is_empty(), "an unpinned Workspace stays open");
     std::fs::remove_dir_all(&tree).unwrap();
     assert!(matches!(
         finish_write(

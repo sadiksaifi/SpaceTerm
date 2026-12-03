@@ -344,49 +344,6 @@ impl State {
             || self.tab_count() >= MAX_TABS
             || self.pane_count() >= MAX_PANES
     }
-    /// Opens a Tab whose Pane `creator` controls, or nobody until first selection.
-    pub fn add_worktree_tab(
-        &mut self,
-        creator: Option<Id>,
-        workspace: Id,
-        _root: PathBuf,
-        _path: PathBuf,
-        starting_directory: PathBuf,
-    ) -> Result<Id, Refusal> {
-        if self.tab_count() >= MAX_TABS || self.pane_count() >= MAX_PANES {
-            return Err(Refusal::Capacity);
-        }
-        let w = self
-            .inventory
-            .workspaces
-            .iter_mut()
-            .find(|w| w.id == workspace)
-            .ok_or(Refusal::Missing)?;
-        let id = crate::protocol::random().map_err(|_| Refusal::Failed)?;
-        let pane = crate::protocol::random().map_err(|_| Refusal::Failed)?;
-        w.tabs.push(Tab {
-            id,
-            root_pane: pane,
-            worktree: None,
-            worktree_repository: None,
-            worktree_membership: WorktreeMembership::Following,
-            panes: vec![Pane {
-                id: pane,
-                source: None,
-                side: Side::Right,
-                starting_directory,
-                current_directory: None,
-                repository_directory: None,
-                presentation: None,
-                observers: Default::default(),
-                activity: None,
-                confirmed_directory: None,
-                creator,
-            }],
-        });
-        self.inventory.revision = self.inventory.revision.saturating_add(1);
-        Ok(id)
-    }
     /// The Terminal Sessions in which the host verified running work for the next edit.
     pub fn set_working(&mut self, working: std::collections::BTreeSet<Id>) {
         self.working = working;

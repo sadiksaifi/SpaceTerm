@@ -232,15 +232,6 @@ fn read_git(
             if record.locked {
                 return Err(Error::Locked);
             }
-            if pinned_in_worktree(
-                inventory
-                    .workspaces
-                    .iter()
-                    .filter_map(|w| w.pinned_directory.as_deref()),
-                &path,
-            )? {
-                return Err(Error::Pinned);
-            }
             let (expected, changes, submodules) = if matches!(
                 local_filesystem().validate_directory(&path),
                 Err(LocalFilesystemError::Missing)
@@ -262,7 +253,7 @@ fn read_git(
             let review = Removal {
                 boot: inventory.close.as_ref().ok_or(Error::Unavailable)?.boot,
                 confirmation: nonce().map_err(|_| Error::Unavailable)?,
-                tabs: affected_worktree_tabs(&inventory, &root, &path),
+                tabs: affected_worktree_tabs(&inventory, &path),
                 root,
                 path,
                 changes,

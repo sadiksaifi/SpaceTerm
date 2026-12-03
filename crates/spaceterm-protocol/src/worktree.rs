@@ -285,51 +285,43 @@ pub struct Removal {
 }
 
 impl crate::hierarchy::Inventory {
-    pub fn affected_worktree_tabs(
-        &self,
-        root: &std::path::Path,
-        path: &std::path::Path,
-    ) -> Vec<AffectedTab> {
-        self.affected_worktree_tabs_in(root, path, |directory| directory.starts_with(path))
+    /// The Tabs removing Worktree `path` closes: every Tab of each Workspace pinned at or inside
+    /// it, which ends those Workspaces, under
+    /// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
+    pub fn affected_worktree_tabs(&self, path: &std::path::Path) -> Vec<AffectedTab> {
+        self.affected_worktree_tabs_in(path, |pin| pin.starts_with(path))
     }
 
-    /// The owning server supplies physical containment; clients can only compare known paths.
+    /// As [`Self::affected_worktree_tabs`], with `contains` also saying which Pinned Directories
+    /// are inside the Worktree. The owning server supplies physical containment; clients can only
+    /// compare known paths.
     pub fn affected_worktree_tabs_in(
         &self,
-        root: &std::path::Path,
         path: &std::path::Path,
         contains: impl Fn(&std::path::Path) -> bool,
     ) -> Vec<AffectedTab> {
         self.workspaces
             .iter()
+            .filter(|w| {
+                w.pinned_directory
+                    .as_deref()
+                    .is_some_and(|pin| pin.starts_with(path) || contains(pin))
+            })
             .flat_map(|w| {
-                w.tabs
-                    .iter()
-                    .filter(|t| {
-                        (t.worktree.as_deref() == Some(path)
-                            && t.worktree_repository.as_deref().is_none_or(|r| r == root))
-                            || t.panes.iter().any(|p| {
-                                contains(
-                                    p.confirmed_directory
-                                        .as_deref()
-                                        .unwrap_or(&p.starting_directory),
-                                )
-                            })
-                    })
-                    .map(|t| AffectedTab {
-                        workspace: w.id,
-                        tab: t.id,
-                        panes: t
-                            .panes
-                            .iter()
-                            .filter_map(|p| {
-                                self.close
-                                    .as_ref()
-                                    .and_then(|live| live.sessions.iter().find(|s| s.id == p.id))
-                                    .cloned()
-                            })
-                            .collect(),
-                    })
+                w.tabs.iter().map(|t| AffectedTab {
+                    workspace: w.id,
+                    tab: t.id,
+                    panes: t
+                        .panes
+                        .iter()
+                        .filter_map(|p| {
+                            self.close
+                                .as_ref()
+                                .and_then(|live| live.sessions.iter().find(|s| s.id == p.id))
+                                .cloned()
+                        })
+                        .collect(),
+                })
             })
             .collect()
     }
@@ -363,7 +355,7 @@ impl Removal {
             return false;
         }
         inventory
-            .affected_worktree_tabs(&self.root, &self.path)
+            .affected_worktree_tabs(&self.path)
             .iter()
             .all(|t| self.tabs.contains(t))
     }

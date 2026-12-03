@@ -153,9 +153,9 @@ fn list(
     }
     Ok(list)
 }
-fn affected_worktree_tabs(inventory: &Inventory, root: &Path, path: &Path) -> Vec<AffectedTab> {
-    inventory.affected_worktree_tabs_in(root, path, |directory| {
-        directory.starts_with(path) || local_filesystem().physically_contains(path, directory)
+fn affected_worktree_tabs(inventory: &Inventory, path: &Path) -> Vec<AffectedTab> {
+    inventory.affected_worktree_tabs_in(path, |pin| {
+        local_filesystem().physically_contains(path, pin)
     })
 }
 pub(in crate::runtime::core_host) fn pinned_in_worktree<'a>(
@@ -362,7 +362,7 @@ impl WorkspaceHost {
                 let checked = (|| {
                     if let Some(removal) = &write.removal {
                         removal
-                            .apply(device, &self.inventory(), &mut next)
+                            .apply(&self.inventory(), &mut next)
                             .map_err(Outcome::WorktreeFailed)?;
                     }
                     if let Some(Mutation::Worktree(Operation::Create {
@@ -866,7 +866,7 @@ mod tests {
         let mut prototype = host();
         prototype.directory = tree.clone();
         let mut host = WorkspaceHost::new(prototype);
-        create_workspace(&mut host, 1);
+        create_pinned(&mut host, 1, &tree);
         let review = review_removal(&mut host, &git.0, &tree);
         assert!(!review.changes);
         std::fs::write(tree.join("payload"), "changed!\n").unwrap();
@@ -1134,7 +1134,7 @@ mod tests {
     }
 
     #[test]
-    fn removal_captures_symlinked_pane_directories_in_other_unattached_workspaces() {
+    fn removal_captures_a_workspace_pinned_through_a_link_in_another_unattached_workspace() {
         let git = GitFixture::new();
         let tree = git.0.join("linked");
         git.git(&["worktree", "add", "-b", "linked", tree.to_str().unwrap()]);
@@ -1143,17 +1143,14 @@ mod tests {
         let mut prototype = host();
         prototype.directory = git.0.clone();
         let mut host = WorkspaceHost::new(prototype);
-        create_workspace(&mut host, 1);
-        create_workspace(&mut host, 2);
+        let outside = create_workspace(&mut host, 1);
+        create_pinned(&mut host, 2, &alias);
         let pane = host.state.inventory.workspaces[1].tabs[0].root_pane;
-        // Shell integration retains logical $PWD while the Tab keeps its original membership.
-        host.state.inventory.workspaces[1].tabs[0].worktree = Some(git.0.clone());
-        host.state.inventory.workspaces[1].tabs[0].panes[0].confirmed_directory = Some(alias);
         let review = review_removal(&mut host, &git.0, &tree);
         assert_eq!(
             review.tabs.len(),
             1,
-            "review includes the physically contained Pane"
+            "review includes the Workspace pinned inside the Worktree through a link"
         );
         assert_eq!(
             review.tabs[0].tab,
@@ -1203,15 +1200,41 @@ mod tests {
             Outcome::Accepted { .. }
         ));
         assert!(!tree.exists());
+        let inventory = workspace_inventory(&mut host);
         assert!(
-            workspace_inventory(&mut host)
+            inventory
                 .close
                 .unwrap()
                 .sessions
                 .iter()
                 .all(|p| p.session.is_none())
         );
+        let survivors: Vec<_> = inventory.workspaces.iter().map(|w| w.id).collect();
+        assert_eq!(survivors, [outside]);
         host.shutdown().unwrap();
+    }
+
+    /// Creates a Workspace pinned to `directory` as client `[1; 32]`'s edit `sequence`.
+    fn create_pinned(host: &mut WorkspaceHost, sequence: u64, directory: &Path) -> Id {
+        let reply = host.request(
+            [1; 32],
+            [1; 32],
+            Request::Mutate {
+                sequence,
+                mutation: Mutation::CreateWorkspace {
+                    name: String::new(),
+                    directory: Some(directory.to_owned()),
+                    control: CreateControl::Creator,
+                },
+            },
+        );
+        let Reply::Outcome(record) = reply else {
+            panic!("create a pinned Workspace: {reply:?}")
+        };
+        let Outcome::Accepted { target } = record.outcome else {
+            panic!("create a pinned Workspace: {record:?}")
+        };
+        target
     }
 
     /// `git clone --bare` then `git worktree add`: the Main Worktree is the bare repository's
@@ -1352,9 +1375,9 @@ mod tests {
         let tree = git.0.join("linked");
         git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
         let mut prototype = host();
-        prototype.directory = tree.clone();
+        prototype.directory = git.0.clone();
         let mut host = WorkspaceHost::new(prototype);
-        create_workspace(&mut host, 1);
+        create_pinned(&mut host, 1, &tree);
         let pane = host.state.inventory.workspaces[0].tabs[0].root_pane;
         let Reply::Attached { lease } = host.request(
             [1; 32],
