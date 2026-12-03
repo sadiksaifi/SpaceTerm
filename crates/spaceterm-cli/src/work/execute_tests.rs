@@ -502,7 +502,7 @@ fn confirmed_pane_and_tab_closes_submit_only_the_original_review() {
 }
 
 #[test]
-fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
+fn worktree_creation_returns_the_new_workspace_pinned_to_the_worktree() {
     use spaceterm_core::worktree::{Branch, BranchName, Branches, Operation, Settings};
     for (agent, in_session, expected_control) in [
         (true, false, "self"),
@@ -512,10 +512,20 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
         {
             let initial = fixture().inventory;
             let mut updated = initial.clone();
-            let mut tab = updated.workspaces[0].tabs[0].clone();
+            let group = hierarchy::Group {
+                id: id(60),
+                name: "repo".into(),
+                named_at: 1,
+            };
+            updated.workspaces[0].group = Some(group.clone());
+            let mut created = updated.workspaces[0].clone();
+            created.id = id(44);
+            created.name = "feature-new".into();
+            created.pinned_directory = Some("/server/canonical/feature-new".into());
+            created.root_tab = id(40);
+            let mut tab = created.tabs[0].clone();
             tab.id = id(40);
             tab.root_pane = id(41);
-            tab.worktree = Some("/server/canonical/feature-new".into());
             tab.panes[0].id = id(41);
             tab.panes[0].starting_directory = "/server/canonical/feature-new".into();
             tab.panes[0].presentation = None;
@@ -526,7 +536,8 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
             } else {
                 None
             };
-            updated.workspaces[0].tabs.push(tab);
+            created.tabs = vec![tab];
+            updated.workspaces.push(created);
             updated.revision = 8;
             let script = Rc::new(RefCell::new(Script {
                 inventories: VecDeque::from([initial, updated]),
@@ -538,7 +549,7 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
                         remote: Vec::new(),
                     },
                 }]),
-                outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(40) })]),
+                outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(44) })]),
                 ..Default::default()
             }));
             let args = ["worktree", "create", "feature/new", "--workspace", "api"];
@@ -556,16 +567,22 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
             if agent {
                 assert_golden("work_worktree_created", &output.envelope);
             }
+            let body = &output.envelope.data.body;
+            assert_eq!(body["workspace"]["id"], hex(&id(44)));
             assert_eq!(
-                output.envelope.data.body["worktree"]["path"],
-                "/server/canonical/feature-new"
+                body["group"],
+                serde_json::json!({"id": hex(&id(60)), "name": "repo"})
             );
             assert_eq!(
-                output.envelope.data.body["directory"],
-                "/server/canonical/feature-new"
+                body["worktree"],
+                serde_json::json!({
+                    "path": "/server/canonical/feature-new",
+                    "branch": "feature/new",
+                })
             );
-            assert_eq!(output.envelope.data.body["control"], expected_control);
-            assert_eq!(output.envelope.data.body["tab"]["id"], hex(&id(40)));
+            assert_eq!(body["directory"], "/server/canonical/feature-new");
+            assert_eq!(body["control"], expected_control);
+            assert!(body.get("tab").is_none());
             assert_eq!(script.borrow().sent.len(), 1);
             let requested = match &script.borrow().sent[0] {
                 Mutation::Worktree(Operation::Create { control, .. }) => *control,
@@ -692,7 +709,7 @@ fn every_command_reports_settled_leftovers_and_a_bounded_warning() {
 }
 
 #[test]
-fn unconfirmed_worktree_creation_never_retries_or_opens_another_tab() {
+fn unconfirmed_worktree_creation_never_retries_or_creates_another_workspace() {
     use spaceterm_core::worktree::{Branches, Settings};
     let script = Rc::new(RefCell::new(Script {
         inventories: VecDeque::from([fixture().inventory]),

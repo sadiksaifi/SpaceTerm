@@ -645,43 +645,46 @@ fn execute(
             let branch = branch.name().to_owned();
             let id = submit(journal, plan.mutation)?;
             let updated = snapshot(reader, initial.core)?;
-            let tab = updated
+            let created = updated
                 .inventory
                 .workspaces
                 .iter()
-                .find(|w| w.id == workspace)
-                .and_then(|w| w.tabs.iter().find(|t| t.id == id))
+                .find(|w| w.id == id)
                 .ok_or(Code::ProtocolError)?;
-            let actual_path = tab.worktree.as_ref().ok_or(Code::ProtocolError)?;
-            let pane = tab
-                .panes
+            let actual_path = created
+                .pinned_directory
+                .as_ref()
+                .ok_or(Code::ProtocolError)?;
+            let pane = created
+                .tabs
                 .iter()
-                .find(|p| p.id == tab.root_pane)
+                .find(|t| t.id == created.root_tab)
+                .and_then(|t| t.panes.iter().find(|p| p.id == t.root_pane))
                 .ok_or(Code::ProtocolError)?;
             let mut steps = scope::target_steps(&initial, &plan.target);
             steps.push(TargetStep {
-                level: Level::Worktree,
-                id: None,
-                path: Some(actual_path.to_string_lossy().into_owned()),
-                label: Some(branch.clone()),
+                level: Level::Workspace,
+                id: Some(hex(&id)),
+                path: None,
+                label: Some(created.name.clone()),
                 source: Source::Created,
             });
             let data = WorktreeCreate {
                 target: steps.clone(),
-                directory: pane.starting_directory.to_string_lossy().into_owned(),
-                control: created_control(control, pane),
+                workspace: workspace_ref(created),
+                group: created.group.as_ref().map(WorkspaceGroup::from),
                 worktree: WorktreeRef {
                     path: actual_path.to_string_lossy().into_owned(),
-                    branch: Some(branch),
-                    main: false,
-                    missing: false,
+                    branch,
                 },
-                tab: Some(tab_ref(tab)),
+                directory: pane.starting_directory.to_string_lossy().into_owned(),
+                control: created_control(control, pane),
+                revision: updated.inventory.revision,
             };
             let text = format!(
-                "Created Worktree.\nDirectory: {}\nCreated Tab id:{}\nControl: {}\n",
+                "Created Worktree.\nDirectory: {}\nCreated Workspace id:{}\nControl: {}\n",
                 data.directory,
-                hex(&tab.id),
+                hex(&id),
                 match data.control {
                     CreatedControl::Own => "self",
                     CreatedControl::Unclaimed => "unclaimed",

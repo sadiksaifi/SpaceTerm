@@ -1471,13 +1471,11 @@ pub struct Ref {
     pub line: String,
 }
 
-/// Worktrees have path identity, not IDs.
+/// A Worktree SpaceTerm Core created. Worktrees have path identity, not IDs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WorktreeRef {
     pub path: String,
-    pub branch: Option<String>,
-    pub main: bool,
-    pub missing: bool,
+    pub branch: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -2251,15 +2249,19 @@ pub struct Created {
     pub revision: u64,
 }
 
-/// `worktree.create`.
+/// `worktree.create`: the Workspace SpaceTerm Core created, pinned to the new Worktree, in the
+/// source Workspace's Group or the repository Group it formed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WorktreeCreate {
     pub target: Vec<TargetStep>,
-    pub directory: String,
-    /// Worktree Create opens one creator-controlled Tab on the machine.
-    pub control: CreatedControl,
+    pub workspace: Ref,
+    pub group: Option<WorkspaceGroup>,
     pub worktree: WorktreeRef,
-    pub tab: Option<Ref>,
+    /// The Starting Directory of the new Workspace's Root Pane.
+    pub directory: String,
+    /// Worktree Create opens one creator-controlled Pane on the machine.
+    pub control: CreatedControl,
+    pub revision: u64,
 }
 
 /// A run receipt's state.
