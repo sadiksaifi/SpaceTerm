@@ -113,7 +113,8 @@ pub fn create(
     Ok(Create { target, mutation })
 }
 
-/// The Workspace, its repository's Main Worktree and the Worktree its Pinned Directory is in.
+/// The Workspace, its repository's Main Worktree and the Worktree its Pinned Directory is in, as
+/// the owning Core placed it.
 /// Removing that Worktree ends every Workspace pinned in it, under
 /// [ADR 0067](../../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
 pub fn remove(
@@ -133,20 +134,17 @@ pub fn remove(
             level: crate::contract::Level::Worktree,
         })
     };
-    let pin = workspace.pinned_directory.as_deref().ok_or_else(missing)?;
-    let trees = snapshot
+    let tree = snapshot
         .repositories
         .as_ref()
         .or(snapshot.inventory.repositories.as_ref())
-        .and_then(|repos| organize::workspace_listing(workspace, repos))
+        .and_then(|repos| repos.pinned_worktree(workspace))
         .ok_or_else(missing)?;
-    let tree = trees
-        .worktrees
-        .iter()
-        .filter(|tree| pin.starts_with(&tree.root))
-        .max_by_key(|tree| tree.root.components().count())
-        .ok_or_else(missing)?;
-    Ok((target, trees.main_root.clone(), tree.root.clone()))
+    Ok((
+        target,
+        tree.main_root.to_owned(),
+        tree.worktree.root.clone(),
+    ))
 }
 
 pub fn confirmed_removal(removal: &worktree::Removal) -> Mutation {

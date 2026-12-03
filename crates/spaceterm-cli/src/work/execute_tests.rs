@@ -603,20 +603,22 @@ fn worktree_creation_returns_the_new_workspace_pinned_to_the_worktree() {
     }
 }
 
-/// The fixture with Worktree `/trees/feature` as its own Workspace `feature`, pinned there.
+/// The fixture with Worktree `/trees/feature` as its own Workspace `feature`, pinned there
+/// through the symbolic link `/links/feature`. Git on the server reports the physical root.
 fn worktree_workspace() -> Inventory {
     let mut inventory = live(fixture().inventory);
     let mut feature = inventory.workspaces[0].clone();
     let tab = inventory.workspaces[0].tabs.remove(1);
     feature.id = id(3);
     feature.name = "feature".into();
-    feature.pinned_directory = Some("/trees/feature".into());
+    feature.pinned_directory = Some("/links/feature".into());
     feature.root_tab = tab.id;
     feature.tabs = vec![tab];
     inventory.workspaces.push(feature);
     let repositories = inventory.repositories.as_mut().unwrap();
     let mut facts = repositories.directories[0].clone();
-    facts.directory = "/trees/feature".into();
+    facts.directory = "/links/feature".into();
+    facts.worktrees.as_mut().unwrap().current = Some(1);
     repositories.directories.push(facts);
     inventory
 }
