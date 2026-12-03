@@ -2,12 +2,12 @@
 //! [ADR 0067](../../../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
 //!
 //! Generation 2 retained each Tab's Worktree. A Workspace whose Tabs name several Worktrees
-//! splits into one Workspace per Worktree, each pinned to its Worktree and all in one new Group
-//! named after the repository. Every Tab keeps its identity, Panes and Terminal Sessions. The
-//! step reads only the JSON, so later changes to the Core's types never change it.
+//! splits into one Workspace per Worktree, each pinned to its Worktree, and its parts form one
+//! new Group named after the repository. Every Tab keeps its identity, Panes and Terminal
+//! Sessions. The step reads only the JSON, so later changes to the Core's types never change it.
 use crate::migration::Unmigratable;
 use serde_json::{Map, Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::Path;
 
 /// The Workspace bound generation 3 readers apply. A split that would pass it leaves its
@@ -49,7 +49,6 @@ fn split(organization: &mut Value, now: u64) -> Result<(), Unmigratable> {
         .filter_map(|workspace| workspace.get("name").and_then(Value::as_str))
         .map(str::to_owned)
         .collect();
-    let mut groups: BTreeMap<String, Value> = BTreeMap::new();
     let mut count = workspaces.len();
     let mut result = Vec::with_capacity(count);
     for mut workspace in workspaces {
@@ -62,16 +61,13 @@ fn split(organization: &mut Value, now: u64) -> Result<(), Unmigratable> {
         let id = workspace.get("id").cloned().ok_or(Unmigratable)?;
         let (first, repository) = &worktrees[0];
         let repository = repository.as_deref().unwrap_or(first);
-        let group = groups
-            .entry(repository.to_owned())
-            .or_insert_with(|| {
-                json!({
-                    "id": derive(b"group", &id, repository),
-                    "name": automatic_name(repository, None),
-                    "named_at": now,
-                })
-            })
-            .clone();
+        // Each split Workspace forms its own Group, so a client's attachment choice for it
+        // carries to its parts and never to another Workspace's.
+        let group = json!({
+            "id": derive(b"group", &id, repository),
+            "name": automatic_name(repository, None),
+            "named_at": now,
+        });
 
         let mut kept = Vec::new();
         let mut moved: Vec<Vec<Value>> = vec![Vec::new(); worktrees.len() - 1];
@@ -239,7 +235,7 @@ fn take_array(value: Option<&mut Value>) -> Result<Vec<Value>, Unmigratable> {
 }
 
 /// A stable identity for what the step creates from Workspace `workspace`, so a migration that
-/// restarts from its backup creates the same Workspaces and Group.
+/// restarts from its backup creates the same Workspaces and Groups.
 fn derive(kind: &[u8], workspace: &Value, path: &str) -> Value {
     let mut context = ring::digest::Context::new(&ring::digest::SHA256);
     context.update(b"spaceterm core data generation 3\0");
@@ -694,9 +690,9 @@ mod tests {
         assert_eq!(parts[1]["pinned_directory"], repository);
     }
 
-    #[test]
-    fn split_workspaces_of_one_repository_share_its_group() {
-        let organization = migrated(organization(
+    /// Two Workspaces of one repository, each with the Main Worktree and one other.
+    fn two_originals_of_one_repository() -> Value {
+        organization(
             vec![
                 workspace(
                     1,
@@ -719,10 +715,72 @@ mod tests {
             ],
             vec![],
             0,
-        ));
+        )
+    }
+
+    /// Each split Workspace forms its own Group, so a client that attached only one of them
+    /// adopts only that one's parts.
+    #[test]
+    fn each_split_workspace_forms_its_own_group_named_after_the_repository() {
+        let organization = migrated(two_originals_of_one_repository());
         let parts = workspaces(&organization);
         assert_eq!(parts.len(), 4);
-        assert!(parts.iter().all(|part| part["group"] == parts[0]["group"]));
+        let group_of = |id: &Value| {
+            parts
+                .iter()
+                .find(|part| part["id"] == *id)
+                .map(|part| part["group"].clone())
+                .unwrap()
+        };
+        let first = group_of(&id(1));
+        let second = group_of(&id(2));
+        assert_ne!(first["id"], second["id"]);
+        assert_eq!(first["name"], "api");
+        assert_eq!(second["name"], "api");
+        assert_eq!(group_of(&derive(b"workspace", &id(1), FEATURE)), first);
+        assert_eq!(group_of(&derive(b"workspace", &id(2), FIX)), second);
+    }
+
+    /// A client that attached one Workspace and detached another of the same repository before
+    /// the upgrade presents only the attached one's parts after it.
+    #[cfg(feature = "client")]
+    #[test]
+    fn adoption_attaches_only_the_parts_of_the_attached_original() {
+        let inventory = state(migrated(two_originals_of_one_repository())).inventory;
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "st-adopt-split-{}",
+            u128::from_be_bytes(crate::protocol::random().unwrap()[..16].try_into().unwrap())
+        ));
+        let directory = crate::storage::Directory::open(&root, true).unwrap();
+        directory
+            .write_json(
+                c"attachments.json",
+                &json!({
+                    "version": 1,
+                    "core": id(7),
+                    "client": id(8),
+                    "choices": {
+                        "initialized": true,
+                        "next_generation": 1,
+                        "attached": [{ "workspace": id(1), "generation": 1 }],
+                        "pending": [],
+                        "adopt_group_members": true,
+                    },
+                }),
+            )
+            .unwrap();
+        let attachments =
+            crate::attachments::Attachments::open(directory, [7; 32], [8; 32]).unwrap();
+        attachments.initialize(&inventory, None).unwrap();
+        let attached: Vec<_> = inventory
+            .workspaces
+            .iter()
+            .filter(|workspace| attachments.is_attached(workspace.id))
+            .map(|workspace| json!(workspace.id))
+            .collect();
+        drop(attachments);
+        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(attached, [id(1), derive(b"workspace", &id(1), FEATURE)]);
     }
 
     /// Without the Main Worktree, the Worktree of the first Tab that names one keeps the

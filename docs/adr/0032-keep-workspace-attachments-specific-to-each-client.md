@@ -6,7 +6,7 @@ Each SpaceTerm Client chooses which Core-owned Workspaces it attaches and presen
 
 Offline Detach Workspace follows [ADR 0047](0047-keep-workspace-edits-unavailable-offline.md).
 
-Each client's attachment choices persist across quitting and relaunching that client. A detached Workspace stays detached until the person explicitly attaches it again; launching the client does not attach every Workspace available from its Machines. The one exception is the upgrade to Workspace Groups under [ADR 0067](0067-give-each-worktree-its-own-workspace-and-group-workspaces.md): a client's first inventory from each Machine after it attaches every Workspace that shares a Group with one the client has attached.
+Each client's attachment choices persist across quitting and relaunching that client. A detached Workspace stays detached until the person explicitly attaches it again; launching the client does not attach every Workspace available from its Machines. The one exception is the upgrade to Workspace Groups under [ADR 0067](0067-give-each-worktree-its-own-workspace-and-group-workspaces.md): a client's first inventory from each Machine after it attaches the split-off parts of each Workspace the client has attached, and none of a detached Workspace's.
 
 A Workspace context menu offers Detach Workspace. The existing Workspace Switcher lists attached and detached Workspaces available from the client's connected Machines, using its existing filter and the Workspace creation Commands. Selecting an attached Workspace activates it; selecting a detached Workspace attaches and activates it, so attachment uses the same chooser as switching and creation.
 
