@@ -14005,7 +14005,7 @@ mod workspace_repositories {
     fn pin_and_worktree_commands_should_follow_what_the_workspace_is_pinned_to(
         cx: &mut TestAppContext,
     ) {
-        let mut inventory = grouped(None);
+        let mut inventory = with_outside_read(grouped(None));
         inventory.workspaces[1].pinned_directory = Some(FEATURE_ROOT.into());
         inventory.workspaces[2].pinned_directory = Some("/srv/third".into());
         let (harness, cx) = grouped_harness(cx, inventory.clone());
@@ -14031,6 +14031,61 @@ mod workspace_repositories {
             (false, false),
             "the Main Worktree is a Worktree, and it is never removed"
         );
+    }
+
+    /// `inventory` with its server's reading of `/srv/third`, a directory outside every
+    /// repository.
+    fn with_outside_read(mut inventory: Inventory) -> Inventory {
+        if let Some(snapshot) = inventory.repositories.as_mut() {
+            snapshot
+                .directories
+                .push(spaceterm_core::repository::DirectoryFacts {
+                    directory: "/srv/third".into(),
+                    repository: None,
+                    worktrees: None,
+                    failure: None,
+                });
+            snapshot.revision += 1;
+        }
+        inventory
+    }
+
+    /// Until its server has read a Pinned Directory, nothing says whether it is a Worktree, so
+    /// Unpin Directory waits for that reading, and the Command rechecks when it runs.
+    #[gpui::test]
+    fn unpin_directory_should_wait_for_its_server_to_read_the_pin(cx: &mut TestAppContext) {
+        use crate::ui::workspace_sidebar::WorkspaceMenuCommand;
+
+        let mut inventory = grouped(None);
+        inventory.workspaces[2].pinned_directory = Some("/srv/third".into());
+        let (harness, cx) = grouped_harness(cx, inventory.clone());
+        let third = named(&harness, "Third", cx);
+        assert!(
+            !row_named(&harness, "Third", cx).unpins,
+            "an unread pin offers no Unpin Directory"
+        );
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_workspace_menu_command(
+                    third,
+                    WorkspaceMenuCommand::UnpinDirectory,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            !harness.edits.submitted().iter().any(|mutation| matches!(
+                mutation,
+                spaceterm_core::hierarchy::Mutation::PinWorkspace { .. }
+            )),
+            "the Command rechecks the pin and sends nothing"
+        );
+
+        inventory.revision = 3;
+        publish_local(&harness, with_outside_read(inventory), cx);
+        assert!(row_named(&harness, "Third", cx).unpins);
     }
 
     /// The pin spelling of the feature Worktree through a symbolic link, as `/tmp` names

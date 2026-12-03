@@ -2157,8 +2157,11 @@ impl WorkspaceManager {
             WorkspaceMenuCommand::PinDirectory => {
                 self.choose_pin_directory(workspace_id, window, cx)
             }
+            // The menu was built from an earlier reading, so the pin is checked again here.
             WorkspaceMenuCommand::UnpinDirectory => {
-                self.apply_directory_pin(workspace_id, None, window, cx);
+                if self.unpins(workspace_id) {
+                    self.apply_directory_pin(workspace_id, None, window, cx);
+                }
             }
             WorkspaceMenuCommand::NewTab => {
                 // A secondary click doesn't activate its row's Workspace, so the new Tab does.
@@ -2897,12 +2900,7 @@ impl WorkspaceManager {
                         .as_ref()
                         .filter(|worktree| !worktree.main)
                         .map(|worktree| self.worktree_removal(workspace.id(), worktree, cx)),
-                    // Unpinning starts the Workspace's shells in its Root Pane's directory, which
-                    // only this client's own Machine shows it. A Worktree's Workspace stays
-                    // pinned to it.
-                    unpins: pinned
-                        && worktree.is_none()
-                        && self.binding.owner(workspace.id()) == Some(MachineKey::LOCAL),
+                    unpins: pinned && self.unpins(workspace.id()),
                     group: None,
                     active: Some(workspace.id()) == active_workspace_id,
                     binding: binding.map(|binding| binding.row),

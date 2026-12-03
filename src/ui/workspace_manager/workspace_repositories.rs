@@ -18,7 +18,7 @@ mod core_repositories {
     use spaceterm_core::hierarchy::{Id, Workspace as CoreWorkspace};
     use spaceterm_core::repository::WorktreeInventory;
 
-    use super::super::WorkspaceManager;
+    use super::super::{MachineKey, WorkspaceManager};
     use crate::domain::WorkspaceId;
     use crate::repository_status::RepositoryView;
     use crate::repository_status::presentation::{SidebarBadge, chip_tooltip_line};
@@ -210,6 +210,23 @@ mod core_repositories {
                 main: pinned.main,
                 locked: pinned.worktree.locked,
             })
+        }
+
+        /// Whether Unpin Directory may act on a Workspace now. Unpinning starts its shells in
+        /// its Root Pane's directory, which only this client's own Machine shows it, and a
+        /// Worktree's Workspace stays pinned to it. A pin its server has not read yet may be a
+        /// Worktree, so it waits for that reading.
+        pub(in crate::ui::workspace_manager) fn unpins(&self, workspace_id: WorkspaceId) -> bool {
+            if self.binding.owner(workspace_id) != Some(MachineKey::LOCAL) {
+                return false;
+            }
+            let Some(binding) = self.binding.owning(workspace_id) else {
+                return false;
+            };
+            binding
+                .core_workspace(workspace_id)
+                .is_some_and(|workspace| binding.repositories().pin_read(workspace))
+                && self.pinned_worktree(workspace_id).is_none()
         }
 
         /// Whether Remove Worktree can act on the Worktree a Workspace is pinned to now.
