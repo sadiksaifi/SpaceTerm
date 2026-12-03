@@ -418,11 +418,17 @@ impl PendingEdits {
                 } else if let Some(ids) = edit.creation {
                     self.reject_dependencies(ids);
                 }
-                // Accepted batch closes still tell the Workspace Window whose removal this is.
-                // Other awaited answers have their own surface.
-                let accepted_close = matches!(edit.mutation, Mutation::Close { .. })
-                    && matches!(outcome.outcome, Outcome::Accepted { .. });
-                if !awaited || edit.creation.is_some() || accepted_close {
+                // Accepted batch closes still tell the Workspace Window whose removal this is,
+                // and New Worktree's accepted Workspace is attached and opened like any other
+                // creation. Other awaited answers have their own surface.
+                let accepted = matches!(outcome.outcome, Outcome::Accepted { .. });
+                let accepted_close = accepted && matches!(edit.mutation, Mutation::Close { .. });
+                let accepted_worktree = accepted
+                    && matches!(
+                        edit.mutation,
+                        Mutation::Worktree(spaceterm_core::worktree::Operation::Create { .. })
+                    );
+                if !awaited || edit.creation.is_some() || accepted_close || accepted_worktree {
                     self.completed.push_back(Completion {
                         outcome: outcome.clone(),
                         inventory: snapshot.inventory.clone(),

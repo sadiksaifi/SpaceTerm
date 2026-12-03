@@ -2040,6 +2040,63 @@ mod edits {
         );
     }
 
+    /// New Worktree waits for its own answer, and the Workspace its Core accepted is still
+    /// attached and opened, as a created Workspace is.
+    #[test]
+    fn an_accepted_worktree_creation_attaches_and_opens_its_workspace() {
+        use spaceterm_core::worktree::Operation;
+        let (mut binding, edits) = binding(Some(root_only()));
+        binding.poll();
+        bind(&mut binding, &root_only());
+        let source = binding.edits();
+        let owner = source.owner();
+        let _answer = source
+            .submit_owned(
+                Mutation::Worktree(Operation::Create {
+                    workspace: WORKSPACE,
+                    root: "/fixture".into(),
+                    path: "/fixture-feature".into(),
+                    branch: spaceterm_core::worktree::Branch::Existing {
+                        name: "feature".into(),
+                    },
+                    control: spaceterm_core::hierarchy::CreateControl::Creator,
+                }),
+                owner.ticket(),
+            )
+            .expect("the Core takes the edit");
+        binding.poll();
+        let mut published = root_only();
+        let mut created = published.workspaces[0].clone();
+        let target = [21; 32];
+        created.id = target;
+        created.root_tab = [22; 32];
+        created.tabs[0].id = [22; 32];
+        created.tabs[0].root_pane = [23; 32];
+        created.tabs[0].panes[0].id = [23; 32];
+        created.pinned_directory = Some("/fixture-feature".into());
+        published.revision += 1;
+        published.workspaces.push(created);
+        edits.set_inventory(published);
+        edits.answer(Outcome::Accepted { target });
+
+        let poll = binding.poll();
+
+        assert_eq!(
+            poll.accepted.map(|accepted| accepted.target),
+            Some(target),
+            "the client that asked opens the new Workspace"
+        );
+        assert!(
+            binding
+                .plan(poll.inventory.as_ref().expect("accepted inventory"))
+                .iter()
+                .any(|step| {
+                    matches!(step, WorkspacePlan::Create { facts } if facts.core == target)
+                }),
+            "the new Workspace is attached, so the sidebar presents it"
+        );
+    }
+
     #[test]
     fn a_draft_started_before_a_publication_should_submit_the_version_it_began_with() {
         let (mut binding, edits) = binding(Some(root_only()));
