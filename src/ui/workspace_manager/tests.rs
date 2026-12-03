@@ -13645,6 +13645,72 @@ mod workspace_repositories {
         );
     }
 
+    /// The pin spelling of the feature Worktree through a symbolic link, as `/tmp` names
+    /// `/private/tmp`. Its server's git reads the directory as inside the feature Worktree.
+    const FEATURE_LINK: &str = "/links/app-feature";
+
+    /// `inventory` with its server's reading of [`FEATURE_LINK`].
+    fn with_feature_link(mut inventory: Inventory) -> Inventory {
+        let listed = [
+            record(MAIN_ROOT, "main", false),
+            record(FEATURE_ROOT, "feature", false),
+        ];
+        let mut link = facts(FEATURE_LINK, "feature", &listed);
+        if let Some(read) = link.worktrees.as_mut() {
+            read.current = Some(1);
+        }
+        if let Some(snapshot) = inventory.repositories.as_mut() {
+            snapshot.directories.push(link);
+            snapshot.revision += 1;
+        }
+        inventory
+    }
+
+    /// A Workspace pinned to its Worktree through a symbolic link is a Worktree Workspace: it
+    /// offers Remove Worktree… and no Unpin Directory.
+    #[gpui::test]
+    fn a_pin_through_a_symbolic_link_should_follow_its_worktree(cx: &mut TestAppContext) {
+        let mut inventory = with_feature_link(grouped(None));
+        inventory.workspaces[1].pinned_directory = Some(FEATURE_LINK.into());
+        let (harness, cx) = grouped_harness(cx, inventory);
+
+        let row = row_named(&harness, "Build", cx);
+
+        assert_eq!((row.unpins, row.worktree_removal.is_some()), (false, true));
+    }
+
+    /// Remove Worktree reviews the Worktree its server's git names for a pin through a symbolic
+    /// link, not the link's spelling.
+    #[gpui::test]
+    fn removing_a_worktree_pinned_through_a_link_should_review_the_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let mut initial = with_feature_link(published(1, "main", true));
+        initial.workspaces[0].pinned_directory = Some(FEATURE_LINK.into());
+        let (harness, _, reads, cx) = paired_harness(cx, initial);
+        assert_eq!(
+            harness.row(cx).worktree_removal,
+            Some(WorktreeRemoval::Allowed)
+        );
+
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(
+            reads.reads().iter().any(|read| matches!(
+                read,
+                spaceterm_core::worktree::Read::CheckRemoval { root, path }
+                    if root == std::path::Path::new(MAIN_ROOT)
+                        && path == std::path::Path::new(FEATURE_ROOT)
+            )),
+            "the review names the Worktree, which is what its server removes"
+        );
+    }
+
     /// A Group's Rename, Ungroup and Kill wait, with the Machine's reason, while a member's
     /// Machine is not connected.
     #[gpui::test]

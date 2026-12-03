@@ -97,6 +97,15 @@ impl CoreRepositories {
         spaceterm_core::organize::workspace_listing(workspace, self.snapshot.as_ref()?)
     }
 
+    /// The listed Worktree that holds a Workspace's Pinned Directory, as its server found it.
+    /// [`Snapshot::pinned_worktree`] owns the rule the CLI shares.
+    pub(crate) fn pinned_worktree(
+        &self,
+        workspace: &Workspace,
+    ) -> Option<spaceterm_core::repository::PinnedWorktree<'_>> {
+        self.snapshot.as_ref()?.pinned_worktree(workspace)
+    }
+
     /// The Pull Request lookups the presented repositories need, one per branch and upstream.
     pub(crate) fn pull_request_keys(&self) -> Vec<CorePullRequestKey> {
         self.snapshot

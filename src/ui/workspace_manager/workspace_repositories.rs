@@ -192,27 +192,23 @@ mod core_repositories {
                 .workspace_worktrees(binding.core_workspace(workspace_id)?)
         }
 
-        /// The Worktree a Workspace is pinned to: its Pinned Directory is the root of a Worktree
-        /// its repository lists.
+        /// The Worktree that holds a Workspace's Pinned Directory, as its server found it. Git on
+        /// that server compares physical paths, so a pin spelled through a symbolic link still
+        /// names its Worktree.
         pub(in crate::ui::workspace_manager) fn pinned_worktree(
             &self,
             workspace_id: WorkspaceId,
         ) -> Option<PinnedWorktree> {
-            let pinned = self
-                .binding
-                .owning(workspace_id)?
-                .core_workspace(workspace_id)?
-                .pinned_directory
-                .as_deref()?;
-            let inventory = self.workspace_inventory(workspace_id)?;
-            let record = inventory
-                .worktrees
-                .iter()
-                .filter(|record| record.head != WorktreeHead::Bare)
-                .find(|record| record.root == pinned)?;
+            let binding = self.binding.owning(workspace_id)?;
+            let pinned = binding
+                .repositories()
+                .pinned_worktree(binding.core_workspace(workspace_id)?)
+                .filter(|pinned| pinned.worktree.head != WorktreeHead::Bare)?;
             Some(PinnedWorktree {
-                main: record.root == inventory.main_root,
-                locked: record.locked,
+                main_root: pinned.main_root.to_path_buf(),
+                root: pinned.worktree.root.clone(),
+                main: pinned.main,
+                locked: pinned.worktree.locked,
             })
         }
 
@@ -220,7 +216,7 @@ mod core_repositories {
         pub(in crate::ui::workspace_manager) fn worktree_removal(
             &self,
             workspace_id: WorkspaceId,
-            worktree: PinnedWorktree,
+            worktree: &PinnedWorktree,
             cx: &App,
         ) -> WorktreeRemoval {
             if worktree.locked {
@@ -240,9 +236,13 @@ mod core_repositories {
         }
     }
 
-    /// What the sidebar needs of the Worktree a Workspace is pinned to.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    /// The Worktree a Workspace is pinned in, as the menus and Remove Worktree need it.
+    #[derive(Clone, Debug, Eq, PartialEq)]
     pub(in crate::ui::workspace_manager) struct PinnedWorktree {
+        /// The repository's Main Worktree, as its server's git reports it.
+        pub(in crate::ui::workspace_manager) main_root: std::path::PathBuf,
+        /// The Worktree's root, as its server's git reports it.
+        pub(in crate::ui::workspace_manager) root: std::path::PathBuf,
         /// The repository's Main Worktree, which is never removed.
         pub(in crate::ui::workspace_manager) main: bool,
         pub(in crate::ui::workspace_manager) locked: bool,

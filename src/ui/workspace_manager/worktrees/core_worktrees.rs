@@ -43,10 +43,8 @@ impl WorkspaceManager {
             .owning_machine(workspace_id)
             .map(|machine| sanitize_for_display(&machine, MAXIMUM_NAME_CHARS));
         let root = inventory.main_root.clone();
-        // The Worktree the Workspace is pinned to suggests its branch as the base.
-        let active_path = binding
-            .core_workspace(workspace_id)
-            .and_then(|workspace| workspace.pinned_directory.clone());
+        // The Worktree the Workspace is pinned in suggests its branch as the base.
+        let active_path = self.pinned_worktree(workspace_id).map(|pinned| pinned.root);
         let context = client.read(Read::Context { root: root.clone() }, cx);
         let handle = window.window_handle().downcast::<WorkspaceManager>();
         cx.spawn(async move |_, cx| {
@@ -169,19 +167,14 @@ impl WorkspaceManager {
             );
             return;
         }
-        let Some(root) = self
-            .workspace_inventory(workspace_id)
-            .map(|i| i.main_root.clone())
+        // The Worktree the Workspace's Pinned Directory is in, as its server's git found it.
+        let Some(pinned) = self
+            .pinned_worktree(workspace_id)
+            .filter(|pinned| !pinned.main)
         else {
             return;
         };
-        // The Workspace's Pinned Directory is the Worktree's root.
-        let Some(path) = binding
-            .core_workspace(workspace_id)
-            .and_then(|workspace| workspace.pinned_directory.clone())
-        else {
-            return;
-        };
+        let (root, path) = (pinned.main_root, pinned.root);
         let Some(client) = self.owning_worktree_client(workspace_id, cx) else {
             return;
         };
@@ -521,17 +514,14 @@ impl WorkspaceManager {
         }
         let name = sanitize_for_display(&directory_name(path), MAXIMUM_NAME_CHARS);
         if matches!(operation, Operation::Remove { .. }) {
-            // The Workspace pinned to the Worktree offers its removal again.
+            // The Workspace pinned in the Worktree offers its removal again.
             let review = self
                 .workspaces
                 .iter()
                 .map(|workspace| workspace.id())
                 .find(|id| {
-                    self.binding
-                        .owning(*id)
-                        .and_then(|binding| binding.core_workspace(*id))
-                        .and_then(|workspace| workspace.pinned_directory.as_ref())
-                        == Some(path)
+                    self.pinned_worktree(*id)
+                        .is_some_and(|pinned| pinned.root == *path)
                 });
             return self.core_worktree_failure(
                 &format!("Couldn\u{2019}t Remove \u{201c}{name}\u{201d}"),

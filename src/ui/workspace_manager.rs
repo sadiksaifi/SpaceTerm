@@ -2894,6 +2894,7 @@ impl WorkspaceManager {
                     repository,
                     creates_worktrees: self.creates_worktrees(workspace.id(), cx),
                     worktree_removal: worktree
+                        .as_ref()
                         .filter(|worktree| !worktree.main)
                         .map(|worktree| self.worktree_removal(workspace.id(), worktree, cx)),
                     // Unpinning starts the Workspace's shells in its Root Pane's directory, which

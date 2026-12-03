@@ -1687,24 +1687,24 @@ mod core_workspaces {
             let Some(inventory) = snapshot.inventory else {
                 return false;
             };
-            // A Worktree's Workspace is pinned to the Worktree's root.
-            let Some(root) = inventory
+            // A Worktree's Workspace is pinned in its Worktree, which its server's git names.
+            let Some(workspace) = inventory
                 .workspaces
                 .iter()
                 .find(|w| w.id == self.workspace)
-                .and_then(|w| w.pinned_directory.as_ref())
-                .filter(|root| directory.starts_with(root))
+                .filter(|w| {
+                    w.pinned_directory
+                        .as_ref()
+                        .is_some_and(|pin| directory.starts_with(pin))
+                })
             else {
                 return false;
             };
-            inventory.repositories.as_ref().is_some_and(|snapshot| {
-                snapshot
-                    .directories
-                    .iter()
-                    .filter_map(|facts| facts.worktrees.as_ref())
-                    .flat_map(|list| &list.worktrees)
-                    .any(|record| record.root == *root && record.missing)
-            })
+            inventory
+                .repositories
+                .as_ref()
+                .and_then(|snapshot| snapshot.pinned_worktree(workspace))
+                .is_some_and(|pinned| pinned.worktree.missing)
         }
 
         pub(crate) fn view(&self, pane_id: PaneId) -> Option<&CorePaneView> {
