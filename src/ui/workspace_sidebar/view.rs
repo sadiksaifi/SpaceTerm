@@ -122,6 +122,9 @@ pub(super) struct RowFade {
 
 const DISCLOSURE_WIDTH: f32 = 16.0;
 const ICON_COLUMN_WIDTH: f32 = 16.0;
+/// How far a Group's member rows indent their content under the Group's row. Every member
+/// indents the same, so their icons stand in one column.
+const MEMBER_INDENT: f32 = 16.0;
 const ROW_CONTENT_GAP: f32 = 10.0;
 const SINGLE_LINE_ROW_HEIGHT: f32 = 32.0;
 
@@ -549,6 +552,16 @@ impl WorkspaceSidebar {
         };
 
         let (row_padding_leading, row_padding_trailing) = row_padding(appearance, cx);
+        // A departed member no longer stands in its Group, so its own model says it was one.
+        let indented = match role {
+            RowRole::Leaving { .. } => group.is_some(),
+            RowRole::InList | RowRole::Lifted => member,
+        };
+        let row_padding_leading = if indented {
+            row_padding_leading + appearance.spacing(MEMBER_INDENT)
+        } else {
+            row_padding_leading
+        };
         let drag_sidebar = sidebar.clone();
         let owner = sidebar.entity_id();
         // The lifted copy shows its whole lift; the row in the list shows what remains of its

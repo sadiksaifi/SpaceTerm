@@ -568,3 +568,35 @@ fn collapsing_a_group_should_close_its_members_in_one_motion(cx: &mut TestAppCon
     );
     assert!([1, 2].iter().all(|id| closing(*id, cx).is_none()));
 }
+
+/// A Group's member rows indent under its row, and every member's icon stands in one column.
+#[gpui::test]
+fn group_members_should_indent_with_their_icons_in_one_column(cx: &mut TestAppContext) {
+    let (sidebar, cx) = sidebar(cx);
+    items(
+        &sidebar,
+        vec![
+            SidebarItem::Workspace(workspace()),
+            group(vec![member(1, None), member(2, None)]),
+        ],
+        cx,
+    );
+    finish_slides(cx);
+    let icon = |selector: String, cx: &mut VisualTestContext| {
+        cx.debug_bounds(selector.leak())
+            .expect("the row's icon")
+            .origin
+            .x
+    };
+    let standalone = icon("workspace-row-icon-2-scratch".into(), cx);
+    let first = icon(
+        format!("workspace-row-icon-{}-pinned", member_id(1).get()),
+        cx,
+    );
+    let second = icon(
+        format!("workspace-row-icon-{}-pinned", member_id(2).get()),
+        cx,
+    );
+    assert!(first > standalone, "a member indents under its Group");
+    assert_eq!(first, second, "members' icons share one column");
+}
