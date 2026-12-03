@@ -1,4 +1,4 @@
-//! The CLI output contract, `spaceterm.cli.v1`: the envelope, codes, exit classes, bounded
+//! The CLI output contract, `spaceterm.cli.v2`: the envelope, codes, exit classes, bounded
 //! details and per-command data.
 //!
 //! Errors and warnings carry fixed messages and closed `details` structs only: IDs, counts,
@@ -7,8 +7,8 @@
 //! strings never appear in them. Operational facts such as candidates and captured output go in
 //! `data`.
 //!
-//! Within v1, fields are only added. Removing, renaming or retyping one creates
-//! `spaceterm.cli.v2`.
+//! Within v2, fields are only added. Removing, renaming or retyping one creates
+//! `spaceterm.cli.v3`.
 use serde::{Serialize, Serializer};
 use spaceterm_core::{
     CoreError,
@@ -21,7 +21,7 @@ use spaceterm_core::{
 };
 use std::borrow::Cow;
 
-pub const SCHEMA: &str = "spaceterm.cli.v1";
+pub const SCHEMA: &str = "spaceterm.cli.v2";
 /// A broken stdout pipe stops output and exits with this status, without a message.
 pub const EXIT_BROKEN_PIPE: u8 = 141;
 
@@ -907,7 +907,6 @@ codes! {
     SessionEnded = "session_ended", Target, false, "The Terminal Session ended.";
     NotAtPrompt = "not_at_prompt", Target, true, "The shell is not waiting at an empty prompt.";
     RepairNotNeeded = "repair_not_needed", Target, false, "The Terminal Session's directory is available.";
-    NoFallbackWorktree = "no_fallback_worktree", Target, false, "No other Worktree can keep the Workspace open.";
     // CLI-native: the desktop on this machine.
     NotShown = "not_shown", Target, false, "The desktop on this machine doesn\u{2019}t show this work.";
     RemoteSession = "remote_session", Target, false, "This Terminal Session runs on another machine. Its paths grant no local file access.";
@@ -1460,7 +1459,6 @@ pub struct CloseEffects {
     pub controlled_by_other_clients: Vec<OtherController>,
     pub removes_tab: bool,
     pub removes_workspace: bool,
-    pub fallback: Option<Ref>,
 }
 
 // Shared data types
@@ -2495,7 +2493,6 @@ mod tests {
                     SessionEnded,
                     NotAtPrompt,
                     RepairNotNeeded,
-                    NoFallbackWorktree,
                     NotShown,
                     RemoteSession,
                     FileUnavailable,

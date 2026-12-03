@@ -247,82 +247,6 @@ fn workspace_kill_previews_exact_work_then_refuses_changed_sessions() {
 }
 
 #[test]
-fn fallback_creation_must_be_accepted_before_a_fresh_close_preview() {
-    let mut initial = live(fixture().inventory);
-    initial.workspaces[0].tabs.remove(0);
-    initial.workspaces[0].root_tab = id(12);
-    initial
-        .close
-        .as_mut()
-        .unwrap()
-        .sessions
-        .retain(|s| s.id != id(21));
-    let mut updated = initial.clone();
-    let mut outside = fixture().inventory.workspaces[0].tabs[0].clone();
-    outside.id = id(40);
-    outside.root_pane = id(41);
-    outside.panes[0].id = id(41);
-    updated.workspaces[0].tabs.push(outside);
-    updated = live(updated);
-    let script = Rc::new(RefCell::new(Script {
-        inventories: VecDeque::from([initial, updated]),
-        outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(40) })]),
-        ..Default::default()
-    }));
-    let output = run_script(
-        &[
-            "tab",
-            "close",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-            "--all",
-        ],
-        &env(),
-        &script,
-    );
-    assert_eq!(output.envelope.exit(), 3);
-    let script = script.borrow();
-    assert_eq!(script.sent.len(), 1);
-    assert!(
-        matches!(&script.sent[0],Mutation::Worktree(spaceterm_core::worktree::Operation::OpenTab {path,..}) if path==Path::new("/repo"))
-    );
-    let sessions = &output.envelope.data.body["confirmation"]["effects"]["sessions"];
-    assert_eq!(sessions.as_array().unwrap().len(), 1);
-    assert_eq!(sessions[0]["pane"], hex(&id(22)));
-}
-
-#[test]
-fn failed_fallback_keeps_all_original_tabs_and_dispatches_no_close() {
-    let mut initial = live(fixture().inventory);
-    initial.workspaces[0].tabs.remove(0);
-    initial.workspaces[0].root_tab = id(12);
-    let script = Rc::new(RefCell::new(Script {
-        inventories: VecDeque::from([initial]),
-        outcomes: VecDeque::from([Ok(Outcome::WorktreeFailed(
-            spaceterm_core::worktree::Error::Missing,
-        ))]),
-        ..Default::default()
-    }));
-    let output = run_script(
-        &[
-            "tab",
-            "close",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-            "--all",
-        ],
-        &env(),
-        &script,
-    );
-    assert_eq!(output.envelope.exit(), 4);
-    assert_eq!(script.borrow().sent.len(), 1);
-}
-
-#[test]
 fn list_output_keeps_operational_titles_and_paths_out_of_diagnostics() {
     let mut initial = fixture().inventory;
     initial.workspaces[0].tabs[0].panes[0]
@@ -403,41 +327,6 @@ fn a_broken_output_pipe_is_silent_and_exits_141() {
         141
     );
     assert!(errors.is_empty());
-}
-
-#[test]
-fn an_anchor_that_changes_worktree_during_fallback_cannot_change_the_close_scope() {
-    let mut initial = live(fixture().inventory);
-    initial.workspaces[0].tabs.remove(0);
-    initial.workspaces[0].root_tab = id(12);
-    let mut updated = initial.clone();
-    updated.workspaces[0].tabs[0].worktree = Some("/repo".into());
-    let mut outside = fixture().inventory.workspaces[0].tabs[0].clone();
-    outside.id = id(40);
-    outside.root_pane = id(41);
-    outside.panes[0].id = id(41);
-    updated.workspaces[0].tabs.push(outside);
-    updated = live(updated);
-    let script = Rc::new(RefCell::new(Script {
-        inventories: VecDeque::from([initial, updated]),
-        outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(40) })]),
-        ..Default::default()
-    }));
-    let output = run_script(
-        &[
-            "tab",
-            "close",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-            "--all",
-        ],
-        &env(),
-        &script,
-    );
-    assert_eq!(output.envelope.error.unwrap().code, Code::Changed);
-    assert_eq!(script.borrow().sent.len(), 1);
 }
 
 #[test]

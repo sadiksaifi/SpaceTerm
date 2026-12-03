@@ -63,7 +63,8 @@ pub struct Planned {
 pub(crate) fn organize_error(error: spaceterm_core::organize::OrganizeError) -> Code {
     match error {
         spaceterm_core::organize::OrganizeError::Missing => Code::NotFound,
-        spaceterm_core::organize::OrganizeError::NoFallbackWorktree => Code::NoFallbackWorktree,
+        // No plan the CLI asks for closes Tabs of a Worktree.
+        spaceterm_core::organize::OrganizeError::NoFallbackWorktree => Code::ProtocolError,
     }
 }
 
@@ -137,39 +138,6 @@ mod tests {
             matches!(split.mutation, Mutation::SplitPane { source, axis: Axis::Down, .. } if source == id(21))
         );
         assert_eq!(split.target.sources.pane, Some(Source::Root));
-    }
-
-    #[test]
-    fn all_closes_keep_an_existing_outside_tab_or_require_a_fallback() {
-        let mut snapshot = fixture();
-        let scope = args(Some("api"), Some("feature/x"), None);
-        assert!(
-            tab::close(&snapshot, &scope, None, true)
-                .unwrap()
-                .fallback
-                .is_none()
-        );
-        snapshot.inventory.workspaces[0].tabs.remove(0);
-        snapshot.inventory.workspaces[0].root_tab = id(12);
-        assert!(
-            matches!(tab::close(&snapshot, &scope, None, true).unwrap().fallback, Some(Mutation::Worktree(Operation::OpenTab { path, .. })) if path == std::path::Path::new("/repo"))
-        );
-        snapshot.repositories.as_mut().unwrap().directories[0]
-            .worktrees
-            .as_mut()
-            .unwrap()
-            .worktrees[0]
-            .missing = true;
-        snapshot.repositories.as_mut().unwrap().directories[0]
-            .worktrees
-            .as_mut()
-            .unwrap()
-            .worktrees[2]
-            .missing = true;
-        assert!(matches!(
-            tab::close(&snapshot, &scope, None, true),
-            Err(WorkError::Code(Code::NoFallbackWorktree))
-        ));
     }
 
     #[test]

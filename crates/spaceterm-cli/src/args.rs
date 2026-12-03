@@ -478,16 +478,12 @@ pub enum TabCommand {
         #[arg(long, value_name = "PANE", value_parser = selector)]
         pane: Option<Selector>,
     },
-    /// Close one Tab, or every Tab of the Worktree with --all.
+    /// Close a Tab.
     Close {
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
         workspace: Option<Selector>,
-        #[arg(long, value_name = "WORKTREE", value_parser = selector)]
-        worktree: Option<Selector>,
-        #[arg(long, value_name = "TAB", value_parser = selector, conflicts_with = "all")]
+        #[arg(long, value_name = "TAB", value_parser = selector)]
         tab: Option<Selector>,
-        #[arg(long)]
-        all: bool,
         #[arg(long, value_name = "TOKEN")]
         confirm: Option<String>,
     },
@@ -959,7 +955,7 @@ mod tests {
             &["workspace", "rename", "api-v2", "--workspace", "api"],
             &["workspace", "kill", "--workspace", "id:0be4f3"],
             &["tab", "create", "--worktree", "main-worktree"],
-            &["tab", "close", "--worktree", "path:/srv/x", "--all"],
+            &["tab", "close", "--tab", "id:0be4f3"],
             &["pane", "split", "--down"],
             &["pane", "close", "--pane", "current"],
             &[
@@ -1064,6 +1060,15 @@ mod tests {
             &["--server", "local", "list"],
             &["machine", "add", "--join"],
             &["worktree", "create", "feature-y", "--open"],
+            &["tab", "close", "--all"],
+            &[
+                "tab",
+                "close",
+                "--worktree",
+                "feature-x",
+                "--tab",
+                "id:0be4f3",
+            ],
             &["permissions", "request", "device-control"],
             &["internal", "uninstall"],
         ] {
@@ -1074,10 +1079,9 @@ mod tests {
     #[test]
     fn flag_rules_are_usage_errors() {
         for args in [
-            &["tab", "close", "--tab", "x", "--all"][..],
             &[
                 "pane", "read", "--tail", "1", "--rows", "2", "--after", "h1-AA",
-            ],
+            ][..],
             &["pane", "read", "--wait-for", "x", "--wait-idle", "1s"],
             &["pane", "read", "--wait-regex", "x", "--wait-for", "y"],
             &["pane", "send", "--key", "Enter", "--paste"],

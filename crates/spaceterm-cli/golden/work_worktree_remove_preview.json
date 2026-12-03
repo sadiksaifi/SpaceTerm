@@ -5,7 +5,6 @@
       "effects": {
         "controlled_by_other_clients": [],
         "ends_sessions": 1,
-        "fallback": null,
         "removes_tab": true,
         "removes_workspace": false,
         "sessions": [
@@ -32,7 +31,7 @@
     "name": "fixture",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v1",
+  "schema": "spaceterm.cli.v2",
   "status": "confirmation_required",
   "warnings": []
 }

@@ -4,5 +4,5 @@
     "expires_at": "2033-05-18T03:33:20Z"
   },
   "event": "comparison_code",
-  "schema": "spaceterm.cli.v1"
+  "schema": "spaceterm.cli.v2"
 }
