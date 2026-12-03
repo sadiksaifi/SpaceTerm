@@ -993,7 +993,6 @@ codes! {
     // worktree::Error.
     MainWorktree = "main_worktree", Target, false, "This is the Main Worktree.";
     WorktreeLocked = "worktree_locked", Failed, false, "The Worktree is locked.";
-    WorktreePinned = "worktree_pinned", Target, false, "A Workspace is pinned inside this Worktree.";
     InvalidLocation = "invalid_location", Failed, false, "The Worktree location is invalid.";
     GitFailed = "git_failed", Failed, false, "Git could not finish the Worktree change.";
     InvalidBranchName = "invalid_branch_name", Failed, false, "Git refuses this branch name.";
@@ -1124,7 +1123,6 @@ pub fn from_worktree_error(error: worktree::Error) -> Failure {
         worktree::Error::Missing => return target(Level::Worktree),
         worktree::Error::Main => Code::MainWorktree,
         worktree::Error::Locked => Code::WorktreeLocked,
-        worktree::Error::Pinned => Code::WorktreePinned,
         worktree::Error::Changed => Code::Changed,
         worktree::Error::ChangedAfterClosing => Code::WorktreeChangedAfterClosing,
         worktree::Error::Location => Code::InvalidLocation,
@@ -2632,7 +2630,6 @@ mod tests {
             (E::Missing, "not_found", 4),
             (E::Main, "main_worktree", 4),
             (E::Locked, "worktree_locked", 1),
-            (E::Pinned, "worktree_pinned", 4),
             (E::Changed, "changed", 4),
             (E::ChangedAfterClosing, "worktree_changed_after_closing", 4),
             (E::Location, "invalid_location", 1),

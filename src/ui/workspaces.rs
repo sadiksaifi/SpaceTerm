@@ -1928,21 +1928,15 @@ mod core_workspaces {
             let Some(inventory) = self.edits.presentation_inventory() else {
                 return WorkspaceSubmission::Refused(WorkspaceRefusalReason::Value);
             };
-            let plan = spaceterm_core::organize::new_tab(
+            match spaceterm_core::organize::new_tab(
                 &inventory,
                 self.workspace(),
                 Some(self.edits.canonical(source)),
-                None,
                 spaceterm_core::hierarchy::CreateControl::Creator,
-            );
-            let mutation = match plan {
-                Ok(spaceterm_core::organize::NewTab::Mutation(mutation)) => mutation,
-                Ok(spaceterm_core::organize::NewTab::Worktree(operation)) => {
-                    Mutation::Worktree(operation)
-                }
-                Err(_) => return WorkspaceSubmission::Refused(WorkspaceRefusalReason::Value),
-            };
-            self.edits.submit(mutation)
+            ) {
+                Ok(mutation) => self.edits.submit(mutation),
+                Err(_) => WorkspaceSubmission::Refused(WorkspaceRefusalReason::Value),
+            }
         }
     }
 
@@ -2730,7 +2724,6 @@ mod core_workspaces {
                 MachineCloseTarget::Pane { .. } => WorkspaceCloseScope::Pane,
                 MachineCloseTarget::Tab { .. } => WorkspaceCloseScope::Tab,
                 MachineCloseTarget::KillWorkspace { .. } => WorkspaceCloseScope::Workspace,
-                MachineCloseTarget::Worktree { .. } => WorkspaceCloseScope::Worktree,
             };
             Ok(WorkspaceCloseApproval {
                 target,
@@ -3644,8 +3637,7 @@ mod core_workspaces {
         let workspace = match target {
             MachineCloseTarget::Pane { workspace, .. }
             | MachineCloseTarget::Tab { workspace, .. }
-            | MachineCloseTarget::KillWorkspace { workspace }
-            | MachineCloseTarget::Worktree { workspace, .. } => workspace,
+            | MachineCloseTarget::KillWorkspace { workspace } => workspace,
         };
         inventory
             .workspaces
@@ -3660,8 +3652,6 @@ mod core_workspaces {
             match target {
                 MachineCloseTarget::KillWorkspace { .. } => true,
                 MachineCloseTarget::Tab { tab: id, .. } => tab(id).is_some(),
-                // SpaceTerm Core answers this retired target as Invalid.
-                MachineCloseTarget::Worktree { .. } => false,
                 MachineCloseTarget::Pane { tab: id, pane, .. } => {
                     tab(id).is_some_and(|tab| tab.panes.iter().any(|p| p.id == pane))
                 }
@@ -3692,7 +3682,6 @@ mod core_workspaces {
         Pane,
         Tab,
         Workspace,
-        Worktree,
     }
 
     impl WorkspaceCloseApproval {
@@ -3775,7 +3764,6 @@ mod core_workspaces {
             match self.scope {
                 WorkspaceCloseScope::Pane => "Close Pane?".to_owned(),
                 WorkspaceCloseScope::Tab => "Close Tab?".to_owned(),
-                WorkspaceCloseScope::Worktree => "Close Tabs?".to_owned(),
                 WorkspaceCloseScope::Workspace => {
                     format!("Kill Workspace \u{201C}{}\u{201D}?", self.workspace)
                 }
@@ -3786,7 +3774,6 @@ mod core_workspaces {
             match self.scope {
                 WorkspaceCloseScope::Pane => "Close Pane",
                 WorkspaceCloseScope::Tab => "Close Tab",
-                WorkspaceCloseScope::Worktree => "Close Tabs",
                 WorkspaceCloseScope::Workspace => "Kill Workspace",
             }
         }
@@ -3815,16 +3802,11 @@ mod core_workspaces {
                         ),
                     }
                 }
-                MachineCloseTarget::Pane { .. }
-                | MachineCloseTarget::Tab { .. }
-                | MachineCloseTarget::Worktree { .. }
+                MachineCloseTarget::Pane { .. } | MachineCloseTarget::Tab { .. }
                     if self.confirmation.removes_workspace =>
                 {
                     let only = match self.target {
                         MachineCloseTarget::Pane { .. } => "This is the only Pane",
-                        MachineCloseTarget::Worktree { .. } if self.tabs != 1 => {
-                            "These are the only Tabs"
-                        }
                         _ => "This is the only Tab",
                     };
                     let removal = format!(
@@ -3861,18 +3843,12 @@ mod core_workspaces {
                         None => format!("{removal} No Terminal Session is running in it."),
                     }
                 }
-                MachineCloseTarget::Worktree { .. } => ends
-                    .map(|ends| format!("This ends {ends} for every client."))
-                    .unwrap_or_default(),
             }
         }
 
         /// What the close keeps, and whether it can be undone.
         pub(crate) fn detail(&self) -> Option<&'static str> {
             match self.target {
-                MachineCloseTarget::Worktree { .. } if !self.confirmation.removes_workspace => {
-                    Some("The Worktree, its files, and its branch are kept.")
-                }
                 MachineCloseTarget::KillWorkspace { .. } => {
                     Some("Repository files and Worktrees stay on disk.")
                 }
@@ -3894,7 +3870,6 @@ mod core_workspaces {
             match self.target {
                 MachineCloseTarget::Pane { .. } => "Pane Changed",
                 MachineCloseTarget::Tab { .. } => "Tab Changed",
-                MachineCloseTarget::Worktree { .. } => "Tabs Changed",
                 MachineCloseTarget::KillWorkspace { .. } => "Workspace Changed",
             }
         }
@@ -3905,7 +3880,6 @@ mod core_workspaces {
             match self.scope {
                 WorkspaceCloseScope::Pane => "Pane Already Closed",
                 WorkspaceCloseScope::Tab => "Tab Already Closed",
-                WorkspaceCloseScope::Worktree => "Tabs Already Closed",
                 WorkspaceCloseScope::Workspace => "Workspace Already Removed",
             }
         }
@@ -3917,7 +3891,6 @@ mod core_workspaces {
         match target {
             MachineCloseTarget::Pane { .. } => "Pane Changed on Another Client",
             MachineCloseTarget::Tab { .. } => "Tab Changed on Another Client",
-            MachineCloseTarget::Worktree { .. } => "Tabs Changed on Another Client",
             MachineCloseTarget::KillWorkspace { .. } => "Workspace Changed on Another Client",
         }
     }
@@ -4029,8 +4002,7 @@ mod core_workspaces {
             let affected = match target {
                 MachineCloseTarget::Pane { workspace, .. }
                 | MachineCloseTarget::Tab { workspace, .. }
-                | MachineCloseTarget::KillWorkspace { workspace }
-                | MachineCloseTarget::Worktree { workspace, .. } => workspace,
+                | MachineCloseTarget::KillWorkspace { workspace } => workspace,
             };
             workspace == affected && confirmation.removes_workspace
         }

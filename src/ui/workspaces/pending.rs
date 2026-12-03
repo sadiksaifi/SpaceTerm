@@ -517,10 +517,6 @@ impl PendingEdits {
                 CloseTarget::KillWorkspace { workspace } => CloseTarget::KillWorkspace {
                     workspace: id(workspace),
                 },
-                CloseTarget::Worktree { workspace, tab } => CloseTarget::Worktree {
-                    workspace: id(workspace),
-                    tab: id(tab),
-                },
             };
         }
         for presentation in &mut self.presentations {
@@ -636,9 +632,7 @@ fn close_references(target: CloseTarget) -> Vec<Id> {
             tab,
             pane,
         } => vec![workspace, tab, pane],
-        CloseTarget::Tab { workspace, tab } | CloseTarget::Worktree { workspace, tab } => {
-            vec![workspace, tab]
-        }
+        CloseTarget::Tab { workspace, tab } => vec![workspace, tab],
         CloseTarget::KillWorkspace { workspace } => vec![workspace],
     }
 }
@@ -1049,8 +1043,7 @@ pub(super) fn closes_workspace(mutation: &Mutation, workspace: Id) -> bool {
     let core = match target {
         spaceterm_core::hierarchy::CloseTarget::Pane { workspace, .. }
         | spaceterm_core::hierarchy::CloseTarget::Tab { workspace, .. }
-        | spaceterm_core::hierarchy::CloseTarget::KillWorkspace { workspace }
-        | spaceterm_core::hierarchy::CloseTarget::Worktree { workspace, .. } => *workspace,
+        | spaceterm_core::hierarchy::CloseTarget::KillWorkspace { workspace } => *workspace,
     };
     core == workspace && confirmation.removes_workspace
 }

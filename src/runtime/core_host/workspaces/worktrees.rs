@@ -158,25 +158,6 @@ fn affected_worktree_tabs(inventory: &Inventory, path: &Path) -> Vec<AffectedTab
         local_filesystem().physically_contains(path, pin)
     })
 }
-pub(in crate::runtime::core_host) fn pinned_in_worktree<'a>(
-    pins: impl IntoIterator<Item = &'a Path>,
-    path: &Path,
-) -> Result<bool, Error> {
-    for pin in pins {
-        if pin.starts_with(path) {
-            return Ok(true);
-        }
-        let pin = match local_filesystem().validate_directory(pin) {
-            Ok(pin) => pin,
-            Err(LocalFilesystemError::Missing | LocalFilesystemError::NotDirectory) => continue,
-            Err(_) => return Err(Error::Unavailable),
-        };
-        if local_filesystem().physically_contains(path, pin.path()) {
-            return Ok(true);
-        }
-    }
-    Ok(false)
-}
 impl WorkspaceHost {
     fn worktree_lock(&self) -> Result<Option<spaceterm_core::organization::WorktreeLock>, Refusal> {
         self.journal
@@ -662,37 +643,6 @@ mod tests {
         assert!(host.state.outcome([1; 32], 2).is_none());
         assert_eq!(host.state.next_sequence([1; 32]), 1);
         assert!(host.forgetting.is_empty());
-        host.shutdown().unwrap();
-    }
-
-    /// A Tab belongs to its Workspace only, so a Tab never opens in a Worktree, and no Git runs.
-    #[test]
-    fn opening_a_tab_in_a_worktree_is_invalid_at_once() {
-        let git = GitFixture::new();
-        let mut prototype = host();
-        prototype.directory = git.0.clone();
-        let mut host = WorkspaceHost::new(prototype);
-        let workspace = create_workspace(&mut host, 1);
-        let reply = host.request(
-            [1; 32],
-            [1; 32],
-            Request::Mutate {
-                sequence: 2,
-                mutation: Mutation::Worktree(Operation::OpenTab {
-                    workspace,
-                    source: None,
-                    root: git.0.clone(),
-                    path: git.0.clone(),
-                    control: CreateControl::Creator,
-                }),
-            },
-        );
-        assert!(
-            matches!(&reply, Reply::Outcome(record) if record.outcome == Outcome::Invalid),
-            "{reply:?}"
-        );
-        assert!(!host.writes.busy());
-        assert_eq!(workspace_inventory(&mut host).workspaces[0].tabs.len(), 1);
         host.shutdown().unwrap();
     }
 

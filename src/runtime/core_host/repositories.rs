@@ -47,8 +47,6 @@ const MAX_DIRECTORIES: usize = 512;
 const MAX_WORKTREES: usize = 256;
 const MAX_SNAPSHOT_BYTES: usize = 8 * 1024 * 1024;
 
-mod pins;
-
 type Sources = BTreeSet<PathBuf>;
 
 /// Rings the host's wake once the host has set it. Reader threads hold a clone.
@@ -91,7 +89,6 @@ pub(super) struct CoreRepositories {
     /// When a subscriber's read starts while none runs. `None` waits for a new subscriber, a
     /// source change or a refresh, so a reader that ended because git is missing stays ended.
     start: Option<Instant>,
-    pin_membership: pins::PinMembership,
     /// Each live Pane's finished command count, as last observed.
     commands: BTreeMap<Id, u64>,
     ring: Ring,
@@ -107,12 +104,9 @@ impl CoreRepositories {
                 revision: 0,
                 git: GitToolStatus::Unknown,
                 directories: Vec::new(),
-                pinned_worktrees: Vec::new(),
-                pin_check: PinCheckState::Ready,
             },
             worker: None,
             start: Some(Instant::now()),
-            pin_membership: pins::PinMembership::default(),
             commands: BTreeMap::new(),
             ring: Ring::default(),
             watcher: crate::platform::core_watch_sets(),
@@ -179,7 +173,6 @@ impl CoreRepositories {
         if let Some((_, _, pane)) = state.pane(pane) {
             self.reread([pane_directory(pane).to_owned()].into());
         }
-        self.pin_membership.retry_now();
     }
     pub(super) fn disconnected(&mut self, connection: Id) {
         self.subscribers.remove(&connection);
@@ -199,19 +192,15 @@ impl CoreRepositories {
         }
         self.start = Some(Instant::now());
     }
-    /// When the next update has work: a subscriber's read that has not started, or a pin
-    /// check that could not finish. A running read rings the host instead. `None` without
-    /// subscribers.
+    /// When the next update has work: a subscriber's read that has not started. A running read
+    /// rings the host instead. `None` without subscribers.
     pub(super) fn due(&self, now: Instant) -> Option<Instant> {
         if self.subscribers.is_empty() {
             return None;
         }
-        let start = self
-            .start
+        self.start
             .filter(|_| self.worker.is_none())
-            .map(|start| start.max(now));
-        let pins = self.pin_membership.due().map(|due| due.max(now));
-        start.into_iter().chain(pins).min()
+            .map(|start| start.max(now))
     }
     pub(super) fn snapshot(&self) -> Snapshot {
         self.snapshot.clone()
@@ -329,12 +318,6 @@ impl CoreRepositories {
                 }
             }
         }
-        self.pin_membership.update(
-            &state.inventory,
-            &mut self.snapshot,
-            !self.subscribers.is_empty(),
-            &self.ring,
-        );
         if !self.subscribers.is_empty()
             && self.worker.is_none()
             && self.start.is_some_and(|start| Instant::now() >= start)

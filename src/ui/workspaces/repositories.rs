@@ -234,8 +234,6 @@ mod tests {
             revision,
             git: GitToolStatus::Unknown,
             directories,
-            pinned_worktrees: Vec::new(),
-            pin_check: spaceterm_core::repository::PinCheckState::Ready,
         }
     }
 

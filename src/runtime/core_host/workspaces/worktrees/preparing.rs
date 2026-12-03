@@ -207,7 +207,7 @@ pub(super) fn prepare(
                 }),
             })))
         }
-        Operation::SetLocation { .. } | Operation::OpenTab { .. } => Err(Error::Unavailable),
+        Operation::SetLocation { .. } => Err(Error::Unavailable),
     }
 }
 

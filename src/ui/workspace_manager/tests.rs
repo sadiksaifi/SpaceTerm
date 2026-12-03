@@ -151,8 +151,6 @@ fn a_pull_request_should_end_its_row_and_open_in_the_browser(cx: &mut TestAppCon
             worktrees: None,
             failure: None,
         }],
-        pinned_worktrees: Vec::new(),
-        pin_check: Default::default(),
     });
     core.edits.set_inventory(inventory);
     cx.update(|window, cx| {
@@ -11461,8 +11459,6 @@ mod workspace_repositories {
                     patch: 0,
                 }),
                 directories,
-                pinned_worktrees: Vec::new(),
-                pin_check: spaceterm_core::repository::PinCheckState::Ready,
             }),
             revision: 1,
             close: None,

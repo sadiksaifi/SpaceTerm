@@ -493,8 +493,7 @@ fn every_client_message_round_trips() {
 
 fn inventory() -> hierarchy::Inventory {
     use crate::repository::{
-        DirectoryFacts, GitToolStatus, PinCheckState, Repository, RepositoryHead,
-        RepositoryReadError, Snapshot,
+        DirectoryFacts, GitToolStatus, Repository, RepositoryHead, RepositoryReadError, Snapshot,
     };
     let pane = |current: Option<PathBuf>| hierarchy::Pane {
         id: [3; 32],
@@ -530,8 +529,6 @@ fn inventory() -> hierarchy::Inventory {
                 worktrees: None,
                 failure: None,
             }],
-            pinned_worktrees: vec![],
-            pin_check: PinCheckState::Checking,
         }),
         revision: 4,
         workspaces: vec![hierarchy::Workspace {

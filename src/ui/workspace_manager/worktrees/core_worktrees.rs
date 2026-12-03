@@ -510,13 +510,13 @@ impl WorkspaceManager {
     ) -> bool {
         let (path, creating) = match operation {
             Operation::Create { path, .. } => (path, true),
-            Operation::Remove { path, .. } | Operation::OpenTab { path, .. } => (path, false),
+            Operation::Remove { path, .. } => (path, false),
             // Settings presents its own change unless it closed or moved to another server.
             Operation::SetLocation { .. } => {
                 return self.machine_location_failure(error, notice, window, cx);
             }
         };
-        if error == Error::Interrupted && !matches!(operation, Operation::OpenTab { .. }) {
+        if error == Error::Interrupted {
             return self.core_worktree_interrupted(creating, path, notice, window, cx);
         }
         let name = sanitize_for_display(&directory_name(path), MAXIMUM_NAME_CHARS);
@@ -668,7 +668,6 @@ impl WorkspaceManager {
             }
             Error::Main => "The Main Worktree cannot be removed.",
             Error::Locked => "Unlock the Worktree with Git before removing it.",
-            Error::Pinned => "Unpin the directory before removing it.",
             Error::Missing => "Another client or Git removed it.",
             Error::Interrupted => {
                 "SpaceTerm Core stopped before SpaceTerm could confirm the result. Review the sidebar before trying again."

@@ -81,15 +81,6 @@ pub enum Operation {
         version: u64,
         template: String,
     },
-    /// Retired: SpaceTerm Core answers it with `Outcome::Invalid`, because a Tab belongs to its
-    /// Workspace only.
-    OpenTab {
-        workspace: Id,
-        source: Option<Id>,
-        root: PathBuf,
-        path: PathBuf,
-        control: crate::hierarchy::CreateControl,
-    },
 }
 impl Operation {
     pub fn is_bounded(&self) -> bool {
@@ -106,9 +97,7 @@ impl Operation {
                 branch,
                 ..
             } => path(root) && path(p) && branch.is_bounded(),
-            Self::Remove { root, path: p, .. } | Self::OpenTab { root, path: p, .. } => {
-                path(root) && path(p)
-            }
+            Self::Remove { root, path: p, .. } => path(root) && path(p),
         }
     }
 }
@@ -117,7 +106,6 @@ pub enum Error {
     Missing,
     Main,
     Locked,
-    Pinned,
     Changed,
     Location,
     /// Git could not finish creating the Worktree.

@@ -63,8 +63,6 @@ pub struct Planned {
 pub(crate) fn organize_error(error: spaceterm_core::organize::OrganizeError) -> Code {
     match error {
         spaceterm_core::organize::OrganizeError::Missing => Code::NotFound,
-        // No plan the CLI asks for closes Tabs of a Worktree.
-        spaceterm_core::organize::OrganizeError::NoFallbackWorktree => Code::ProtocolError,
     }
 }
 

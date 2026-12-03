@@ -37,7 +37,6 @@ use spaceterm_core::connection::outbox::Outbox;
 use spaceterm_core::connection::service::Dispatch;
 use spaceterm_core::connection::sync::SyncWorker;
 use spaceterm_core::protocol::{ReplyBody, RequestId};
-pub(super) use worktrees::pinned_in_worktree;
 
 /// How soon a failed synchronization runs again.
 const RETRY: std::time::Duration = std::time::Duration::from_secs(1);

@@ -1078,26 +1078,7 @@ fn machine_removal_reviews_linked_pins_in_unattached_workspaces_and_rechecks_mis
             },
         },
     );
-    let mut inventory = git_facts(&mut host, &git.0, |facts| facts.worktrees.is_some());
-    let until = Instant::now() + Duration::from_secs(3);
-    while inventory.repositories.as_ref().unwrap().pin_check
-        == spaceterm_core::repository::PinCheckState::Checking
-    {
-        assert!(
-            Instant::now() < until,
-            "the owning server must finish physical pin discovery"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-        inventory = workspace_inventory(&mut host);
-    }
-    assert!(
-        inventory
-            .repositories
-            .unwrap()
-            .pinned_worktrees
-            .contains(&tree),
-        "the server publishes physical containment for a pin in another Workspace"
-    );
+    git_facts(&mut host, &git.0, |facts| facts.worktrees.is_some());
     // The Workspace pinned inside the Worktree through a link is reviewed for closing.
     let review = review_removal(&mut host, &git.0, &tree);
     assert!(!review.tabs.is_empty());
@@ -1113,14 +1094,6 @@ fn machine_removal_reviews_linked_pins_in_unattached_workspaces_and_rechecks_mis
                 directory: None,
             },
         },
-    );
-    assert!(
-        !workspace_inventory(&mut host)
-            .repositories
-            .unwrap()
-            .pinned_worktrees
-            .contains(&tree),
-        "unpinning ends the physical containment the server publishes"
     );
     let review = review_removal(&mut host, &git.0, &tree);
     assert!(review.tabs.is_empty(), "an unpinned Workspace stays open");

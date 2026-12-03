@@ -463,12 +463,6 @@ impl State {
                 self.session_ends = Some(confirmation.clone());
                 confirmation.boot
             }
-            // A Tab belongs to its Workspace only, so no Tab opens in or closes with a Worktree.
-            Mutation::Worktree(crate::worktree::Operation::OpenTab { .. })
-            | Mutation::Close {
-                target: CloseTarget::Worktree { .. },
-                ..
-            } => return Ok(Outcome::Invalid),
             Mutation::Worktree(crate::worktree::Operation::Create { .. }) if self.full() => {
                 return Ok(Outcome::Limit);
             }
@@ -533,8 +527,7 @@ impl State {
                 match target {
                     CloseTarget::Pane { pane, .. } => *pane,
                     CloseTarget::Tab { tab, .. } => *tab,
-                    CloseTarget::KillWorkspace { workspace }
-                    | CloseTarget::Worktree { workspace, .. } => *workspace,
+                    CloseTarget::KillWorkspace { workspace } => *workspace,
                 }
             }
             Mutation::CreateWorkspace {
@@ -1725,87 +1718,6 @@ mod tests {
             Outcome::Limit
         );
         assert_eq!(state.inventory.workspaces.len(), MAX_WORKSPACES);
-    }
-
-    #[test]
-    fn tabs_neither_open_in_nor_close_with_a_worktree() {
-        let mut state = State::empty();
-        state
-            .apply(
-                [1; 32],
-                1,
-                Mutation::CreateWorkspace {
-                    name: "Build".into(),
-                    directory: None,
-                    control: CreateControl::Creator,
-                },
-                "/home/test".as_ref(),
-                |_| true,
-            )
-            .unwrap();
-        let workspace = &state.inventory.workspaces[0];
-        let (workspace, tab, pane) = (
-            workspace.id,
-            workspace.root_tab,
-            workspace.tabs[0].root_pane,
-        );
-        state.inventory.close = Some(CloseInventory {
-            controls: Vec::new(),
-            boot: [9; 32],
-            sessions: vec![ConfirmedPane {
-                id: pane,
-                session: None,
-            }],
-        });
-        let target = CloseTarget::Worktree { workspace, tab };
-        assert_eq!(state.inventory.close_confirmation(target), None);
-        let confirmation = state
-            .inventory
-            .close_confirmation(CloseTarget::Tab { workspace, tab })
-            .unwrap();
-        let open = Mutation::Worktree(crate::worktree::Operation::OpenTab {
-            workspace,
-            source: None,
-            root: "/repo".into(),
-            path: "/repo".into(),
-            control: CreateControl::Creator,
-        });
-        let close = Mutation::Close {
-            target,
-            confirmation,
-        };
-        for (sequence, mutation) in [(2, open), (3, close)] {
-            assert_eq!(
-                state
-                    .apply([1; 32], sequence, mutation, "/home/test".as_ref(), |_| true)
-                    .unwrap(),
-                Outcome::Invalid
-            );
-        }
-        assert_eq!(state.inventory.workspaces[0].tabs.len(), 1);
-    }
-
-    /// A Core before ADR 0067 retained each Tab's Worktree. A Tab now belongs to its Workspace
-    /// only.
-    #[test]
-    fn a_tab_retained_in_a_worktree_belongs_to_its_workspace_only_after_boot() {
-        let mut state = State::first("/home/test".as_ref()).unwrap();
-        let tab = &mut state.inventory.workspaces[0].tabs[0];
-        tab.worktree = Some("/repo/feature".into());
-        tab.worktree_repository = Some("/repo".into());
-        tab.worktree_membership = WorktreeMembership::Repaired;
-
-        state.begin_boot([3; 32]);
-
-        let tab = &state.inventory.workspaces[0].tabs[0];
-        assert_eq!(
-            (
-                &tab.worktree,
-                &tab.worktree_repository,
-                tab.worktree_membership
-            ),
-            (&None, &None, WorktreeMembership::Following)
-        );
     }
 
     #[test]

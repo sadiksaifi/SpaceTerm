@@ -24,8 +24,6 @@ pub(crate) fn fixture() -> Snapshot {
         boot: id(8),
         revision: 4,
         git: repository::GitToolStatus::Unknown,
-        pinned_worktrees: Vec::new(),
-        pin_check: repository::PinCheckState::Ready,
         directories: vec![repository::DirectoryFacts {
             inside_git_directory: false,
             directory: "/repo".into(),

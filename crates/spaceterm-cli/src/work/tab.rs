@@ -10,12 +10,8 @@ pub fn create(
 ) -> Result<Planned, WorkError> {
     let mut target = scope::resolve(snapshot, args, current, Want::Workspace, Effect::Mutating)?;
     let workspace = target.workspace.ok_or(WorkError::Code(Code::NotFound))?;
-    let plan = organize::new_tab(&snapshot.inventory, workspace, target.pane, None, control)
+    let mutation = organize::new_tab(&snapshot.inventory, workspace, target.pane, control)
         .map_err(|e| WorkError::Code(organize_error(e)))?;
-    let organize::NewTab::Mutation(mutation) = plan else {
-        // A Tab opens in its Workspace only, so no plan opens one in a Worktree.
-        return Err(WorkError::Code(Code::ProtocolError));
-    };
     if let Mutation::CreateTab {
         source: Some(source),
         ..

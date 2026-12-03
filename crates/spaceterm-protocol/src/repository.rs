@@ -254,10 +254,6 @@ pub struct Snapshot {
     pub revision: u64,
     pub git: GitToolStatus,
     pub directories: Vec<DirectoryFacts>,
-    /// Listed Worktree roots that physically contain a Workspace's Pinned Directory.
-    /// The owning server resolves symbolic links; clients grant no local file authority.
-    pub pinned_worktrees: Vec<PathBuf>,
-    pub pin_check: PinCheckState,
 }
 
 impl Snapshot {
@@ -302,13 +298,4 @@ impl Snapshot {
             .min_by_key(|(directory, _)| *directory)
             .map(|(_, inventory)| inventory)
     }
-}
-
-/// Physical removal eligibility is resolved independently of Git and the terminal request lock.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PinCheckState {
-    #[default]
-    Ready,
-    Checking,
-    Unavailable,
 }

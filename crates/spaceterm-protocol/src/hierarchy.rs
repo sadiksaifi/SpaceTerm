@@ -20,24 +20,9 @@ pub struct Inventory {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CloseTarget {
-    Pane {
-        workspace: Id,
-        tab: Id,
-        pane: Id,
-    },
-    Tab {
-        workspace: Id,
-        tab: Id,
-    },
-    KillWorkspace {
-        workspace: Id,
-    },
-    /// Retired: SpaceTerm Core answers it with `Outcome::Invalid`, because a Tab belongs to its
-    /// Workspace only.
-    Worktree {
-        workspace: Id,
-        tab: Id,
-    },
+    Pane { workspace: Id, tab: Id, pane: Id },
+    Tab { workspace: Id, tab: Id },
+    KillWorkspace { workspace: Id },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -169,8 +154,7 @@ impl Inventory {
         let workspace = match target {
             CloseTarget::Pane { workspace, .. }
             | CloseTarget::Tab { workspace, .. }
-            | CloseTarget::KillWorkspace { workspace }
-            | CloseTarget::Worktree { workspace, .. } => workspace,
+            | CloseTarget::KillWorkspace { workspace } => workspace,
         };
         let workspace = self.workspaces.iter().find(|w| w.id == workspace)?;
         // Sibling removal can change the consequences without changing any target Pane.
@@ -178,9 +162,7 @@ impl Inventory {
             CloseTarget::Pane { tab, .. } => {
                 workspace.tabs.iter().find(|t| t.id == tab)?.panes.len() == 1
             }
-            CloseTarget::Tab { .. }
-            | CloseTarget::KillWorkspace { .. }
-            | CloseTarget::Worktree { .. } => true,
+            CloseTarget::Tab { .. } | CloseTarget::KillWorkspace { .. } => true,
         };
         let removes_workspace =
             ids.len() == workspace.tabs.iter().map(|t| t.panes.len()).sum::<usize>();
@@ -201,12 +183,10 @@ impl Inventory {
         let workspace = match target {
             CloseTarget::Pane { workspace, .. }
             | CloseTarget::Tab { workspace, .. }
-            | CloseTarget::KillWorkspace { workspace }
-            | CloseTarget::Worktree { workspace, .. } => workspace,
+            | CloseTarget::KillWorkspace { workspace } => workspace,
         };
         let w = self.workspaces.iter().find(|w| w.id == workspace)?;
         match target {
-            CloseTarget::Worktree { .. } => None,
             CloseTarget::KillWorkspace { .. } => {
                 Some(w.tabs.iter().flat_map(|t| &t.panes).map(|p| p.id).collect())
             }
@@ -758,10 +738,7 @@ impl Mutation {
             Self::CreateWorkspace { control, .. }
             | Self::CreateTab { control, .. }
             | Self::SplitPane { control, .. }
-            | Self::Worktree(
-                crate::worktree::Operation::OpenTab { control, .. }
-                | crate::worktree::Operation::Create { control, .. },
-            ) => Some(*control),
+            | Self::Worktree(crate::worktree::Operation::Create { control, .. }) => Some(*control),
             _ => None,
         }
     }
