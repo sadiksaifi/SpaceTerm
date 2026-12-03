@@ -5,12 +5,16 @@
 //! the palette, returns focus to where it was, and runs the entry there, exactly as its Shortcut
 //! or menu item would.
 
-use std::collections::HashMap;
+use std::any::TypeId;
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, Global, SharedString, Window, WindowId, actions};
+use gpui::{
+    Action, App, Context, Entity, FocusHandle, Global, SharedString, Window, WindowId, actions,
+};
 use spaceterm_ui::{
     CommandPalette, CommandPaletteAccessory, CommandPaletteEvent, CommandPaletteItem,
+    CommandPaletteLifecycleEvent,
 };
 
 use super::WorkspaceManager;
@@ -111,10 +115,16 @@ impl ApplicationPalette {
         cx.subscribe_in(
             &palette,
             window,
-            |_, _, event: &CommandPaletteEvent<PaletteEntry>, window, cx| {
-                if let CommandPaletteEvent::Activated(activation) = event {
+            |this, _, event: &CommandPaletteEvent<PaletteEntry>, window, cx| match event {
+                CommandPaletteEvent::Activated(activation) => {
                     run(*activation.item_id(), window, cx);
                 }
+                // A palette opened over a modal waits for it to close and only then learns
+                // where focus returns, so each Command is read again there.
+                CommandPaletteEvent::Lifecycle(CommandPaletteLifecycleEvent::Opened) => {
+                    this.list_entries(window, cx);
+                }
+                _ => {}
             },
         )
         .detach();
@@ -124,12 +134,20 @@ impl ApplicationPalette {
     /// Lists the entries afresh, so each Shortcut reads as it is assigned now and each Command
     /// is available where its menu item is.
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = entries(window, cx);
+        self.list_entries(window, cx);
         self.palette.update(cx, |palette, cx| {
-            palette.set_items(items, cx);
             palette.set_query("", cx);
             palette.open(window, cx);
         });
+    }
+
+    /// Lists every entry as it reads where the palette returns focus, or where focus is now
+    /// before the palette has opened.
+    fn list_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.palette.read(cx).return_focus();
+        let items = entries(focus.as_ref(), window, cx);
+        self.palette
+            .update(cx, |palette, cx| palette.set_items(items, cx));
     }
 }
 
@@ -165,9 +183,28 @@ fn entry_order() -> Vec<PaletteEntry> {
         .collect()
 }
 
-/// Every entry, read where focus returns when the palette closes. A Command that would do
-/// nothing there, as New Workspace in Group outside a Group, is disabled, as its menu item is.
-fn entries(window: &Window, cx: &App) -> Vec<CommandPaletteItem<PaletteEntry>> {
+/// Every entry, read at `focus`, where focus returns when the palette closes, or where focus is
+/// now without one. A Command that would do nothing there, as New Workspace in Group outside a
+/// Group, is disabled, as its menu item is.
+fn entries(
+    focus: Option<&FocusHandle>,
+    window: &Window,
+    cx: &App,
+) -> Vec<CommandPaletteItem<PaletteEntry>> {
+    // The window's available actions add the application's own handlers, such as Keyboard
+    // Shortcuts and About, to those along the current focus's path, which the menus offer too.
+    let handled: HashSet<TypeId> = window
+        .available_actions(cx)
+        .iter()
+        .map(|action| action.as_any().type_id())
+        .collect();
+    let available = |action: &dyn Action| {
+        let at_focus = match focus {
+            Some(focus) => window.is_action_available_in(action, focus),
+            None => window.is_action_available(action, cx),
+        };
+        at_focus || handled.contains(&action.as_any().type_id())
+    };
     entry_order()
         .into_iter()
         .map(|entry| match entry {
@@ -175,7 +212,7 @@ fn entries(window: &Window, cx: &App) -> Vec<CommandPaletteItem<PaletteEntry>> {
             PaletteEntry::Command(command) => {
                 let item = CommandPaletteItem::new(entry, command.label())
                     .section(section_title(command.group()))
-                    .disabled(!window.is_action_available(command.action().as_ref(), cx))
+                    .disabled(!available(command.action().as_ref()))
                     .debug_selector(format!("command-palette-{}", command.id()));
                 match shortcut_text(command, cx) {
                     Some(shortcut) => item.trailing(CommandPaletteAccessory::Shortcut(shortcut)),
@@ -291,6 +328,69 @@ mod tests {
         assert!(disabled("New Workspace in Group"));
         assert!(disabled("New Scratch Workspace in Group"));
         assert!(!disabled("New Scratch Workspace"));
+    }
+
+    /// Whether the open palette offers `label` disabled, found by searching for it.
+    fn disabled_in_palette(label: &str, cx: &mut VisualTestContext) -> bool {
+        cx.simulate_input(label);
+        cx.run_until_parked();
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        tree.find(label)
+            .unwrap_or_else(|| panic!("the palette lists {label}"))["aria"]["disabled"]
+            == true
+    }
+
+    /// Keyboard Shortcuts and About SpaceTerm are handled by the application rather than by an
+    /// element of the window, and the palette offers them as their menu items do.
+    #[gpui::test]
+    fn application_commands_should_be_available(cx: &mut TestAppContext) {
+        let (_manager, cx) = workspace_window(cx);
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+
+        assert!(!disabled_in_palette("Keyboard Shortcuts", cx));
+        cx.simulate_keystrokes("escape");
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+        assert!(!disabled_in_palette("About SpaceTerm", cx));
+    }
+
+    /// Opened over an alert, the palette waits for the alert to close and then reads each
+    /// Command where focus returns, not inside the alert it waited for.
+    #[gpui::test]
+    fn a_palette_opened_over_an_alert_should_read_commands_where_focus_returns(
+        cx: &mut TestAppContext,
+    ) {
+        let (manager, cx) = workspace_window(cx);
+        cx.update(|window, cx| {
+            manager.update(cx, |_, cx| {
+                let _ = spaceterm_ui::Alert::new(
+                    spaceterm_ui::ModalId::new("palette-test-alert"),
+                    "Test alert",
+                    "Test alert",
+                    "Detail",
+                    vec![spaceterm_ui::ModalAction::new(
+                        (),
+                        "OK",
+                        spaceterm_ui::ModalActionRole::Cancel,
+                        "palette-test-alert-ok",
+                    )],
+                )
+                .present(window, cx, |_, _| {});
+            });
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+        assert!(!palette_open(cx), "the palette waits for the alert");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(palette_open(cx), "the palette opens once the alert closes");
+
+        assert!(
+            !disabled_in_palette("Increase Font Size", cx),
+            "the terminal that regains focus handles it"
+        );
     }
 
     #[gpui::test]
