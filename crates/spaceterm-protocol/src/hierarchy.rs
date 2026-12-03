@@ -224,6 +224,11 @@ pub struct Workspace {
     pub group: Option<Group>,
     /// Counts changes of `group`. A Group's name converges by its naming time instead.
     pub group_version: u64,
+    /// The Workspace that Core data generation 3 split this one from. Only that migration sets
+    /// it and no edit changes it, so a client that attached the original attaches exactly its
+    /// split parts once after the upgrade, under
+    /// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
+    pub split_from: Option<Id>,
 }
 
 /// A Workspace Group as one Workspace carries it. Every Workspace that carries the same `id` is in

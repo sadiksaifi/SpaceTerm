@@ -77,7 +77,7 @@ pub const WORKSPACE_GROUPS: &[super::Step] = &[
     },
     super::Step::File {
         name: "attachments.json",
-        apply: owe_group_adoption,
+        apply: owe_split_adoption,
     },
     super::Step::File {
         name: "workspace-order.json",
@@ -98,11 +98,11 @@ fn collapse_no_group(record: &mut serde_json::Value) -> Result<(), super::Unmigr
     Ok(())
 }
 
-/// A client that chose its attachments before Workspace Groups adopts the Group members of its
+/// A client that chose its attachments before Workspace Groups attaches the split parts of its
 /// attached Workspaces once, at its next inventory from that Machine. A client that never chose
 /// owes nothing.
 #[cfg(feature = "client")]
-fn owe_group_adoption(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
+fn owe_split_adoption(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
     let choices = record
         .get_mut("choices")
         .and_then(serde_json::Value::as_object_mut)
@@ -111,7 +111,7 @@ fn owe_group_adoption(record: &mut serde_json::Value) -> Result<(), super::Unmig
         .get("initialized")
         .and_then(serde_json::Value::as_bool)
         .ok_or(super::Unmigratable)?;
-    choices.insert("adopt_group_members".into(), initialized.into());
+    choices.insert("adopt_split_parts".into(), initialized.into());
     Ok(())
 }
 
@@ -326,7 +326,7 @@ mod tests {
     }
 
     #[test]
-    fn a_client_that_chose_its_attachments_owes_one_group_adoption() {
+    fn a_client_that_chose_its_attachments_owes_one_split_adoption() {
         for (initialized, attached, generation) in [
             (true, json!([{ "workspace": id(1), "generation": 1 }]), 1),
             (false, json!([]), 0),
@@ -343,7 +343,7 @@ mod tests {
                 },
             });
             let migrated = apply("attachments.json", record);
-            assert_eq!(migrated["choices"]["adopt_group_members"], initialized);
+            assert_eq!(migrated["choices"]["adopt_split_parts"], initialized);
             assert!(crate::attachments::readable(&migrated));
         }
     }

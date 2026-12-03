@@ -382,6 +382,7 @@ mod tests {
             tabs: Vec::new(),
             group: None,
             group_version: 0,
+            split_from: None,
         }
     }
 

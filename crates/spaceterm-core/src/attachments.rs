@@ -15,10 +15,10 @@ struct Choices {
     attached: Vec<Attachment>,
     pending: Vec<Attachment>,
     /// Owed once by a client whose choices predate Workspace Groups: its next reconciled
-    /// inventory attaches each Workspace that shares a Group with an attached one, so the
+    /// inventory attaches each Workspace whose `split_from` names an attached one, so the
     /// Workspaces Core data generation 3 split from an attached Workspace stay presented
     /// (ADR 0067). A new client owes nothing.
-    adopt_group_members: bool,
+    adopt_split_parts: bool,
 }
 /// Whether `value` is a `attachments.json` this build reads.
 #[cfg(feature = "client")]
@@ -192,29 +192,24 @@ impl Attachments {
         Ok(true)
     }
     /// Forget attachments to Workspaces the server no longer has. It attaches nothing, except
-    /// the Group members a client that predates Workspace Groups adopts once.
+    /// the split parts a client that predates Workspace Groups adopts once.
     pub fn reconcile(&self, inventory: &Inventory) -> Result<(), CoreError> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = state.choices.clone();
         next.attached
             .retain(|a| inventory.workspaces.iter().any(|w| w.id == a.workspace));
-        if next.adopt_group_members {
-            let groups: std::collections::BTreeSet<Id> = inventory
-                .workspaces
-                .iter()
-                .filter(|w| next.attached.iter().any(|a| a.workspace == w.id))
-                .filter_map(|w| w.group.as_ref().map(|group| group.id))
-                .collect();
+        if next.adopt_split_parts {
+            let originals: std::collections::BTreeSet<Id> =
+                next.attached.iter().map(|a| a.workspace).collect();
             for workspace in &inventory.workspaces {
                 if workspace
-                    .group
-                    .as_ref()
-                    .is_some_and(|group| groups.contains(&group.id))
+                    .split_from
+                    .is_some_and(|original| originals.contains(&original))
                 {
                     next.attach(workspace.id)?;
                 }
             }
-            next.adopt_group_members = false;
+            next.adopt_split_parts = false;
         }
         state.save(next)?;
         state.catalog = inventory
@@ -481,6 +476,7 @@ mod tests {
                 name_version: 0,
                 group: None,
                 group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: [2; 32],
@@ -504,14 +500,14 @@ mod tests {
             }],
         }
     }
-    /// An inventory of `workspaces`, each a one-Tab Workspace `(id, group)` whose Tab and Pane
-    /// ids follow its own.
-    fn grouped(workspaces: &[(u8, Option<u8>)]) -> Inventory {
+    /// An inventory of `workspaces`, each a one-Tab Workspace `(id, group, split_from)` whose
+    /// Tab and Pane ids follow its own.
+    fn grouped(workspaces: &[(u8, Option<u8>, Option<u8>)]) -> Inventory {
         let template = inventory().workspaces.remove(0);
         Inventory {
             workspaces: workspaces
                 .iter()
-                .map(|&(id, group)| {
+                .map(|&(id, group, split_from)| {
                     let mut workspace = template.clone();
                     workspace.id = [id; 32];
                     workspace.root_tab = [id + 100; 32];
@@ -523,6 +519,7 @@ mod tests {
                         name: "api".into(),
                         named_at: 1,
                     });
+                    workspace.split_from = split_from.map(|original| [original; 32]);
                     workspace
                 })
                 .collect(),
@@ -538,20 +535,20 @@ mod tests {
             for workspace in attached {
                 state.choices.attach([*workspace; 32]).unwrap();
             }
-            state.choices.adopt_group_members = true;
+            state.choices.adopt_split_parts = true;
         }
         attachments
     }
 
     /// Core data generation 3 split attached Workspace 1 into 1, 2 and 3 in Group 7, and
     /// detached Workspace 4 into 4 and 5 in Group 8. Workspace 6 stands alone.
-    const SPLIT: [(u8, Option<u8>); 6] = [
-        (1, Some(7)),
-        (2, Some(7)),
-        (3, Some(7)),
-        (4, Some(8)),
-        (5, Some(8)),
-        (6, None),
+    const SPLIT: [(u8, Option<u8>, Option<u8>); 6] = [
+        (1, Some(7), None),
+        (2, Some(7), Some(1)),
+        (3, Some(7), Some(1)),
+        (4, Some(8), None),
+        (5, Some(8), Some(4)),
+        (6, None, None),
     ];
 
     #[test]
@@ -569,12 +566,31 @@ mod tests {
     }
 
     #[test]
-    fn only_the_first_inventory_after_the_upgrade_adopts_group_members() {
+    fn a_part_moved_to_another_group_before_the_first_inventory_is_still_adopted() {
+        let attachments = upgraded(&[1]);
+        let mut moved = SPLIT.to_vec();
+        moved[2].1 = Some(8);
+        attachments.initialize(&grouped(&moved), None).unwrap();
+        assert!(attachments.is_attached([3; 32]));
+    }
+
+    #[test]
+    fn an_unrelated_workspace_added_to_the_split_group_is_not_adopted() {
+        let attachments = upgraded(&[1]);
+        let mut joined = SPLIT.to_vec();
+        joined[5].1 = Some(7);
+        attachments.initialize(&grouped(&joined), None).unwrap();
+        assert!(!attachments.is_attached([6; 32]));
+        assert!(attachments.is_attached([2; 32]));
+    }
+
+    #[test]
+    fn only_the_first_inventory_after_the_upgrade_adopts_split_parts() {
         let attachments = upgraded(&[1]);
         attachments.initialize(&grouped(&SPLIT), None).unwrap();
         attachments.detach([2; 32]).unwrap();
         let mut later = SPLIT.to_vec();
-        later.push((9, Some(7)));
+        later.push((9, Some(7), None));
         attachments.reconcile(&grouped(&later)).unwrap();
         assert!(
             !attachments.is_attached([2; 32]),
@@ -587,7 +603,7 @@ mod tests {
     }
 
     #[test]
-    fn a_fresh_client_adopts_no_group_members() {
+    fn a_fresh_client_adopts_no_split_parts() {
         let attachments = Attachments::memory();
         attachments
             .initialize(&grouped(&SPLIT), Some([1; 32]))

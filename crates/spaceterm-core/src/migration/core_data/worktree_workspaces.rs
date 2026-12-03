@@ -3,8 +3,9 @@
 //!
 //! Generation 2 retained each Tab's Worktree. A Workspace whose Tabs name several Worktrees
 //! splits into one Workspace per Worktree, each pinned to its Worktree, and its parts form one
-//! new Group named after the repository. Every Tab keeps its identity, Panes and Terminal
-//! Sessions. The step reads only the JSON, so later changes to the Core's types never change it.
+//! new Group named after the repository. Each new part records the Workspace it split from, so
+//! a client that attached that Workspace attaches its parts. Every Tab keeps its identity, Panes
+//! and Terminal Sessions. The step reads only the JSON, so later changes to the Core's types never change it.
 use crate::migration::Unmigratable;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeSet;
@@ -61,8 +62,6 @@ fn split(organization: &mut Value, now: u64) -> Result<(), Unmigratable> {
         let id = workspace.get("id").cloned().ok_or(Unmigratable)?;
         let (first, repository) = &worktrees[0];
         let repository = repository.as_deref().unwrap_or(first);
-        // Each split Workspace forms its own Group, so a client's attachment choice for it
-        // carries to its parts and never to another Workspace's.
         let group = json!({
             "id": derive(b"group", &id, repository),
             "name": automatic_name(repository, None),
@@ -110,6 +109,7 @@ fn split(organization: &mut Value, now: u64) -> Result<(), Unmigratable> {
                 "tabs": tabs,
                 "group": group,
                 "group_version": 0,
+                "split_from": id,
             }));
         }
     }
@@ -128,6 +128,7 @@ fn split(organization: &mut Value, now: u64) -> Result<(), Unmigratable> {
         }
         workspace.entry("group").or_insert(Value::Null);
         workspace.entry("group_version").or_insert(json!(0));
+        workspace.entry("split_from").or_insert(Value::Null);
     }
     inventory.insert("workspaces".into(), Value::Array(result));
     shared.insert("names".into(), Value::Array(names));
@@ -451,6 +452,7 @@ mod tests {
                 "tabs": [kept(main), kept(plain)],
                 "group": group,
                 "group_version": 0,
+                "split_from": null,
             })
         );
 
@@ -471,6 +473,7 @@ mod tests {
                     "tabs": tabs,
                     "group": group,
                     "group_version": 0,
+                    "split_from": id(1),
                 })
             );
             assert_eq!(
@@ -507,6 +510,7 @@ mod tests {
                 "tabs": [kept(first), kept(second), kept(plain)],
                 "group": null,
                 "group_version": 0,
+                "split_from": null,
             })]
         );
     }
@@ -718,8 +722,7 @@ mod tests {
         )
     }
 
-    /// Each split Workspace forms its own Group, so a client that attached only one of them
-    /// adopts only that one's parts.
+    /// Each split Workspace forms its own Group, and each part names the Workspace it came from.
     #[test]
     fn each_split_workspace_forms_its_own_group_named_after_the_repository() {
         let organization = migrated(two_originals_of_one_repository());
@@ -739,6 +742,17 @@ mod tests {
         assert_eq!(second["name"], "api");
         assert_eq!(group_of(&derive(b"workspace", &id(1), FEATURE)), first);
         assert_eq!(group_of(&derive(b"workspace", &id(2), FIX)), second);
+        let origin = |id: &Value| {
+            parts
+                .iter()
+                .find(|part| part["id"] == *id)
+                .map(|part| part["split_from"].clone())
+                .unwrap()
+        };
+        assert_eq!(origin(&id(1)), Value::Null);
+        assert_eq!(origin(&id(2)), Value::Null);
+        assert_eq!(origin(&derive(b"workspace", &id(1), FEATURE)), id(1));
+        assert_eq!(origin(&derive(b"workspace", &id(2), FIX)), id(2));
     }
 
     /// A client that attached one Workspace and detached another of the same repository before
@@ -764,7 +778,7 @@ mod tests {
                         "next_generation": 1,
                         "attached": [{ "workspace": id(1), "generation": 1 }],
                         "pending": [],
-                        "adopt_group_members": true,
+                        "adopt_split_parts": true,
                     },
                 }),
             )

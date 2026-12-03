@@ -126,6 +126,7 @@ impl State {
                     name_version: 0,
                     group: None,
                     group_version: 0,
+                    split_from: None,
                     pin_version: 0,
                     pinned_directory: None,
                     root_tab: tab,
@@ -300,6 +301,7 @@ impl State {
             root_tab: tab,
             group,
             group_version: 0,
+            split_from: None,
             tabs: vec![Tab {
                 id: tab,
                 root_pane: pane,
@@ -546,6 +548,7 @@ impl State {
                     name_version: 0,
                     group: None,
                     group_version: 0,
+                    split_from: None,
                     pin_version: 0,
                     pinned_directory: pin.clone(),
                     root_tab: tab,

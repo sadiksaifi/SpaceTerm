@@ -54,6 +54,7 @@ fn workspace(byte: u8, name: &str) -> Workspace {
         name_version: 2,
         group: None,
         group_version: 0,
+        split_from: None,
         pin_version: 0,
         pinned_directory: None,
         root_tab: id(0),

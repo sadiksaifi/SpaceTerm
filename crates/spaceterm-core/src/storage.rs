@@ -897,6 +897,7 @@ mod tests {
                 name_version: 0,
                 group: None,
                 group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: [2; 32],
