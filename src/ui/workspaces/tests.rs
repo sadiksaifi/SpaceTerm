@@ -2283,6 +2283,92 @@ mod edits {
         );
     }
 
+    /// This client saved the split of a Tab while offline, before the upgrade to Workspace
+    /// Groups moved the Tab to a new Workspace. The first live reading moves the saved Layout
+    /// and writes it, so a later offline launch, which presents the retained copy that already
+    /// shows the move, still finds it.
+    #[test]
+    fn a_tab_view_moved_after_an_offline_save_is_written_for_the_next_offline_launch() {
+        use spaceterm_core::client_view::{ClientView, Layout, LayoutNode, TabView, WorkspaceView};
+        let second_tab = || {
+            tab(
+                SECOND_TAB,
+                vec![
+                    pane(SECOND_TAB_PANE, None, Axis::Right),
+                    pane(SPLIT_PANE, Some(SECOND_TAB_PANE), Axis::Right),
+                ],
+            )
+        };
+        let mut before = root_only();
+        before.workspaces[0].tabs.push(second_tab());
+        let moved = Workspace {
+            id: [30; 32],
+            root_tab: SECOND_TAB,
+            tabs: vec![second_tab()],
+            ..root_only().workspaces[0].clone()
+        };
+        let mut after = root_only();
+        after.revision = 2;
+        after.workspaces.push(moved.clone());
+        let offline = |copy: &Inventory| {
+            let edits = Rc::new(ScriptedEdits::new(None));
+            edits.set_connected(false);
+            let source = WorkspaceEditSource::new(Rc::clone(&edits) as Rc<dyn WorkspaceEdits>);
+            source.stand_in(Some(copy.clone()));
+            (window(source), edits)
+        };
+        let root = TabView {
+            tab: ROOT_TAB,
+            layout: Layout {
+                nodes: vec![LayoutNode::Pane(ROOT_PANE)],
+            },
+        };
+        let split = TabView {
+            tab: SECOND_TAB,
+            layout: Layout {
+                nodes: vec![
+                    LayoutNode::Split {
+                        axis: Axis::Right,
+                        ratio: 0.3,
+                        first: 1,
+                        second: 2,
+                    },
+                    LayoutNode::Pane(SPLIT_PANE),
+                    LayoutNode::Pane(SECOND_TAB_PANE),
+                ],
+            },
+        };
+
+        let (mut binding, edits) = offline(&before);
+        binding.poll();
+        bind(&mut binding, &before);
+        binding.save_arrangements(ClientView {
+            workspaces: vec![WorkspaceView {
+                workspace: WORKSPACE,
+                tabs: vec![root.clone(), split.clone()],
+            }],
+        });
+        edits.set_inventory(after.clone());
+        edits.reconnect();
+        binding.poll();
+        // Only the old Workspace is presented, so only its own Tab is in the saved view.
+        binding.save_arrangements(ClientView {
+            workspaces: vec![WorkspaceView {
+                workspace: WORKSPACE,
+                tabs: vec![root],
+            }],
+        });
+        let written = binding.written_view().cloned().expect("a view was written");
+
+        let (mut relaunched, _) = offline(&after);
+        relaunched.read_saved_view_for_test(written);
+        relaunched.poll();
+        let saved = relaunched
+            .saved_arrangement(&moved)
+            .expect("the offline launch finds the moved Tab's layout");
+        assert_eq!(saved.reconcile(&moved).tabs, [split]);
+    }
+
     #[test]
     fn offline_detach_survives_publication_and_reattach_never_submits_creation() {
         let (mut binding, edits) = binding(Some(root_only()));

@@ -2067,8 +2067,16 @@ mod core_workspaces {
         stale_closes: VecDeque<StaleClose>,
         attachments: spaceterm_core::attachments::Attachments,
         retained_views: Option<crate::ui::client_view_state::RetainedClientViews>,
+        /// This client's saved arrangement as it stands now: as read or last saved, with each
+        /// Tab view moved to the Workspace the live inventory holds its Tab in.
         saved_views: Option<spaceterm_core::client_view::ClientView>,
+        /// The arrangement this process last wrote, exactly as written. A save writes only what
+        /// differs from it, so a Tab view a live inventory moved is written even when nothing
+        /// else changed.
         last_saved_view: Option<spaceterm_core::client_view::ClientView>,
+        /// What storage holds from this process's writes, as a test reads it back.
+        #[cfg(test)]
+        written_view: Option<spaceterm_core::client_view::ClientView>,
         /// The Workspace, Tab and Focused Pane this client last presented from this Machine, as
         /// read with the saved arrangement. Only the person's launch of SpaceTerm opens it.
         saved_selection: Option<spaceterm_core::client_view::Selection>,
@@ -2167,6 +2175,8 @@ mod core_workspaces {
                 retained_views: None,
                 saved_views: None,
                 last_saved_view: None,
+                #[cfg(test)]
+                written_view: None,
                 saved_selection: None,
                 view_error_reported: false,
                 attachment_error: None,
@@ -2540,10 +2550,7 @@ mod core_workspaces {
             let Some(inventory) = self.latest.as_ref() else {
                 return;
             };
-            for view in [self.saved_views.as_mut(), self.last_saved_view.as_mut()]
-                .into_iter()
-                .flatten()
-            {
+            if let Some(view) = self.saved_views.as_mut() {
                 redistribute_tab_views(view, inventory);
             }
         }
@@ -2557,7 +2564,7 @@ mod core_workspaces {
                 return;
             }
             // Detached Workspaces keep their arrangement until explicitly reattached.
-            if let Some(previous) = self.last_saved_view.as_ref().or(self.saved_views.as_ref()) {
+            if let Some(previous) = self.saved_views.as_ref() {
                 for saved in &previous.workspaces {
                     if !view
                         .workspaces
@@ -2580,6 +2587,10 @@ mod core_workspaces {
             }
             if let Some(retained) = &self.retained_views {
                 retained.save(view.clone());
+            }
+            #[cfg(test)]
+            {
+                self.written_view = Some(view.clone());
             }
             self.saved_views = Some(view.clone());
             self.last_saved_view = Some(view);
@@ -2611,6 +2622,25 @@ mod core_workspaces {
                 retained.save_selection(selection);
             }
             self.saved_selection = Some(selection);
+        }
+
+        /// The arrangement this process last wrote to this client's storage.
+        #[cfg(test)]
+        pub(crate) const fn written_view(
+            &self,
+        ) -> Option<&spaceterm_core::client_view::ClientView> {
+            self.written_view.as_ref()
+        }
+
+        /// Reads `view` as the arrangement this client's storage holds, as a relaunched client
+        /// reads it before its first inventory.
+        #[cfg(test)]
+        pub(crate) fn read_saved_view_for_test(
+            &mut self,
+            view: spaceterm_core::client_view::ClientView,
+        ) {
+            self.saved_views = Some(view);
+            self.redistribute_saved_views();
         }
 
         #[cfg(test)]
