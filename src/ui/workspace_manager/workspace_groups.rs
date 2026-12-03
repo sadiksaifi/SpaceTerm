@@ -34,9 +34,14 @@ const LISTED_MEMBERS: usize = 3;
 /// What this window keeps about Group edits between frames.
 #[derive(Default)]
 pub(in crate::ui::workspace_manager) struct GroupEdits {
-    /// The names this window sent to repair each Machine's copy of a Group. A repair goes once
-    /// for each name, so a Core that refuses it is not asked again until the name changes.
+    /// The names each Machine's Core answered a repair of its copy of a Group with. A Core that
+    /// took or refused a name is not asked for it again, so it is asked again only once the
+    /// newest name changes.
     repaired: BTreeSet<(MachineKey, Id, u64, String)>,
+    /// The repairs sent to each Machine's Core for each Group, until their answers arrive. One
+    /// that is dropped before it is sent, or whose Machine disconnects before it is answered,
+    /// leaves, so the next reading asks again.
+    repairing: BTreeMap<(MachineKey, Id), Repair>,
     /// Whether Group edits are waiting for their Cores. One set of edits runs at a time.
     running: bool,
 }
@@ -52,6 +57,13 @@ enum EditResult {
     Done,
     Refused(&'static str),
     Unconfirmed,
+}
+
+/// One repair of a Core's copy of a Group's name, waiting for its answer.
+struct Repair {
+    name: (u64, String),
+    answer: OutcomeOwner,
+    completion: async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
 }
 
 struct PendingEdit {
@@ -686,8 +698,11 @@ impl WorkspaceManager {
     }
 
     /// Copies each Group's newest name to every Core this window reaches that holds an older
-    /// one, so every client presents the same name.
+    /// one, so every client presents the same name. Every client and Core orders names by
+    /// [`Group::named_after`] and a repair carries the newest name's own time, so a repair never
+    /// makes a name newer and two clients repairing at once write the same name.
     pub(super) fn repair_group_names(&mut self) {
+        self.settle_repairs();
         let groups: BTreeSet<Id> = self
             .group_entries()
             .into_iter()
@@ -706,21 +721,65 @@ impl WorkspaceManager {
                 continue;
             };
             for machine in stale {
-                let repair = (machine, group, newest.named_at, newest.name.clone());
-                if self.groups.repaired.contains(&repair) {
+                let name = (newest.named_at, newest.name.clone());
+                if self.groups.repairing.contains_key(&(machine, group))
+                    || self
+                        .groups
+                        .repaired
+                        .contains(&(machine, group, name.0, name.1.clone()))
+                {
                     continue;
                 }
                 let Some(binding) = self.binding.get_mut(machine) else {
                     continue;
                 };
+                let answer = binding.edits().owner();
                 // A repair presents nothing: the next reading shows whether it took.
-                let submitted = binding.edits().submit(Mutation::RenameGroup {
-                    group,
-                    name: newest.name.clone(),
-                    named_at: newest.named_at,
-                });
-                if submitted == crate::ui::workspaces::WorkspaceSubmission::Submitted {
-                    self.groups.repaired.insert(repair);
+                let Ok(completion) = binding.submit_group_edit(
+                    Mutation::RenameGroup {
+                        group,
+                        name: newest.name.clone(),
+                        named_at: newest.named_at,
+                    },
+                    answer.ticket(),
+                ) else {
+                    continue;
+                };
+                self.groups.repairing.insert(
+                    (machine, group),
+                    Repair {
+                        name,
+                        answer,
+                        completion,
+                    },
+                );
+            }
+        }
+    }
+
+    /// Settles each repair whose answer arrived. A repair its Core answered is not asked again
+    /// for the same name. One that was dropped before it was sent, or whose Machine is no longer
+    /// connected to answer it, is forgotten, so the next reading asks again.
+    fn settle_repairs(&mut self) {
+        let repairing = std::mem::take(&mut self.groups.repairing);
+        for ((machine, group), repair) in repairing {
+            match repair.completion.try_recv() {
+                Ok(Ok(_)) => {
+                    repair.answer.presented();
+                    let (named_at, name) = repair.name;
+                    self.groups
+                        .repaired
+                        .insert((machine, group, named_at, name));
+                }
+                Ok(Err(_)) | Err(async_channel::TryRecvError::Closed) => {}
+                Err(async_channel::TryRecvError::Empty) => {
+                    let connected = self
+                        .binding
+                        .get(machine)
+                        .is_some_and(|binding| binding.connected());
+                    if connected {
+                        self.groups.repairing.insert((machine, group), repair);
+                    }
                 }
             }
         }

@@ -13610,6 +13610,74 @@ mod workspace_repositories {
         assert_eq!(layout(&harness, cx), ["Other", "old [Build, Third]"]);
     }
 
+    /// A repair the window queued for This Mac while its Core was busy is dropped when the
+    /// Machine disconnects before sending it. The next reading after it reconnects asks again.
+    #[gpui::test]
+    fn a_repair_dropped_before_it_was_sent_should_be_asked_again(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::Mutation;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        // An edit from an earlier run keeps This Mac's Core busy, so the repair waits in turn.
+        harness
+            .edits
+            .submit_for_recovery(Mutation::RenameWorkspace {
+                workspace: WORKSPACE,
+                version: 0,
+                name: "Build".to_owned(),
+            });
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            group: Some(group("new", 5)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let repairs = |harness: &Harness| {
+            harness
+                .edits
+                .submitted()
+                .iter()
+                .filter(|mutation| matches!(mutation, Mutation::RenameGroup { .. }))
+                .count()
+        };
+        assert_eq!(repairs(&harness), 0, "the repair waits for the busy Core");
+
+        harness.edits.set_connected(false);
+        harness
+            .edits
+            .set_error(spaceterm_core::CoreError::NotRunning);
+        publish_local(&harness, grouped(Some(group("old", 1))), cx);
+        harness.edits.reconnect();
+        harness
+            .edits
+            .answer(spaceterm_core::hierarchy::Outcome::Accepted { target: WORKSPACE });
+        let mut reconnected = grouped(Some(group("old", 1)));
+        reconnected.revision = 3;
+        publish_local(&harness, reconnected, cx);
+
+        assert_eq!(
+            harness.edits.submitted().last(),
+            Some(&Mutation::RenameGroup {
+                group: GROUP,
+                name: "new".to_owned(),
+                named_at: 5,
+            }),
+            "This Mac's Core is asked again for the newest name"
+        );
+    }
+
     /// Penguin holds a member of the Group that this window keeps detached, behind a Workspace in
     /// no Group that it presents. Returns penguin's edits and key.
     fn with_detached_penguin_member(
