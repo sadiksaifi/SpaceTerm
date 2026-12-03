@@ -12421,7 +12421,17 @@ mod workspace_repositories {
         window: &mut Window,
         cx: &mut Context<WorkspaceManager>,
     ) {
-        let penguin = super::named_route("penguin");
+        present_route(manager, super::named_route("penguin"), edits, window, cx);
+    }
+
+    /// Presents the paired server `penguin`'s route reaches, as penguin, through `edits`.
+    fn present_route(
+        manager: &mut WorkspaceManager,
+        penguin: crate::direct_connections::DirectRouteId,
+        edits: &Rc<ScriptedEdits>,
+        window: &mut Window,
+        cx: &mut Context<WorkspaceManager>,
+    ) {
         let session_factory = WorkspaceTerminalSessionFactory::new_core(Rc::new(
             TestTerminalSessionFactory::new(TestTerminalSessionRecords::default()),
         ));
@@ -14765,6 +14775,68 @@ mod workspace_repositories {
                 |line| line.ends_with(": The Machine disconnected before the change was sent.")
             ),
             "the result says what wasn't sent: {lines:?}"
+        );
+    }
+
+    /// Two Saved Connections reach penguin's Core, one over the local network and one over
+    /// Tailscale, and each presents its member of the Group. Ungroup goes to that Core once.
+    #[gpui::test]
+    fn ungroup_should_reach_a_core_two_saved_connections_present_once(cx: &mut TestAppContext) {
+        use crate::ui::workspace_sidebar::GroupMenuCommand;
+        use spaceterm_core::hierarchy::Mutation;
+
+        // The registry connects each route on its own thread.
+        cx.executor().allow_parking();
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let (direct, routes) = crate::direct_connections::tests::connected_routes_to_one_core(
+            &["penguin lan", "penguin tailscale"],
+            [0x5E; 32],
+        );
+        cx.update(|_, cx| crate::ui::direct_machines::install(direct, cx));
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            group: Some(group("app", 1)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let edits: Vec<Rc<ScriptedEdits>> = routes
+            .iter()
+            .map(|_| Rc::new(ScriptedEdits::new(Some(penguin_inventory.clone()))))
+            .collect();
+        for (route, edits) in routes.iter().zip(&edits) {
+            let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+            cx.update(|window, cx| {
+                crate::ui::core_worktrees::testing::present_direct(
+                    *route,
+                    Rc::clone(edits),
+                    reads,
+                    cx,
+                );
+                harness.manager.update(cx, |manager, cx| {
+                    present_route(manager, *route, edits, window, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let ungroups = |edits: &ScriptedEdits| {
+            edits
+                .submitted()
+                .iter()
+                .filter(|mutation| matches!(mutation, Mutation::Ungroup { .. }))
+                .count()
+        };
+        assert_eq!(ungroups(&harness.edits), 1);
+        assert_eq!(
+            edits.iter().map(|edits| ungroups(edits)).sum::<usize>(),
+            1,
+            "penguin's Core is asked once"
         );
     }
 

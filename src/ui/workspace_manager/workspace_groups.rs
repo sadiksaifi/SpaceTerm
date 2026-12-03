@@ -53,6 +53,16 @@ pub(in crate::ui::workspace_manager) struct GroupEdits {
     running: bool,
 }
 
+/// The route each presented Machine's Core takes Group edits over, by Machine. A Machine
+/// whose Core this window can't identify is its own route.
+struct EditRoutes(BTreeMap<MachineKey, MachineKey>);
+
+impl EditRoutes {
+    fn route(&self, machine: MachineKey) -> MachineKey {
+        self.0.get(&machine).copied().unwrap_or(machine)
+    }
+}
+
 /// One Group edit for one Machine, with the Workspace or Group it names for a result line.
 struct GroupEdit {
     machine: MachineKey,
@@ -145,7 +155,7 @@ impl WorkspaceManager {
                         })
                         .collect();
                     let edits_blocker =
-                        self.group_holder_blocking(entry.id)
+                        self.group_holder_blocking(entry.id, cx)
                             .map(|(machine, reason)| GroupEditsBlocker {
                                 machine: self.machine_name(machine, cx),
                                 reason,
@@ -348,13 +358,21 @@ impl WorkspaceManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let routes = self.edit_routes(cx);
+        let mut seen = BTreeSet::new();
         let edits = workspaces
             .iter()
             .filter_map(|workspace_id| {
-                Some(GroupEdit {
-                    machine: self.binding.owner(*workspace_id)?,
+                let machine = routes.route(self.binding.owner(*workspace_id)?);
+                let mutation = self.group_mutation(*workspace_id, Some(group.clone()))?;
+                // One Workspace two routes present is edited once, over its Core's one route.
+                let Mutation::SetWorkspaceGroup { workspace, .. } = &mutation else {
+                    return None;
+                };
+                seen.insert((machine, *workspace)).then(|| GroupEdit {
+                    machine,
                     label: self.workspace_label(*workspace_id, cx),
-                    mutation: self.group_mutation(*workspace_id, Some(group.clone()))?,
+                    mutation,
                 })
             })
             .collect();
@@ -377,9 +395,10 @@ impl WorkspaceManager {
             );
             return;
         }
-        let Some(machine) = self.binding.owner(workspace_id) else {
+        let Some(owner) = self.binding.owner(workspace_id) else {
             return;
         };
+        let machine = self.edit_routes(cx).route(owner);
         let label = self.workspace_label(workspace_id, cx);
         if let Some(mutation) = self.group_mutation(workspace_id, None) {
             self.submit_group_edits(
@@ -563,12 +582,48 @@ impl WorkspaceManager {
         }
     }
 
+    /// The one route each Core this window presents takes Group edits over. Two Saved
+    /// Connections may reach one Core, as one over the local network and one over Tailscale
+    /// do, and each presents it. A Group edit goes to each Core once, over its first route that
+    /// takes edits now, else its first route.
+    fn edit_routes(&self, cx: &App) -> EditRoutes {
+        let mut chosen = BTreeMap::<Id, MachineKey>::new();
+        let mut routes = BTreeMap::new();
+        for key in self.binding.keys() {
+            let Some(core) = self
+                .binding
+                .origin(key)
+                .and_then(|origin| super::desktop_requests::presented_core(origin, cx))
+            else {
+                continue;
+            };
+            let takes_edits = |key: MachineKey| {
+                self.binding
+                    .get(key)
+                    .is_some_and(|binding| binding.group_edit_blocker().is_none())
+            };
+            let route = chosen.entry(core).or_insert(key);
+            if !takes_edits(*route) && takes_edits(key) {
+                *route = key;
+            }
+            routes.insert(key, core);
+        }
+        EditRoutes(
+            routes
+                .into_iter()
+                .map(|(key, core)| (key, chosen[&core]))
+                .collect(),
+        )
+    }
+
     /// The Machines whose Cores hold a Workspace in `group`, each with the name it holds and
-    /// whether it takes edits now. Detached Workspaces count, because each Core edits all of
-    /// its Workspaces in the Group at once.
-    fn group_holders(&self, group: Id) -> Vec<(MachineKey, bool, Group)> {
+    /// whether it takes edits now, each Core over its one edit route. Detached Workspaces
+    /// count, because each Core edits all of its Workspaces in the Group at once.
+    fn group_holders(&self, group: Id, cx: &App) -> Vec<(MachineKey, bool, Group)> {
+        let routes = self.edit_routes(cx);
         self.binding
             .iter()
+            .filter(|(key, _)| routes.route(*key) == *key)
             .flat_map(|(key, binding)| {
                 let reachable = binding.group_edit_blocker().is_none();
                 binding
@@ -605,7 +660,7 @@ impl WorkspaceManager {
                 self.create_workspace_in_group(entry.name, WorkspaceCreation::Scratch, window, cx);
             }
             GroupMenuCommand::Rename => {
-                if let Some(reason) = self.group_holders_blocker(group) {
+                if let Some(reason) = self.group_holders_blocker(group, cx) {
                     Self::show_unavailable_with_title(
                         "Couldn\u{2019}t Rename Group",
                         reason,
@@ -667,10 +722,10 @@ impl WorkspaceManager {
             .collect()
     }
 
-    /// Each Machine whose Core holds a Workspace in `group`, once.
-    fn holder_machines(&self, group: Id) -> Vec<MachineKey> {
+    /// Each Machine whose Core holds a Workspace in `group`, once, over its one edit route.
+    fn holder_machines(&self, group: Id, cx: &App) -> Vec<MachineKey> {
         let mut machines: Vec<MachineKey> = self
-            .group_holders(group)
+            .group_holders(group, cx)
             .into_iter()
             .map(|(machine, _, _)| machine)
             .collect();
@@ -681,18 +736,21 @@ impl WorkspaceManager {
     /// Why a Core this window reaches that holds `group` can't take an edit now: the first such
     /// Machine's reason. Rename Group and Ungroup change every holder or none, so one holder
     /// that isn't connected holds them all.
-    pub(super) fn group_holders_blocker(&self, group: Id) -> Option<&'static str> {
-        self.group_holder_blocking(group).map(|(_, reason)| reason)
+    pub(super) fn group_holders_blocker(&self, group: Id, cx: &App) -> Option<&'static str> {
+        self.group_holder_blocking(group, cx)
+            .map(|(_, reason)| reason)
     }
 
     /// The first Machine holding `group` whose Core can't take an edit now, with its reason.
-    fn group_holder_blocking(&self, group: Id) -> Option<(MachineKey, &'static str)> {
-        self.holder_machines(group).into_iter().find_map(|machine| {
-            let Some(binding) = self.binding.get(machine) else {
-                return Some((machine, "The Machine is no longer available."));
-            };
-            binding.group_edit_blocker().map(|reason| (machine, reason))
-        })
+    fn group_holder_blocking(&self, group: Id, cx: &App) -> Option<(MachineKey, &'static str)> {
+        self.holder_machines(group, cx)
+            .into_iter()
+            .find_map(|machine| {
+                let Some(binding) = self.binding.get(machine) else {
+                    return Some((machine, "The Machine is no longer available."));
+                };
+                binding.group_edit_blocker().map(|reason| (machine, reason))
+            })
     }
 
     /// The name this window presents for `machine`: a paired Machine's own, else this
@@ -723,11 +781,15 @@ impl WorkspaceManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let Some(reason) = self.group_holders_blocker(group) {
+        if let Some(reason) = self.group_holders_blocker(group, cx) {
             Self::show_unavailable_with_title(title, reason, window, cx);
             return;
         }
-        let edits = self.holder_machines(group).into_iter().map(edit).collect();
+        let edits = self
+            .holder_machines(group, cx)
+            .into_iter()
+            .map(edit)
+            .collect();
         self.submit_group_edits(title, edits, window, cx);
     }
 
@@ -763,7 +825,7 @@ impl WorkspaceManager {
     /// makes a name newer and two clients repairing at once write the same name. A Group whose
     /// holders don't all take edits now is not repaired: one that isn't connected or is
     /// restarting may hold a newer name than this window read.
-    pub(super) fn repair_group_names(&mut self) {
+    pub(super) fn repair_group_names(&mut self, cx: &App) {
         self.settle_repairs();
         let groups: BTreeSet<Id> = self
             .group_entries()
@@ -774,7 +836,7 @@ impl WorkspaceManager {
             })
             .collect();
         for group in groups {
-            let holders = self.group_holders(group);
+            let holders = self.group_holders(group, cx);
             let Some((newest, stale)) = workspace_groups::stale_names(
                 holders
                     .iter()

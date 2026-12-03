@@ -460,7 +460,7 @@ pub(crate) fn serve(
 }
 
 /// The local server's admitted ID, or the server ID a paired route pins.
-fn presented_core(origin: &MachineOrigin, cx: &App) -> Option<Id> {
+pub(super) fn presented_core(origin: &MachineOrigin, cx: &App) -> Option<Id> {
     match origin {
         MachineOrigin::Local => cx
             .try_global::<crate::ui::core_worktrees::Client>()?

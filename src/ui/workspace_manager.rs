@@ -3120,7 +3120,7 @@ impl WorkspaceManager {
         }
         self.present_reveal(window, cx);
         // Members on different Machines that carry different names take the newest.
-        self.repair_group_names();
+        self.repair_group_names(cx);
         // Each answer below stays with this reading until its alert is admitted, and counts as
         // presented once the person answers that alert.
         if !spaceterm_ui::window_modal_is_open(window, cx)
