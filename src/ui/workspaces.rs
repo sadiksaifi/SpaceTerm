@@ -595,6 +595,41 @@ mod core_workspaces {
             }
         }
 
+        /// Why an edit that may not wait out a SpaceTerm Core restart can't go to the server
+        /// now. Unlike [`Self::editability`], an announced restart blocks it, so it is sent over
+        /// a live connection or not at all.
+        fn live_blocker(&self) -> Option<&'static str> {
+            if self.restart_progress().is_some() {
+                Some(RESTARTING_EXPLANATION)
+            } else if !self.transport().availability().0
+                || self.standing_in.get()
+                || self.restart_expired()
+            {
+                Some(WorkspaceEditability::Offline.explanation())
+            } else {
+                let editability = self.editability();
+                (!editability.available()).then(|| editability.explanation())
+            }
+        }
+
+        /// Like [`Self::submit_owned`], for an edit that may not wait in the restart queue: it
+        /// is refused unless the connection is live and no restart is announced.
+        fn submit_live(
+            &self,
+            mutation: Mutation,
+            owner: OutcomeTicket,
+        ) -> Result<
+            async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
+            &'static str,
+        > {
+            self.snapshot();
+            if let Some(reason) = self.live_blocker() {
+                return Err(reason);
+            }
+            self.submit_owned(mutation, owner)
+                .map_err(WorkspaceRefusalReason::explanation)
+        }
+
         pub(crate) fn submit(&self, mutation: Mutation) -> WorkspaceSubmission {
             match self.enqueue(mutation, None, None, None) {
                 Ok(()) => WorkspaceSubmission::Submitted,
@@ -761,6 +796,10 @@ mod core_workspaces {
             self.pending.borrow_mut().take_presentation()
         }
     }
+
+    /// What an edit that may not wait out a SpaceTerm Core restart says while one runs.
+    const RESTARTING_EXPLANATION: &str =
+        "Wait for SpaceTerm Core to finish restarting, then try again.";
 
     /// Whether a shared edit can be asked for now.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2876,17 +2915,26 @@ mod core_workspaces {
             Ok(completion)
         }
 
+        /// Why a Workspace Group edit can't go to this Core now. Rename Group and Ungroup change
+        /// every Core holding the Group or none, so a Group edit goes over a live connection
+        /// only: during an announced restart it is refused rather than queued, so no Core
+        /// applies it after another Core's copy already moved on.
+        pub(crate) fn group_edit_blocker(&self) -> Option<&'static str> {
+            self.edits.live_blocker()
+        }
+
         /// Submits one Workspace Group edit whose answer `owner` presents beside the other edits
-        /// it sent, as a batch Kill presents its closes.
+        /// it sent, as a batch Kill presents its closes. It is refused for
+        /// [`Self::group_edit_blocker`]'s reason.
         pub(crate) fn submit_group_edit(
             &mut self,
             mutation: Mutation,
             owner: OutcomeTicket,
         ) -> Result<
             async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
-            WorkspaceRefusalReason,
+            &'static str,
         > {
-            let completion = self.edits.submit_owned(mutation, owner)?;
+            let completion = self.edits.submit_live(mutation, owner)?;
             self.record_submission();
             Ok(completion)
         }
@@ -5138,6 +5186,65 @@ mod restart_tests {
             );
         }
     }
+    #[test]
+    fn group_edits_wait_for_no_core_restart() {
+        use super::tests::{inventory, pane, tab};
+        let core = MachineConnection::for_identity("spaceterm-development").unwrap();
+        let link = CoreLink::new(Arc::new(|_| {}), Arc::new(|| {}), Instant::now());
+        core.adopt(link.clone());
+        let sessions = WorkspacePaneSessions::with_opener(
+            Rc::new(Panes(core)),
+            &crate::ui::pane_lifecycle::PaneConstruction::testing(),
+        );
+        let edits = Rc::new(testing::ScriptedEdits::new(Some(inventory(
+            1,
+            vec![tab([2; 32], vec![pane([3; 32], None, Axis::Right)])],
+        ))));
+        let source = WorkspaceEditSource::new(edits.clone());
+        let mut binding = Workspaces::new(source.clone(), sessions);
+        binding.poll();
+        let rename = Mutation::RenameGroup {
+            group: [9; 32],
+            name: "Group".to_owned(),
+            named_at: 1,
+        };
+        publish(
+            &link,
+            Some(Operation::Restarting {
+                to: Version::parse("0.11.2").unwrap(),
+            }),
+        );
+        for connected in [true, false] {
+            edits.set_connected(connected);
+            binding.poll();
+            assert!(
+                binding.group_edit_blocker().is_some(),
+                "an announced restart blocks Group edits, connected or not"
+            );
+            let owner = source.owner();
+            assert!(
+                binding
+                    .submit_group_edit(rename.clone(), owner.ticket())
+                    .is_err()
+            );
+        }
+        publish(&link, None);
+        edits.reconnect();
+        binding.poll();
+        assert!(
+            edits.submitted().is_empty(),
+            "a refused Group edit never runs after the reconnect"
+        );
+        assert_eq!(binding.group_edit_blocker(), None);
+        let owner = source.owner();
+        assert!(
+            binding
+                .submit_group_edit(rename.clone(), owner.ticket())
+                .is_ok()
+        );
+        assert_eq!(edits.submitted(), vec![rename]);
+    }
+
     #[test]
     fn intents_waiting_for_a_restart_expire_at_their_own_deadline() {
         use crate::terminal::core_session::restart::RECONNECT_LIMIT;

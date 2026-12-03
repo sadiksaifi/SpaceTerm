@@ -272,8 +272,7 @@ impl WorkspaceManager {
             let Some(binding) = self.binding.owning(*workspace_id) else {
                 return Some("A Workspace is no longer available.");
             };
-            let editability = binding.editability();
-            (!editability.available()).then(|| editability.explanation())
+            binding.group_edit_blocker()
         })
     }
 
@@ -547,7 +546,7 @@ impl WorkspaceManager {
         self.binding
             .iter()
             .flat_map(|(key, binding)| {
-                let reachable = binding.editability().available();
+                let reachable = binding.group_edit_blocker().is_none();
                 binding
                     .latest_inventory()
                     .into_iter()
@@ -645,8 +644,7 @@ impl WorkspaceManager {
             let Some(binding) = self.binding.get(machine) else {
                 return Some("The Machine is no longer available.");
             };
-            let editability = binding.editability();
-            (!editability.available()).then(|| editability.explanation())
+            binding.group_edit_blocker()
         })
     }
 
@@ -873,9 +871,7 @@ impl WorkspaceManager {
         let edits = binding.edits();
         let updates = binding.subscribe();
         let answer = edits.owner();
-        let completion = binding
-            .submit_group_edit(edit.mutation, answer.ticket())
-            .map_err(WorkspaceRefusalReason::explanation)?;
+        let completion = binding.submit_group_edit(edit.mutation, answer.ticket())?;
         self.sync_workspaces(edit.machine, window, cx);
         Ok(PendingEdit {
             edits,
