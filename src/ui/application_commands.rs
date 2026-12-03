@@ -121,9 +121,10 @@ impl ApplicationPalette {
         Self { palette }
     }
 
-    /// Lists the entries afresh, so each Shortcut reads as it is assigned now.
+    /// Lists the entries afresh, so each Shortcut reads as it is assigned now and each Command
+    /// is available where its menu item is.
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = entries(cx);
+        let items = entries(window, cx);
         self.palette.update(cx, |palette, cx| {
             palette.set_items(items, cx);
             palette.set_query("", cx);
@@ -164,7 +165,9 @@ fn entry_order() -> Vec<PaletteEntry> {
         .collect()
 }
 
-fn entries(cx: &App) -> Vec<CommandPaletteItem<PaletteEntry>> {
+/// Every entry, read where focus returns when the palette closes. A Command that would do
+/// nothing there, as New Workspace in Group outside a Group, is disabled, as its menu item is.
+fn entries(window: &Window, cx: &App) -> Vec<CommandPaletteItem<PaletteEntry>> {
     entry_order()
         .into_iter()
         .map(|entry| match entry {
@@ -172,6 +175,7 @@ fn entries(cx: &App) -> Vec<CommandPaletteItem<PaletteEntry>> {
             PaletteEntry::Command(command) => {
                 let item = CommandPaletteItem::new(entry, command.label())
                     .section(section_title(command.group()))
+                    .disabled(!window.is_action_available(command.action().as_ref(), cx))
                     .debug_selector(format!("command-palette-{}", command.id()));
                 match shortcut_text(command, cx) {
                     Some(shortcut) => item.trailing(CommandPaletteAccessory::Shortcut(shortcut)),
@@ -265,6 +269,28 @@ mod tests {
         cx.update(|window, cx| {
             overlay(window, cx).is_some_and(|palette| palette.read(cx).palette.read(cx).is_open())
         })
+    }
+
+    /// New Workspace in Group and New Scratch Workspace in Group need the Active Workspace to be
+    /// in a Group. Outside one the palette offers them disabled, as the File menu does, and New
+    /// Workspace stays available.
+    #[gpui::test]
+    fn group_creation_commands_should_be_disabled_outside_a_group(cx: &mut TestAppContext) {
+        let (_manager, cx) = workspace_window(cx);
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+        cx.simulate_input("New");
+        cx.run_until_parked();
+
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        let disabled = |label: &str| {
+            tree.find(label)
+                .unwrap_or_else(|| panic!("the palette lists {label}"))["aria"]["disabled"]
+                == true
+        };
+        assert!(disabled("New Workspace in Group"));
+        assert!(disabled("New Scratch Workspace in Group"));
+        assert!(!disabled("New Scratch Workspace"));
     }
 
     #[gpui::test]
