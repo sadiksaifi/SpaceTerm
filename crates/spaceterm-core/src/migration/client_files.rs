@@ -117,8 +117,9 @@ fn retain_no_group(record: &mut serde_json::Value) -> Result<(), super::Unmigrat
 
 /// Drops the pending and retired edits that name an operation work protocol 2 no longer has:
 /// Close Tabs in a Worktree, Open Tab in a Worktree and the Pinned Worktree error. SpaceTerm
-/// Core forgot their outcomes in its own generation 3. Each unseen outcome dropped counts as
-/// forgotten, so the client still says that some went unseen.
+/// Core's own generation 3 retires the outcomes of those operations and keeps every other, so a
+/// pending edit of any other operation stays and its retry receives its outcome. Each unseen
+/// outcome dropped counts as forgotten, so the client still says that some went unseen.
 #[cfg(feature = "client")]
 fn drop_work_1_edits(journal: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
     use serde_json::Value;

@@ -138,39 +138,59 @@ fn split(organization: &mut Value, now: u64) -> Result<(), Unmigratable> {
     Ok(())
 }
 
-/// Forgets every retained device outcome, whose mutations generation 3 reads differently. Each
-/// device's record stays and counts its forgotten outcomes as retired, so a client that sends
-/// one of them again is refused as stale instead of applying it twice. A device without a
-/// record continues above every forgotten sequence.
+/// Keeps each retained device outcome whose mutation work protocol 2 still has, and retires
+/// those of Close Tabs in a Worktree and Open Tab in a Worktree, which it no longer has.
+///
+/// A client retires every outcome below its pending edit before it sends that edit, and its
+/// own step drops a pending edit of a retired kind. So every outcome up to the last one of a
+/// retired kind retires with it: its client never sends any of them again, and the outcomes
+/// that stay keep their sequences contiguous above the record's `retired`. An outcome that
+/// stays answers its client's retry of the same edit, so nothing applies twice and the record,
+/// which still holds an unacknowledged outcome, is never replaced before its client
+/// acknowledges it.
 fn retire_outcomes(shared: &mut Map<String, Value>) -> Result<(), Unmigratable> {
-    let mut floor = shared
-        .get("sequence_floor")
-        .and_then(Value::as_u64)
-        .ok_or(Unmigratable)?;
     for device in shared
         .get_mut("devices")
         .and_then(Value::as_array_mut)
         .ok_or(Unmigratable)?
     {
         let device = device.as_object_mut().ok_or(Unmigratable)?;
-        let retired = device
+        let mut retired = device
             .get("retired")
             .and_then(Value::as_u64)
             .ok_or(Unmigratable)?;
-        let mut last = retired;
-        for outcome in take_array(device.get_mut("pending"))? {
+        let mut outcomes = take_array(device.get_mut("pending"))?;
+        let cut = outcomes
+            .iter()
+            .rposition(|outcome| retired_kind(outcome.get("mutation")))
+            .map_or(0, |last| last + 1);
+        for outcome in outcomes.drain(..cut) {
             let sequence = outcome
                 .get("sequence")
                 .and_then(Value::as_u64)
                 .ok_or(Unmigratable)?;
-            last = last.max(sequence);
-            floor = floor.max(sequence);
+            retired = retired.max(sequence);
         }
-        device.insert("retired".into(), json!(last));
-        device.insert("pending".into(), json!([]));
+        for outcome in &mut outcomes {
+            // Work protocol 2 removes no Worktree because a Workspace is pinned in it. Its
+            // client reviews the Worktree again, as after any change since the review.
+            let failure = outcome.pointer_mut("/outcome/WorktreeFailed");
+            if let Some(failure) = failure.filter(|failure| *failure == "Pinned") {
+                *failure = json!("Changed");
+            }
+        }
+        device.insert("retired".into(), json!(retired));
+        device.insert("pending".into(), Value::Array(outcomes));
     }
-    shared.insert("sequence_floor".into(), json!(floor));
     Ok(())
+}
+
+/// Whether `mutation` names an operation work protocol 2 no longer has.
+fn retired_kind(mutation: Option<&Value>) -> bool {
+    mutation.is_some_and(|mutation| {
+        mutation.pointer("/Close/target/Worktree").is_some()
+            || mutation.pointer("/Worktree/OpenTab").is_some()
+    })
 }
 
 /// The distinct Worktrees `workspace`'s Tabs name, each with its Main Worktree when the Tab
@@ -488,53 +508,144 @@ mod tests {
         );
     }
 
-    #[test]
-    fn retained_outcomes_retire_and_no_sequence_is_reused() {
-        let device = json!({
-            "device": id(9),
-            "retired": 4,
-            "pending": [
-                {
-                    "sequence": 5,
-                    "mutation": { "Worktree": { "OpenTab": {
-                        "workspace": id(1), "source": null, "root": API, "path": FEATURE,
-                        "control": "Creator",
-                    } } },
-                    "outcome": { "Accepted": { "target": id(11) } },
-                },
-                {
-                    "sequence": 6,
-                    "mutation": { "Close": {
-                        "target": { "Worktree": { "workspace": id(1), "tab": id(11) } },
-                        "confirmation": {
-                            "boot": id(7), "panes": [{ "id": id(21), "session": null }],
-                            "removes_tab": true, "removes_workspace": false, "own_controls": null,
-                        },
-                    } },
-                    "outcome": { "WorktreeFailed": "Pinned" },
-                },
-            ],
-        });
-        let idle = json!({ "device": id(8), "retired": 2, "pending": [] });
-        let organization = migrated(organization(
+    fn open_tab(sequence: u64) -> Value {
+        json!({
+            "sequence": sequence,
+            "mutation": { "Worktree": { "OpenTab": {
+                "workspace": id(1), "source": null, "root": API, "path": FEATURE,
+                "control": "Creator",
+            } } },
+            "outcome": { "Accepted": { "target": id(11) } },
+        })
+    }
+
+    fn rename(sequence: u64) -> Value {
+        json!({
+            "sequence": sequence,
+            "mutation": { "RenameWorkspace": { "workspace": id(1), "version": 3, "name": "web" } },
+            "outcome": { "Accepted": { "target": id(1) } },
+        })
+    }
+
+    /// A generation 2 retained outcome of Create Workspace, which made Workspace `id(40)`.
+    fn create_workspace(sequence: u64) -> Value {
+        json!({
+            "sequence": sequence,
+            "mutation": { "CreateWorkspace": {
+                "name": "web", "directory": null, "control": "Creator",
+            } },
+            "outcome": { "Accepted": { "target": id(40) } },
+        })
+    }
+
+    /// The single-Workspace organization whose device `id(9)` retains `pending` above
+    /// `retired`.
+    fn retaining(retired: u64, pending: Vec<Value>) -> Value {
+        organization(
             vec![workspace(
                 1,
                 "api",
                 11,
                 vec![tab(11, vec![pane(21, None)], None)],
             )],
-            vec![device, idle],
+            vec![json!({ "device": id(9), "retired": retired, "pending": pending })],
             3,
-        ));
-        let shared = &organization["shared"];
+        )
+    }
+
+    fn state(organization: Value) -> crate::hierarchy::State {
+        use serde::Deserialize;
+        *crate::organization::Organization::deserialize(&organization)
+            .unwrap()
+            .shared
+    }
+
+    #[test]
+    fn outcomes_of_kept_operations_stay_and_those_up_to_a_retired_operation_retire() {
+        let close_worktree = json!({
+            "sequence": 2,
+            "mutation": { "Close": {
+                "target": { "Worktree": { "workspace": id(1), "tab": id(11) } },
+                "confirmation": {
+                    "boot": id(7), "panes": [{ "id": id(21), "session": null }],
+                    "removes_tab": true, "removes_workspace": false, "own_controls": null,
+                },
+            } },
+            "outcome": "StaleConfirmation",
+        });
+        let remove = |failure: &str| {
+            json!({
+                "sequence": 3,
+                "mutation": { "Worktree": { "Remove": {
+                    "root": API, "path": FEATURE, "boot": id(7), "confirmation": id(6),
+                } } },
+                "outcome": { "WorktreeFailed": failure },
+            })
+        };
+        let mut organization = retaining(
+            4,
+            vec![create_workspace(5), open_tab(6), rename(7), rename(8)],
+        );
+        organization["shared"]["devices"]
+            .as_array_mut()
+            .unwrap()
+            .extend([
+                json!({ "device": id(8), "retired": 1, "pending": [close_worktree] }),
+                json!({ "device": id(7), "retired": 2, "pending": [remove("Pinned")] }),
+            ]);
+        let shared = &migrated(organization)["shared"];
         assert_eq!(
             shared["devices"],
             json!([
-                { "device": id(9), "retired": 6, "pending": [] },
+                { "device": id(9), "retired": 6, "pending": [rename(7), rename(8)] },
                 { "device": id(8), "retired": 2, "pending": [] },
+                { "device": id(7), "retired": 2, "pending": [remove("Changed")] },
             ])
         );
-        assert_eq!(shared["sequence_floor"], 6);
+        assert_eq!(shared["sequence_floor"], 3);
+    }
+
+    /// The Desktop sent Create Workspace before the upgrade and lost the reply. Its journal keeps
+    /// the edit, which it sends again under the same sequence.
+    #[test]
+    fn a_retry_of_an_edit_applied_before_the_upgrade_answers_its_outcome() {
+        let mut state = state(migrated(retaining(4, vec![create_workspace(5)])));
+        let retry = crate::hierarchy::Mutation::CreateWorkspace {
+            name: "web".into(),
+            directory: None,
+            control: crate::hierarchy::CreateControl::Creator,
+        };
+        assert_eq!(
+            state.apply([9; 32], 5, retry, "/home/a".as_ref(), |_| true),
+            Ok(crate::hierarchy::Outcome::Accepted { target: [40; 32] })
+        );
+        assert_eq!(state.inventory.workspaces.len(), 1);
+    }
+
+    /// Every other record of a full device table goes idle, so the next new device replaces the
+    /// least recently editing idle one before the Desktop retries.
+    #[test]
+    fn an_edit_applied_before_the_upgrade_never_applies_again_after_records_are_replaced() {
+        let mut state = state(migrated(retaining(4, vec![create_workspace(5)])));
+        for byte in 100..164 {
+            let device = [byte; 32];
+            let sequence = state.next_sequence(device);
+            let edit = crate::hierarchy::Mutation::Ungroup { group: [1; 32] };
+            state
+                .apply(device, sequence, edit, "/home/a".as_ref(), |_| true)
+                .unwrap();
+            state.acknowledge(device, sequence).unwrap();
+        }
+        let retry = crate::hierarchy::Mutation::CreateWorkspace {
+            name: "web".into(),
+            directory: None,
+            control: crate::hierarchy::CreateControl::Creator,
+        };
+        assert_eq!(
+            state.apply([9; 32], 5, retry, "/home/a".as_ref(), |_| true),
+            Ok(crate::hierarchy::Outcome::Accepted { target: [40; 32] })
+        );
+        assert_eq!(state.inventory.workspaces.len(), 1);
     }
 
     #[test]
