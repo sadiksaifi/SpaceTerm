@@ -55,14 +55,14 @@ fn main() -> Result<(), Box<dyn Error>> {
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;
-    // Tab membership follows the Worktree listing, which the server may publish after the head.
+    // The server may publish the Worktree listing after the head.
     let initial = await_facts(&second, &repository.0, |f| {
         f.repository
             .as_ref()
             .is_some_and(|r| r.head == RepositoryHead::Branch("main".into()))
             && f.worktrees.is_some()
     })?;
-    assert_eq!(
+    assert!(
         initial
             .workspaces
             .iter()
@@ -70,11 +70,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             .ok_or("Workspace")?
             .tabs
             .iter()
-            .find(|t| t.id == tab)
-            .ok_or("Tab")?
-            .worktree
-            .as_ref(),
-        Some(&repository.0)
+            .any(|t| t.id == tab)
     );
     let query = initial
         .repositories
@@ -124,8 +120,8 @@ fn main() -> Result<(), Box<dyn Error>> {
     };
     await_facts(&first, &linked, changes)?;
     await_facts(&second, &linked, changes)?;
-    // Leave only one Tab rooted in the linked Worktree. After it disappears, a fresh host
-    // must use its retained locator rather than another Workspace or a live snapshot.
+    // Pin the Workspace in the linked Worktree and keep one Tab. After the Worktree disappears,
+    // the restarted server keeps both from its retained state, not from a live snapshot.
     mutate(
         &first,
         Mutation::PinWorkspace {
@@ -179,33 +175,26 @@ fn main() -> Result<(), Box<dyn Error>> {
         f.worktrees.as_ref().is_some_and(|l| l.worktrees.len() == 1)
     })?;
     assert!(!linked.exists());
-    // Forced restart proves saved membership survives without restoring a program.
+    // Forced restart proves the saved Pinned Directory survives without restoring a program.
     core.kill()?;
     first.close();
     second.close();
     let mut restarted = lifecycle::Core::start()?;
     let first = connect(&a)?;
     let restored = await_facts(&first, &repository.0, |f| f.repository.is_some())?;
-    assert_eq!(
-        restored
-            .workspaces
-            .iter()
-            .find(|w| w.id == workspace)
-            .ok_or("retained Workspace")?
-            .tabs
-            .iter()
-            .find(|t| t.id == tab)
-            .ok_or("retained Tab")?
-            .worktree
-            .as_ref(),
-        Some(&linked)
-    );
+    let retained = restored
+        .workspaces
+        .iter()
+        .find(|w| w.id == workspace)
+        .ok_or("retained Workspace")?;
+    assert!(retained.tabs.iter().any(|t| t.id == tab), "retained Tab");
+    assert_eq!(retained.pinned_directory.as_ref(), Some(&linked));
     assert!(!linked.exists());
     close(&first, CloseTarget::KillWorkspace { workspace })?;
     support::done(&first, Operation::Shutdown)?;
     restarted.0.wait()?;
     println!(
-        "Owning-host Git facts, inactive Workspace updates, external Worktrees, missing/pruned directories, credential-free query targets and restored membership passed through two clients on protocol {major}."
+        "Owning-host Git facts, inactive Workspace updates, external Worktrees, missing/pruned directories, credential-free query targets and a restored Pinned Directory passed through two clients on protocol {major}."
     );
     Ok(())
 }
