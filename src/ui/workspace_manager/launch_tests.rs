@@ -1572,10 +1572,11 @@ fn new_workspace_creates_a_core_workspace_rooted_there(cx: &mut TestAppContext) 
     sync(&harness, cx);
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
-            manager.choose_local_workspace_directory(String::new(), window, cx);
+            manager.choose_local_workspace_directory(String::new(), None, window, cx);
             manager.choose_local_pin_directory(
                 PinTarget::NewLocalWorkspace {
                     name: String::new(),
+                    group: None,
                 },
                 window,
                 cx,
@@ -1596,6 +1597,58 @@ fn new_workspace_creates_a_core_workspace_rooted_there(cx: &mut TestAppContext) 
     assert_eq!(harness.workspace_count(cx), 2);
     assert_eq!(harness.authoritative_inventory(cx), inventory());
     assert_eq!(harness.panes.opened().len(), 1);
+    std::fs::remove_dir_all(chosen).unwrap();
+}
+
+/// New Workspace in Group creates the Workspace for the directory the Directory Picker chose,
+/// already in the Group.
+#[gpui::test]
+fn new_workspace_in_group_creates_its_workspace_in_the_group(cx: &mut TestAppContext) {
+    use spaceterm_core::hierarchy::{Group, Mutation};
+
+    let chosen = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("st-launch-group-{}", std::process::id()));
+    std::fs::create_dir_all(&chosen).unwrap();
+    let (harness, cx) = launch_harness_choosing(vec![ready()], [Ok(Some(chosen.clone()))], cx);
+    cx.run_until_parked();
+    sync(&harness, cx);
+    let group = Group {
+        id: [71; 32],
+        name: "app".into(),
+        named_at: 1,
+    };
+    cx.update(|window, cx| {
+        harness.manager.update(cx, |manager, cx| {
+            manager.create_workspace_in_group(
+                group.clone(),
+                crate::ui::workspace_creation::WorkspaceCreation::Local,
+                window,
+                cx,
+            );
+            // System Directory Selection answers the picker the creation opened.
+            manager.choose_local_pin_directory(
+                PinTarget::NewLocalWorkspace {
+                    name: String::new(),
+                    group: Some(group.clone()),
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        harness.edits.submitted(),
+        vec![Mutation::CreateWorkspace {
+            name: String::new(),
+            directory: Some(chosen.clone()),
+            group: Some(group),
+            control: spaceterm_core::hierarchy::CreateControl::Creator,
+        }]
+    );
     std::fs::remove_dir_all(chosen).unwrap();
 }
 

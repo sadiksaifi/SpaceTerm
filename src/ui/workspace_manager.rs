@@ -146,8 +146,12 @@ impl WorkspaceTransientUi {
 enum PinTarget {
     /// An existing Workspace, whose Pinned Directory changes.
     Workspace(WorkspaceId),
-    /// A new Local Workspace pinned from its first Terminal Session, named `name` unless blank.
-    NewLocalWorkspace { name: String },
+    /// A new Local Workspace pinned from its first Terminal Session, named `name` unless blank,
+    /// and in `group` from the start.
+    NewLocalWorkspace {
+        name: String,
+        group: Option<spaceterm_core::hierarchy::Group>,
+    },
     /// A new Remote Workspace on the paired Machine at `key`, pinned to a directory there and named
     /// `name` unless blank.
     NewRemoteWorkspace { key: MachineKey, name: String },
@@ -939,21 +943,23 @@ impl WorkspaceManager {
         &mut self,
         directory: ValidatedLocalDirectory,
         name: String,
+        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PinApplication {
         let Ok(directory) = self.local_filesystem.revalidate_directory(&directory) else {
             return PinApplication::Failed;
         };
-        self.open_directory_workspace(directory, name, window, cx)
+        self.open_directory_workspace(directory, name, group, window, cx)
     }
 
     /// Opens a chosen directory as a Workspace the account server owns: the presented Workspace
-    /// already pinned there, or a new one whose first Pane starts there.
+    /// already pinned there, or a new one in `group` whose first Pane starts there.
     fn open_directory_workspace(
         &mut self,
         directory: ValidatedLocalDirectory,
         name: String,
+        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PinApplication {
@@ -974,7 +980,9 @@ impl WorkspaceManager {
         });
         let opened = match existing {
             Some(workspace_id) => self.activate_workspace(workspace_id, window, cx),
-            None => self.create_workspace(name, Some(directory.path().to_owned()), window, cx),
+            None => {
+                self.create_workspace(name, Some(directory.path().to_owned()), group, window, cx)
+            }
         };
         if opened {
             self.pin_operation = self.pin_operation.wrapping_add(1);
@@ -1001,8 +1009,8 @@ impl WorkspaceManager {
             PinTarget::Workspace(workspace_id) => PinApplication::from_applied(
                 self.apply_validated_local_pin(workspace_id, directory, window, cx),
             ),
-            PinTarget::NewLocalWorkspace { name } => {
-                self.open_pinned_local_workspace(directory, name, window, cx)
+            PinTarget::NewLocalWorkspace { name, group } => {
+                self.open_pinned_local_workspace(directory, name, group, window, cx)
             }
             // A paired server's Workspace never takes a directory on this computer.
             PinTarget::NewRemoteWorkspace { .. } => PinApplication::Failed,
@@ -1504,7 +1512,7 @@ impl WorkspaceManager {
                 None
             }
             None => match self.binding.get_mut(key) {
-                Some(binding) => match binding.create_workspace(name, Some(directory)) {
+                Some(binding) => match binding.create_workspace(name, Some(directory), None) {
                     WorkspaceSubmission::Submitted => None,
                     // Readiness was just checked, so only a publication arriving between the
                     // check and the submission refuses it this way; the next reading retries.
@@ -1608,14 +1616,20 @@ impl WorkspaceManager {
     }
 
     /// Opens the Directory Picker on This Mac or This Computer for New Workspace, which creates a
-    /// Local Workspace pinned to the chosen directory, named `name` unless blank.
+    /// Local Workspace pinned to the chosen directory, named `name` unless blank, in `group`.
     fn choose_local_workspace_directory(
         &mut self,
         name: String,
+        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.choose_directory(PinTarget::NewLocalWorkspace { name }, None, window, cx);
+        self.choose_directory(
+            PinTarget::NewLocalWorkspace { name, group },
+            None,
+            window,
+            cx,
+        );
     }
 
     /// Chooses the directory `target` pins through the Directory Picker, which restores
@@ -1785,7 +1799,7 @@ impl WorkspaceManager {
         let Some(binding) = self.binding.local_mut() else {
             return false;
         };
-        match binding.create_workspace(String::new(), None) {
+        match binding.create_workspace(String::new(), None, None) {
             WorkspaceSubmission::Submitted => {
                 self.launch.finish_landing();
                 self.sync_workspaces(MachineKey::LOCAL, window, cx);
@@ -2110,7 +2124,7 @@ impl WorkspaceManager {
                 // The Create Workspace menu returns focus to its trigger on close, so return it to
                 // the terminal before a chooser captures its cancel-restore target.
                 self.focus(window, cx);
-                self.start_workspace_creation(creation, String::new(), window, cx)
+                self.start_workspace_creation(creation, String::new(), None, window, cx)
             }
             SidebarEvent::LayoutChanged => self.synchronize_tab_manager_layouts(window, cx),
             SidebarEvent::FocusPane => {
@@ -2291,27 +2305,30 @@ impl WorkspaceManager {
                 sidebar.dismiss_editing(window, cx);
             });
         }
-        self.start_workspace_creation(creation, String::new(), window, cx);
+        self.start_workspace_creation(creation, String::new(), None, window, cx);
     }
 
-    /// Starts `creation` for a Workspace named `name` unless it is blank.
+    /// Starts `creation` for a Workspace named `name` unless it is blank. The Local Workspace it
+    /// creates is in `group` from the start, which only New Workspace in Group and New Scratch
+    /// Workspace in Group ask for.
     fn start_workspace_creation(
         &mut self,
         creation: WorkspaceCreation,
         name: String,
+        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         // The person's own creation replaces whatever their launch still owed them.
         self.launch.finish_landing();
-        // Only New Workspace in Group places a Workspace in a Group, after this starts it.
-        self.forget_group_placement();
         match creation {
             // The account server owns local work, so a new local Workspace is the server's.
             WorkspaceCreation::Scratch => {
-                self.create_workspace(name, None, window, cx);
+                self.create_workspace(name, None, group, window, cx);
             }
-            WorkspaceCreation::Local => self.choose_local_workspace_directory(name, window, cx),
+            WorkspaceCreation::Local => {
+                self.choose_local_workspace_directory(name, group, window, cx);
+            }
             WorkspaceCreation::Remote => self.open_machine_chooser(name, window, cx),
         }
     }
@@ -2721,7 +2738,7 @@ impl WorkspaceManager {
         .on_command(move |activation, window, cx| {
             let _ = manager.update(cx, |manager, cx| {
                 let name = activation.query().trim().to_owned();
-                manager.start_workspace_creation(*activation.command(), name, window, cx);
+                manager.start_workspace_creation(*activation.command(), name, None, window, cx);
                 manager.sync_terminal_focus_blocker(window, cx);
             });
         });
@@ -3611,6 +3628,7 @@ impl WorkspaceManager {
         &mut self,
         name: String,
         directory: Option<PathBuf>,
+        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
@@ -3630,7 +3648,7 @@ impl WorkspaceManager {
             }
             return false;
         };
-        let submission = binding.create_workspace(name, directory);
+        let submission = binding.create_workspace(name, directory, group);
         if let WorkspaceSubmission::Refused(reason) = submission {
             Self::show_refusal("create a Workspace", reason, window, cx);
         } else {
@@ -4826,9 +4844,6 @@ impl WorkspaceManager {
                 else {
                     return;
                 };
-                if matches!(accepted.mutation, Mutation::CreateWorkspace { .. }) {
-                    self.place_created_workspace(key, workspace_id, window, cx);
-                }
                 if self.quiet_creation != Some(key)
                     && self.activate_workspace(workspace_id, window, cx)
                 {

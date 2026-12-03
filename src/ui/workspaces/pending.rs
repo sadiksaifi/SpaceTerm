@@ -807,7 +807,10 @@ fn machine_home(inventory: &Inventory) -> Option<std::path::PathBuf> {
 
 fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Creation>) {
     if let Mutation::CreateWorkspace {
-        name, directory, ..
+        name,
+        directory,
+        group,
+        ..
     } = mutation
     {
         if let Some(ids) = creation {
@@ -823,7 +826,7 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
                     name.clone()
                 },
                 name_version: 0,
-                group: None,
+                group: group.clone(),
                 group_version: 0,
                 pin_version: 0,
                 pinned_directory: directory.clone(),

@@ -37,8 +37,6 @@ pub(in crate::ui::workspace_manager) struct GroupEdits {
     /// The names this window sent to repair each Machine's copy of a Group. A repair goes once
     /// for each name, so a Core that refuses it is not asked again until the name changes.
     repaired: BTreeSet<(MachineKey, Id, u64, String)>,
-    /// The Group the next Workspace this window creates on This Mac or This Computer joins.
-    placing: Option<Group>,
     /// Whether Group edits are waiting for their Cores. One set of edits runs at a time.
     running: bool,
 }
@@ -214,8 +212,8 @@ impl WorkspaceManager {
         workspace_groups::group_of(&self.group_entries(), active).map(|group| group.name.clone())
     }
 
-    /// New Workspace in Group and New Scratch Workspace in Group: creates a Workspace as the
-    /// creation Command does, and puts it in `group` once its Core accepts it.
+    /// New Workspace in Group and New Scratch Workspace in Group: creates a Local Workspace as
+    /// the creation Command does, whose Core puts it in `group` as it creates it.
     pub(super) fn create_workspace_in_group(
         &mut self,
         group: Group,
@@ -223,43 +221,12 @@ impl WorkspaceManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_workspace_creation(creation, window, cx);
-        self.groups.placing = Some(group);
-    }
-
-    /// Forgets the Group a creation would join, as a creation outside a Group starts.
-    pub(super) fn forget_group_placement(&mut self) {
-        self.groups.placing = None;
-    }
-
-    /// Puts a Workspace this window just created on This Mac or This Computer in the Group a
-    /// New Workspace in Group asked for.
-    pub(super) fn place_created_workspace(
-        &mut self,
-        key: MachineKey,
-        workspace_id: WorkspaceId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if key != MachineKey::LOCAL {
-            return;
+        if creation != WorkspaceCreation::Scratch {
+            self.sidebar.update(cx, |sidebar, cx| {
+                sidebar.dismiss_editing(window, cx);
+            });
         }
-        let Some(group) = self.groups.placing.take() else {
-            return;
-        };
-        let label = self.workspace_label(workspace_id, cx);
-        if let Some(mutation) = self.group_mutation(workspace_id, Some(group)) {
-            self.submit_group_edits(
-                "Couldn\u{2019}t Add to Group",
-                vec![GroupEdit {
-                    machine: key,
-                    label,
-                    mutation,
-                }],
-                window,
-                cx,
-            );
-        }
+        self.start_workspace_creation(creation, String::new(), Some(group), window, cx);
     }
 
     /// The edit that puts a Workspace in `group`, or in none, fenced to the Group version its

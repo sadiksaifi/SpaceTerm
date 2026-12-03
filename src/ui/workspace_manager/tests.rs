@@ -418,7 +418,7 @@ fn publish_workspace(cx: &mut VisualTestContext) {
             .flatten()
             .expect("the window presents a Workspace manager");
         manager.update(cx, |manager, cx| {
-            manager.create_workspace(String::new(), None, window, cx);
+            manager.create_workspace(String::new(), None, None, window, cx);
         });
     });
     cx.run_until_parked();
@@ -8297,7 +8297,7 @@ fn a_pending_creation_should_keep_the_place_it_was_moved_to(cx: &mut TestAppCont
     harness.publish(MachineKey::LOCAL, &harness.local, &[("A", 1), ("B", 2)], cx);
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
-            manager.create_workspace("C".to_owned(), None, window, cx);
+            manager.create_workspace("C".to_owned(), None, None, window, cx);
             manager.sync_workspaces(MachineKey::LOCAL, window, cx);
         });
     });
@@ -13461,6 +13461,85 @@ mod workspace_repositories {
         );
     }
 
+    /// The Group each Workspace creation `harness`'s window asked This Mac's Core for names.
+    fn created_groups(harness: &Harness) -> Vec<Option<String>> {
+        harness
+            .edits
+            .submitted()
+            .into_iter()
+            .filter_map(|mutation| match mutation {
+                spaceterm_core::hierarchy::Mutation::CreateWorkspace { group, .. } => {
+                    Some(group.map(|group| group.name))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// New Scratch Workspace in Group asks This Mac's Core for a Workspace already in the Active
+    /// Workspace's Group, so its Core creates it there in one edit.
+    #[gpui::test]
+    fn new_scratch_workspace_in_group_should_create_the_workspace_in_the_group(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let build = named(&harness, "Build", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.activate_workspace(build, window, cx);
+                manager.focus(window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        cx.dispatch_action(crate::ui::NewScratchWorkspaceInGroup);
+        cx.run_until_parked();
+
+        assert_eq!(created_groups(&harness), [Some("app".to_owned())]);
+    }
+
+    /// The Group menu's New Scratch Workspace creates its Workspace in that Group. A creation
+    /// outside a Group that follows it stays outside every Group.
+    #[gpui::test]
+    fn the_group_menus_new_scratch_workspace_should_create_it_in_that_group(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::workspace_sidebar::GroupMenuCommand;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(
+                    GROUP,
+                    GroupMenuCommand::NewScratchWorkspace,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(created_groups(&harness), [Some("app".to_owned())]);
+
+        harness
+            .edits
+            .answer(spaceterm_core::hierarchy::Outcome::Limit);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(MachineKey::LOCAL, window, cx);
+                manager.run_workspace_creation(WorkspaceCreation::Scratch, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            created_groups(&harness),
+            [Some("app".to_owned()), None],
+            "an ordinary creation never joins the Group an earlier one named"
+        );
+    }
+
     /// A Group spans Machines. The newest name wins, and the client writes it to the reachable
     /// Cores that hold an older one. A Machine the window stops presenting takes its members
     /// along.
@@ -13885,7 +13964,13 @@ fn choosing_a_machine_should_browse_its_directories(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
-            manager.start_workspace_creation(WorkspaceCreation::Remote, String::new(), window, cx);
+            manager.start_workspace_creation(
+                WorkspaceCreation::Remote,
+                String::new(),
+                None,
+                window,
+                cx,
+            );
         })
     });
     cx.run_until_parked();

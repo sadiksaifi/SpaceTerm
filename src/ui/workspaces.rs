@@ -3529,16 +3529,18 @@ mod core_workspaces {
             plan
         }
 
-        /// Asks the server for a Workspace, pinned at `directory` with its first Pane there.
+        /// Asks the server for a Workspace, pinned at `directory` with its first Pane there, and
+        /// in `group` from the start.
         pub(crate) fn create_workspace(
             &mut self,
             name: String,
             directory: Option<PathBuf>,
+            group: Option<spaceterm_core::hierarchy::Group>,
         ) -> WorkspaceSubmission {
             self.ask(Mutation::CreateWorkspace {
                 name,
                 directory,
-                group: None,
+                group,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             })
         }

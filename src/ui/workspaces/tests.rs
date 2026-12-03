@@ -1512,7 +1512,7 @@ mod edits {
         edits.answer(Outcome::Conflict);
 
         assert_eq!(
-            binding.create_workspace("Logs".to_owned(), None),
+            binding.create_workspace("Logs".to_owned(), None, None),
             WorkspaceSubmission::Submitted,
             "a later connected interaction must retain the earlier conflict beside its snapshot"
         );
@@ -1522,7 +1522,7 @@ mod edits {
             WorkspaceDraft::Name("Mine".to_owned())
         );
         assert_eq!(
-            binding.create_workspace("Logs".to_owned(), None),
+            binding.create_workspace("Logs".to_owned(), None, None),
             WorkspaceSubmission::Submitted
         );
     }
@@ -1994,7 +1994,7 @@ mod edits {
     fn an_accepted_creation_this_client_asked_for_should_open_once() {
         let (mut binding, edits) = binding(Some(root_only()));
         bind(&mut binding, &root_only());
-        binding.create_workspace("Logs".to_owned(), None);
+        binding.create_workspace("Logs".to_owned(), None, None);
         edits.answer(Outcome::Accepted { target: WORKSPACE });
 
         let accepted = binding.poll().accepted.expect("the creator opens its own");
@@ -2014,7 +2014,7 @@ mod edits {
         let (mut binding, edits) = binding(Some(root_only()));
         binding.poll();
         bind(&mut binding, &root_only());
-        binding.create_workspace("Logs".to_owned(), None);
+        binding.create_workspace("Logs".to_owned(), None, None);
         binding.poll();
         let mut published = root_only();
         let mut created = published.workspaces[0].clone();
