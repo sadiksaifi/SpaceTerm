@@ -13,12 +13,6 @@
         "source": "flag"
       },
       {
-        "label": "main",
-        "level": "worktree",
-        "path": "/repo",
-        "source": "flag"
-      },
-      {
         "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
         "label": "cargo test · repo",
         "level": "tab",
@@ -38,7 +32,7 @@
     "name": "fixture",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v1",
+  "schema": "spaceterm.cli.v2",
   "status": "ok",
   "warnings": []
 }

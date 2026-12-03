@@ -678,7 +678,10 @@ fn generation_one_settings_with_creation_shortcuts() -> serde_json::Value {
 
 /// Each saved Shortcut stays on the Command it was assigned to.
 fn assert_creation_shortcuts_kept(migrated: &serde_json::Value) {
-    assert_eq!(migrated["schema_version"], 2);
+    assert_eq!(
+        migrated["schema_version"],
+        spaceterm_core::migration::generations::DESKTOP_CONFIG.current
+    );
     assert_eq!(
         migrated["keybindings"],
         serde_json::json!({
@@ -726,6 +729,43 @@ fn launching_on_generation_one_config_keeps_creation_shortcuts_on_their_commands
     assert_creation_shortcuts_kept(&serde_json::from_slice(&bytes).unwrap());
     assert!(crate::settings::parse_settings(&bytes).is_ok());
     std::fs::remove_dir_all(&root).unwrap();
+}
+
+/// The generation-2 Settings Document with a Shortcut saved for Next Worktree and Previous
+/// Worktree, which generation 3 renames to Next Workspace in Group and Previous Workspace in
+/// Group.
+fn generation_two_settings_with_worktree_shortcuts() -> serde_json::Value {
+    let mut settings: serde_json::Value = serde_json::from_slice(include_bytes!(
+        "../../fixtures/migrations/desktop-config/gen-2/settings.json"
+    ))
+    .unwrap();
+    settings["keybindings"] = serde_json::json!({
+        "next_worktree": "cmd-y",
+        "previous_worktree": null,
+        "close_tab": "cmd-shift-x",
+    });
+    settings
+}
+
+#[test]
+fn importing_generation_two_settings_moves_worktree_shortcuts_to_the_group_commands() {
+    let migrated = migration::migrate_document(
+        &CONFIG,
+        SETTINGS,
+        generation_two_settings_with_worktree_shortcuts(),
+    )
+    .unwrap();
+
+    assert_eq!(migrated["schema_version"], 3);
+    assert_eq!(
+        migrated["keybindings"],
+        serde_json::json!({
+            "next_workspace_in_group": "cmd-y",
+            "previous_workspace_in_group": null,
+            "close_tab": "cmd-shift-x",
+        })
+    );
+    assert!(crate::settings::parse_settings(&serde_json::to_vec(&migrated).unwrap()).is_ok());
 }
 
 #[test]

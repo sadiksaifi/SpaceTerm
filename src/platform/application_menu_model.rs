@@ -13,7 +13,7 @@ use crate::ui::{
     ChooseWorkspace, ClosePane, CloseTab, DecreaseTerminalFontSize, ExportTerminalDiagnostics,
     FindNext, FindPrevious, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp,
     IncreaseTerminalFontSize, KillWorkspace, MoveTabLeft, MoveTabRight, NewScratchWorkspace,
-    NewTab, NextTab, NextWorktree, OpenTerminalFind, PreviousTab, PreviousWorktree,
+    NewTab, NextTab, NextWorkspaceInGroup, OpenTerminalFind, PreviousTab, PreviousWorkspaceInGroup,
     ResetTerminalFontSize, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, SplitDown,
     SplitRight, TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
 };
@@ -85,6 +85,11 @@ pub(crate) fn file_menu() -> Menu {
             MenuItem::action("New Scratch Workspace", NewScratchWorkspace),
             MenuItem::action("New Workspace…", crate::ui::NewWorkspace),
             MenuItem::action("New Remote Workspace…", crate::ui::NewRemoteWorkspace),
+            MenuItem::action("New Workspace in Group…", crate::ui::NewWorkspaceInGroup),
+            MenuItem::action(
+                "New Scratch Workspace in Group",
+                crate::ui::NewScratchWorkspaceInGroup,
+            ),
             MenuItem::action("Add Machine…", crate::ui::settings_window::AddMachine),
             MenuItem::action("Choose Workspace…", ChooseWorkspace),
             MenuItem::separator(),
@@ -196,8 +201,8 @@ pub(crate) fn window_menu() -> Menu {
             MenuItem::action("Move Tab Left", MoveTabLeft),
             MenuItem::action("Move Tab Right", MoveTabRight),
             MenuItem::separator(),
-            MenuItem::action("Previous Worktree", PreviousWorktree),
-            MenuItem::action("Next Worktree", NextWorktree),
+            MenuItem::action("Previous Workspace in Group", PreviousWorkspaceInGroup),
+            MenuItem::action("Next Workspace in Group", NextWorkspaceInGroup),
             MenuItem::separator(),
             MenuItem::action("Bring All to Front", BringAllWindowsToFront),
         ],
@@ -245,8 +250,16 @@ mod tests {
         ("Window", "Next Tab", Command::NextTab),
         ("Window", "Move Tab Left", Command::MoveTabLeft),
         ("Window", "Move Tab Right", Command::MoveTabRight),
-        ("Window", "Previous Worktree", Command::PreviousWorktree),
-        ("Window", "Next Worktree", Command::NextWorktree),
+        (
+            "Window",
+            "Previous Workspace in Group",
+            Command::PreviousWorkspaceInGroup,
+        ),
+        (
+            "Window",
+            "Next Workspace in Group",
+            Command::NextWorkspaceInGroup,
+        ),
     ];
 
     fn menu_action<'a>(menus: &'a [Menu], menu: &str, title: &str) -> &'a dyn Action {
@@ -336,8 +349,8 @@ mod tests {
                 "Move Tab Left",
                 "Move Tab Right",
                 "|",
-                "Previous Worktree",
-                "Next Worktree",
+                "Previous Workspace in Group",
+                "Next Workspace in Group",
                 "|",
                 "Bring All to Front"
             ]
@@ -390,8 +403,8 @@ mod tests {
                 ("Next Tab", Some("cmd-}")),
                 ("Move Tab Left", None),
                 ("Move Tab Right", None),
-                ("Previous Worktree", Some("cmd-alt-[")),
-                ("Next Worktree", Some("cmd-alt-]")),
+                ("Previous Workspace in Group", Some("cmd-alt-[")),
+                ("Next Workspace in Group", Some("cmd-alt-]")),
             ])
         );
     }
@@ -414,8 +427,8 @@ mod tests {
                 ("Next Tab", Some("ctrl-tab")),
                 ("Move Tab Left", None),
                 ("Move Tab Right", Some("cmd-alt-shift-right")),
-                ("Previous Worktree", Some("cmd-alt-[")),
-                ("Next Worktree", Some("cmd-alt-]")),
+                ("Previous Workspace in Group", Some("cmd-alt-[")),
+                ("Next Workspace in Group", Some("cmd-alt-]")),
             ])
         );
     }

@@ -86,26 +86,6 @@ impl CoreRepositories {
         self.snapshot.as_ref()?.facts(directory)
     }
 
-    /// The owning server resolves pins across all its Workspaces on its own filesystem.
-    pub(crate) fn holds_pinned_directory(&self, root: &Path) -> bool {
-        self.snapshot
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.pinned_worktrees.iter().any(|path| path == root))
-    }
-
-    pub(crate) fn pin_check_state(&self) -> spaceterm_core::repository::PinCheckState {
-        self.snapshot
-            .as_ref()
-            .map(|snapshot| snapshot.pin_check)
-            .unwrap_or_default()
-    }
-
-    /// The Worktrees of the repository containing one directory, as git on the server lists them.
-    /// [`Snapshot::directory_worktrees`] owns the rule for a failed read.
-    pub(crate) fn worktrees(&self, directory: &Path) -> Option<&WorktreeInventory> {
-        self.snapshot.as_ref()?.directory_worktrees(directory)
-    }
-
     /// The Worktrees of the repository whose Main Worktree is `main_root`, including a bare one.
     pub(crate) fn repository_worktrees(&self, main_root: &Path) -> Option<&WorktreeInventory> {
         self.snapshot.as_ref()?.repository_worktrees(main_root)
@@ -115,6 +95,30 @@ impl CoreRepositories {
     /// [`spaceterm_core::organize::workspace_listing`] owns the rule the CLI shares.
     pub(crate) fn workspace_worktrees(&self, workspace: &Workspace) -> Option<&WorktreeInventory> {
         spaceterm_core::organize::workspace_listing(workspace, self.snapshot.as_ref()?)
+    }
+
+    /// The listed Worktree that holds a Workspace's Pinned Directory, as its server found it.
+    /// [`Snapshot::pinned_worktree`] owns the rule the CLI shares.
+    pub(crate) fn pinned_worktree(
+        &self,
+        workspace: &Workspace,
+    ) -> Option<spaceterm_core::repository::PinnedWorktree<'_>> {
+        self.snapshot.as_ref()?.pinned_worktree(workspace)
+    }
+
+    /// Whether the server's git has placed a Workspace's Pinned Directory, so
+    /// [`Self::pinned_worktree`] answers for it: its latest read succeeded and either found it
+    /// outside every repository or listed its repository's Worktrees. The server publishes a
+    /// directory's repository before git lists its Worktrees, and until that listing completes
+    /// nothing says whether the pin is in a Worktree. A failed read says nothing either.
+    pub(crate) fn pin_classified(&self, workspace: &Workspace) -> bool {
+        workspace
+            .pinned_directory
+            .as_deref()
+            .and_then(|pin| self.facts(pin))
+            .is_some_and(|facts| {
+                facts.failure.is_none() && (facts.repository.is_none() || facts.worktrees.is_some())
+            })
     }
 
     /// The Pull Request lookups the presented repositories need, one per branch and upstream.
@@ -254,8 +258,6 @@ mod tests {
             revision,
             git: GitToolStatus::Unknown,
             directories,
-            pinned_worktrees: Vec::new(),
-            pin_check: spaceterm_core::repository::PinCheckState::Ready,
         }
     }
 
@@ -264,7 +266,6 @@ mod tests {
         failure: Option<RepositoryReadError>,
     ) -> DirectoryFacts {
         DirectoryFacts {
-            inside_git_directory: false,
             directory: "/srv/app/src".into(),
             repository,
             worktrees: None,
@@ -455,7 +456,9 @@ mod tests {
             assert_eq!(status.pull_request.as_ref().unwrap().number, 7);
             assert_eq!(
                 repositories
-                    .worktrees(Path::new("/srv/app/src"))
+                    .snapshot
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.directory_worktrees(Path::new("/srv/app/src")))
                     .unwrap()
                     .worktrees[0]
                     .head,
@@ -590,7 +593,9 @@ mod tests {
 
     fn listed(repositories: &CoreRepositories, directory: &str) -> Vec<PathBuf> {
         repositories
-            .worktrees(Path::new(directory))
+            .snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.directory_worktrees(Path::new(directory)))
             .expect("the directory has a listing")
             .worktrees
             .iter()
@@ -632,20 +637,16 @@ mod tests {
         );
     }
 
-    /// A Workspace whose Root Tab is in `/srv/app-gone`, saved with the Main Worktree `/srv/app`,
-    /// beside a Tab in another repository.
-    fn workspace_in_removed_worktree() -> Workspace {
-        let tab = |id: u8, worktree: &str, repository: &str| Tab {
-            worktree: Some(worktree.into()),
-            worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-            worktree_repository: Some(repository.into()),
+    /// A Workspace whose Root Pane starts in `/srv/app-gone`, beside a Tab in another repository.
+    fn workspace_in(pinned: Option<&str>) -> Workspace {
+        let tab = |id: u8, directory: &str| Tab {
             id: [id; 32],
             root_pane: [id; 32],
             panes: vec![Pane {
                 id: [id; 32],
                 source: None,
                 side: Side::Right,
-                starting_directory: worktree.into(),
+                starting_directory: directory.into(),
                 current_directory: None,
                 repository_directory: None,
                 presentation: None,
@@ -659,19 +660,19 @@ mod tests {
             id: [9; 32],
             name: "Build".to_owned(),
             name_version: 0,
+            group: None,
+            group_version: 0,
+            split_from: None,
             pin_version: 0,
-            pinned_directory: None,
+            pinned_directory: pinned.map(Into::into),
             root_tab: [1; 32],
-            tabs: vec![
-                tab(1, "/srv/app-gone", "/srv/app"),
-                tab(2, "/srv/other-feature", "/srv/other"),
-            ],
+            tabs: vec![tab(1, "/srv/app-gone"), tab(2, "/srv/other-feature")],
         }
     }
 
     #[test]
     fn machine_repository_views_follow_the_protected_source_independently_of_live_display() {
-        let mut workspace = workspace_in_removed_worktree();
+        let mut workspace = workspace_in(None);
         let pane = &mut workspace.tabs[0].panes[0];
         pane.current_directory = Some("/srv/nested".into());
         pane.repository_directory = Some("/srv/app/src".into());
@@ -707,8 +708,8 @@ mod tests {
             workspace.tabs[0].panes[0].confirmed_directory.as_deref(),
             Some(Path::new("/srv/restore"))
         );
-        // The owning server's next protected source update moves the Pane's Repository Status.
-        // The Workspace lists the repository its Tabs are in until the server moves them.
+        // The owning server's next protected source update moves the Pane's Repository Status,
+        // and an unpinned Workspace lists the repository its Root Pane is in.
         workspace.tabs[0].panes[0].repository_directory = Some("/srv/nested".into());
         let view = repositories.view(pane_directory(&workspace.tabs[0].panes[0]), &presentation);
         assert_eq!(status(&view).head, RepositoryHead::Branch("nested".into()));
@@ -717,84 +718,35 @@ mod tests {
                 .workspace_worktrees(&workspace)
                 .unwrap()
                 .main_root,
-            Path::new("/srv/app")
+            Path::new("/srv/nested")
         );
-    }
-
-    fn workspace_listing(repositories: &CoreRepositories) -> Option<Vec<PathBuf>> {
-        let inventory = repositories.workspace_worktrees(&workspace_in_removed_worktree())?;
-        Some(
-            inventory
-                .worktrees
-                .iter()
-                .map(|record| record.root.clone())
-                .collect(),
-        )
     }
 
     #[test]
-    fn a_workspace_in_a_removed_worktree_should_list_what_its_saved_main_worktree_reads() {
-        let unreadable = DirectoryFacts {
-            inside_git_directory: false,
-            directory: "/srv/app-gone".into(),
-            repository: None,
-            worktrees: None,
-            failure: Some(RepositoryReadError::Unavailable),
+    fn a_pinned_workspace_should_list_the_repository_of_its_pinned_directory() {
+        let extra = listing(
+            "/srv/app-extra",
+            "/srv/app",
+            &["/srv/app", "/srv/app-extra"],
+        );
+        let gone = listing("/srv/app-gone", "/srv/gone", &["/srv/gone"]);
+        let mut repositories = CoreRepositories::default();
+        repositories.accept(Some(&snapshot(1, vec![extra, gone])), Instant::now());
+        let main_root = |workspace: &Workspace| {
+            repositories
+                .workspace_worktrees(workspace)
+                .map(|inventory| inventory.main_root.clone())
         };
-        let outside = DirectoryFacts {
-            failure: None,
-            ..unreadable.clone()
-        };
-        let main = listing("/srv/app", "/srv/app", &["/srv/app", "/srv/app-extra"]);
-        let other = listing("/srv/other", "/srv/other", &["/srv/other"]);
-        let mut restarted = CoreRepositories::default();
-        let mut outside_git = CoreRepositories::default();
-        let mut main_unread = CoreRepositories::default();
-        restarted.accept(
-            Some(&snapshot(
-                1,
-                vec![unreadable.clone(), other.clone(), main.clone()],
-            )),
-            Instant::now(),
-        );
-        outside_git.accept(
-            Some(&snapshot(1, vec![outside, other.clone(), main])),
-            Instant::now(),
-        );
-        main_unread.accept(
-            Some(&snapshot(
-                1,
-                vec![
-                    unreadable.clone(),
-                    other,
-                    DirectoryFacts {
-                        directory: "/srv/app".into(),
-                        ..unreadable
-                    },
-                ],
-            )),
-            Instant::now(),
-        );
 
         assert_eq!(
-            workspace_listing(&restarted),
-            Some(vec![
-                PathBuf::from("/srv/app"),
-                PathBuf::from("/srv/app-extra")
-            ])
+            main_root(&workspace_in(Some("/srv/app-extra"))),
+            Some(PathBuf::from("/srv/app")),
+            "the Pinned Directory decides, wherever the Root Pane is"
         );
         assert_eq!(
-            workspace_listing(&outside_git),
-            Some(vec![
-                PathBuf::from("/srv/app"),
-                PathBuf::from("/srv/app-extra")
-            ]),
-            "the Workspace lists the repository its Tab is saved in until the server moves the Tab"
-        );
-        assert_eq!(
-            workspace_listing(&main_unread),
-            None,
-            "a saved Main Worktree the server cannot read lists nothing"
+            main_root(&workspace_in(None)),
+            Some(PathBuf::from("/srv/gone")),
+            "without a pin, the Root Pane's directory decides"
         );
     }
 

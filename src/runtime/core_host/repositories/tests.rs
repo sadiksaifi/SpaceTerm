@@ -176,7 +176,7 @@ impl Reading {
 }
 
 #[test]
-fn a_directory_deleted_during_discovery_keeps_saved_worktree_membership() {
+fn a_directory_deleted_during_discovery_reads_as_unavailable() {
     struct DeleteDuringDiscovery {
         directory: PathBuf,
         deleted: AtomicBool,
@@ -223,9 +223,6 @@ fn a_directory_deleted_during_discovery_keeps_saved_worktree_membership() {
         deleted: AtomicBool::new(false),
     });
     let mut reading = Reading::start([tree.clone()].into(), runner, git.0.join("unused-home"));
-    let tab = &mut reading.state.inventory.workspaces[0].tabs[0];
-    tab.worktree = Some(tree.clone());
-    tab.worktree_repository = Some(git.0.clone());
     let until = Instant::now() + STUCK;
     let facts = loop {
         let snapshot = reading.poll();
@@ -246,19 +243,7 @@ fn a_directory_deleted_during_discovery_keeps_saved_worktree_membership() {
         !tree.exists(),
         "the real child must delete the fixture directory"
     );
-    assert_eq!(
-        reading.state.inventory.workspaces[0].tabs[0]
-            .worktree
-            .as_ref(),
-        Some(&tree),
-        "failed discovery cannot erase saved membership"
-    );
     assert_eq!(facts.failure, Some(RepositoryReadError::Unavailable));
-    let restored = *reading.state.envelope().shared;
-    assert_eq!(
-        restored.inventory.workspaces[0].tabs[0].worktree.as_ref(),
-        Some(&tree)
-    );
 }
 
 /// Polls until `predicate` holds, and fails with `what` once the read looks stuck.
@@ -280,7 +265,7 @@ fn is_discovery(request: &ProgramRequest) -> bool {
 }
 
 #[test]
-fn a_worktree_emptied_during_discovery_keeps_membership_and_its_repository_lists_it_missing() {
+fn a_worktree_emptied_during_discovery_keeps_its_own_facts_and_its_repository_lists_it_missing() {
     /// Removes the Worktree's `.git` file before discovery run `at` of an armed read, as
     /// `rm -rf` does before it removes the directory. Git then finds the containing repository.
     struct EmptyDuringDiscovery {
@@ -332,20 +317,6 @@ fn a_worktree_emptied_during_discovery_keeps_membership_and_its_repository_lists
                     .iter()
                     .all(|facts| facts.failure.is_none() && facts.worktrees.is_some())
         });
-        let membership = |reading: &Reading| {
-            reading
-                .state
-                .inventory
-                .workspaces
-                .iter()
-                .find(|workspace| workspace_directory(workspace) == Some(tree.as_path()))
-                .unwrap()
-                .tabs[0]
-                .worktree
-                .clone()
-        };
-        assert_eq!(membership(&reading), Some(tree.clone()));
-
         runner.armed.store(true, Ordering::Release);
         reading.repositories.reread([tree.clone()].into());
         wait(
@@ -357,11 +328,6 @@ fn a_worktree_emptied_during_discovery_keeps_membership_and_its_repository_lists
                     .iter()
                     .any(|facts| facts.directory == tree && facts.failure.is_some())
             },
-        );
-        assert_eq!(
-            membership(&reading),
-            Some(tree.clone()),
-            "a read that found the containing repository moved the Tab"
         );
         assert_own_facts(&reading.poll(), &tree);
 
@@ -382,7 +348,6 @@ fn a_worktree_emptied_during_discovery_keeps_membership_and_its_repository_lists
                 })
             },
         );
-        assert_eq!(membership(&reading), Some(tree.clone()));
     }
 }
 
@@ -411,7 +376,7 @@ fn assert_own_facts(snapshot: &Snapshot, tree: &Path) {
 }
 
 #[test]
-fn a_read_while_a_worktree_is_being_removed_keeps_membership_and_its_own_facts() {
+fn a_read_while_a_worktree_is_being_removed_keeps_its_own_facts() {
     // A Worktree inside its repository, and one outside any repository.
     for nested in [true, false] {
         let git = GitFixture::new();
@@ -431,12 +396,6 @@ fn a_read_while_a_worktree_is_being_removed_keeps_membership_and_its_own_facts()
                 .iter()
                 .any(|facts| facts.failure.is_none() && facts.worktrees.is_some())
         });
-        assert_eq!(
-            reading.state.inventory.workspaces[0].tabs[0]
-                .worktree
-                .as_ref(),
-            Some(&tree)
-        );
         // `rm -rf` and `git worktree remove` can delete `.git` long before the directory.
         std::fs::remove_file(tree.join(".git")).unwrap();
         reading.repositories.reread([tree.clone()].into());
@@ -449,13 +408,6 @@ fn a_read_while_a_worktree_is_being_removed_keeps_membership_and_its_own_facts()
                     .iter()
                     .any(|facts| facts.failure == Some(RepositoryReadError::Unavailable))
             },
-        );
-        assert_eq!(
-            reading.state.inventory.workspaces[0].tabs[0]
-                .worktree
-                .as_ref(),
-            Some(&tree),
-            "nested: {nested}"
         );
         assert_own_facts(&reading.poll(), &tree);
     }
@@ -595,108 +547,6 @@ fn a_failed_read_keeps_its_repositorys_count_in_flight() {
         !runner.cancelled.load(Ordering::Acquire),
         "a failed read cancelled its repository's count"
     );
-}
-
-#[test]
-fn a_fixed_root_tab_leaves_its_worktree_only_after_reading_outside_the_repository() {
-    let git = GitFixture::new();
-    let outside = GitFixture::new();
-    std::fs::remove_dir_all(outside.0.join(".git")).unwrap();
-    let missing = outside.0.join("missing");
-    let mut reading = Reading::start(
-        [outside.0.clone(), missing.clone()].into(),
-        Arc::new(DeadlineRunner),
-        git.0.join("unused-home"),
-    );
-    // Each Workspace's only Tab is its unpinned Root Tab, as after directory repair.
-    for workspace in &mut reading.state.inventory.workspaces {
-        let tab = &mut workspace.tabs[0];
-        tab.worktree = Some(git.0.clone());
-        tab.worktree_repository = Some(git.0.clone());
-        tab.worktree_membership = spaceterm_core::hierarchy::WorktreeMembership::Repaired;
-    }
-    // The Tabs' saved Worktree is a source too, so wait for the two directories under test.
-    wait(&mut reading, "directory reads did not finish", |snapshot| {
-        [&outside.0, &missing].into_iter().all(|directory| {
-            snapshot
-                .directories
-                .iter()
-                .any(|facts| facts.directory == *directory)
-        })
-    });
-    let snapshot = reading.poll();
-    assert!(
-        snapshot
-            .directories
-            .iter()
-            .any(|facts| facts.directory == missing && facts.failure.is_some())
-    );
-    for workspace in &reading.state.inventory.workspaces {
-        let tab = &workspace.tabs[0];
-        if tab.panes[0].repository_directory() == outside.0 {
-            assert_eq!(tab.worktree, None, "{:?}", snapshot.directories);
-            assert_eq!(tab.worktree_repository, None);
-            assert_eq!(
-                tab.worktree_membership,
-                spaceterm_core::hierarchy::WorktreeMembership::Following
-            );
-        } else {
-            assert_eq!(tab.worktree.as_ref(), Some(&git.0));
-            assert_eq!(tab.worktree_repository.as_ref(), Some(&git.0));
-            assert_eq!(
-                tab.worktree_membership,
-                spaceterm_core::hierarchy::WorktreeMembership::Repaired
-            );
-        }
-    }
-}
-
-/// `cd .git/hooks` stays inside the repository, so the Root Tab keeps its Worktree. A bare
-/// repository and a directory outside Git end membership, as before.
-#[test]
-fn a_root_tab_keeps_its_worktree_only_inside_its_git_directory() {
-    let git = GitFixture::new();
-    let hooks = git.0.join(".git/hooks");
-    let bare = git.0.join("app.git");
-    git.git(&["clone", "--quiet", "--bare", ".", bare.to_str().unwrap()]);
-    let outside = GitFixture::new();
-    std::fs::remove_dir_all(outside.0.join(".git")).unwrap();
-    let mut reading = Reading::start(
-        [hooks.clone(), bare.clone(), outside.0.clone()].into(),
-        Arc::new(DeadlineRunner),
-        git.0.join("unused-home"),
-    );
-    for workspace in &mut reading.state.inventory.workspaces {
-        let tab = &mut workspace.tabs[0];
-        tab.worktree = Some(git.0.clone());
-        tab.worktree_repository = Some(git.0.clone());
-    }
-    let read = |snapshot: &Snapshot, directory: &Path| {
-        snapshot
-            .directories
-            .iter()
-            .any(|facts| facts.directory == directory && facts.failure.is_none())
-    };
-    wait(&mut reading, "directory reads did not finish", |snapshot| {
-        [&hooks, &bare, &outside.0]
-            .into_iter()
-            .all(|directory| read(snapshot, directory))
-    });
-    reading.poll();
-
-    let membership = |directory: &Path| {
-        let workspace = reading
-            .state
-            .inventory
-            .workspaces
-            .iter()
-            .find(|workspace| workspace.tabs[0].panes[0].repository_directory() == directory)
-            .unwrap();
-        workspace.tabs[0].worktree.clone()
-    };
-    assert_eq!(membership(&hooks), Some(git.0.clone()));
-    assert_eq!(membership(&bare), None);
-    assert_eq!(membership(&outside.0), None);
 }
 
 #[test]

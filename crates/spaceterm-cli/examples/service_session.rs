@@ -46,6 +46,7 @@ fn run() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Service lifecycle check".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;

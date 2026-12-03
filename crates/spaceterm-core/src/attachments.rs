@@ -14,6 +14,11 @@ struct Choices {
     next_generation: u64,
     attached: Vec<Attachment>,
     pending: Vec<Attachment>,
+    /// Owed once by a client whose choices predate Workspace Groups: its next reconciled
+    /// inventory attaches each Workspace whose `split_from` names an attached one, so the
+    /// Workspaces Core data generation 3 split from an attached Workspace stay presented
+    /// (ADR 0067). A new client owes nothing.
+    adopt_split_parts: bool,
 }
 /// Whether `value` is a `attachments.json` this build reads.
 #[cfg(feature = "client")]
@@ -186,12 +191,26 @@ impl Attachments {
         self.reconcile(inventory)?;
         Ok(true)
     }
-    /// Forget attachments to Workspaces the server no longer has. Never attaches anything.
+    /// Forget attachments to Workspaces the server no longer has. It attaches nothing, except
+    /// the split parts a client that predates Workspace Groups adopts once.
     pub fn reconcile(&self, inventory: &Inventory) -> Result<(), CoreError> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = state.choices.clone();
         next.attached
             .retain(|a| inventory.workspaces.iter().any(|w| w.id == a.workspace));
+        if next.adopt_split_parts {
+            let originals: std::collections::BTreeSet<Id> =
+                next.attached.iter().map(|a| a.workspace).collect();
+            for workspace in &inventory.workspaces {
+                if workspace
+                    .split_from
+                    .is_some_and(|original| originals.contains(&original))
+                {
+                    next.attach(workspace.id)?;
+                }
+            }
+            next.adopt_split_parts = false;
+        }
         state.save(next)?;
         state.catalog = inventory
             .workspaces
@@ -358,15 +377,6 @@ impl AttachmentPermit {
             Request::StartRestored {
                 core, size, style, ..
             } => (AttachmentClaim::Start { core: *core }, *size, style.clone()),
-            // A Core that selected an older work minor cannot read the claim, so nothing about
-            // the channel or its attachment changes before the refusal.
-            Request::PrepareRestored { .. }
-                if link
-                    .work()
-                    .is_none_or(|work| work.minor < crate::pane::MINOR_PREPARE) =>
-            {
-                return Err(CoreError::Unsupported);
-            }
             Request::PrepareRestored {
                 core, size, style, ..
             } => (
@@ -464,13 +474,13 @@ mod tests {
                 id: [1; 32],
                 name: "work".into(),
                 name_version: 0,
+                group: None,
+                group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: [2; 32],
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: crate::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: [2; 32],
                     root_pane: [3; 32],
                     panes: vec![Pane {
@@ -490,11 +500,122 @@ mod tests {
             }],
         }
     }
-    /// A background start is a work 1.4 claim. A link whose admission selected work 1.3 refuses
-    /// it before the claim releases or binds anything, and one that selected 1.4 makes it.
+    /// An inventory of `workspaces`, each a one-Tab Workspace `(id, group, split_from)` whose
+    /// Tab and Pane ids follow its own.
+    fn grouped(workspaces: &[(u8, Option<u8>, Option<u8>)]) -> Inventory {
+        let template = inventory().workspaces.remove(0);
+        Inventory {
+            workspaces: workspaces
+                .iter()
+                .map(|&(id, group, split_from)| {
+                    let mut workspace = template.clone();
+                    workspace.id = [id; 32];
+                    workspace.root_tab = [id + 100; 32];
+                    workspace.tabs[0].id = [id + 100; 32];
+                    workspace.tabs[0].root_pane = [id + 150; 32];
+                    workspace.tabs[0].panes[0].id = [id + 150; 32];
+                    workspace.group = group.map(|group| crate::hierarchy::Group {
+                        id: [group; 32],
+                        name: "api".into(),
+                        named_at: 1,
+                    });
+                    workspace.split_from = split_from.map(|original| [original; 32]);
+                    workspace
+                })
+                .collect(),
+            ..inventory()
+        }
+    }
+
+    /// A client that relaunched after the upgrade, with `attached` attached and adoption owed.
+    fn upgraded(attached: &[u8]) -> Attachments {
+        let attachments = Attachments::memory();
+        {
+            let mut state = attachments.0.lock().unwrap();
+            for workspace in attached {
+                state.choices.attach([*workspace; 32]).unwrap();
+            }
+            state.choices.adopt_split_parts = true;
+        }
+        attachments
+    }
+
+    /// Core data generation 3 split attached Workspace 1 into 1, 2 and 3 in Group 7, and
+    /// detached Workspace 4 into 4 and 5 in Group 8. Workspace 6 stands alone.
+    const SPLIT: [(u8, Option<u8>, Option<u8>); 6] = [
+        (1, Some(7), None),
+        (2, Some(7), Some(1)),
+        (3, Some(7), Some(1)),
+        (4, Some(8), None),
+        (5, Some(8), Some(4)),
+        (6, None, None),
+    ];
+
+    #[test]
+    fn the_first_inventory_after_the_upgrade_attaches_the_parts_of_an_attached_workspace() {
+        let attachments = upgraded(&[1]);
+        attachments.initialize(&grouped(&SPLIT), None).unwrap();
+        let attached: Vec<_> = (1..=6)
+            .filter(|id| attachments.is_attached([*id; 32]))
+            .collect();
+        assert_eq!(
+            attached,
+            [1, 2, 3],
+            "a detached Workspace's parts stay detached"
+        );
+    }
+
+    #[test]
+    fn a_part_moved_to_another_group_before_the_first_inventory_is_still_adopted() {
+        let attachments = upgraded(&[1]);
+        let mut moved = SPLIT.to_vec();
+        moved[2].1 = Some(8);
+        attachments.initialize(&grouped(&moved), None).unwrap();
+        assert!(attachments.is_attached([3; 32]));
+    }
+
+    #[test]
+    fn an_unrelated_workspace_added_to_the_split_group_is_not_adopted() {
+        let attachments = upgraded(&[1]);
+        let mut joined = SPLIT.to_vec();
+        joined[5].1 = Some(7);
+        attachments.initialize(&grouped(&joined), None).unwrap();
+        assert!(!attachments.is_attached([6; 32]));
+        assert!(attachments.is_attached([2; 32]));
+    }
+
+    #[test]
+    fn only_the_first_inventory_after_the_upgrade_adopts_split_parts() {
+        let attachments = upgraded(&[1]);
+        attachments.initialize(&grouped(&SPLIT), None).unwrap();
+        attachments.detach([2; 32]).unwrap();
+        let mut later = SPLIT.to_vec();
+        later.push((9, Some(7), None));
+        attachments.reconcile(&grouped(&later)).unwrap();
+        assert!(
+            !attachments.is_attached([2; 32]),
+            "a detached part stays detached"
+        );
+        assert!(
+            !attachments.is_attached([9; 32]),
+            "a later member another client made is not attached"
+        );
+    }
+
+    #[test]
+    fn a_fresh_client_adopts_no_split_parts() {
+        let attachments = Attachments::memory();
+        attachments
+            .initialize(&grouped(&SPLIT), Some([1; 32]))
+            .unwrap();
+        assert!(attachments.is_attached([1; 32]));
+        assert!(!attachments.is_attached([2; 32]));
+    }
+
+    /// A background start of an attached Pane makes the Prepare claim.
     #[cfg(feature = "client")]
     #[test]
-    fn a_background_start_reaches_only_a_core_that_selected_work_1_4() {
+    fn a_background_start_makes_the_prepare_claim() {
         use crate::connection::link::CoreLink;
         use crate::pane::{AttachmentClaim, PaneSize, Request};
         let attachments = Attachments::memory();
@@ -516,18 +637,9 @@ mod tests {
             std::sync::Arc::new(|| {}),
             std::time::Instant::now(),
         );
-        assert!(matches!(
-            permit.claim(&link, &request),
-            Err(CoreError::Unsupported)
-        ));
-        link.select_work(crate::protocol::version::ProtocolVersion { major: 1, minor: 3 });
-        assert!(matches!(
-            permit.claim(&link, &request),
-            Err(CoreError::Unsupported)
-        ));
         link.select_work(crate::protocol::version::WORK);
         let Ok(Some(claim)) = permit.claim(&link, &request) else {
-            panic!("work 1.4 makes the background start");
+            panic!("the background start makes a claim");
         };
         assert!(matches!(claim.claim, AttachmentClaim::Prepare { core } if core == [9; 32]));
     }

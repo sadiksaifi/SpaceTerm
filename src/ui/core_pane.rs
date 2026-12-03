@@ -925,13 +925,9 @@ mod connection {
                 .map(|facts| facts.running.clone())
         }
 
-        /// A Core of work minor 2 or later also says why its restart began.
+        /// The restart the Core announced, with why it began.
         fn restart_progress(&self) -> Option<CoreRestart> {
-            let core = self.directory_core()?;
-            if let Some(detailed) = core.detailed_update_facts() {
-                return CoreRestart::of_detailed(&detailed);
-            }
-            CoreRestart::of(core.update_facts()?.as_ref())
+            CoreRestart::of_detailed(&*self.directory_core()?.detailed_update_facts()?)
         }
 
         /// Whether the Core announced a confirmed Stop in its update facts, so losing its

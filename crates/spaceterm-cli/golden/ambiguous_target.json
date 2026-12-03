@@ -7,8 +7,7 @@
         "id": "0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b",
         "label": "cargo test",
         "level": "tab",
-        "panes": 1,
-        "worktree": null
+        "panes": 1
       }
     ],
     "recovered_operations": [
@@ -42,7 +41,7 @@
     "name": "local",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v1",
+  "schema": "spaceterm.cli.v2",
   "status": "error",
   "warnings": [
     {

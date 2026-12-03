@@ -192,6 +192,7 @@ mod exercise {
             Mutation::CreateWorkspace {
                 name: "Presentation acceptance 612".into(),
                 directory: None,
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         )?;

@@ -2251,6 +2251,15 @@ impl<I: Clone + Eq + 'static> CommandPalette<I> {
         self.open
     }
 
+    /// The focus owner an open palette returns focus to when it closes, which is where an
+    /// activated item runs. A palette waiting for a modal to close has none until it opens.
+    pub fn return_focus(&self) -> Option<gpui::FocusHandle> {
+        if !self.open {
+            return None;
+        }
+        self.restore_focus.as_ref()?.upgrade()
+    }
+
     pub fn query(&self) -> &str {
         &self.query
     }

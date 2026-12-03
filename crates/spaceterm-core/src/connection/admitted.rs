@@ -95,26 +95,12 @@ impl AdmittedConnection {
         Ok(match message {
             ClientMessage::Request(request) => {
                 self.outbox.begin(request.id)?;
-                // Work 1.4 adds the background start. A connection whose admission selected an
-                // older work minor never carries it, so it is refused before its channel or any
-                // attachment changes, and the connection continues.
-                if prepares(&request.operation)
-                    && self.outbox.work().minor < crate::pane::MINOR_PREPARE
-                {
-                    self.outbox.reply(request.id, Err(Refusal::Unsupported))?;
-                    return Ok(None);
-                }
                 let close_uses_correct_operation = match &request.operation {
                     Operation::CloseIfIdle { confirmation, .. } => confirmation.is_close_if_idle(),
                     Operation::Mutate { mutation, .. } => !mutation.is_close_if_idle(),
                     _ => true,
                 };
-                if !close_uses_correct_operation
-                    || request
-                        .operation
-                        .required_capability()
-                        .is_some_and(|capability| self.outbox.work() < capability.since().1)
-                {
+                if !close_uses_correct_operation {
                     self.outbox.reply(request.id, Err(Refusal::Unsupported))?;
                     return Ok(None);
                 }
@@ -293,16 +279,6 @@ fn introduced(operation: &Operation) -> Option<Channel> {
         Operation::Observe { channel, .. } => Some(*channel),
         _ => None,
     }
-}
-
-fn prepares(operation: &Operation) -> bool {
-    matches!(
-        operation,
-        Operation::Claim(crate::protocol::Claim {
-            claim: crate::pane::AttachmentClaim::Prepare { .. },
-            ..
-        })
-    )
 }
 
 fn administration(operation: &Operation) -> bool {

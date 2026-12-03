@@ -40,10 +40,10 @@ impl Output {
             notice: None,
         }
     }
-    pub fn confirmation(
+    pub fn confirmation<E: Serialize>(
         command: &str,
         core: MachineRef,
-        confirmation: Confirmation<CloseEffects>,
+        confirmation: Confirmation<E>,
         text: String,
     ) -> Self {
         let envelope = Envelope::confirmation(command, Some(core), confirmation);
@@ -104,6 +104,44 @@ pub(crate) fn preview(effects: &CloseEffects) -> String {
     }
     if effects.removes_workspace {
         text.push_str("The Workspace will be removed.\n");
+    }
+    text
+}
+
+pub(crate) fn worktree_preview(effects: &WorktreeRemoveEffects) -> String {
+    let discarded = match (effects.discards_changes, effects.deletes_submodules) {
+        (true, true) => {
+            ", discarding its uncommitted changes and untracked files and deleting its submodule directories"
+        }
+        (true, false) => ", discarding its uncommitted changes and untracked files",
+        (false, true) => ", deleting its submodule directories",
+        (false, false) => "",
+    };
+    let mut text = format!(
+        "Git will remove Worktree {}{discarded}.\n",
+        effects.worktree
+    );
+    let count = effects.kills_workspaces.len();
+    text.push_str(&format!(
+        "{count} {} will be killed for every client.\n",
+        if count == 1 {
+            "Workspace"
+        } else {
+            "Workspaces"
+        }
+    ));
+    for workspace in &effects.kills_workspaces {
+        text.push_str(&format!(
+            "  {} --workspace id:{}\n",
+            workspace.line, workspace.id
+        ));
+    }
+    text.push_str(&format!(
+        "{} Terminal Sessions will end.\n",
+        effects.ends_sessions
+    ));
+    for session in &effects.sessions {
+        text.push_str(&format!("  {} --pane id:{}\n", session.label, session.pane));
     }
     text
 }

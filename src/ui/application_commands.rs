@@ -5,12 +5,16 @@
 //! the palette, returns focus to where it was, and runs the entry there, exactly as its Shortcut
 //! or menu item would.
 
-use std::collections::HashMap;
+use std::any::TypeId;
+use std::collections::{HashMap, HashSet};
 
 use gpui::prelude::*;
-use gpui::{App, Context, Entity, Global, SharedString, Window, WindowId, actions};
+use gpui::{
+    Action, App, Context, Entity, FocusHandle, Global, SharedString, Window, WindowId, actions,
+};
 use spaceterm_ui::{
     CommandPalette, CommandPaletteAccessory, CommandPaletteEvent, CommandPaletteItem,
+    CommandPaletteLifecycleEvent,
 };
 
 use super::WorkspaceManager;
@@ -96,6 +100,8 @@ fn open(cx: &mut App) {
 /// One Workspace Window's palette.
 pub(crate) struct ApplicationPalette {
     palette: Entity<CommandPalette<PaletteEntry>>,
+    /// The Commands the palette lists disabled now.
+    disabled: HashSet<Command>,
 }
 
 impl ApplicationPalette {
@@ -111,37 +117,83 @@ impl ApplicationPalette {
         cx.subscribe_in(
             &palette,
             window,
-            |_, _, event: &CommandPaletteEvent<PaletteEntry>, window, cx| {
-                if let CommandPaletteEvent::Activated(activation) = event {
+            |this, _, event: &CommandPaletteEvent<PaletteEntry>, window, cx| match event {
+                CommandPaletteEvent::Activated(activation) => {
                     run(*activation.item_id(), window, cx);
                 }
+                // A palette opened over a modal waits for it to close and only then learns
+                // where focus returns, so each Command is read again there.
+                CommandPaletteEvent::Lifecycle(CommandPaletteLifecycleEvent::Opened) => {
+                    this.list_entries(window, cx);
+                }
+                _ => {}
             },
         )
         .detach();
-        Self { palette }
+        Self {
+            palette,
+            disabled: HashSet::new(),
+        }
     }
 
-    /// Lists the entries afresh, so each Shortcut reads as it is assigned now.
+    /// Lists the entries afresh, so each Shortcut reads as it is assigned now and each Command
+    /// is available where its menu item is.
     fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let items = entries(cx);
+        self.list_entries(window, cx);
         self.palette.update(cx, |palette, cx| {
-            palette.set_items(items, cx);
             palette.set_query("", cx);
             palette.open(window, cx);
         });
     }
+
+    /// Lists every entry as it reads where the palette returns focus, or where focus is now
+    /// before the palette has opened.
+    fn list_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.palette.read(cx).return_focus();
+        let availability = Availability::new(focus.as_ref(), window, cx);
+        self.disabled = disabled_commands(&availability, window, cx);
+        let items = entries(&self.disabled, cx);
+        self.palette
+            .update(cx, |palette, cx| palette.set_items(items, cx));
+    }
+
+    /// Lists the entries again when a Command's availability changed while the palette is open,
+    /// as when another client takes the Active Workspace out of its Group.
+    fn follow_availability(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(focus) = self.palette.read(cx).return_focus() else {
+            return;
+        };
+        let availability = Availability::new(Some(&focus), window, cx);
+        if disabled_commands(&availability, window, cx) != self.disabled {
+            self.list_entries(window, cx);
+        }
+    }
 }
 
 impl Render for ApplicationPalette {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The frame being drawn may register or drop a Command's handler, and availability reads
+        // the drawn frame, so it is read again once this frame is drawn.
+        if self.palette.read(cx).is_open() {
+            let palette = cx.entity().downgrade();
+            window.on_next_frame(move |window, cx| {
+                let _ = palette.update(cx, |palette, cx| palette.follow_availability(window, cx));
+            });
+        }
         self.palette.clone()
     }
 }
 
-/// Runs `entry` where focus returned when the palette closed.
+/// Runs `entry` where focus returned when the palette closed. A Command that became unavailable
+/// there since the palette listed it does nothing.
 fn run(entry: PaletteEntry, window: &mut Window, cx: &mut App) {
     match entry {
-        PaletteEntry::Command(command) => window.dispatch_action(command.action(), cx),
+        PaletteEntry::Command(command) => {
+            let action = command.action();
+            if Availability::new(None, window, cx).of(action.as_ref(), window, cx) {
+                window.dispatch_action(action, cx);
+            }
+        }
         PaletteEntry::AddMachine => {
             cx.defer(|cx| crate::ui::settings_window::open_add_machine(None, None, cx));
         }
@@ -164,7 +216,52 @@ fn entry_order() -> Vec<PaletteEntry> {
         .collect()
 }
 
-fn entries(cx: &App) -> Vec<CommandPaletteItem<PaletteEntry>> {
+/// Which actions have a handler at one focus, as the drawn frame registered them.
+struct Availability<'a> {
+    focus: Option<&'a FocusHandle>,
+    /// The window's available actions add the application's own handlers, such as Keyboard
+    /// Shortcuts and About, to those along the current focus's path, which the menus offer too.
+    handled: HashSet<TypeId>,
+}
+
+impl<'a> Availability<'a> {
+    /// Availability at `focus`, where focus returns when the palette closes, or where focus is
+    /// now without one.
+    fn new(focus: Option<&'a FocusHandle>, window: &Window, cx: &App) -> Self {
+        Self {
+            focus,
+            handled: window
+                .available_actions(cx)
+                .iter()
+                .map(|action| action.as_any().type_id())
+                .collect(),
+        }
+    }
+
+    fn of(&self, action: &dyn Action, window: &Window, cx: &App) -> bool {
+        let at_focus = match self.focus {
+            Some(focus) => window.is_action_available_in(action, focus),
+            None => window.is_action_available(action, cx),
+        };
+        at_focus || self.handled.contains(&action.as_any().type_id())
+    }
+}
+
+/// The Commands that would do nothing where `availability` reads, as New Workspace in Group
+/// outside a Group, so the palette lists them disabled, as their menu items are.
+fn disabled_commands(
+    availability: &Availability<'_>,
+    window: &Window,
+    cx: &App,
+) -> HashSet<Command> {
+    Command::ALL
+        .into_iter()
+        .filter(|command| !availability.of(command.action().as_ref(), window, cx))
+        .collect()
+}
+
+/// Every entry, each Command in `disabled` disabled.
+fn entries(disabled: &HashSet<Command>, cx: &App) -> Vec<CommandPaletteItem<PaletteEntry>> {
     entry_order()
         .into_iter()
         .map(|entry| match entry {
@@ -172,6 +269,7 @@ fn entries(cx: &App) -> Vec<CommandPaletteItem<PaletteEntry>> {
             PaletteEntry::Command(command) => {
                 let item = CommandPaletteItem::new(entry, command.label())
                     .section(section_title(command.group()))
+                    .disabled(disabled.contains(&command))
                     .debug_selector(format!("command-palette-{}", command.id()));
                 match shortcut_text(command, cx) {
                     Some(shortcut) => item.trailing(CommandPaletteAccessory::Shortcut(shortcut)),
@@ -265,6 +363,154 @@ mod tests {
         cx.update(|window, cx| {
             overlay(window, cx).is_some_and(|palette| palette.read(cx).palette.read(cx).is_open())
         })
+    }
+
+    /// New Workspace in Group and New Scratch Workspace in Group need the Active Workspace to be
+    /// in a Group. Outside one the palette offers them disabled, as the File menu does, and New
+    /// Workspace stays available.
+    #[gpui::test]
+    fn group_creation_commands_should_be_disabled_outside_a_group(cx: &mut TestAppContext) {
+        let (_manager, cx) = workspace_window(cx);
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+        cx.simulate_input("New");
+        cx.run_until_parked();
+
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        let disabled = |label: &str| {
+            tree.find(label)
+                .unwrap_or_else(|| panic!("the palette lists {label}"))["aria"]["disabled"]
+                == true
+        };
+        assert!(disabled("New Workspace in Group"));
+        assert!(disabled("New Scratch Workspace in Group"));
+        assert!(!disabled("New Scratch Workspace"));
+    }
+
+    /// Whether the open palette offers `label` disabled, found by searching for it.
+    fn disabled_in_palette(label: &str, cx: &mut VisualTestContext) -> bool {
+        cx.simulate_input(label);
+        cx.run_until_parked();
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        tree.find(label)
+            .unwrap_or_else(|| panic!("the palette lists {label}"))["aria"]["disabled"]
+            == true
+    }
+
+    /// Keyboard Shortcuts and About SpaceTerm are handled by the application rather than by an
+    /// element of the window, and the palette offers them as their menu items do.
+    #[gpui::test]
+    fn application_commands_should_be_available(cx: &mut TestAppContext) {
+        let (_manager, cx) = workspace_window(cx);
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+
+        assert!(!disabled_in_palette("Keyboard Shortcuts", cx));
+        cx.simulate_keystrokes("escape");
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+        assert!(!disabled_in_palette("About SpaceTerm", cx));
+    }
+
+    /// Opened over an alert, the palette waits for the alert to close and then reads each
+    /// Command where focus returns, not inside the alert it waited for.
+    #[gpui::test]
+    fn a_palette_opened_over_an_alert_should_read_commands_where_focus_returns(
+        cx: &mut TestAppContext,
+    ) {
+        let (manager, cx) = workspace_window(cx);
+        cx.update(|window, cx| {
+            manager.update(cx, |_, cx| {
+                let _ = spaceterm_ui::Alert::new(
+                    spaceterm_ui::ModalId::new("palette-test-alert"),
+                    "Test alert",
+                    "Test alert",
+                    "Detail",
+                    vec![spaceterm_ui::ModalAction::new(
+                        (),
+                        "OK",
+                        spaceterm_ui::ModalActionRole::Cancel,
+                        "palette-test-alert-ok",
+                    )],
+                )
+                .present(window, cx, |_, _| {});
+            });
+        });
+        cx.run_until_parked();
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+        assert!(!palette_open(cx), "the palette waits for the alert");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        assert!(palette_open(cx), "the palette opens once the alert closes");
+
+        assert!(
+            !disabled_in_palette("Increase Font Size", cx),
+            "the terminal that regains focus handles it"
+        );
+    }
+
+    /// Whether the open palette's list shows `label` disabled now, without searching again.
+    fn listed_disabled(label: &str, cx: &mut VisualTestContext) -> bool {
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        tree.find(label)
+            .unwrap_or_else(|| panic!("the palette lists {label}"))["aria"]["disabled"]
+            == true
+    }
+
+    /// Another client puts the Active Workspace in a Group, or takes it out, as `group` says.
+    fn group_elsewhere(
+        group: Option<spaceterm_core::hierarchy::Group>,
+        cx: &mut VisualTestContext,
+    ) {
+        let core = cx.update(|_, cx| {
+            cx.global::<crate::ui::workspace_manager::tests::LocalCore>()
+                .clone()
+        });
+        let workspace = core.edits.applied_inventory().workspaces[0].clone();
+        let outcome = core.edits.apply_from_another_client(
+            spaceterm_core::hierarchy::Mutation::SetWorkspaceGroup {
+                workspace: workspace.id,
+                version: workspace.group_version,
+                group,
+            },
+        );
+        assert!(matches!(
+            outcome,
+            spaceterm_core::hierarchy::Outcome::Accepted { .. }
+        ));
+        cx.run_until_parked();
+    }
+
+    /// The palette opened in a Group. Another client takes the Active Workspace out of it, and
+    /// the open palette offers the Group's Commands disabled from then on.
+    #[gpui::test]
+    fn group_commands_should_follow_the_active_workspaces_group_while_the_palette_is_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (_manager, cx) = workspace_window(cx);
+        group_elsewhere(
+            Some(spaceterm_core::hierarchy::Group {
+                id: [5; 32],
+                name: "app".to_owned(),
+                named_at: 1,
+            }),
+            cx,
+        );
+        cx.dispatch_action(OpenCommandPalette);
+        cx.run_until_parked();
+        assert!(!disabled_in_palette("New Scratch Workspace in Group", cx));
+
+        group_elsewhere(None, cx);
+        // Test windows have no frame loop, so the frame after the one without the handlers runs
+        // here.
+        cx.update(|window, cx| window.simulate_next_frame(cx));
+        cx.run_until_parked();
+
+        assert!(
+            listed_disabled("New Scratch Workspace in Group", cx),
+            "the Workspace left its Group"
+        );
     }
 
     #[gpui::test]

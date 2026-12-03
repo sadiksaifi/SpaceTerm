@@ -128,7 +128,6 @@ fn a_pull_request_should_end_its_row_and_open_in_the_browser(cx: &mut TestAppCon
             patch: 0,
         }),
         directories: vec![DirectoryFacts {
-            inside_git_directory: false,
             directory: directory.clone(),
             repository: Some(Repository {
                 root: directory,
@@ -151,8 +150,6 @@ fn a_pull_request_should_end_its_row_and_open_in_the_browser(cx: &mut TestAppCon
             worktrees: None,
             failure: None,
         }],
-        pinned_worktrees: Vec::new(),
-        pin_check: Default::default(),
     });
     core.edits.set_inventory(inventory);
     cx.update(|window, cx| {
@@ -420,7 +417,7 @@ fn publish_workspace(cx: &mut VisualTestContext) {
             .flatten()
             .expect("the window presents a Workspace manager");
         manager.update(cx, |manager, cx| {
-            manager.create_workspace(String::new(), None, window, cx);
+            manager.create_workspace(String::new(), None, None, window, cx);
         });
     });
     cx.run_until_parked();
@@ -3666,27 +3663,26 @@ fn top_chrome_buttons_should_toggle_sidebar_and_present_the_new_workspace_combo_
     }
 }
 
+/// The row icon says whether the Workspace has a Pinned Directory: the layers icon for a pinned
+/// one, its dotted variant for a Scratch Workspace. No pin mark draws anywhere.
 #[gpui::test]
-fn workspace_pin_indicator_should_track_explicit_pin_state(cx: &mut TestAppContext) {
+fn workspace_row_icon_should_track_explicit_pin_state(cx: &mut TestAppContext) {
     let directory = temporary_directory("pinned-directory");
     fs::create_dir_all(&directory).unwrap();
     let (manager, records, cx) =
         workspace_manager_with_directory_selection([Ok(Some(directory.clone()))], cx);
-    assert!(cx.debug_bounds("workspace-row-pin-1").is_none());
+    assert!(cx.debug_bounds("workspace-row-icon-1-scratch").is_some());
     choose_pin_directory(&manager, cx);
-    assert!(cx.debug_bounds("workspace-row-pin-1").is_some());
+    assert!(cx.debug_bounds("workspace-row-icon-1-pinned").is_some());
+    assert!(cx.debug_bounds("workspace-row-pin-1").is_none());
     assert_eq!(records.starts().len(), 1);
-    assert_eq!(
-        manager.read_with(cx, |manager, _| manager.workspaces.len()),
-        1
-    );
     cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
             manager.apply_directory_pin(WorkspaceId::new(1), None, window, cx);
         })
     });
     cx.run_until_parked();
-    assert!(cx.debug_bounds("workspace-row-pin-1").is_none());
+    assert!(cx.debug_bounds("workspace-row-icon-1-scratch").is_some());
     assert_eq!(records.starts().len(), 1);
     fs::remove_dir_all(directory).unwrap();
 }
@@ -3800,8 +3796,6 @@ fn collapsed_top_chrome_should_ignore_a_larger_resized_sidebar_width(cx: &mut Te
         WorkspaceChromeLayout::collapsed_width(
             &WorkspaceChromeIdentity {
                 name: "A Workspace Name That Must Be Truncated".to_owned(),
-                worktree: None,
-                pinned: false,
                 status: None,
             },
             window,
@@ -3882,8 +3876,10 @@ fn collapsed_workspace_switcher_should_stop_at_the_tab_item_maximum(cx: &mut Tes
     assert_eq!(switcher.size.width, expected);
 }
 
+/// The collapsed chip names a pinned Workspace as it names any other: no pin mark takes room
+/// beside its name.
 #[gpui::test]
-fn collapsed_top_chrome_should_fit_a_short_name_with_its_pin_indicator(cx: &mut TestAppContext) {
+fn collapsed_top_chrome_should_fit_a_pinned_workspace_without_a_pin_mark(cx: &mut TestAppContext) {
     let directory = temporary_directory("collapsed-pin");
     fs::create_dir_all(&directory).unwrap();
     let (manager, _, cx) =
@@ -3898,27 +3894,9 @@ fn collapsed_top_chrome_should_fit_a_short_name_with_its_pin_indicator(cx: &mut 
     click("toggle-sidebar-button", cx);
     let pinned_chrome = cx.debug_bounds("workspace-top-chrome").unwrap();
     let label = cx.debug_bounds("workspace-chip-label").unwrap();
-    let pin = cx.debug_bounds("workspace-chip-pin").unwrap();
     let switcher_icon = cx.debug_bounds("workspace-switcher-icon").unwrap();
-    assert_eq!(pin.left() - switcher_icon.right(), px(8.0));
-    assert_eq!(label.left() - pin.right(), px(5.0));
-    let chooser = cx.debug_bounds("workspace-switcher").unwrap();
-    assert!(label.size.width > px(0.0));
-    assert!(pin.right() <= label.left() && label.right() <= chooser.right());
-    assert_eq!(
-        cx.debug_bounds("tab-manager-top-spacer")
-            .unwrap()
-            .size
-            .width,
-        pinned_chrome.size.width
-    );
-    assert_eq!(
-        cx.debug_bounds("workspace-sidebar-resize-handle-divider")
-            .unwrap()
-            .center()
-            .x,
-        pinned_chrome.right()
-    );
+    assert!(cx.debug_bounds("workspace-chip-pin").is_none());
+    assert_eq!(label.left() - switcher_icon.right(), px(8.0));
 
     cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
@@ -3926,12 +3904,11 @@ fn collapsed_top_chrome_should_fit_a_short_name_with_its_pin_indicator(cx: &mut 
         });
     });
     redraw(cx);
-    let unpinned_chrome = cx.debug_bounds("workspace-top-chrome").unwrap();
     assert_eq!(
-        pinned_chrome.size.width - unpinned_chrome.size.width,
-        px(17.0)
+        cx.debug_bounds("workspace-top-chrome").unwrap().size.width,
+        pinned_chrome.size.width,
+        "pinning changes nothing in the collapsed identity"
     );
-    assert!(cx.debug_bounds("workspace-chip-label").unwrap().size.width >= label.size.width);
     fs::remove_dir_all(directory).unwrap();
 }
 
@@ -7473,13 +7450,13 @@ fn a_pin_chosen_while_another_client_pins_should_submit_the_version_it_opened_at
             id: CORE_WORKSPACE,
             name: "Build".to_owned(),
             name_version: 0,
+            group: None,
+            group_version: 0,
+            split_from: None,
             pin_version,
             pinned_directory: pinned,
             root_tab: CORE_TAB,
             tabs: vec![Tab {
-                worktree: None,
-                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                worktree_repository: None,
                 id: CORE_TAB,
                 root_pane: CORE_PANE,
                 panes: vec![Pane {
@@ -7591,13 +7568,13 @@ fn each_machines_workspaces_should_take_edits_and_withdrawal_only_from_their_own
             id: [1; 32],
             name: name.to_owned(),
             name_version: 0,
+            group: None,
+            group_version: 0,
+            split_from: None,
             pin_version: 0,
             pinned_directory: None,
             root_tab: [2; 32],
             tabs: vec![Tab {
-                worktree: None,
-                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                worktree_repository: None,
                 id: [2; 32],
                 root_pane: [3; 32],
                 panes: vec![Pane {
@@ -7737,13 +7714,13 @@ fn core_inventory(
                 id: [*number; 32],
                 name: (*name).to_owned(),
                 name_version: 0,
+                group: None,
+                group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: [number + 50; 32],
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: [number + 50; 32],
                     root_pane: [number + 100; 32],
                     panes: vec![Pane {
@@ -8025,8 +8002,8 @@ impl MultiMachineHarness {
         cx.update(|window, cx| {
             self.manager.update(cx, |manager, cx| {
                 manager.handle_sidebar_event(
-                    SidebarEvent::Move {
-                        workspace_id,
+                    SidebarEvent::MoveItem {
+                        item: crate::ui::workspace_sidebar::ItemKey::Workspace(workspace_id),
                         position,
                     },
                     window,
@@ -8239,8 +8216,10 @@ fn routes_paired_separately_to_one_machine_should_stay_independent(cx: &mut Test
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
             manager.handle_sidebar_event(
-                SidebarEvent::Move {
-                    workspace_id: newer_far.expect("the newer route presents Far"),
+                SidebarEvent::MoveItem {
+                    item: crate::ui::workspace_sidebar::ItemKey::Workspace(
+                        newer_far.expect("the newer route presents Far"),
+                    ),
                     position: 0,
                 },
                 window,
@@ -8303,6 +8282,7 @@ fn routes_paired_separately_to_one_machine_should_stay_independent(cx: &mut Test
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(std::path::PathBuf::from("/srv/new")),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
@@ -8319,7 +8299,7 @@ fn a_pending_creation_should_keep_the_place_it_was_moved_to(cx: &mut TestAppCont
     harness.publish(MachineKey::LOCAL, &harness.local, &[("A", 1), ("B", 2)], cx);
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
-            manager.create_workspace("C".to_owned(), None, window, cx);
+            manager.create_workspace("C".to_owned(), None, None, window, cx);
             manager.sync_workspaces(MachineKey::LOCAL, window, cx);
         });
     });
@@ -8536,13 +8516,13 @@ fn pane_harness(cx: &mut TestAppContext) -> (WorkspacePaneHarness, &mut VisualTe
                 id: FOCUS_WORKSPACE,
                 name: "Build".to_owned(),
                 name_version: 0,
+                group: None,
+                group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: FOCUS_TAB,
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: FOCUS_TAB,
                     root_pane: FOCUS_PANE,
                     panes: vec![Pane {
@@ -8907,13 +8887,13 @@ fn close_other() -> spaceterm_core::hierarchy::Workspace {
         id: CLOSE_OTHER_WORKSPACE,
         name: "Other".to_owned(),
         name_version: 0,
+        group: None,
+        group_version: 0,
+        split_from: None,
         pin_version: 0,
         pinned_directory: None,
         root_tab: CLOSE_OTHER_TAB,
         tabs: vec![Tab {
-            worktree: None,
-            worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-            worktree_repository: None,
             id: CLOSE_OTHER_TAB,
             root_pane: CLOSE_OTHER_PANE,
             panes: vec![Pane {
@@ -8978,9 +8958,6 @@ fn close_inventory(
     let workspace_tabs = tabs
         .iter()
         .map(|(tab, panes)| Tab {
-            worktree: None,
-            worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-            worktree_repository: None,
             id: *tab,
             root_pane: panes[0].0,
             panes: panes
@@ -9014,6 +8991,9 @@ fn close_inventory(
                 id: CLOSE_WORKSPACE,
                 name: "Build".to_owned(),
                 name_version: 0,
+                group: None,
+                group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: tabs[0].0,
@@ -10312,13 +10292,13 @@ fn attachment_inventory() -> spaceterm_core::hierarchy::Inventory {
         id,
         name: name.to_owned(),
         name_version: 0,
+        group: None,
+        group_version: 0,
+        split_from: None,
         pin_version: 0,
         pinned_directory: None,
         root_tab: tab,
         tabs: vec![Tab {
-            worktree: None,
-            worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-            worktree_repository: None,
             id: tab,
             root_pane: pane,
             panes: vec![Pane {
@@ -10846,7 +10826,11 @@ fn workspace_batch_menu_should_target_the_range_without_activating_it(cx: &mut T
     assert_eq!(harness.active(cx), Some(WorkspaceId::new(1)));
     assert_eq!(
         menu_item_labels(cx),
-        ["Detach 2 Workspaces", "Kill 2 Workspaces…"]
+        [
+            "Group 2 Workspaces…",
+            "Detach 2 Workspaces",
+            "Kill 2 Workspaces…"
+        ]
     );
 }
 
@@ -11372,12 +11356,11 @@ mod workspace_repositories {
     use spaceterm_core::hierarchy::{Inventory, Pane, Side, Tab, Workspace};
     use spaceterm_core::repository::{
         ChangeSummary, ChangeTotal, DirectoryFacts, GitToolStatus, Repository, RepositoryHead,
-        RepositoryReadError, Snapshot, ToolVersion, WorktreeHead, WorktreeInventory,
-        WorktreeRecord,
+        Snapshot, ToolVersion, WorktreeHead, WorktreeInventory, WorktreeRecord,
     };
 
     use super::*;
-    use crate::ui::workspace_sidebar::WorktreeRemoval;
+    use crate::ui::workspace_sidebar::{ItemKey, WorktreeRemoval};
     use crate::ui::workspaces::testing::{ScriptedEdits, ScriptedPanes};
     use crate::ui::workspaces::{WorkspaceEditSource, WorkspacePaneSessions};
 
@@ -11388,7 +11371,6 @@ mod workspace_repositories {
     const FEATURE_PANE: [u8; 32] = [25; 32];
     const MAIN_ROOT: &str = "/srv/app";
     const FEATURE_ROOT: &str = "/srv/app-feature";
-    const EXTRA_ROOT: &str = "/srv/app-extra";
 
     fn pane(id: [u8; 32], directory: &str) -> Pane {
         Pane {
@@ -11417,7 +11399,6 @@ mod workspace_repositories {
 
     fn facts(directory: &str, branch: &str, listed: &[WorktreeRecord]) -> DirectoryFacts {
         DirectoryFacts {
-            inside_git_directory: false,
             directory: directory.into(),
             repository: Some(Repository {
                 root: directory.into(),
@@ -11463,8 +11444,6 @@ mod workspace_repositories {
                     patch: 0,
                 }),
                 directories,
-                pinned_worktrees: Vec::new(),
-                pin_check: spaceterm_core::repository::PinCheckState::Ready,
             }),
             revision: 1,
             close: None,
@@ -11472,24 +11451,19 @@ mod workspace_repositories {
                 id: WORKSPACE,
                 name: "Build".to_owned(),
                 name_version: 0,
+                group: None,
+                group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: ROOT_TAB,
                 tabs: vec![
                     Tab {
-                        worktree: Some(MAIN_ROOT.into()),
-                        worktree_membership:
-                            spaceterm_core::hierarchy::WorktreeMembership::Following,
-                        worktree_repository: Some(MAIN_ROOT.into()),
                         id: ROOT_TAB,
                         root_pane: ROOT_PANE,
                         panes: vec![pane(ROOT_PANE, MAIN_ROOT)],
                     },
                     Tab {
-                        worktree: Some(FEATURE_ROOT.into()),
-                        worktree_membership:
-                            spaceterm_core::hierarchy::WorktreeMembership::Following,
-                        worktree_repository: Some(MAIN_ROOT.into()),
                         id: FEATURE_TAB,
                         root_pane: FEATURE_PANE,
                         panes: vec![pane(FEATURE_PANE, FEATURE_ROOT)],
@@ -11499,37 +11473,9 @@ mod workspace_repositories {
         }
     }
 
-    /// The server's inventory when the Workspace's Root Tab is in the feature Worktree, with the
-    /// Git facts it read at `revision`.
-    fn rooted_in_feature(revision: u64, directories: Vec<DirectoryFacts>) -> Inventory {
-        let mut inventory = published(revision, "main", true);
-        inventory.workspaces[0].root_tab = FEATURE_TAB;
-        if let Some(snapshot) = &mut inventory.repositories {
-            snapshot.directories = directories;
-        }
-        inventory
-    }
-
-    /// The server's inventory after a restart when the Workspace's only Tab is in the feature
-    /// Worktree and its directory is gone. The server reads the Main Worktree the Tab saved, which
-    /// lists `main_listing`, and keeps no facts from before the restart.
-    fn restarted_in_removed_feature(revision: u64, main_listing: &[WorktreeRecord]) -> Inventory {
-        let mut inventory = rooted_in_feature(
-            revision,
-            vec![
-                facts(MAIN_ROOT, "main", main_listing),
-                DirectoryFacts {
-                    inside_git_directory: false,
-                    directory: FEATURE_ROOT.into(),
-                    repository: None,
-                    worktrees: None,
-                    failure: Some(RepositoryReadError::Unavailable),
-                },
-            ],
-        );
-        inventory.workspaces[0]
-            .tabs
-            .retain(|tab| tab.id == FEATURE_TAB);
+    /// `inventory` with the Workspace pinned to the feature Worktree, as New Worktree creates it.
+    fn pinned_to_feature(mut inventory: Inventory) -> Inventory {
+        inventory.workspaces[0].pinned_directory = Some(FEATURE_ROOT.into());
         inventory
     }
 
@@ -11537,7 +11483,7 @@ mod workspace_repositories {
     /// selected.
     mod reveal {
         use super::*;
-        use spaceterm_core::hierarchy::{Placement, WorktreeMembership};
+        use spaceterm_core::hierarchy::Placement;
 
         const NEW_TAB: [u8; 32] = [26; 32];
         const NEW_PANE: [u8; 32] = [27; 32];
@@ -11551,9 +11497,6 @@ mod workspace_repositories {
             let mut inventory = published(1, "main", false);
             inventory.revision = 2;
             inventory.workspaces[0].tabs.push(Tab {
-                worktree: Some(MAIN_ROOT.into()),
-                worktree_membership: WorktreeMembership::Following,
-                worktree_repository: Some(MAIN_ROOT.into()),
                 id: NEW_TAB,
                 root_pane: NEW_PANE,
                 panes: vec![pane(NEW_PANE, MAIN_ROOT)],
@@ -12286,8 +12229,6 @@ mod workspace_repositories {
         manager: Entity<WorkspaceManager>,
         edits: Rc<ScriptedEdits>,
         binding: WorkspaceId,
-        /// What the Panes' Terminal Sessions were asked.
-        sessions: TestTerminalSessionRecords,
     }
 
     const OTHER_WORKSPACE: [u8; 32] = [61; 32];
@@ -12302,13 +12243,13 @@ mod workspace_repositories {
                 id: OTHER_WORKSPACE,
                 name: "Other".to_owned(),
                 name_version: 0,
+                group: None,
+                group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: OTHER_TAB,
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: OTHER_TAB,
                     root_pane: OTHER_PANE,
                     panes: vec![pane(OTHER_PANE, "/srv/elsewhere")],
@@ -12367,13 +12308,11 @@ mod workspace_repositories {
     }
 
     fn harness(cx: &mut TestAppContext, initial: Inventory) -> (Harness, &mut VisualTestContext) {
-        let records = TestTerminalSessionRecords::default();
-        harness_recording(
+        harness_constructing(
             cx,
             initial,
             &PaneConstruction::testing(),
-            TestTerminalSessionFactory::new(records.clone()),
-            records,
+            TestTerminalSessionFactory::new(TestTerminalSessionRecords::default()),
             crate::runtime::local_filesystem(),
         )
     }
@@ -12385,25 +12324,6 @@ mod workspace_repositories {
         initial: Inventory,
         construction: &PaneConstruction,
         sessions: TestTerminalSessionFactory,
-        local_files: LocalFilesystemAuthority,
-    ) -> (Harness, &'a mut VisualTestContext) {
-        harness_recording(
-            cx,
-            initial,
-            construction,
-            sessions,
-            TestTerminalSessionRecords::default(),
-            local_files,
-        )
-    }
-
-    /// [`harness_constructing`] whose `sessions` record what they are asked in `records`.
-    fn harness_recording<'a>(
-        cx: &'a mut TestAppContext,
-        initial: Inventory,
-        construction: &PaneConstruction,
-        sessions: TestTerminalSessionFactory,
-        records: TestTerminalSessionRecords,
         local_files: LocalFilesystemAuthority,
     ) -> (Harness, &'a mut VisualTestContext) {
         let (manager, _, cx) = serverless_workspace_manager(cx);
@@ -12441,7 +12361,6 @@ mod workspace_repositories {
                 manager,
                 edits,
                 binding,
-                sessions: records,
             },
             cx,
         )
@@ -12458,7 +12377,7 @@ mod workspace_repositories {
         Arc<crate::ui::core_worktrees::testing::ScriptedReads>,
         &mut VisualTestContext,
     ) {
-        let (manager, sessions, cx) = workspace_manager(cx);
+        let (manager, _, cx) = workspace_manager(cx);
         let edits = Rc::new(ScriptedEdits::new(Some(initial)));
         let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
         cx.update(|window, cx| {
@@ -12487,7 +12406,6 @@ mod workspace_repositories {
                 manager,
                 edits: Rc::clone(&edits),
                 binding,
-                sessions,
             },
             edits,
             reads,
@@ -12503,7 +12421,17 @@ mod workspace_repositories {
         window: &mut Window,
         cx: &mut Context<WorkspaceManager>,
     ) {
-        let penguin = super::named_route("penguin");
+        present_route(manager, super::named_route("penguin"), edits, window, cx);
+    }
+
+    /// Presents the paired server `penguin`'s route reaches, as penguin, through `edits`.
+    fn present_route(
+        manager: &mut WorkspaceManager,
+        penguin: crate::direct_connections::DirectRouteId,
+        edits: &Rc<ScriptedEdits>,
+        window: &mut Window,
+        cx: &mut Context<WorkspaceManager>,
+    ) {
         let session_factory = WorkspaceTerminalSessionFactory::new_core(Rc::new(
             TestTerminalSessionFactory::new(TestTerminalSessionRecords::default()),
         ));
@@ -12588,20 +12516,54 @@ mod workspace_repositories {
     fn a_paired_machine_workspace_should_offer_worktree_writes_through_its_machine(
         cx: &mut TestAppContext,
     ) {
-        let (harness, _, _, cx) = paired_harness(cx, published(1, "main", true));
+        let (harness, _, _, cx) = paired_harness(cx, pinned_to_feature(published(1, "main", true)));
         let row = harness.row(cx);
-        let section = row
-            .worktrees
-            .expect("the repository discloses its Worktrees");
-        let removals: Vec<_> = section.rows().map(|row| row.removal).collect();
 
         assert!(
             row.creates_worktrees,
             "New Worktree reaches penguin's server"
         );
-        assert_eq!(
-            removals,
-            vec![WorktreeRemoval::Main, WorktreeRemoval::Allowed]
+        assert_eq!(row.worktree_removal, Some(WorktreeRemoval::Allowed));
+    }
+
+    /// Remove Worktree names each Workspace it kills, with its Machine when that is another
+    /// computer, as Kill Workspaces does.
+    #[gpui::test]
+    fn the_removal_alert_should_name_each_workspace_it_kills(cx: &mut TestAppContext) {
+        let close = spaceterm_core::hierarchy::CloseInventory {
+            boot: [1; 32],
+            sessions: Vec::new(),
+            controls: Vec::new(),
+        };
+        let mut initial = pinned_to_feature(published(1, "main", true));
+        initial.close = Some(close.clone());
+        let (harness, _, reads, cx) = paired_harness(cx, initial.clone());
+        reads.review_removals_as(spaceterm_core::worktree::Removal {
+            boot: close.boot,
+            confirmation: [5; 32],
+            root: MAIN_ROOT.into(),
+            path: FEATURE_ROOT.into(),
+            changes: false,
+            submodules: false,
+            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
+            })
+        });
+        cx.run_until_parked();
+
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        assert!(
+            tree.with_role("Label")
+                .into_iter()
+                .any(
+                    |node| node["aria"]["value"].as_str().is_some_and(|text| text
+                        .ends_with(" Kills \u{201C}Build\u{201D} (penguin) for every client."))
+                ),
+            "the alert names the Workspace and its Machine"
         );
     }
 
@@ -12616,7 +12578,7 @@ mod workspace_repositories {
             sessions: Vec::new(),
             controls: Vec::new(),
         };
-        let mut initial = published(1, "main", true);
+        let mut initial = pinned_to_feature(published(1, "main", true));
         initial.close = Some(close.clone());
         let (harness, edits, reads, cx) = paired_harness(cx, initial.clone());
         reads.review_removals_as(spaceterm_core::worktree::Removal {
@@ -12626,25 +12588,12 @@ mod workspace_repositories {
             path: FEATURE_ROOT.into(),
             changes: false,
             submodules: false,
-            tabs: initial.affected_worktree_tabs(
-                std::path::Path::new(MAIN_ROOT),
-                std::path::Path::new(FEATURE_ROOT),
-            ),
+            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
         });
-        let feature = harness
-            .row(cx)
-            .worktrees
-            .and_then(|section| {
-                section
-                    .rows()
-                    .find(|row| row.name.as_ref() == "app-feature")
-                    .map(|row| row.worktree_id)
-            })
-            .expect("the feature Worktree has a row");
         cx.update(|window, cx| {
             window.activate_window();
             harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, feature, window, cx);
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
             })
         });
         cx.run_until_parked();
@@ -12652,7 +12601,7 @@ mod workspace_repositories {
             .debug_bounds("modal-action-worktree-removal-confirm")
             .is_some();
 
-        let mut moved = published(2, "main", true);
+        let mut moved = pinned_to_feature(published(2, "main", true));
         moved.close = Some(close);
         moved.workspaces[0].tabs[0].panes[0].repository_directory = Some("/srv/other".into());
         if let Some(snapshot) = &mut moved.repositories {
@@ -12683,7 +12632,7 @@ mod workspace_repositories {
         );
 
         // Git then removes the feature Worktree, so the alert closes and says so.
-        let mut removed = published(3, "main", false);
+        let mut removed = pinned_to_feature(published(3, "main", false));
         removed.close = initial.close;
         edits.set_inventory(removed);
         cx.update(|window, cx| {
@@ -12714,7 +12663,7 @@ mod workspace_repositories {
             sessions: Vec::new(),
             controls: Vec::new(),
         };
-        let mut initial = published(1, "main", true);
+        let mut initial = pinned_to_feature(published(1, "main", true));
         initial.close = Some(close.clone());
         let (harness, edits, reads, cx) = paired_harness(cx, initial.clone());
         reads.review_removals_as(spaceterm_core::worktree::Removal {
@@ -12724,41 +12673,32 @@ mod workspace_repositories {
             path: FEATURE_ROOT.into(),
             changes: false,
             submodules: false,
-            tabs: initial.affected_worktree_tabs(
-                std::path::Path::new(MAIN_ROOT),
-                std::path::Path::new(FEATURE_ROOT),
-            ),
+            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
         });
         let removal = |cx: &mut VisualTestContext| {
             harness
                 .row(cx)
-                .worktrees
-                .and_then(|section| {
-                    section
-                        .rows()
-                        .find(|row| row.name.as_ref() == "app-feature")
-                        .map(|row| (row.worktree_id, row.removal))
-                })
-                .expect("the feature Worktree has a row")
+                .worktree_removal
+                .expect("the feature Worktree's Workspace offers Remove Worktree")
         };
-        let (feature, before) = removal(cx);
+        let before = removal(cx);
         cx.update(|window, cx| {
             window.activate_window();
             harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, feature, window, cx);
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
             })
         });
         cx.run_until_parked();
 
         click("modal-action-worktree-removal-confirm", cx);
-        let running = removal(cx).1;
+        let running = removal(cx);
         edits.answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [1; 32] });
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(100));
         cx.run_until_parked();
 
         assert_eq!(
-            (before, running, removal(cx).1),
+            (before, running, removal(cx)),
             (
                 WorktreeRemoval::Allowed,
                 WorktreeRemoval::RemovalRunning,
@@ -12781,7 +12721,7 @@ mod workspace_repositories {
             sessions: Vec::new(),
             controls: Vec::new(),
         };
-        let mut initial = published(1, "main", true);
+        let mut initial = pinned_to_feature(published(1, "main", true));
         initial.close = Some(close.clone());
         let (harness, _, reads, cx) = paired_harness(cx, initial);
         // Tabs in two Workspaces this window doesn't present, each with a running Session.
@@ -12802,27 +12742,17 @@ mod workspace_repositories {
             submodules: true,
             tabs: vec![tab(40), tab(41)],
         });
-        let feature = harness
-            .row(cx)
-            .worktrees
-            .and_then(|section| {
-                section
-                    .rows()
-                    .find(|row| row.name.as_ref() == "app-feature")
-                    .map(|row| row.worktree_id)
-            })
-            .expect("the feature Worktree has a row");
 
         cx.update(|window, cx| {
             window.activate_window();
             harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, feature, window, cx);
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
             })
         });
         cx.run_until_parked();
 
         assert!(form_reports(
-            "This deletes its uncommitted changes, untracked files, and submodule directories on \u{201C}penguin\u{201D}, closes 2 Tabs, and ends 2 Terminal Sessions for every client. The branch \u{201C}feature\u{201D} is kept.",
+            "This deletes its uncommitted changes, untracked files, and submodule directories on \u{201C}penguin\u{201D}, kills 2 Workspaces, and ends 2 Terminal Sessions for every client. The branch \u{201C}feature\u{201D} is kept.",
             cx
         ));
     }
@@ -12836,13 +12766,10 @@ mod workspace_repositories {
             sessions: Vec::new(),
             controls: Vec::new(),
         };
-        let mut initial = published(1, "main", true);
+        let mut initial = pinned_to_feature(published(1, "main", true));
         initial.close = Some(close.clone());
         let (harness, edits, reads, cx) = paired_harness(cx, initial.clone());
-        let tabs = initial.affected_worktree_tabs(
-            std::path::Path::new(MAIN_ROOT),
-            std::path::Path::new(FEATURE_ROOT),
-        );
+        let tabs = initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT));
         assert!(!tabs.is_empty(), "the feature Worktree has a Tab");
         reads.review_removals_as(spaceterm_core::worktree::Removal {
             boot: close.boot,
@@ -12853,20 +12780,10 @@ mod workspace_repositories {
             submodules: false,
             tabs,
         });
-        let feature = harness
-            .row(cx)
-            .worktrees
-            .and_then(|section| {
-                section
-                    .rows()
-                    .find(|row| row.name.as_ref() == "app-feature")
-                    .map(|row| row.worktree_id)
-            })
-            .expect("the feature Worktree has a row");
         cx.update(|window, cx| {
             window.activate_window();
             harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, feature, window, cx);
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
             })
         });
         cx.run_until_parked();
@@ -12894,22 +12811,13 @@ mod workspace_repositories {
     ) {
         use spaceterm_core::worktree::Read;
 
-        let (harness, edits, reads, cx) = paired_harness(cx, published(1, "main", true));
-        let feature = harness
-            .row(cx)
-            .worktrees
-            .and_then(|section| {
-                section
-                    .rows()
-                    .find(|row| row.name.as_ref() == "app-feature")
-                    .map(|row| row.worktree_id)
-            })
-            .expect("the feature Worktree has a row");
+        let (harness, edits, reads, cx) =
+            paired_harness(cx, pinned_to_feature(published(1, "main", true)));
 
         cx.update(|window, cx| {
             harness.manager.update(cx, |manager, cx| {
                 assert!(manager.new_worktree(harness.binding, window, cx));
-                manager.request_machine_worktree_removal(harness.binding, feature, window, cx);
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
             })
         });
         cx.run_until_parked();
@@ -12983,6 +12891,83 @@ mod workspace_repositories {
                 },
             })]
         );
+    }
+
+    /// New Worktree from the sidebar's menu opens the Workspace it creates as any explicit
+    /// opening does: its Focused Pane takes the keyboard once the form closes.
+    #[gpui::test]
+    fn the_workspace_new_worktree_creates_should_take_the_keyboard(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        const CREATED: [u8; 32] = [71; 32];
+        const CREATED_TAB: [u8; 32] = [72; 32];
+        const CREATED_PANE: [u8; 32] = [73; 32];
+        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
+        let row = harness.manager.read_with(cx, |manager, _| {
+            let position = manager
+                .numbered_workspaces()
+                .iter()
+                .position(|id| *id == harness.binding)
+                .expect("penguin's Workspace is presented");
+            let state = if manager.workspaces.active_workspace_id() == Some(harness.binding) {
+                "active"
+            } else {
+                "inactive"
+            };
+            &*format!("workspace-row-{}-{state}", position + 1).leak()
+        });
+        cx.update(|window, _| window.activate_window());
+        right_click(row, cx);
+        click("workspace-menu-row-new-worktree", cx);
+        cx.run_until_parked();
+        click("new-worktree-name", cx);
+        cx.simulate_input("topic/new");
+        cx.run_until_parked();
+        click("modal-action-new-worktree-create", cx);
+
+        let mut created = published(2, "main", true);
+        created.revision = 2;
+        created.workspaces.push(Workspace {
+            id: CREATED,
+            name: "topic-new".to_owned(),
+            name_version: 0,
+            group: None,
+            group_version: 0,
+            split_from: None,
+            pin_version: 0,
+            pinned_directory: Some("/srv/home/topic-new".into()),
+            root_tab: CREATED_TAB,
+            tabs: vec![Tab {
+                id: CREATED_TAB,
+                root_pane: CREATED_PANE,
+                panes: vec![pane(CREATED_PANE, "/srv/home/topic-new")],
+            }],
+        });
+        edits.set_inventory(created);
+        edits.answer(Outcome::Accepted { target: CREATED });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        redraw(cx);
+
+        let (active, focused) = cx.update(|window, cx| {
+            let manager = harness.manager.read(cx);
+            let active = manager.workspaces.active_workspace_id().and_then(|id| {
+                manager
+                    .binding
+                    .owning(id)
+                    .and_then(|binding| binding.core_workspace(id))
+                    .map(|workspace| workspace.id)
+            });
+            let focused = manager
+                .workspaces
+                .active()
+                .payload()
+                .read(cx)
+                .focused_terminal_is_focused(window, cx);
+            (active, focused)
+        });
+        assert_eq!(active, Some(CREATED), "the created Workspace is active");
+        assert!(focused, "its Focused Pane takes the keyboard");
     }
 
     /// Opens the New Worktree form for penguin's Workspace and asks git for `topic/new`.
@@ -13382,2515 +13367,1580 @@ mod workspace_repositories {
         assert_eq!(harness.edits.submitted(), Vec::new());
     }
 
-    /// Worktree actions follow the owning server's availability and existing Tab membership.
-    #[gpui::test]
-    fn worktree_rows_should_follow_machine_membership_and_available_actions(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        let section = harness
-            .row(cx)
-            .worktrees
-            .expect("a repository with two Worktrees discloses them");
-        let rows: Vec<_> = section.rows().cloned().collect();
-        let creates_worktrees = harness.row(cx).creates_worktrees;
+    const THIRD_WORKSPACE: [u8; 32] = [64; 32];
+    const THIRD_TAB: [u8; 32] = [65; 32];
+    const THIRD_PANE: [u8; 32] = [66; 32];
+    const PENGUIN_WORKSPACE: [u8; 32] = [67; 32];
+    const GROUP: [u8; 32] = [71; 32];
 
-        assert_eq!(
-            rows.iter()
-                .map(|row| (row.name.to_string(), row.label.to_string(), row.has_tabs))
-                .collect::<Vec<_>>(),
-            vec![
-                ("app".to_owned(), "main".to_owned(), true),
-                ("app-feature".to_owned(), "feature".to_owned(), true),
-            ],
-            "each server Tab sits in the Worktree the server says it belongs to"
-        );
-        assert_eq!(rows[0].removal, WorktreeRemoval::Main);
-        // This window has no writer for the server, so nothing can remove the Worktree yet.
-        assert_eq!(rows[1].removal, WorktreeRemoval::NeedsCore);
-        assert!(rows.iter().all(|row| !row.opens_tabs() && row.closes_tabs));
-        assert!(!creates_worktrees, "New Worktree stays unavailable");
-    }
-
-    /// A second Workspace pinned through a server-side alias of the feature Worktree, which the
-    /// server reports as holding a pin once its check of `state` publishes.
-    fn pinned_through_an_alias(state: spaceterm_core::repository::PinCheckState) -> Inventory {
-        let mut initial = published(1, "main", true);
-        // This path is an opaque alias on the server. The client cannot resolve it locally.
-        let mut other = initial.workspaces[0].clone();
-        other.id = [90; 32];
-        other.pinned_directory = Some("/server/pin-alias/src".into());
-        other.root_tab = [91; 32];
-        other.tabs.truncate(1);
-        other.tabs[0].id = other.root_tab;
-        other.tabs[0].root_pane = [92; 32];
-        other.tabs[0].panes = vec![pane([92; 32], "/server/pin-alias/src")];
-        initial.workspaces.push(other);
-        let repositories = initial.repositories.as_mut().unwrap();
-        repositories.pinned_worktrees = vec![FEATURE_ROOT.into()];
-        repositories.pin_check = state;
-        initial
-    }
-
-    /// Opens the feature Worktree's menu and returns its removal state, asserting that the menu
-    /// shows `label` disabled and nothing reached the server.
-    fn feature_removal_reads(
-        initial: Inventory,
-        label: &str,
-        cx: &mut TestAppContext,
-    ) -> WorktreeRemoval {
-        use spaceterm_ui::a11y_testing::A11yTree;
-
-        let (harness, _, _, cx) = paired_harness(cx, initial);
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
-            });
-        });
-        redraw(cx);
-        let section = harness.row(cx).worktrees.unwrap();
-        let feature = section
-            .rows()
-            .find(|row| row.name.as_ref() == "app-feature")
-            .unwrap();
-        right_click(worktree_row(harness.binding, feature.worktree_id, cx), cx);
-        assert_eq!(A11yTree::read(cx).node(label)["aria"]["disabled"], true);
-        assert!(harness.edits.submitted().is_empty());
-        feature.removal
-    }
-
-    #[gpui::test]
-    fn a_machine_physical_pin_should_disable_removal_across_workspaces(cx: &mut TestAppContext) {
-        use spaceterm_core::repository::PinCheckState;
-
-        let removal = feature_removal_reads(
-            pinned_through_an_alias(PinCheckState::Ready),
-            "Unpin Directory to Remove",
-            cx,
-        );
-        assert_eq!(removal, WorktreeRemoval::HoldsPinnedDirectory);
-    }
-
-    /// A pin list from before the current check confirms nothing, and removal waits for it.
-    #[gpui::test]
-    fn removal_should_wait_while_the_machine_checks_pinned_directories(cx: &mut TestAppContext) {
-        use spaceterm_core::repository::PinCheckState;
-
-        let removal = feature_removal_reads(
-            pinned_through_an_alias(PinCheckState::Checking),
-            "Checking for Pinned Directories\u{2026}",
-            cx,
-        );
-        assert_eq!(removal, WorktreeRemoval::CheckingPinnedDirectories);
-    }
-
-    #[gpui::test]
-    fn removal_should_stay_unavailable_when_the_machine_cannot_check_pins(cx: &mut TestAppContext) {
-        use spaceterm_core::repository::PinCheckState;
-
-        let mut initial = published(1, "main", true);
-        initial.repositories.as_mut().unwrap().pin_check = PinCheckState::Unavailable;
-        let removal =
-            feature_removal_reads(initial, "Pinned Directories Couldn\u{2019}t Be Checked", cx);
-        assert_eq!(removal, WorktreeRemoval::PinnedDirectoriesUnavailable);
-    }
-
-    /// A Worktree removed outside SpaceTerm keeps its row while the server keeps its Tab there.
-    /// When it was the Workspace's own directory, the server's failed read of it keeps its last
-    /// facts, and the rows follow what git lists from a surviving Worktree: the removal, later
-    /// additions, and a prune. Nothing asks the server to recreate it, and its row opens only the
-    /// Tab it has.
-    #[gpui::test]
-    fn an_externally_removed_worktree_should_stay_missing_with_its_tab(cx: &mut TestAppContext) {
-        let both = [
-            record(MAIN_ROOT, "main", false),
-            record(FEATURE_ROOT, "feature", false),
-        ];
-        let (harness, cx) = harness(
-            cx,
-            rooted_in_feature(
-                1,
-                vec![
-                    facts(MAIN_ROOT, "main", &both),
-                    facts(FEATURE_ROOT, "feature", &both),
-                ],
-            ),
-        );
-        // The server keeps the removed directory's last facts, including its former listing.
-        let removed_source = DirectoryFacts {
-            failure: Some(RepositoryReadError::Unavailable),
-            ..facts(FEATURE_ROOT, "feature", &both)
-        };
-        let rows = |cx: &mut VisualTestContext| {
-            harness
-                .row(cx)
-                .worktrees
-                .expect("the Workspace lists its Worktrees")
-                .rows()
-                .map(|row| (row.name.to_string(), row.missing, row.has_tabs))
-                .collect::<Vec<_>>()
-        };
-        let feature_row = |cx: &mut VisualTestContext| {
-            harness
-                .row(cx)
-                .worktrees
-                .and_then(|section| {
-                    section
-                        .rows()
-                        .find(|row| row.name.as_ref() == "app-feature")
-                        .cloned()
-                })
-                .expect("the removed Worktree keeps its row")
-        };
-
-        harness.publish(
-            rooted_in_feature(
-                2,
-                vec![
-                    facts(
-                        MAIN_ROOT,
-                        "main",
-                        &[
-                            record(MAIN_ROOT, "main", false),
-                            record(FEATURE_ROOT, "feature", true),
-                        ],
-                    ),
-                    removed_source.clone(),
-                ],
-            ),
-            cx,
-        );
-        let after_removal = rows(cx);
-        let badge = harness
-            .row(cx)
-            .repository
-            .map(|badge| badge.text().to_owned());
-        harness.publish(
-            rooted_in_feature(
-                3,
-                vec![
-                    facts(
-                        MAIN_ROOT,
-                        "main",
-                        &[
-                            record(MAIN_ROOT, "main", false),
-                            record(FEATURE_ROOT, "feature", true),
-                            record(EXTRA_ROOT, "extra", false),
-                        ],
-                    ),
-                    removed_source.clone(),
-                ],
-            ),
-            cx,
-        );
-        let after_addition = rows(cx);
-        harness.publish(
-            rooted_in_feature(
-                4,
-                vec![
-                    facts(
-                        MAIN_ROOT,
-                        "main",
-                        &[
-                            record(MAIN_ROOT, "main", false),
-                            record(EXTRA_ROOT, "extra", false),
-                        ],
-                    ),
-                    removed_source,
-                ],
-            ),
-            cx,
-        );
-        let after_prune = rows(cx);
-        let pruned = feature_row(cx);
-
-        assert_eq!(
-            after_removal,
-            vec![
-                ("app".to_owned(), false, true),
-                ("app-feature".to_owned(), true, true),
-            ],
-            "a surviving Worktree's listing marks the Workspace's own Worktree Missing"
-        );
-        assert_eq!(
-            badge.as_deref(),
-            Some("feature"),
-            "the row keeps the removed directory's last Repository Status"
-        );
-        assert_eq!(
-            after_addition,
-            vec![
-                ("app".to_owned(), false, true),
-                ("app-feature".to_owned(), true, true),
-                ("app-extra".to_owned(), false, false),
-            ],
-            "a Worktree added outside SpaceTerm joins the rows"
-        );
-        assert_eq!(
-            after_prune
-                .iter()
-                .find(|(name, ..)| name == "app-extra")
-                .cloned(),
-            Some(("app-extra".to_owned(), false, false))
-        );
-        assert!(pruned.missing);
-        assert!(pruned.has_tabs && pruned.openable() && !pruned.opens_tabs());
-        assert_eq!(pruned.removal, WorktreeRemoval::Unlisted);
-        assert_eq!(harness.edits.submitted(), Vec::new());
-    }
-
-    /// A fresh window after a server restart finds the repository of a Workspace whose only Tab
-    /// is in a removed Worktree through the Main Worktree the Tab saved. The window can receive
-    /// the restarted server's inventory before the server reads any directory, and git can have
-    /// pruned the Worktree before the restart, so the Main Worktree's listing never names it. The
-    /// Tab still stays in the saved repository as a Missing Worktree, and the rows follow what git
-    /// lists from the Main Worktree: an addition and a prune.
-    #[gpui::test]
-    fn a_fresh_window_should_find_the_repository_of_a_removed_worktree_after_a_machine_restart(
-        cx: &mut TestAppContext,
-    ) {
-        let mut unread = restarted_in_removed_feature(1, &[]);
-        if let Some(snapshot) = &mut unread.repositories {
-            snapshot.directories.clear();
+    fn group(name: &str, named_at: u64) -> spaceterm_core::hierarchy::Group {
+        spaceterm_core::hierarchy::Group {
+            id: GROUP,
+            name: name.to_owned(),
+            named_at,
         }
-        let (harness, cx) = harness(cx, unread);
-        let rows = |cx: &mut VisualTestContext| {
-            let section = harness
-                .row(cx)
-                .worktrees
-                .expect("the Workspace lists its Worktrees");
-            let rows = section
-                .rows()
-                .map(|row| (row.name.to_string(), row.missing, row.has_tabs))
-                .collect::<Vec<_>>();
-            (section.repository.map(|root| root.to_string()), rows)
-        };
-
-        let before_reads = harness.row(cx).worktrees;
-        harness.publish(
-            restarted_in_removed_feature(
-                2,
-                &[
-                    record(MAIN_ROOT, "main", false),
-                    record(EXTRA_ROOT, "extra", false),
-                ],
-            ),
-            cx,
-        );
-        let after_restart = rows(cx);
-        harness.publish(
-            restarted_in_removed_feature(3, &[record(MAIN_ROOT, "main", false)]),
-            cx,
-        );
-        let after_prune = rows(cx);
-        let pruned = harness
-            .row(cx)
-            .worktrees
-            .and_then(|section| {
-                section
-                    .rows()
-                    .find(|row| row.name.as_ref() == "app-feature")
-                    .cloned()
-            })
-            .expect("the removed Worktree keeps its row");
-
-        assert_eq!(
-            before_reads, None,
-            "before the server reads any directory, one saved Worktree lists nothing"
-        );
-        assert_eq!(
-            after_restart,
-            (
-                Some(MAIN_ROOT.to_owned()),
-                vec![
-                    ("app".to_owned(), false, false),
-                    ("app-extra".to_owned(), false, false),
-                    ("app-feature".to_owned(), true, true),
-                ],
-            ),
-            "the saved Main Worktree locates the repository the pruned Worktree's Tab is in, and a \
-             Worktree added outside SpaceTerm joins the rows"
-        );
-        assert_eq!(
-            after_prune,
-            (
-                Some(MAIN_ROOT.to_owned()),
-                vec![
-                    ("app".to_owned(), false, false),
-                    ("app-feature".to_owned(), true, true),
-                ],
-            ),
-            "a Worktree pruned later leaves the rows while the Tab stays in its repository"
-        );
-        assert_eq!(pruned.removal, WorktreeRemoval::Unlisted);
-        assert!(pruned.has_tabs && pruned.openable() && !pruned.opens_tabs());
-        assert_eq!(harness.edits.submitted(), Vec::new());
     }
 
-    /// Activating a Worktree row shows its Tab, and one without Tabs opens nothing.
-    #[gpui::test]
-    fn activating_a_worktree_should_show_its_tab_without_asking_the_core(cx: &mut TestAppContext) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        let feature = harness
-            .row(cx)
-            .worktrees
-            .and_then(|section| {
-                section
-                    .rows()
-                    .find(|row| row.name.as_ref() == "app-feature")
-                    .map(|row| row.worktree_id)
-            })
-            .expect("the feature Worktree row");
-
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.handle_sidebar_event(
-                    SidebarEvent::ActivateWorktree {
-                        workspace_id: harness.binding,
-                        worktree_id: feature,
-                        focus_pane: false,
-                    },
-                    window,
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-        let active_worktree = harness.manager.read_with(cx, |manager, cx| {
-            manager
-                .workspaces
-                .workspace(harness.binding)
-                .and_then(|workspace| workspace.payload().read(cx).active_worktree())
-        });
-        let copied_root = harness.manager.read_with(cx, |manager, _| {
-            manager.worktree_root(harness.binding, feature)
-        });
-
-        assert_eq!(active_worktree, Some(feature));
-        assert_eq!(copied_root, Some(PathBuf::from(FEATURE_ROOT)));
-        assert_eq!(harness.edits.submitted(), Vec::new());
+    fn lone_workspace(id: [u8; 32], tab: [u8; 32], pane_id: [u8; 32], name: &str) -> Workspace {
+        Workspace {
+            id,
+            name: name.to_owned(),
+            name_version: 0,
+            group: None,
+            group_version: 0,
+            split_from: None,
+            pin_version: 0,
+            pinned_directory: None,
+            root_tab: tab,
+            tabs: vec![Tab {
+                id: tab,
+                root_pane: pane_id,
+                panes: vec![pane(pane_id, "/srv/third")],
+            }],
+        }
     }
 
-    const ORBIT_ROOT: &str = "/srv/orbit";
-
-    /// Facts for a directory inside the single-Worktree repository rooted at `root`.
-    fn facts_within(directory: &str, root: &str, branch: &str) -> DirectoryFacts {
-        let mut facts = facts(directory, branch, &[record(root, branch, false)]);
-        if let Some(repository) = &mut facts.repository {
-            repository.root = root.into();
-        }
-        if let Some(worktrees) = &mut facts.worktrees {
-            worktrees.main_root = root.into();
-            worktrees.current = Some(0);
-        }
-        facts
-    }
-
-    /// The Workspace in `app` whose Root Tab stays in the Main Worktree while its Root Pane is in
-    /// `root_pane`: a directory of `app`, or the other repository `orbit`.
-    fn root_pane_in(revision: u64, root_pane: &str) -> Inventory {
-        let mut inventory = published(revision, "main", true);
-        inventory.revision = revision;
-        inventory.workspaces[0].tabs[0].panes = vec![pane(ROOT_PANE, root_pane)];
-        if let Some(snapshot) = &mut inventory.repositories {
-            let listed = [
-                record(MAIN_ROOT, "main", false),
-                record(FEATURE_ROOT, "feature", false),
-            ];
-            let mut source = facts("/srv/app/src", "main", &listed);
-            if let Some(repository) = &mut source.repository {
-                repository.root = MAIN_ROOT.into();
-            }
-            if let Some(worktrees) = &mut source.worktrees {
-                worktrees.current = Some(0);
-            }
-            snapshot
-                .directories
-                .extend([facts_within(ORBIT_ROOT, ORBIT_ROOT, "trunk"), source]);
-        }
+    /// This Mac's Workspaces: Other alone, then Build and Third, both in `group`.
+    fn grouped(group: Option<spaceterm_core::hierarchy::Group>) -> Inventory {
+        let mut inventory = with_other(published(1, "main", true));
+        // A new organization revision, so the window reads it.
+        inventory.revision = 2;
+        inventory.workspaces[1].group = group.clone();
+        inventory.workspaces.push(Workspace {
+            group,
+            ..lone_workspace(THIRD_WORKSPACE, THIRD_TAB, THIRD_PANE, "Third")
+        });
         inventory
     }
 
-    /// A repository with only its Main Worktree discloses no section. Its Workspace row still
-    /// describes that Worktree while the Root Pane is in another repository.
-    #[gpui::test]
-    fn a_workspace_row_should_describe_its_only_worktree_while_its_pane_is_outside(
-        cx: &mut TestAppContext,
-    ) {
-        let mut outside = published(1, "main", false);
-        let workspace = &mut outside.workspaces[0];
-        workspace.tabs[0].panes = vec![pane(ROOT_PANE, ORBIT_ROOT)];
-        workspace.tabs[1].worktree = Some(MAIN_ROOT.into());
-        workspace.tabs[1].panes = vec![pane(FEATURE_PANE, MAIN_ROOT)];
-        if let Some(snapshot) = &mut outside.repositories {
-            snapshot
-                .directories
-                .push(facts_within(ORBIT_ROOT, ORBIT_ROOT, "trunk"));
-        }
-        let (harness, cx) = harness(cx, outside);
-
-        let row = harness.row(cx);
-
-        assert_eq!(row.worktrees, None);
-        assert_eq!(
-            (
-                row.path.to_string(),
-                row.repository.map(|badge| badge.text().to_owned())
-            ),
-            (MAIN_ROOT.to_owned(), Some("main".to_owned())),
-            "the row keeps its repository's directory and branch"
-        );
-        assert_eq!(
-            row.tooltip.as_ref(),
-            format!("{CORE_WORKSPACE_BADGE}: {MAIN_ROOT}\n{OUTSIDE_PANE_LABEL}: {ORBIT_ROOT}"),
-            "the tooltip names the Worktree the row shows, then where the Pane is"
-        );
-    }
-
-    /// A Core older than ADR 0020's one-repository rule lets the Root Tab leave while another Tab
-    /// stays in a repository with only its Main Worktree. Both Tabs keep a row that shows them.
-    #[gpui::test]
-    fn a_tab_an_older_core_left_outside_should_keep_a_row_beside_the_only_worktree(
-        cx: &mut TestAppContext,
-    ) {
-        const NOTES: &str = "/srv/notes";
-        let mut older = published(1, "main", false);
-        let workspace = &mut older.workspaces[0];
-        workspace.tabs[0].worktree = None;
-        workspace.tabs[0].worktree_repository = None;
-        workspace.tabs[0].panes = vec![pane(ROOT_PANE, NOTES)];
-        workspace.tabs[1].worktree = Some(MAIN_ROOT.into());
-        workspace.tabs[1].panes = vec![pane(FEATURE_PANE, MAIN_ROOT)];
-        if let Some(snapshot) = &mut older.repositories {
-            snapshot.directories.push(DirectoryFacts {
-                inside_git_directory: false,
-                directory: NOTES.into(),
-                repository: None,
-                worktrees: None,
-                failure: None,
-            });
-        }
-        let (harness, cx) = harness(cx, older);
-        let active_worktree = |cx: &mut VisualTestContext| {
-            harness.manager.read_with(cx, |manager, cx| {
-                manager
-                    .workspaces
-                    .workspace(harness.binding)
-                    .and_then(|workspace| workspace.payload().read(cx).active_worktree())
-            })
-        };
-        let activate = |event: SidebarEvent, cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                harness.manager.update(cx, |manager, cx| {
-                    manager.handle_sidebar_event(event, window, cx);
-                });
-            });
-            cx.run_until_parked();
-        };
-
-        let rows = harness
-            .row(cx)
-            .worktrees
-            .expect("the only Worktree keeps a row beside the Tab outside it")
-            .rows()
-            .map(|row| (row.name.to_string(), row.worktree_id, row.has_tabs))
-            .collect::<Vec<_>>();
-        let outside = active_worktree(cx);
-        let [(_, app, _)] = rows.as_slice() else {
-            panic!("one Worktree row, got {rows:?}");
-        };
-        activate(
-            SidebarEvent::ActivateWorktree {
-                workspace_id: harness.binding,
-                worktree_id: *app,
-                focus_pane: false,
-            },
-            cx,
-        );
-        let inside = active_worktree(cx);
-        activate(
-            SidebarEvent::Activate {
-                workspace_id: harness.binding,
-                focus_pane: false,
-            },
-            cx,
-        );
-
-        assert_eq!(rows, [("app".to_owned(), *app, true)]);
-        assert_eq!(
-            (outside, inside, active_worktree(cx)),
-            (None, Some(*app), None),
-            "the Worktree row shows its Tab and the Workspace row shows the Tab outside it"
-        );
-    }
-
-    /// A Core older than ADR 0020's one-repository rule lets the Root Tab follow into another
-    /// repository while a second Tab stays in the first. The Workspace lists the Root Tab's
-    /// repository, and its row shows the Tab the listing has no row for.
-    #[gpui::test]
-    fn a_tab_an_older_core_left_in_another_repository_should_show_with_the_workspace_row(
-        cx: &mut TestAppContext,
-    ) {
-        let mut older = published(1, "main", false);
-        let workspace = &mut older.workspaces[0];
-        workspace.tabs[0].worktree = Some(ORBIT_ROOT.into());
-        workspace.tabs[0].worktree_repository = Some(ORBIT_ROOT.into());
-        workspace.tabs[0].panes = vec![pane(ROOT_PANE, ORBIT_ROOT)];
-        workspace.tabs[1].worktree = Some(MAIN_ROOT.into());
-        workspace.tabs[1].panes = vec![pane(FEATURE_PANE, MAIN_ROOT)];
-        if let Some(snapshot) = &mut older.repositories {
-            snapshot
-                .directories
-                .push(facts_within(ORBIT_ROOT, ORBIT_ROOT, "trunk"));
-        }
-        let (harness, cx) = harness(cx, older);
-        let active_worktree = |cx: &mut VisualTestContext| {
-            harness.manager.read_with(cx, |manager, cx| {
-                manager
-                    .workspaces
-                    .workspace(harness.binding)
-                    .and_then(|workspace| workspace.payload().read(cx).active_worktree())
-            })
-        };
-
-        let rows = harness
-            .row(cx)
-            .worktrees
-            .expect("the Root Tab's Worktree keeps a row beside the Tab outside its repository")
-            .rows()
-            .map(|row| (row.name.to_string(), row.worktree_id))
-            .collect::<Vec<_>>();
-        let listed = active_worktree(cx);
+    /// Publishes `inventory` as This Mac's complete inventory, and reads it.
+    fn publish_local(harness: &Harness, inventory: Inventory, cx: &mut VisualTestContext) {
+        harness.edits.set_inventory(inventory);
         cx.update(|window, cx| {
             harness.manager.update(cx, |manager, cx| {
-                manager.handle_sidebar_event(
-                    SidebarEvent::Activate {
-                        workspace_id: harness.binding,
-                        focus_pane: false,
-                    },
-                    window,
-                    cx,
-                );
+                manager.sync_workspaces(MachineKey::LOCAL, window, cx);
             });
         });
         cx.run_until_parked();
-
-        let [(name, orbit)] = rows.as_slice() else {
-            panic!("one Worktree row, got {rows:?}");
-        };
-        assert_eq!(name, "orbit");
-        assert_eq!(
-            (listed, active_worktree(cx)),
-            (Some(*orbit), None),
-            "the Workspace row shows the Tab in the repository it does not list"
-        );
     }
 
-    /// A pinned Workspace in a repository with only its Main Worktree keeps its Pinned Directory
-    /// on its row while its Pane is elsewhere in the Worktree.
-    #[gpui::test]
-    fn a_pinned_workspace_row_should_keep_its_pinned_directory_in_its_only_worktree(
+    /// A window presenting `inventory`, which [`grouped`] built, with Third attached.
+    fn grouped_harness(
         cx: &mut TestAppContext,
-    ) {
-        let mut pinned = published(1, "main", false);
-        let workspace = &mut pinned.workspaces[0];
-        workspace.pinned_directory = Some(MAIN_ROOT.into());
-        workspace.tabs.retain(|tab| tab.id == ROOT_TAB);
-        workspace.tabs[0].panes = vec![pane(ROOT_PANE, "/srv/app/src")];
-        let (harness, cx) = harness(cx, pinned);
-
-        let row = harness.row(cx);
-
-        assert!(row.pinned && row.worktrees.is_none());
-        assert_eq!(row.path.as_ref(), MAIN_ROOT);
-    }
-
-    /// A Worktree row kept for a Tab whose Pane left it names the Worktree's own directory and
-    /// branch, and tells where that Pane is instead. Inside the Worktree, the row still follows
-    /// the Pane. Selecting the row shows the Tab it keeps.
-    #[gpui::test]
-    fn a_worktree_row_should_describe_its_worktree_after_its_pane_leaves(cx: &mut TestAppContext) {
-        let (harness, cx) = harness(cx, root_pane_in(1, "/srv/app/src"));
-        let app_row = |cx: &mut VisualTestContext| {
-            let section = harness.row(cx).worktrees.expect("the Worktree rows");
-            assert_eq!(
-                section
-                    .rows()
-                    .map(|row| row.name.to_string())
-                    .collect::<Vec<_>>(),
-                ["app", "app-feature"],
-                "the Workspace lists its own repository wherever its Root Pane is"
-            );
-            let row = section
-                .rows()
-                .next()
-                .cloned()
-                .expect("the app Worktree row");
-            (
-                row.worktree_id,
-                (
-                    row.name.to_string(),
-                    row.directory.to_string(),
-                    row.directory_tooltip.to_string(),
-                    row.repository.map(|badge| badge.text().to_owned()),
-                    row.outside_pane_directory
-                        .map(|directory| directory.to_string()),
-                ),
-            )
-        };
-
-        let mark = |cx: &mut VisualTestContext| {
-            let (app, _) = app_row(cx);
-            cx.debug_bounds(
-                format!("worktree-row-{}-{app}-outside-pane", harness.binding.get()).leak(),
-            )
-        };
-
-        let (_, inside) = app_row(cx);
-        let unmarked = mark(cx);
-        harness.publish(root_pane_in(2, ORBIT_ROOT), cx);
-        let (app, outside) = app_row(cx);
-        let marked = mark(cx);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.handle_sidebar_event(
-                    SidebarEvent::ActivateWorktree {
-                        workspace_id: harness.binding,
-                        worktree_id: app,
-                        focus_pane: false,
-                    },
-                    window,
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-        let active_worktree = harness.manager.read_with(cx, |manager, cx| {
-            manager
-                .workspaces
-                .workspace(harness.binding)
-                .and_then(|workspace| workspace.payload().read(cx).active_worktree())
-        });
-
-        assert_eq!(
-            inside,
-            (
-                "app".to_owned(),
-                "/srv/app/src".to_owned(),
-                "/srv/app/src".to_owned(),
-                Some("main".to_owned()),
-                None,
-            ),
-            "inside its Worktree, the row follows the Pane"
-        );
-        assert_eq!(
-            outside,
-            (
-                "app".to_owned(),
-                MAIN_ROOT.to_owned(),
-                MAIN_ROOT.to_owned(),
-                Some("main".to_owned()),
-                Some(ORBIT_ROOT.to_owned()),
-            ),
-            "outside its Worktree, the row keeps the Worktree's directory and branch and names \
-             the Pane's directory apart"
-        );
-        assert_eq!(unmarked, None, "a row whose Pane is inside draws no mark");
-        assert!(
-            marked.is_some_and(|mark| mark.size.width > px(0.0)),
-            "a row whose Pane left draws the outside mark, got {marked:?}"
-        );
-        assert_eq!(active_worktree, Some(app));
-        assert_eq!(harness.edits.submitted(), Vec::new());
-    }
-
-    /// The Workspace with only its Root Tab, whose Root Pane is in `directory`. The server keeps
-    /// the Tab's `membership` and has read `directories`. It keeps reading the Worktree a Tab is
-    /// in, so a pending read of the Root Pane's new directory leaves the old repository's facts.
-    fn following_root_pane(
-        revision: u64,
-        directory: &str,
-        membership: Option<&str>,
-        directories: Vec<DirectoryFacts>,
-    ) -> Inventory {
-        let mut inventory = published(revision, "main", false);
-        inventory.revision = revision;
-        let workspace = &mut inventory.workspaces[0];
-        workspace.tabs.retain(|tab| tab.id == ROOT_TAB);
-        workspace.tabs[0].worktree = membership.map(PathBuf::from);
-        workspace.tabs[0].worktree_repository = membership.map(PathBuf::from);
-        workspace.tabs[0].panes = vec![pane(ROOT_PANE, directory)];
-        if let Some(snapshot) = &mut inventory.repositories {
-            snapshot.directories = directories;
-        }
-        inventory
-    }
-
-    /// The server publishes a Root Pane's new directory before it reads Git there. Its read then
-    /// reports the directory's repository before it lists that repository's Worktrees, and the
-    /// server keeps the Root Tab's saved membership until the listing arrives. Through that window
-    /// the row presents the repository the Tab is still in, so a `cd` between repositories, or out
-    /// of one and back, never flashes a Worktree group.
-    #[gpui::test]
-    fn a_root_tab_moving_between_repositories_should_flash_no_worktree_group(
-        cx: &mut TestAppContext,
-    ) {
-        const OUTSIDE: &str = "/srv/notes";
-        let app = || facts_within(MAIN_ROOT, MAIN_ROOT, "main");
-        let orbit = || facts_within(ORBIT_ROOT, ORBIT_ROOT, "trunk");
-        let unlisted = |facts: DirectoryFacts| DirectoryFacts {
-            worktrees: None,
-            ..facts
-        };
-        let outside = DirectoryFacts {
-            inside_git_directory: false,
-            directory: OUTSIDE.into(),
-            repository: None,
-            worktrees: None,
-            failure: None,
-        };
-        let steps = [
-            following_root_pane(2, ORBIT_ROOT, Some(MAIN_ROOT), vec![app()]),
-            following_root_pane(
-                3,
-                ORBIT_ROOT,
-                Some(MAIN_ROOT),
-                vec![app(), unlisted(orbit())],
-            ),
-            following_root_pane(4, ORBIT_ROOT, Some(ORBIT_ROOT), vec![orbit()]),
-            following_root_pane(5, OUTSIDE, Some(ORBIT_ROOT), vec![orbit()]),
-            following_root_pane(6, OUTSIDE, None, vec![outside]),
-            following_root_pane(7, MAIN_ROOT, None, vec![]),
-            following_root_pane(8, MAIN_ROOT, None, vec![unlisted(app())]),
-            following_root_pane(9, MAIN_ROOT, Some(MAIN_ROOT), vec![app()]),
-        ];
-        let (harness, cx) = harness(
-            cx,
-            following_root_pane(1, MAIN_ROOT, Some(MAIN_ROOT), vec![app()]),
-        );
-
-        let mut presented = vec![harness.row(cx).worktrees.is_some()];
-        for step in steps {
-            harness.publish(step, cx);
-            presented.push(harness.row(cx).worktrees.is_some());
-        }
-
-        assert_eq!(
-            presented,
-            vec![false; 9],
-            "no Worktree group appears before, during, or after any read"
-        );
-        assert_eq!(harness.edits.submitted(), Vec::new());
-    }
-
-    /// A linked Worktree inside the Main Worktree's directory is its own: a Pane that moved into
-    /// it has left the Main Worktree, though its directory starts with the Main Worktree's root.
-    /// A later failed read keeps the nested Worktree the server last read there.
-    #[gpui::test]
-    fn a_pane_in_a_nested_worktree_should_be_outside_the_main_worktree(cx: &mut TestAppContext) {
-        const NESTED_ROOT: &str = "/srv/app/.worktrees/nested";
-        let listed = [
-            record(MAIN_ROOT, "main", false),
-            record(NESTED_ROOT, "nested", false),
-        ];
-        let nested = |revision: u64, failure: Option<RepositoryReadError>| {
-            let mut inventory = root_pane_in(revision, NESTED_ROOT);
-            if let Some(snapshot) = &mut inventory.repositories {
-                // The server keeps a failed read's last repository and Worktree listing.
-                snapshot.directories.push(DirectoryFacts {
-                    failure,
-                    ..facts(NESTED_ROOT, "nested", &listed)
-                });
-            }
-            inventory
-        };
-        let (harness, cx) = harness(cx, nested(1, None));
-        let app_row = |cx: &mut VisualTestContext| {
-            let row = harness
-                .row(cx)
-                .worktrees
-                .and_then(|section| {
-                    section
-                        .rows()
-                        .find(|row| row.name.as_ref() == "app")
-                        .cloned()
-                })
-                .expect("the Main Worktree keeps the Root Tab");
-            (
-                row.directory.to_string(),
-                row.repository.map(|badge| badge.text().to_owned()),
-                row.outside_pane_directory
-                    .map(|directory| directory.to_string()),
-            )
-        };
-
-        let read = app_row(cx);
-        harness.publish(nested(2, Some(RepositoryReadError::Unavailable)), cx);
-        let failed = app_row(cx);
-
-        let outside = (
-            MAIN_ROOT.to_owned(),
-            Some("main".to_owned()),
-            Some(NESTED_ROOT.to_owned()),
-        );
-        assert_eq!(read, outside);
-        assert_eq!(
-            failed, outside,
-            "a failed read keeps the Pane in the nested Worktree it was last read in"
-        );
-    }
-
-    /// The Workspace, active, with its two Worktree rows disclosed.
-    fn active_harness(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
+        inventory: Inventory,
+    ) -> (Harness, &mut VisualTestContext) {
         let (harness, cx) = harness(cx, published(1, "main", true));
+        publish_local(&harness, inventory, cx);
         cx.update(|window, cx| {
             harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
+                manager.attach_detached_workspace(MachineKey::LOCAL, THIRD_WORKSPACE, window, cx);
             });
         });
         cx.run_until_parked();
         (harness, cx)
     }
 
-    fn worktree_ids(
-        harness: &Harness,
-        cx: &mut VisualTestContext,
-    ) -> (crate::domain::WorktreeId, crate::domain::WorktreeId) {
-        let section = harness.row(cx).worktrees.expect("the Worktree rows");
-        let rows: Vec<_> = section.rows().map(|row| row.worktree_id).collect();
-        (rows[0], rows[1])
-    }
-
-    /// New Tab in a Worktree with two Tabs, pressed twice before the server answers, keeps the
-    /// Worktree's Tabs in the strip and opens the latest new Tab there, even when a reading that
-    /// does not yet carry the new Tabs arrives in between.
-    #[gpui::test]
-    fn new_tabs_in_a_worktree_should_stay_in_its_strip_before_the_core_answers(
-        cx: &mut TestAppContext,
-    ) {
-        let with_second_main_tab = |revision| {
-            let mut inventory = published(revision, "main", true);
-            let mut second = inventory.workspaces[0].tabs[0].clone();
-            second.id = [70; 32];
-            second.root_pane = [71; 32];
-            second.panes[0].id = second.root_pane;
-            inventory.workspaces[0].tabs.push(second);
-            inventory
-        };
-        let (harness, cx) = harness(cx, with_second_main_tab(1));
-        let (main, _) = worktree_ids(&harness, cx);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
-                manager.handle_sidebar_event(
-                    SidebarEvent::ActivateWorktree {
-                        workspace_id: harness.binding,
-                        worktree_id: main,
-                        focus_pane: true,
-                    },
-                    window,
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-        let tabs = harness.manager.read_with(cx, |manager, _| {
-            manager
-                .workspaces
-                .workspace(harness.binding)
-                .expect("the Workspace")
-                .payload()
-                .clone()
-        });
-        let existing = tabs.read_with(cx, |tabs, _| tabs.worktree_tab_ids(main));
-        let strip = |cx: &mut VisualTestContext| {
-            tabs.read_with(cx, |tabs, cx| {
-                (
-                    tabs.active_worktree(),
-                    tabs.worktree_tab_ids(main),
-                    tabs.active_terminal_identity(cx).0,
-                )
-            })
-        };
-
-        for _ in 0..2 {
-            cx.update(|window, cx| tabs.update(cx, |tabs, cx| tabs.create_tab(window, cx)));
-        }
-        cx.run_until_parked();
-        let created = strip(cx);
-        harness.publish(with_second_main_tab(2), cx);
-        let after_reading = strip(cx);
-
-        assert_eq!(existing.len(), 2, "the main Worktree starts with two Tabs");
-        for (active_worktree, ids, active_tab) in [&created, &after_reading] {
-            assert_eq!(*active_worktree, Some(main), "the Active Worktree stays");
-            assert_eq!(ids.len(), 4, "each request adds one distinct Tab");
-            assert_eq!(ids[..2], existing[..], "existing Tabs keep their order");
-            assert_eq!(*active_tab, ids[3], "the latest new Tab is active");
-        }
-        assert_eq!(after_reading, created);
-    }
-
-    #[gpui::test]
-    fn worktree_menu_new_tab_uses_its_recent_tabs_focused_pane(cx: &mut TestAppContext) {
-        use spaceterm_core::hierarchy::Mutation;
-        use spaceterm_core::worktree::Operation;
-
-        let mut initial = published(1, "main", true);
-        let mut recent = initial.workspaces[0].tabs[1].clone();
-        recent.id = [70; 32];
-        recent.root_pane = [71; 32];
-        recent.panes[0].id = recent.root_pane;
-        let mut child = pane([72; 32], "/srv/app-feature/src");
-        child.source = Some(recent.root_pane);
-        recent.panes.push(child);
-        initial.workspaces[0].tabs.push(recent);
-        let (harness, cx) = harness(cx, initial);
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
-                manager
-                    .workspaces
-                    .workspace(harness.binding)
-                    .unwrap()
-                    .payload()
-                    .update(cx, |tabs, cx| {
-                        tabs.open_accepted([70; 32], window, cx);
-                    });
-            });
-        });
-        redraw(cx);
-        cx.dispatch_action(crate::ui::FocusPaneRight);
-        cx.run_until_parked();
-        let (main, feature) = worktree_ids(&harness, cx);
-        click(worktree_row(harness.binding, main, cx), cx);
+    /// The sidebar's items, as `Name` for a Workspace alone and `Group [Members]` for a Group.
+    fn layout(harness: &Harness, cx: &mut VisualTestContext) -> Vec<String> {
         cx.update(|_, cx| {
-            let sidebar = harness.manager.read(cx).sidebar.clone();
-            sidebar.update(cx, |_, cx| {
-                cx.emit(SidebarEvent::WorktreeCommand {
-                    workspace_id: harness.binding,
-                    worktree_id: feature,
-                    command: WorktreeMenuCommand::NewTab,
-                });
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(
-            harness.edits.submitted(),
-            [Mutation::Worktree(Operation::OpenTab {
-                workspace: WORKSPACE,
-                source: Some([72; 32]),
-                root: MAIN_ROOT.into(),
-                path: FEATURE_ROOT.into(),
-                control: spaceterm_core::hierarchy::CreateControl::Creator,
-            })]
-        );
-    }
-
-    #[gpui::test]
-    fn worktree_context_menu_should_fill_its_row_until_dismissed(cx: &mut TestAppContext) {
-        let (harness, _, _, cx) = paired_harness(cx, published(1, "main", true));
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
-            });
-        });
-        redraw(cx);
-        let (_, feature) = worktree_ids(&harness, cx);
-        let row = worktree_row(harness.binding, feature, cx);
-        let chip = format!("worktree-row-{}-{feature}-selection", harness.binding.get()).leak();
-        let before = sidebar_chip_accent(chip, cx);
-        right_click(row, cx);
-        let open = sidebar_chip_accent(chip, cx);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        let dismissed = sidebar_chip_accent(chip, cx);
-
-        assert_eq!(
-            (before, open, dismissed),
-            ((false, false), (true, false), (false, false))
-        );
-    }
-
-    #[gpui::test]
-    fn worktree_rows_copy_the_path_and_confirm_their_machine_tabs(cx: &mut TestAppContext) {
-        use spaceterm_core::hierarchy::{
-            CloseInventory, CloseTarget as MachineCloseTarget, ConfirmedPane, Mutation, Outcome,
-        };
-        let mut initial = published(1, "main", true);
-        let mut second = initial.workspaces[0].tabs[1].clone();
-        second.id = [70; 32];
-        second.root_pane = [71; 32];
-        second.panes[0].id = second.root_pane;
-        initial.workspaces[0].tabs.push(second);
-        initial.close = Some(CloseInventory {
-            controls: Vec::new(),
-            boot: [9; 32],
-            sessions: initial.workspaces[0]
-                .tabs
-                .iter()
-                .flat_map(|t| &t.panes)
-                .map(|p| ConfirmedPane {
-                    id: p.id,
-                    session: None,
-                })
-                .collect(),
-        });
-        let (harness, cx) = harness(cx, initial.clone());
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
-            });
-        });
-        redraw(cx);
-        let (_, feature) = worktree_ids(&harness, cx);
-        right_click(worktree_row(harness.binding, feature, cx), cx);
-        click("worktree-menu-row-copy-path", cx);
-        assert_eq!(
-            cx.update(|_, cx| cx.read_from_clipboard().and_then(|item| item.text())),
-            Some(FEATURE_ROOT.into())
-        );
-        right_click(worktree_row(harness.binding, feature, cx), cx);
-        click("worktree-menu-row-close-tabs", cx);
-        assert!(
-            harness.edits.submitted().is_empty(),
-            "confirmation sends nothing"
-        );
-        assert!(
-            spaceterm_ui::a11y_testing::A11yTree::read(cx)
-                .find("Close Tabs?")
-                .is_some()
-        );
-        click("modal-action-close-confirm", cx);
-        let target = MachineCloseTarget::Worktree {
-            workspace: WORKSPACE,
-            tab: FEATURE_TAB,
-        };
-        assert_eq!(
-            harness.edits.submitted(),
-            [Mutation::Close {
-                target,
-                confirmation: initial.close_confirmation(target).unwrap()
-            }]
-        );
-        assert!(
-            harness
-                .row(cx)
-                .worktrees
-                .unwrap()
-                .rows()
-                .any(|row| row.worktree_id == feature && !row.has_tabs),
-            "the approved close hides the Tabs and keeps their Git Worktree row"
-        );
-        harness.manager.read_with(cx, |manager, _| {
-            assert_eq!(
-                manager.binding.local().unwrap().latest_inventory(),
-                Some(&with_other(initial.clone())),
-                "optimistic presentation changes no server membership"
-            );
-        });
-        harness
-            .edits
-            .answer(Outcome::Accepted { target: WORKSPACE });
-        initial.workspaces[0].tabs.retain(|tab| tab.id == ROOT_TAB);
-        initial.revision += 1;
-        harness.publish(initial, cx);
-        assert!(
-            harness
-                .row(cx)
-                .worktrees
-                .unwrap()
-                .rows()
-                .any(|row| row.worktree_id == feature && !row.has_tabs),
-            "the Git Worktree row remains"
-        );
-    }
-
-    mod worktree_fallback {
-        include!("worktrees/fallback_tests.rs");
-    }
-
-    #[gpui::test]
-    fn a_disclosure_chevron_should_trail_the_workspace_name(cx: &mut TestAppContext) {
-        let (harness, cx) = active_harness(cx);
-        redraw(cx);
-        let id = harness.binding.get();
-        let name = cx
-            .debug_bounds(format!("workspace-row-name-{id}").leak())
-            .expect("the Workspace name");
-        let disclosure = cx
-            .debug_bounds(format!("workspace-disclosure-{id}-expanded").leak())
-            .expect("the disclosure chevron");
-        let group = cx
-            .debug_bounds(format!("workspace-group-{id}").leak())
-            .expect("the Workspace group");
-
-        click(format!("workspace-disclosure-{id}-expanded").leak(), cx);
-        let collapsed_name = cx
-            .debug_bounds(format!("workspace-row-name-{id}").leak())
-            .expect("the Workspace name");
-        let collapsed = cx
-            .debug_bounds(format!("workspace-disclosure-{id}-collapsed").leak())
-            .expect("the collapsed disclosure chevron");
-        let branch = cx
-            .debug_bounds(format!("workspace-row-branch-{id}").leak())
-            .expect("line 2's branch");
-
-        assert!(
-            disclosure.left() >= name.right() && disclosure.right() > group.right() - px(40.0),
-            "the chevron trails the Workspace name at the row's end"
-        );
-        assert_eq!(
-            (collapsed.center().y, branch.right()),
-            (collapsed_name.center().y, collapsed.right()),
-            "a collapsed row's chevron trails line 1, so line 2 runs to the row's end"
-        );
-    }
-
-    #[gpui::test]
-    fn a_focused_git_workspace_row_should_collapse_and_expand_from_the_keyboard(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = active_harness(cx);
-        let expanded = |cx: &mut VisualTestContext| {
-            harness.manager.read_with(cx, |manager, cx| {
-                manager
-                    .worktree_section(harness.binding, cx)
-                    .unwrap()
-                    .expanded
-            })
-        };
-        cx.update(|window, cx| {
             harness
                 .manager
-                .update(cx, |manager, cx| manager.toggle_sidebar_focus(window, cx));
-        });
-        cx.simulate_keystrokes("up");
-        cx.run_until_parked();
-        let mut states = vec![expanded(cx)];
-
-        for key in ["enter", "space", "left", "left", "right", "right"] {
-            cx.simulate_keystrokes(key);
-            cx.run_until_parked();
-            states.push(expanded(cx));
-        }
-
-        assert_eq!(states, [true, false, true, false, false, true, true]);
-        assert!(
-            cx.update(|window, cx| harness.manager.read(cx).sidebar.read(cx).is_focused(window)),
-            "toggling keeps the keyboard in the sidebar"
-        );
+                .read(cx)
+                .sidebar_items(cx)
+                .into_iter()
+                .map(|item| match item {
+                    crate::ui::workspace_sidebar::SidebarItem::Workspace(row) => {
+                        row.name.to_string()
+                    }
+                    crate::ui::workspace_sidebar::SidebarItem::Group(group) => format!(
+                        "{} [{}]{}",
+                        group.name,
+                        group
+                            .members
+                            .iter()
+                            .map(|member| member.name.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        if group.expanded { "" } else { " collapsed" }
+                    ),
+                })
+                .collect()
+        })
     }
 
-    #[gpui::test]
-    fn worktree_rows_should_match_a_two_line_workspace_row_height(cx: &mut TestAppContext) {
-        let (harness, cx) = active_harness(cx);
-        let (_, feature) = worktree_ids(&harness, cx);
-        redraw(cx);
-        let row = worktree_row(harness.binding, feature, cx);
-        let worktree = cx.debug_bounds(row).expect("the feature Worktree row");
-
-        harness.manager.update(cx, |manager, cx| {
-            manager.set_worktrees_expanded(harness.binding, false);
-            cx.notify();
-        });
-        cx.run_until_parked();
-        redraw(cx);
-        let workspace = cx
-            .debug_bounds(format!("workspace-row-{}-active", harness.binding.get()).leak())
-            .expect("the collapsed Workspace row");
-
-        assert_eq!(worktree.size.height, workspace.size.height);
-    }
-
-    /// Arrows show the Tabs of each Worktree row they stand on, Left and Right collapse and
-    /// expand the group without changing the Active Worktree, and Return moves typing to it.
-    #[gpui::test]
-    fn the_keyboard_should_walk_worktrees_and_return_to_the_pane(cx: &mut TestAppContext) {
-        let (harness, cx) = active_harness(cx);
-        let (main, feature) = worktree_ids(&harness, cx);
-        let sidebar_focus = harness
-            .manager
-            .read_with(cx, |manager, cx| manager.sidebar.read(cx).focus_handle());
-        let active_worktree = |cx: &mut VisualTestContext| {
-            harness.manager.read_with(cx, |manager, cx| {
-                manager
-                    .workspaces
-                    .workspace(harness.binding)
-                    .and_then(|workspace| workspace.payload().read(cx).active_worktree())
-            })
-        };
-        let initial = active_worktree(cx);
-        cx.update(|window, cx| sidebar_focus.focus(window, cx));
-        cx.run_until_parked();
-
-        let mut steps = Vec::new();
-        for keys in ["down", "left", "left", "right", "down down", "enter"] {
-            cx.simulate_keystrokes(keys);
-            cx.run_until_parked();
-            steps.push((selected_tree_item_labels(cx), active_worktree(cx)));
-        }
-
-        let step = |selected: &str, worktree| (vec![selected.to_owned()], Some(worktree));
-        assert_eq!(initial, Some(main));
-        assert_eq!(
-            steps,
-            [
-                step("app-feature", feature),
-                step("Build", feature),
-                step("Build", feature),
-                step("Build", feature),
-                step("app-feature", feature),
-                step("app-feature", feature),
-            ]
-        );
-        assert!(
-            cx.update(|window, _| !sidebar_focus.is_focused(window)),
-            "Return moves typing to the Worktree's Tab"
-        );
-        assert_eq!(harness.edits.submitted(), Vec::new());
-    }
-
-    /// A secondary click on another Worktree row opens its menu and keeps the selection, and
-    /// Escape returns typing to the Pane.
-    #[gpui::test]
-    fn a_worktree_menu_should_keep_the_selection_and_return_typing_to_the_pane(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = active_harness(cx);
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        let (_, feature) = worktree_ids(&harness, cx);
-        redraw(cx);
-        let selected = selected_tree_item_labels(cx);
-
-        right_click(worktree_row(harness.binding, feature, cx), cx);
-        let selected_with_menu = selected_tree_item_labels(cx);
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-
-        assert_eq!(selected_with_menu, selected);
-        assert!(
-            active_terminal_has_input_focus(&harness.manager, cx),
-            "Escape returns typing to the Pane"
-        );
-    }
-
-    /// Turns on the motion of rows that come, go, and move, as a test that inspects it needs.
-    fn animate(cx: &mut VisualTestContext) {
-        cx.update(|_, cx| cx.set_global(crate::ui::drag_and_drop::AnimatePresence));
-    }
-
-    /// Turns on Reduce Motion, as the person's system setting does.
-    fn reduce_motion(cx: &mut VisualTestContext) {
-        cx.update(|_, cx| cx.remove_global::<crate::ui::drag_and_drop::AnimatePresence>());
-    }
-
-    /// Draws the frame a quarter of the way through a row's growth after the last one.
-    fn quarter_frame(cx: &mut VisualTestContext) {
-        cx.executor()
-            .advance_clock(crate::ui::drag_and_drop::PRESENCE_DURATION / 4);
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-    }
-
-    fn bounds_of(selector: String, cx: &mut VisualTestContext) -> gpui::Bounds<Pixels> {
-        cx.debug_bounds(selector.clone().leak())
-            .unwrap_or_else(|| panic!("{selector} was not rendered"))
-    }
-
-    /// The Workspace row of `workspace_id`, which reads as active or not.
-    fn workspace_row_bounds(
-        workspace_id: WorkspaceId,
-        cx: &mut VisualTestContext,
-    ) -> gpui::Bounds<Pixels> {
-        let id = workspace_id.get();
-        cx.debug_bounds(format!("workspace-row-{id}-active").leak())
-            .or_else(|| cx.debug_bounds(format!("workspace-row-{id}-inactive").leak()))
-            .unwrap_or_else(|| panic!("the row of Workspace {id} was not rendered"))
-    }
-
-    fn group_bounds(workspace_id: WorkspaceId, cx: &mut VisualTestContext) -> gpui::Bounds<Pixels> {
-        bounds_of(format!("workspace-group-{}", workspace_id.get()), cx)
-    }
-
-    fn workspace_chip(
-        workspace_id: WorkspaceId,
-        cx: &mut VisualTestContext,
-    ) -> gpui::Point<Pixels> {
-        bounds_of(
-            format!("workspace-row-selection-{}", workspace_id.get()),
-            cx,
-        )
-        .origin
-    }
-
-    fn worktree_chip(
-        workspace_id: WorkspaceId,
-        worktree_id: crate::domain::WorktreeId,
-        cx: &mut VisualTestContext,
-    ) -> gpui::Point<Pixels> {
-        bounds_of(
-            format!(
-                "worktree-row-{}-{worktree_id}-selection",
-                workspace_id.get()
-            ),
-            cx,
-        )
-        .origin
-    }
-
-    fn worktrees_disclosed(harness: &Harness, cx: &mut VisualTestContext) -> f32 {
-        harness
-            .manager
-            .read_with(cx, |manager, cx| {
-                manager
-                    .sidebar
-                    .read(cx)
-                    .worktrees_disclosed(harness.binding)
-            })
-            .expect("the Workspace's group")
-    }
-
-    fn resizes(sessions: &TestTerminalSessionRecords) -> usize {
-        sessions
-            .commands()
-            .iter()
-            .filter(|call| matches!(call.command, RecordedCommand::Resize(_)))
-            .count()
-    }
-
-    /// `inventory` with each listing changed by `change`, at Git facts revision `revision`.
-    fn relisted(
-        mut inventory: Inventory,
-        revision: u64,
-        change: impl Fn(&mut Vec<WorktreeRecord>),
-    ) -> Inventory {
-        if let Some(snapshot) = &mut inventory.repositories {
-            snapshot.revision = revision;
-            for facts in &mut snapshot.directories {
-                if let Some(worktrees) = &mut facts.worktrees {
-                    change(&mut worktrees.worktrees);
-                }
-            }
-        }
-        inventory
-    }
-
-    /// The Workspace with only its Main Worktree and its Root Tab, so it has no Worktree
-    /// section, at organization revision `revision`.
-    fn single_worktree(revision: u64) -> Inventory {
-        let mut inventory = published(revision, "main", false);
-        inventory.revision = revision;
-        inventory.workspaces[0]
-            .tabs
-            .retain(|tab| tab.id == ROOT_TAB);
-        inventory
-    }
-
-    #[gpui::test]
-    fn selecting_another_worktree_should_move_the_selection_from_the_old_row(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = active_harness(cx);
-        let (main, feature) = worktree_ids(&harness, cx);
-        finish_slides(cx);
-        animate(cx);
-        let workspace = harness.binding;
-        let selection = worktree_chip(workspace, main, cx);
-        let main_row = bounds_of(worktree_row(workspace, main, cx).to_owned(), cx);
-        let feature_row = bounds_of(worktree_row(workspace, feature, cx).to_owned(), cx);
-
-        click(worktree_row(workspace, feature, cx), cx);
-        let leaving = worktree_chip(workspace, feature, cx);
-        finish_slides(cx);
-        let landed = worktree_chip(workspace, feature, cx);
-
-        assert_eq!(
-            (leaving, landed),
-            (
-                selection,
-                selection + (feature_row.origin - main_row.origin)
-            ),
-            "the selection must leave from the old Worktree row and land on the new one"
-        );
-    }
-
-    #[gpui::test]
-    fn the_keyboard_should_move_the_selection_between_a_workspace_and_its_worktree_rows(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = active_harness(cx);
-        let (main, _) = worktree_ids(&harness, cx);
-        let sidebar_focus = harness
-            .manager
-            .read_with(cx, |manager, cx| manager.sidebar.read(cx).focus_handle());
-        cx.update(|window, cx| sidebar_focus.focus(window, cx));
-        finish_slides(cx);
-        animate(cx);
-        let workspace = harness.binding;
-        let child = worktree_chip(workspace, main, cx);
-
-        cx.simulate_keystrokes("up");
-        cx.run_until_parked();
-        let rising = workspace_chip(workspace, cx);
-        finish_slides(cx);
-        let parent = workspace_chip(workspace, cx);
-        cx.simulate_keystrokes("down");
-        cx.run_until_parked();
-        let falling = worktree_chip(workspace, main, cx);
-        finish_slides(cx);
-
-        assert_eq!(
-            (rising, falling, worktree_chip(workspace, main, cx)),
-            (child, parent, child),
-            "the selection must leave the Worktree row for its Workspace row and come back"
-        );
-    }
-
-    #[gpui::test]
-    fn selecting_a_worktree_in_another_workspace_should_move_the_selection_from_the_old_row(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = active_harness(cx);
-        let (main, feature) = worktree_ids(&harness, cx);
-        finish_slides(cx);
-        animate(cx);
-        let desktop = WorkspaceId::new(1);
-        let workspace = harness.binding;
-        let worktree = worktree_chip(workspace, main, cx);
-
-        click("workspace-row-1-inactive", cx);
-        let to_workspace = workspace_chip(desktop, cx);
-        finish_slides(cx);
-        let desktop_selection = workspace_chip(desktop, cx);
-        click(worktree_row(workspace, feature, cx), cx);
-        let to_worktree = worktree_chip(workspace, feature, cx);
-
-        assert_eq!(
-            (to_workspace, to_worktree),
-            (worktree, desktop_selection),
-            "the selection must leave a Worktree row for another Workspace, and come back"
-        );
-    }
-
-    /// A Workspace that discloses its Worktree rows first appears at rest. Collapsing it moves the
-    /// row's height, its Worktree rows, its chevron and the rows below in one motion that a second
-    /// click reverses from where it stands, while the Terminal beside the sidebar keeps its size.
-    #[gpui::test]
-    fn collapsing_a_workspace_should_move_its_worktree_rows_and_the_rows_below_in_one_motion(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(|cx| cx.set_global(crate::ui::drag_and_drop::AnimatePresence));
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        let first_frame = worktrees_disclosed(&harness, cx);
-        publish_workspace(cx);
-        finish_slides(cx);
-        let id = harness.binding.get();
-        let below = WorkspaceId::new(id + 1);
-        let (main, _) = worktree_ids(&harness, cx);
-        let expanded = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-            workspace_row_bounds(below, cx),
-        );
-        let resized = resizes(&harness.sessions);
-
-        click(format!("workspace-disclosure-{id}-expanded").leak(), cx);
-        let leaving = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-            workspace_row_bounds(below, cx),
-        );
-        quarter_frame(cx);
-        let closing = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-            workspace_row_bounds(below, cx),
-        );
-        let turning = worktrees_disclosed(&harness, cx);
-        let closing_row = cx
-            .debug_bounds(format!("worktree-row-{id}-{main}-closing").leak())
-            .is_some();
-        let announced = spaceterm_ui::a11y_testing::A11yTree::read(cx)
-            .with_role("TreeItem")
-            .iter()
-            .any(|item| item["aria"]["label"] == "app-feature");
-        click(format!("workspace-disclosure-{id}-collapsed").leak(), cx);
-        let reversed = workspace_row_bounds(harness.binding, cx);
-        quarter_frame(cx);
-        let reopening = workspace_row_bounds(harness.binding, cx);
-        finish_slides(cx);
-        let reopened = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-            workspace_row_bounds(below, cx),
-        );
-
-        assert_eq!(first_frame, 1.0, "a group must first appear at rest");
-        assert_eq!(
-            leaving, expanded,
-            "collapsing must start from the expanded group"
-        );
-        let between =
-            |value: Pixels, from: Pixels, to: Pixels| value > from.min(to) && value < from.max(to);
-        let collapsed_height = closing.0.size.height.max(expanded.0.size.height);
-        assert!(
-            closing.0.size.height > expanded.0.size.height
-                && between(closing.1.size.height, px(0.0), expanded.1.size.height)
-                && between(
-                    closing.2.top(),
-                    expanded.2.top() - expanded.1.size.height,
-                    expanded.2.top()
-                ),
-            "the row must grow toward two lines while its Worktree rows close and the rows below \
-             follow, got {closing:?} from {expanded:?}"
-        );
-        assert!(
-            turning > 0.0 && turning < 1.0 && closing_row && !announced,
-            "the chevron must be turning ({turning}), and the closing rows drawn ({closing_row}) \
-             but not announced ({announced})"
-        );
-        assert_eq!(
-            reversed, closing.0,
-            "a second click must reverse from where the row stands"
-        );
-        assert!(
-            reopening.size.height < closing.0.size.height
-                && reopening.size.height < collapsed_height,
-            "the reversed motion must head back to one line, got {reopening:?}"
-        );
-        assert_eq!(reopened, expanded, "the group must settle expanded again");
-        assert_eq!(
-            resizes(&harness.sessions),
-            resized,
-            "disclosure must not resize a Terminal Session"
-        );
-    }
-
-    #[gpui::test]
-    fn worktree_rows_that_come_and_go_should_grow_in_and_close_in_place(cx: &mut TestAppContext) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        finish_slides(cx);
-        animate(cx);
-        let rest = group_bounds(harness.binding, cx).size.height;
-        let extra = |records: &mut Vec<WorktreeRecord>| {
-            records.push(record(EXTRA_ROOT, "extra", false));
-        };
-
-        harness.publish(relisted(published(1, "main", true), 2, extra), cx);
-        let arriving = group_bounds(harness.binding, cx).size.height;
-        quarter_frame(cx);
-        let growing = group_bounds(harness.binding, cx).size.height;
-        finish_slides(cx);
-        let grown = group_bounds(harness.binding, cx).size.height;
-        harness.publish(relisted(published(1, "main", true), 3, |_| {}), cx);
-        let leaving = group_bounds(harness.binding, cx).size.height;
-        quarter_frame(cx);
-        let closing = group_bounds(harness.binding, cx).size.height;
-        finish_slides(cx);
-        let closed = group_bounds(harness.binding, cx).size.height;
-
-        assert_eq!(
-            (arriving, leaving, closed),
-            (rest, grown, rest),
-            "a Worktree row must start growing from nothing and leave a gap that closes"
-        );
-        assert!(
-            growing > rest && growing < grown && closing > rest && closing < grown,
-            "the group must grow from {rest:?} to {grown:?} and back, got {growing:?} and \
-             {closing:?}"
-        );
-    }
-
-    /// A Worktree whose directory goes missing, or whose Tabs close, keeps its row in place. The
-    /// selection leaves the row whose Tabs closed for the Tab that remains.
-    #[gpui::test]
-    fn a_worktree_row_that_changes_state_should_stay_in_place(cx: &mut TestAppContext) {
-        let (harness, cx) = active_harness(cx);
-        let (main, feature) = worktree_ids(&harness, cx);
-        let workspace = harness.binding;
-        click(worktree_row(workspace, feature, cx), cx);
-        finish_slides(cx);
-        animate(cx);
-        let rest = group_bounds(workspace, cx);
-        let row = bounds_of(worktree_row(workspace, feature, cx).to_owned(), cx);
-        let selection = worktree_chip(workspace, feature, cx);
-        let missing = |records: &mut Vec<WorktreeRecord>| {
-            for record in records.iter_mut() {
-                record.missing |= record.root == std::path::Path::new(FEATURE_ROOT);
-            }
-        };
-
-        harness.publish(relisted(published(1, "main", true), 2, missing), cx);
-        let gone = (
-            group_bounds(workspace, cx),
-            bounds_of(worktree_row(workspace, feature, cx).to_owned(), cx),
-        );
-        let mut closed = published(3, "main", true);
-        closed.revision = 2;
-        closed.workspaces[0].tabs.retain(|tab| tab.id == ROOT_TAB);
-        harness.publish(closed, cx);
-        let emptied = (
-            group_bounds(workspace, cx),
-            bounds_of(worktree_row(workspace, feature, cx).to_owned(), cx),
-        );
-        let leaving = worktree_chip(workspace, main, cx);
-        finish_slides(cx);
-
-        let no_tabs = harness
-            .row(cx)
-            .worktrees
-            .expect("the Worktree rows")
-            .rows()
-            .any(|row| row.worktree_id == feature && !row.has_tabs && !row.missing);
-        assert!(no_tabs, "the Worktree must be left without Tabs");
-        assert_eq!(
-            (gone, emptied, group_bounds(workspace, cx)),
-            ((rest, row), (rest, row), rest),
-            "a row that only changes state must not close or move"
-        );
-        assert_eq!(
-            leaving, selection,
-            "the selection must leave the row whose Tabs closed"
-        );
-    }
-
-    #[gpui::test]
-    fn a_second_worktree_should_disclose_the_section_in_place(cx: &mut TestAppContext) {
-        let (harness, cx) = harness(cx, single_worktree(1));
-        finish_slides(cx);
-        animate(cx);
-        let alone = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-        );
-        let mut listed = published(2, "main", true);
-        listed.revision = 2;
-        listed.workspaces[0].tabs.retain(|tab| tab.id == ROOT_TAB);
-
-        harness.publish(listed, cx);
-        let appearing = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-        );
-        quarter_frame(cx);
-        let disclosing = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-        );
-        finish_slides(cx);
-        let disclosed = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-        );
-        harness.publish(single_worktree(3), cx);
-        let leaving = (
-            workspace_row_bounds(harness.binding, cx),
-            group_bounds(harness.binding, cx),
-        );
-        quarter_frame(cx);
-        let closing = group_bounds(harness.binding, cx);
-        finish_slides(cx);
-
-        assert_eq!(
-            (appearing, leaving),
-            (alone, disclosed),
-            "the section must appear and leave from the group as it stood"
-        );
-        assert!(
-            disclosing.0.size.height < alone.0.size.height
-                && disclosing.0.size.height > disclosed.0.size.height
-                && disclosing.1.size.height > alone.1.size.height
-                && disclosing.1.size.height < disclosed.1.size.height,
-            "the row must ease to one line as the Worktree rows disclose, got {disclosing:?} \
-             between {alone:?} and {disclosed:?}"
-        );
-        assert!(
-            closing.size.height > alone.1.size.height
-                && closing.size.height < disclosed.1.size.height,
-            "the section must close in place, got {closing:?}"
-        );
-        assert_eq!(
-            (
-                workspace_row_bounds(harness.binding, cx),
-                group_bounds(harness.binding, cx)
-            ),
-            alone
-        );
-    }
-
-    /// The Tab strip of another Worktree starts from the strip it replaces, as another
-    /// Workspace's does.
-    #[gpui::test]
-    fn switching_to_a_worktree_with_more_tabs_should_start_its_tab_strip_from_the_old_one(
-        cx: &mut TestAppContext,
-    ) {
-        let mut initial = published(1, "main", true);
-        let mut second = initial.workspaces[0].tabs[1].clone();
-        second.id = [70; 32];
-        second.root_pane = [71; 32];
-        second.panes[0].id = second.root_pane;
-        initial.workspaces[0].tabs.push(second);
-        let (harness, cx) = harness(cx, initial);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
-            });
-        });
-        finish_slides(cx);
-        animate(cx);
-        let (_, feature) = worktree_ids(&harness, cx);
-        let (_, tabs) = active_tab_manager(&harness.manager, cx);
-        let tab_chip = |cx: &mut VisualTestContext| {
-            let active = tabs.read_with(cx, |tabs, cx| {
-                tabs.active_tab_view().read(cx).tab_id().get()
-            });
-            bounds_of(format!("tab-item-{active}-chip"), cx).origin
-        };
-        let end = |cx: &mut VisualTestContext| bounds_of("create-tab-button".to_owned(), cx).origin;
-        let selection = tab_chip(cx);
-        let create = end(cx);
-
-        click(worktree_row(harness.binding, feature, cx), cx);
-        let (leaving, growing) = (tab_chip(cx), end(cx));
-        finish_slides(cx);
-        let grown = end(cx);
-
-        assert_eq!(
-            tabs.read_with(cx, |tabs, _| tabs.worktree_tab_ids(feature).len()),
-            2
-        );
-        assert_eq!(
-            (leaving, growing),
-            (selection, create),
-            "the selection must leave from the old active Tab, and the strip's end from the old end"
-        );
-        assert!(
-            create.x < grown.x,
-            "the Tab the old strip lacked must grow in, got {grown:?} from {create:?}"
-        );
-    }
-
-    /// With Reduce Motion on, a Worktree change shows its final layout at once, and turning it
-    /// on in the middle of a collapse ends every motion in the sidebar.
-    #[gpui::test]
-    fn reduce_motion_should_show_each_sidebar_change_at_rest(cx: &mut TestAppContext) {
-        let (harness, cx) = active_harness(cx);
-        let (_, feature) = worktree_ids(&harness, cx);
-        let id = harness.binding.get();
-        finish_slides(cx);
-        let expanded = group_bounds(harness.binding, cx);
-        let feature_selection = {
-            click(worktree_row(harness.binding, feature, cx), cx);
-            let at_once = worktree_chip(harness.binding, feature, cx);
-            finish_slides(cx);
-            (at_once, worktree_chip(harness.binding, feature, cx))
-        };
-        click(format!("workspace-disclosure-{id}-expanded").leak(), cx);
-        let collapsed_at_once = group_bounds(harness.binding, cx);
-        finish_slides(cx);
-        let collapsed = group_bounds(harness.binding, cx);
-        click(format!("workspace-disclosure-{id}-collapsed").leak(), cx);
-        let expanded_at_once = group_bounds(harness.binding, cx);
-        click("workspace-row-1-inactive", cx);
-        finish_slides(cx);
-
-        animate(cx);
-        click(format!("workspace-disclosure-{id}-expanded").leak(), cx);
-        click(format!("workspace-row-{id}-inactive").leak(), cx);
-        quarter_frame(cx);
-        let moving = (
-            group_bounds(harness.binding, cx),
-            workspace_chip(harness.binding, cx),
-        );
-        reduce_motion(cx);
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        let reduced = (
-            group_bounds(harness.binding, cx),
-            workspace_chip(harness.binding, cx),
-        );
-        finish_slides(cx);
-        let rest = (
-            group_bounds(harness.binding, cx),
-            workspace_chip(harness.binding, cx),
-        );
-
-        assert_eq!(feature_selection.0, feature_selection.1);
-        assert_eq!((collapsed_at_once, expanded_at_once), (collapsed, expanded));
-        assert_ne!(
-            moving, rest,
-            "the group and the selection must still be moving"
-        );
-        assert_eq!(
-            (reduced, rest.0),
-            (rest, collapsed),
-            "turning on Reduce Motion during a collapse must end every motion at once"
-        );
-    }
-
-    const ORBIT_FEATURE_ROOT: &str = "/srv/orbit-feature";
-
-    /// The Workspace after its Root Tab followed its Pane into `orbit`, which lists `orbit` and
-    /// `orbit-feature`, and its feature Tab closed.
-    fn followed_into_orbit_with_worktrees(revision: u64) -> Inventory {
-        let mut inventory = published(revision, "main", false);
-        inventory.revision = revision;
-        let workspace = &mut inventory.workspaces[0];
-        workspace.tabs.retain(|tab| tab.id == ROOT_TAB);
-        workspace.tabs[0].worktree = Some(ORBIT_ROOT.into());
-        workspace.tabs[0].worktree_repository = Some(ORBIT_ROOT.into());
-        workspace.tabs[0].panes = vec![pane(ROOT_PANE, ORBIT_ROOT)];
-        let listed = [
-            record(ORBIT_ROOT, "trunk", false),
-            record(ORBIT_FEATURE_ROOT, "orbit-feature", false),
-        ];
-        let mut orbit = facts(ORBIT_ROOT, "trunk", &listed);
-        if let Some(worktrees) = &mut orbit.worktrees {
-            worktrees.main_root = ORBIT_ROOT.into();
-        }
-        if let Some(snapshot) = &mut inventory.repositories {
-            snapshot.directories = vec![orbit];
-        }
-        inventory
-    }
-
-    /// A Worktree row that leaves keeps drawing its content, clipped, until its place closes.
-    /// One frame of a closing Tab: where its face draws, where the selection it held draws and
-    /// how opaque it is, and the same for the selection on the Tab that takes over.
-    type CloseFrame = (
-        Option<gpui::Point<Pixels>>,
-        Option<(gpui::Point<Pixels>, f32)>,
-        Option<(gpui::Point<Pixels>, f32)>,
-    );
-
-    /// Opens the feature Worktree's only Tab, then closes it, as a close the server publishes
-    /// does. Returns the frames that follow:
-    /// where the closed Tab's face and the selection it held draw and how opaque that selection
-    /// is, and where the main Worktree's Tab and its selection draw and how opaque that is.
-    fn close_the_only_tab_of_the_active_worktree(cx: &mut TestAppContext) -> Vec<CloseFrame> {
-        use crate::ui::drag_and_drop::painted_quad;
-
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        let (_, feature) = worktree_ids(&harness, cx);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
-                manager.handle_sidebar_event(
-                    SidebarEvent::ActivateWorktree {
-                        workspace_id: harness.binding,
-                        worktree_id: feature,
-                        focus_pane: true,
-                    },
-                    window,
-                    cx,
-                );
-            });
-        });
-        crate::ui::drag_and_drop::finish_slides(cx);
-        let tabs = harness.manager.read_with(cx, |manager, _| {
+    /// The presented Workspace named `name`.
+    fn named(harness: &Harness, name: &str, cx: &mut VisualTestContext) -> WorkspaceId {
+        harness.manager.read_with(cx, |manager, _| {
             manager
                 .workspaces
-                .workspace(harness.binding)
-                .expect("the Workspace")
-                .payload()
-                .clone()
-        });
-        let closed = tabs.read_with(cx, |tabs, cx| tabs.active_terminal_identity(cx).0.get());
-        animate(cx);
-
-        {
-            let mut without = published(2, "main", true);
-            without.workspaces[0]
-                .tabs
-                .retain(|tab| tab.id != FEATURE_TAB);
-            harness.publish(without, cx);
-        }
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-        let next = tabs.read_with(cx, |tabs, cx| tabs.active_terminal_identity(cx).0.get());
-        assert_ne!(next, closed, "the main Worktree's Tab takes over");
-        let leaving = format!("tab-leaving-{closed}-active").leak();
-        let chip = format!("tab-item-{next}-chip").leak();
-        let mut frames = Vec::new();
-        for _ in 0..6 {
-            frames.push((
-                cx.debug_bounds(leaving).map(|face| face.origin),
-                painted_quad("tab-departing-selection-chip", cx)
-                    .map(|(bounds, _, opacity)| (bounds.origin, opacity)),
-                painted_quad(chip, cx).map(|(bounds, _, opacity)| (bounds.origin, opacity)),
-            ));
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(20));
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        }
-        crate::ui::drag_and_drop::finish_slides(cx);
-        assert!(
-            cx.debug_bounds(leaving).is_none(),
-            "the closed Tab's face leaves once its place closed"
-        );
-        frames
-    }
-
-    /// The closed Tab and the selection it held fade where they stood, while the Tab that takes
-    /// the selection fades it in where it stands, across the change of Worktree.
-    fn assert_the_closed_tab_fades_and_the_next_takes_the_selection_in_place(
-        frames: &[CloseFrame],
-    ) {
-        // The next Tab's selection starts fully faded, which paints nothing.
-        let (Some(face), Some((departing, _))) = (frames[0].0, frames[0].1) else {
-            panic!("the closed Tab and its selection must draw, got {frames:?}");
-        };
-        let Some((selection, _)) = frames.iter().find_map(|(_, _, selection)| *selection) else {
-            panic!("the next Tab's selection must draw, got {frames:?}");
-        };
-        assert!(
-            frames
                 .iter()
-                .take_while(|(_, departing, _)| departing.is_some())
-                .all(|(drawn, gone, _)| *drawn == Some(face)
-                    && gone.is_some_and(|(origin, _)| origin == departing)),
-            "the closed Tab and its selection must hold still where they stood, got {frames:?}"
-        );
-        let fading = frames
-            .iter()
-            .filter_map(|(_, departing, _)| departing.map(|(_, opacity)| opacity))
-            .collect::<Vec<_>>();
-        let rising = frames
-            .iter()
-            .filter_map(|(_, _, selection)| selection.map(|(_, opacity)| opacity))
-            .collect::<Vec<_>>();
-        assert!(
-            fading.windows(2).all(|pair| pair[1] < pair[0]),
-            "the closed Tab's selection must fade out, got {fading:?}"
-        );
-        assert!(
-            rising.windows(2).all(|pair| pair[1] >= pair[0])
-                && rising[0] < rising[rising.len() - 1],
-            "the next Tab's selection must fade in, got {rising:?}"
-        );
-        assert!(
-            frames
-                .iter()
-                .filter_map(|(_, _, selection)| *selection)
-                .all(|(origin, _)| (origin.x - selection.x).abs() <= px(0.5)
-                    || origin.x < selection.x),
-            "the next Tab's selection must start where that Tab stands, not glide from the \
-             closed one, got {frames:?}"
-        );
+                .find(|workspace| workspace.name() == name)
+                .map(|workspace| workspace.id())
+                .unwrap_or_else(|| panic!("{name} is presented"))
+        })
     }
 
-    #[gpui::test]
-    fn closing_the_only_tab_of_the_active_worktree_should_fade_it_as_the_next_takes_the_selection(
-        cx: &mut TestAppContext,
-    ) {
-        let frames = close_the_only_tab_of_the_active_worktree(cx);
-
-        assert_the_closed_tab_fades_and_the_next_takes_the_selection_in_place(&frames);
+    fn active_name(harness: &Harness, cx: &mut VisualTestContext) -> String {
+        harness.manager.read_with(cx, |manager, _| {
+            manager.workspaces.active().name().to_owned()
+        })
     }
 
-    /// New Tab from another Worktree's menu opens that Worktree's strip on its new Tab at once.
-    /// The new Tab waits for its name there, without motion too, rather than saying Terminal.
+    fn row_named(
+        harness: &Harness,
+        name: &str,
+        cx: &mut VisualTestContext,
+    ) -> WorkspaceRowViewModel {
+        let workspace_id = named(harness, name, cx);
+        cx.update(|_, cx| {
+            harness
+                .manager
+                .read(cx)
+                .sidebar_rows(cx)
+                .into_iter()
+                .find(|row| row.workspace_id == workspace_id)
+                .expect("the Workspace has a row")
+        })
+    }
+
+    /// A Group stands where its first member is in this client's order, and moving it moves
+    /// every member, so they stay together.
     #[gpui::test]
-    fn a_new_tab_opened_from_another_worktree_should_wait_for_its_name(cx: &mut TestAppContext) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        let (_, feature) = worktree_ids(&harness, cx);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
+    fn a_group_should_stand_at_its_first_member_and_move_with_its_members(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        assert_eq!(layout(&harness, cx), ["Other", "app [Build, Third]"]);
+
+        cx.update(|_, cx| {
+            harness.manager.update(cx, |manager, _| {
+                manager.move_sidebar_item(ItemKey::Group(GROUP), 0);
             });
         });
-        crate::ui::drag_and_drop::finish_slides(cx);
-        let tabs = harness.manager.read_with(cx, |manager, _| {
+        let order: Vec<String> = harness.manager.read_with(cx, |manager, _| {
             manager
                 .workspaces
-                .workspace(harness.binding)
-                .expect("the Workspace")
-                .payload()
-                .clone()
-        });
-        let before = tabs.read_with(cx, |tabs, cx| tabs.active_terminal_identity(cx).0);
-
-        // Tests see reduced motion unless they opt into presence motion.
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.handle_sidebar_event(
-                    SidebarEvent::WorktreeCommand {
-                        workspace_id: harness.binding,
-                        worktree_id: feature,
-                        command: crate::ui::workspace_sidebar::WorktreeMenuCommand::NewTab,
-                    },
-                    window,
-                    cx,
-                );
-            });
-        });
-        super::redraw(cx);
-        let (worktree, created) = tabs.read_with(cx, |tabs, cx| {
-            (tabs.active_worktree(), tabs.active_terminal_identity(cx).0)
+                .iter()
+                .map(|workspace| workspace.name().to_owned())
+                .collect()
         });
 
-        assert_eq!(
-            worktree,
-            Some(feature),
-            "the feature Worktree's strip shows"
-        );
-        assert_ne!(created, before, "the new Tab is active");
-        assert!(
-            cx.debug_bounds(format!("tab-activity-{}", created.get()).leak())
-                .is_none()
-                && cx
-                    .debug_bounds(format!("tab-place-{}", created.get()).leak())
-                    .is_some(),
-            "the new Tab must say where it starts and wait for its name instead of saying Terminal"
-        );
+        assert_eq!(layout(&harness, cx), ["app [Build, Third]", "Other"]);
+        assert_eq!(order, ["Build", "Third", "Other"]);
     }
 
+    /// Position shortcuts count Workspace rows top to bottom, members of a collapsed Group
+    /// included, and activating a hidden member expands its Group.
     #[gpui::test]
-    fn a_removed_worktree_row_should_keep_drawing_until_its_place_closes(cx: &mut TestAppContext) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        let extra = |records: &mut Vec<WorktreeRecord>| {
-            records.push(record(EXTRA_ROOT, "extra", false));
-        };
-        harness.publish(relisted(published(1, "main", true), 2, extra), cx);
-        finish_slides(cx);
-        let extra_id = harness
-            .row(cx)
-            .worktrees
-            .expect("the Worktree rows")
-            .rows()
-            .find(|row| row.name.as_ref() == "app-extra")
-            .map(|row| row.worktree_id)
-            .expect("the extra Worktree row");
-        animate(cx);
-        let departing = format!("worktree-row-{}-{extra_id}-closing", harness.binding.get());
-        let drawn = |cx: &mut VisualTestContext| cx.debug_bounds(departing.clone().leak());
-
-        harness.publish(relisted(published(1, "main", true), 3, |_| {}), cx);
-        let leaving = drawn(cx);
-        quarter_frame(cx);
-        let closing = drawn(cx);
-        finish_slides(cx);
-        let closed = drawn(cx);
-
-        assert!(
-            leaving.is_some() && closing.is_some() && closed.is_none(),
-            "the removed row must draw while its place closes, got {leaving:?}, {closing:?}, \
-             {closed:?}"
-        );
-    }
-
-    /// Collapsing while a Worktree row grows in, or while one leaves during the collapse, starts
-    /// from the group as drawn, so the rows below never jump.
-    #[gpui::test]
-    fn collapsing_while_worktree_rows_come_and_go_should_start_from_the_drawn_group(
+    fn position_shortcuts_should_number_collapsed_members_and_expand_their_group(
         cx: &mut TestAppContext,
     ) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        publish_workspace(cx);
-        finish_slides(cx);
-        animate(cx);
-        let id = harness.binding.get();
-        let below = WorkspaceId::new(id + 1);
-        let extra = |records: &mut Vec<WorktreeRecord>| {
-            records.push(record(EXTRA_ROOT, "extra", false));
-        };
-        let drawn = |cx: &mut VisualTestContext| {
-            (
-                group_bounds(harness.binding, cx).size.height,
-                workspace_row_bounds(below, cx).top(),
-            )
-        };
-
-        harness.publish(relisted(published(1, "main", true), 2, extra), cx);
-        quarter_frame(cx);
-        let growing = drawn(cx);
-        click(format!("workspace-disclosure-{id}-expanded").leak(), cx);
-        let collapsing = drawn(cx);
-        quarter_frame(cx);
-        let closing = drawn(cx);
-        harness.publish(relisted(published(1, "main", true), 3, |_| {}), cx);
-        let removed = drawn(cx);
-
-        assert_eq!(
-            collapsing, growing,
-            "the collapse must start from the group as drawn while a row grows in"
-        );
-        assert!(
-            closing.0 < growing.0,
-            "the group must be closing, got {closing:?}"
-        );
-        assert_eq!(
-            removed, closing,
-            "a row leaving during the collapse must not move the group"
-        );
-    }
-
-    /// The selection leaves a Worktree row from where it draws, below a gap that still closes.
-    #[gpui::test]
-    fn the_selection_should_leave_a_worktree_row_from_where_it_draws_above_a_closing_gap(
-        cx: &mut TestAppContext,
-    ) {
-        let mut initial = relisted(published(1, "main", true), 1, |records| {
-            records.push(record(EXTRA_ROOT, "extra", false));
-        });
-        let tabs = &mut initial.workspaces[0].tabs;
-        tabs[1].worktree = Some(EXTRA_ROOT.into());
-        tabs[1].panes = vec![pane(FEATURE_PANE, EXTRA_ROOT)];
-        let (harness, cx) = harness(cx, initial);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        // Another device left Other between the members in this client's order.
+        let other = named(&harness, "Other", cx);
+        cx.update(|_, cx| {
+            harness.manager.update(cx, |manager, _| {
+                manager.workspaces.move_workspace(other, 1).unwrap();
+                manager.set_group_expanded(GROUP, false);
             });
         });
-        finish_slides(cx);
-        let rows = harness.row(cx).worktrees.expect("the Worktree rows");
-        let id_of = |name: &str| {
-            rows.rows()
-                .find(|row| row.name.as_ref() == name)
-                .map(|row| row.worktree_id)
-                .unwrap_or_else(|| panic!("the {name} Worktree row"))
-        };
-        let (feature, extra) = (id_of("app-feature"), id_of("app-extra"));
-        click(worktree_row(harness.binding, extra, cx), cx);
-        let sidebar_focus = harness
-            .manager
-            .read_with(cx, |manager, cx| manager.sidebar.read(cx).focus_handle());
-        cx.update(|window, cx| sidebar_focus.focus(window, cx));
-        finish_slides(cx);
-        animate(cx);
-        let mut without_feature = relisted(published(1, "main", true), 2, |records| {
-            records.retain(|record| record.root != std::path::Path::new(FEATURE_ROOT));
-            records.push(record(EXTRA_ROOT, "extra", false));
-        });
-        let tabs = &mut without_feature.workspaces[0].tabs;
-        tabs[1].worktree = Some(EXTRA_ROOT.into());
-        tabs[1].panes = vec![pane(FEATURE_PANE, EXTRA_ROOT)];
+        assert_eq!(
+            layout(&harness, cx),
+            ["app [Build, Third] collapsed", "Other"]
+        );
 
-        harness.publish(without_feature, cx);
-        quarter_frame(cx);
-        let drawn = worktree_chip(harness.binding, extra, cx);
-        cx.simulate_keystrokes("left");
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.activate_workspace_at(1, window, cx);
+            });
+        });
         cx.run_until_parked();
-        let leaving = workspace_chip(harness.binding, cx);
 
+        assert_eq!(active_name(&harness, cx), "Third");
+        assert_eq!(layout(&harness, cx), ["app [Build, Third]", "Other"]);
+    }
+
+    /// A Group's collapse state is kept with this client's Workspace order, so the order a
+    /// later launch reads shows it collapsed again. A Group collapsed while that order was still
+    /// being read stays collapsed.
+    #[gpui::test]
+    fn a_collapsed_group_should_stay_collapsed_from_the_saved_order(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let mut saved = spaceterm_core::workspace_order::WorkspaceOrder::default();
+        saved.set_collapsed(GROUP, true).unwrap();
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.display_order_read(Some(saved.clone()), window, cx);
+            });
+        });
+        assert_eq!(
+            layout(&harness, cx),
+            ["Other", "app [Build, Third] collapsed"]
+        );
+
+        let mut other = spaceterm_core::workspace_order::WorkspaceOrder::default();
+        other.set_collapsed([99; 32], true).unwrap();
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.set_group_expanded(GROUP, true);
+                manager.read_display_order_later();
+                manager.set_group_expanded(GROUP, false);
+                manager.display_order_read(Some(other), window, cx);
+            });
+        });
+        assert_eq!(
+            layout(&harness, cx),
+            ["Other", "app [Build, Third] collapsed"],
+            "the collapse made while reading wins over the saved order"
+        );
+    }
+
+    /// Next and Previous Workspace in Group step through the Active Workspace's Group in sidebar
+    /// order and wrap. Outside a Group they do nothing.
+    #[gpui::test]
+    fn stepping_in_a_group_should_wrap_and_do_nothing_outside_one(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let step = |forward: bool, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                harness.manager.update(cx, |manager, cx| {
+                    manager.step_in_group(forward, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            active_name(&harness, cx)
+        };
+        let other = named(&harness, "Other", cx);
+        let third = named(&harness, "Third", cx);
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.activate_workspace(other, window, cx);
+            });
+        });
         assert!(
             !harness
-                .row(cx)
-                .worktrees
-                .is_some_and(|section| section.rows().any(|row| row.worktree_id == feature)),
-            "the feature row must have left"
-        );
-        assert_eq!(
-            leaving, drawn,
-            "the selection must leave from where the row draws above the closing gap"
-        );
-    }
-
-    /// The selection leaves a Worktree row from the rect it was painted at in the last frame,
-    /// at that rect's height, even when the row has moved since because a gap above it closes.
-    #[gpui::test]
-    fn the_selection_should_leave_a_worktree_row_from_its_painted_rect(cx: &mut TestAppContext) {
-        let mut initial = relisted(published(1, "main", true), 1, |records| {
-            records.push(record(EXTRA_ROOT, "extra", false));
-        });
-        let tabs = &mut initial.workspaces[0].tabs;
-        tabs[1].worktree = Some(EXTRA_ROOT.into());
-        tabs[1].panes = vec![pane(FEATURE_PANE, EXTRA_ROOT)];
-        let (harness, cx) = harness(cx, initial);
-        publish_workspace(cx);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
-            });
-        });
-        finish_slides(cx);
-        let extra = harness
-            .row(cx)
-            .worktrees
-            .expect("the Worktree rows")
-            .rows()
-            .find(|row| row.name.as_ref() == "app-extra")
-            .map(|row| row.worktree_id)
-            .expect("the extra Worktree row");
-        click(worktree_row(harness.binding, extra, cx), cx);
-        cx.update(|window, cx| {
-            harness
                 .manager
-                .update(cx, |manager, cx| manager.toggle_sidebar_focus(window, cx));
-        });
-        finish_slides(cx);
-        animate(cx);
-        let mut without_feature = relisted(published(1, "main", true), 2, |records| {
-            records.retain(|record| record.root != std::path::Path::new(FEATURE_ROOT));
-            records.push(record(EXTRA_ROOT, "extra", false));
-        });
-        let tabs = &mut without_feature.workspaces[0].tabs;
-        tabs[1].worktree = Some(EXTRA_ROOT.into());
-        tabs[1].panes = vec![pane(FEATURE_PANE, EXTRA_ROOT)];
-        let frame = |cx: &mut VisualTestContext| {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(8));
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-        };
-
-        harness.publish(without_feature, cx);
-        for _ in 0..10 {
-            frame(cx);
-        }
-        let painted = bounds_of(
-            format!("worktree-row-{}-{extra}-selection", harness.binding.get()),
-            cx,
+                .read_with(cx, |manager, _| manager.steps_in_group())
         );
-        cx.simulate_keystrokes("left");
-        cx.run_until_parked();
-        let leaving = bounds_of(
-            format!("workspace-row-selection-{}", harness.binding.get()),
-            cx,
-        );
-        finish_slides(cx);
-        let landed = bounds_of(
-            format!("workspace-row-selection-{}", harness.binding.get()),
-            cx,
-        );
+        assert_eq!(step(true, cx), "Other");
 
-        assert_eq!(
-            leaving, painted,
-            "the selection must leave from the rect the row painted it at"
-        );
-        assert!(
-            landed.size.height < painted.size.height,
-            "the selection must settle at the Workspace row's height, got {landed:?}"
-        );
-    }
-
-    /// With Reduce Motion on, a Workspace that follows its only Tab into another repository
-    /// shows each layout the server publishes at once.
-    #[gpui::test]
-    fn reduce_motion_should_show_each_step_of_a_workspace_following_at_rest(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = active_harness(cx);
-        finish_slides(cx);
-        let layout = |cx: &mut VisualTestContext| group_bounds(harness.binding, cx);
-
-        let mut steps = Vec::new();
-        for inventory in [
-            root_pane_in(2, ORBIT_ROOT),
-            followed_into_orbit_with_worktrees(3),
-        ] {
-            harness.publish(inventory, cx);
-            let at_once = layout(cx);
-            finish_slides(cx);
-            steps.push((at_once, layout(cx)));
-        }
-
-        for (at_once, at_rest) in steps {
-            assert_eq!(
-                at_once, at_rest,
-                "each step must show its final layout at once"
-            );
-        }
-    }
-
-    /// When every Worktree row is replaced, as when an only Tab takes its Workspace into a repository with
-    /// several Worktrees, the rows that leave keep drawing below the Workspace row while their
-    /// place closes, take no clicks, and are not announced.
-    #[gpui::test]
-    fn replacing_every_worktree_row_should_close_the_old_rows_below_the_workspace_row(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = harness(cx, single_worktree(1));
-        let mut both = published(2, "main", true);
-        both.revision = 2;
-        both.workspaces[0].tabs.retain(|tab| tab.id == ROOT_TAB);
-        harness.publish(both, cx);
         cx.update(|window, cx| {
             harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(harness.binding, window, cx);
+                manager.activate_workspace(third, window, cx);
             });
         });
-        finish_slides(cx);
-        let (main, _) = worktree_ids(&harness, cx);
-        animate(cx);
-        let id = harness.binding.get();
-        let rest = group_bounds(harness.binding, cx).size.height;
-        let departing = format!("worktree-row-{id}-{main}-closing");
-        let active_worktree = |cx: &mut VisualTestContext| {
-            harness.manager.read_with(cx, |manager, cx| {
-                manager
-                    .workspaces
-                    .workspace(harness.binding)
-                    .and_then(|workspace| workspace.payload().read(cx).active_worktree())
-            })
-        };
-
-        harness.publish(followed_into_orbit_with_worktrees(3), cx);
-        let leaving = (
-            group_bounds(harness.binding, cx).size.height,
-            cx.debug_bounds(departing.clone().leak()),
-        );
-        let parent = workspace_row_bounds(harness.binding, cx);
-        let active = active_worktree(cx);
-        let announced = spaceterm_ui::a11y_testing::A11yTree::read(cx)
-            .with_role("TreeItem")
-            .iter()
-            .any(|item| item["aria"]["label"] == "app");
-        if let Some(row) = leaving.1 {
-            cx.simulate_mouse_move(row.center(), None, Modifiers::none());
-            cx.simulate_click(row.center(), Modifiers::none());
-            cx.run_until_parked();
-        }
-        let clicked = active_worktree(cx);
-        quarter_frame(cx);
-        let closing = (
-            group_bounds(harness.binding, cx).size.height,
-            cx.debug_bounds(departing.clone().leak()).is_some(),
-        );
-        finish_slides(cx);
-
-        let Some(row) = leaving.1 else {
-            panic!("the Main Worktree row must keep drawing while its place closes");
-        };
-        assert!(
-            row.top() >= parent.bottom(),
-            "the leaving row must draw below the Workspace row"
-        );
-        assert!(
-            leaving.0 == rest && closing.1 && (closing.0 - rest).abs() <= px(1.0),
-            "the group must keep its height while the old rows close and the new ones grow, got \
-             {leaving:?} and {closing:?} from {rest:?}"
-        );
-        assert!(!announced, "a leaving row must not be announced");
         assert_eq!(
-            (clicked, harness.edits.submitted()),
-            (active, Vec::new()),
-            "a leaving row must take no click"
-        );
-        assert!(cx.debug_bounds(departing.leak()).is_none());
-    }
-
-    /// As the Worktree section leaves, the Workspace row's line 2 returns inside the row and never
-    /// draws over the rows that close below it.
-    #[gpui::test]
-    fn the_workspace_rows_line_2_should_stay_inside_the_row_as_the_section_leaves(
-        cx: &mut TestAppContext,
-    ) {
-        let mut listed = published(1, "main", true);
-        listed.workspaces[0].tabs.retain(|tab| tab.id == ROOT_TAB);
-        let (harness, cx) = harness(cx, listed);
-        finish_slides(cx);
-        animate(cx);
-
-        harness.publish(single_worktree(2), cx);
-        quarter_frame(cx);
-        let row = workspace_row_bounds(harness.binding, cx);
-        let lines = cx
-            .debug_bounds(format!("workspace-row-lines-{}", harness.binding.get()).leak())
-            .expect("the Workspace row's lines while the row changes height");
-
-        assert!(
-            lines.top() >= row.top() && lines.bottom() <= row.bottom(),
-            "line 2 must clip to the row, got {lines:?} in {row:?}"
+            [step(true, cx), step(true, cx), step(false, cx)],
+            ["Build", "Third", "Build"]
         );
     }
 
-    /// A Workspace at the bottom of an overflowing list keeps the Worktree row it selects in view
-    /// as its rows disclose.
-    #[gpui::test]
-    fn disclosing_worktree_rows_at_the_bottom_of_the_list_should_keep_the_selection_in_view(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        for _ in 0..24 {
-            publish_workspace(cx);
-        }
-        let last = harness
-            .manager
-            .read_with(cx, |manager, _| manager.workspaces.len() - 1);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.set_worktrees_expanded(harness.binding, false);
-                manager.handle_sidebar_event(
-                    SidebarEvent::Move {
-                        workspace_id: harness.binding,
-                        position: last,
-                    },
-                    window,
-                    cx,
-                );
-                manager.activate_workspace(harness.binding, window, cx);
-            });
-        });
-        redraw(cx);
-        cx.update(|_, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.sidebar.update(cx, |sidebar, cx| {
-                    sidebar.reveal_workspace(harness.binding, cx)
-                });
-            });
-        });
-        finish_slides(cx);
-        redraw(cx);
-        let (main, _) = worktree_ids(&harness, cx);
-        let collapsed = workspace_row_bounds(harness.binding, cx);
-        animate(cx);
-
-        click(
-            format!("workspace-disclosure-{}-collapsed", harness.binding.get()).leak(),
-            cx,
-        );
-        finish_slides(cx);
-        redraw(cx);
-        let viewport = cx.debug_bounds("workspace-list").unwrap();
-        let row = bounds_of(worktree_row(harness.binding, main, cx).to_owned(), cx);
-        let expanded = workspace_row_bounds(harness.binding, cx);
-
-        assert!(
-            collapsed.top() + expanded.size.height + row.size.height > viewport.bottom(),
-            "the disclosed row must reach below the list for this test, got {collapsed:?} in \
-             {viewport:?}"
-        );
-        assert!(
-            row.top() >= viewport.top() && row.bottom() <= viewport.bottom(),
-            "the selected Worktree row must stay in view, got {row:?} in {viewport:?}"
-        );
-    }
-
-    fn selected_tree_item_labels(cx: &mut VisualTestContext) -> Vec<String> {
-        spaceterm_ui::a11y_testing::A11yTree::read(cx)
-            .with_role("TreeItem")
-            .iter()
-            .filter(|item| item["aria"]["selected"] == true)
-            .map(|item| {
-                item["aria"]["label"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .to_owned()
+    /// The Group each Workspace creation `harness`'s window asked This Mac's Core for names.
+    fn created_groups(harness: &Harness) -> Vec<Option<String>> {
+        harness
+            .edits
+            .submitted()
+            .into_iter()
+            .filter_map(|mutation| match mutation {
+                spaceterm_core::hierarchy::Mutation::CreateWorkspace { group, .. } => {
+                    Some(group.map(|group| group.name))
+                }
+                _ => None,
             })
             .collect()
     }
 
-    fn worktree_row(
-        workspace_id: WorkspaceId,
-        worktree_id: crate::domain::WorktreeId,
+    /// New Scratch Workspace in Group asks This Mac's Core for a Workspace already in the Active
+    /// Workspace's Group, so its Core creates it there in one edit.
+    #[gpui::test]
+    fn new_scratch_workspace_in_group_should_create_the_workspace_in_the_group(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let build = named(&harness, "Build", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.activate_workspace(build, window, cx);
+                manager.focus(window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        cx.dispatch_action(crate::ui::NewScratchWorkspaceInGroup);
+        cx.run_until_parked();
+
+        assert_eq!(created_groups(&harness), [Some("app".to_owned())]);
+    }
+
+    /// The Group menu's New Scratch Workspace creates its Workspace in that Group. A creation
+    /// outside a Group that follows it stays outside every Group.
+    #[gpui::test]
+    fn the_group_menus_new_scratch_workspace_should_create_it_in_that_group(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::workspace_sidebar::GroupMenuCommand;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(
+                    GROUP,
+                    GroupMenuCommand::NewScratchWorkspace,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(created_groups(&harness), [Some("app".to_owned())]);
+
+        harness
+            .edits
+            .answer(spaceterm_core::hierarchy::Outcome::Limit);
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(MachineKey::LOCAL, window, cx);
+                manager.run_workspace_creation(WorkspaceCreation::Scratch, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            created_groups(&harness),
+            [Some("app".to_owned()), None],
+            "an ordinary creation never joins the Group an earlier one named"
+        );
+    }
+
+    /// The Group menu's creations open their Workspace as any explicit opening does: its
+    /// Focused Pane takes the keyboard.
+    #[gpui::test]
+    fn the_group_menus_creations_should_give_the_created_workspace_the_keyboard(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        const CREATED: [u8; 32] = [74; 32];
+        const CREATED_TAB: [u8; 32] = [75; 32];
+        const CREATED_PANE: [u8; 32] = [76; 32];
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&GROUP[..8]);
+        let number = u64::from_le_bytes(bytes) | (1 << 63);
+        let row = &*format!("group-row-name-{number}").leak();
+        cx.update(|window, _| window.activate_window());
+        right_click(row, cx);
+        click("group-menu-new-scratch-workspace", cx);
+        cx.run_until_parked();
+
+        let mut created = grouped(Some(group("app", 1)));
+        created.revision = 3;
+        created.workspaces.push(Workspace {
+            group: Some(group("app", 1)),
+            ..lone_workspace(CREATED, CREATED_TAB, CREATED_PANE, "Created")
+        });
+        harness.edits.set_inventory(created);
+        harness.edits.answer(Outcome::Accepted { target: CREATED });
+        redraw(cx);
+
+        let focused = cx.update(|window, cx| {
+            let manager = harness.manager.read(cx);
+            assert_eq!(manager.workspaces.active().name(), "Created");
+            manager
+                .workspaces
+                .active()
+                .payload()
+                .read(cx)
+                .focused_terminal_is_focused(window, cx)
+        });
+        assert!(
+            focused,
+            "the created Workspace's Focused Pane takes the keyboard"
+        );
+    }
+
+    /// A Group spans Machines. The newest name wins, and the client writes it to the reachable
+    /// Cores that hold an older one. A Machine the window stops presenting takes its members
+    /// along.
+    #[gpui::test]
+    fn a_group_across_machines_should_present_the_newest_name_and_repair_stale_cores(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            name: "Penguin".to_owned(),
+            group: Some(group("new", 5)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(
+            layout(&harness, cx),
+            ["Other", "new [Build, Third, Penguin]"]
+        );
+        assert!(
+            harness
+                .edits
+                .submitted()
+                .contains(&spaceterm_core::hierarchy::Mutation::RenameGroup {
+                    group: GROUP,
+                    name: "new".to_owned(),
+                    named_at: 5,
+                }),
+            "This Mac's Core takes the newest name"
+        );
+        assert!(
+            !penguin.submitted().iter().any(|mutation| matches!(
+                mutation,
+                spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
+            )),
+            "penguin already holds the newest name"
+        );
+
+        let key = harness.manager.read_with(cx, |manager, _| {
+            manager
+                .binding
+                .keys()
+                .into_iter()
+                .find(|key| *key != MachineKey::LOCAL)
+                .expect("penguin is presented")
+        });
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.withdraw_core_workspaces(key, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(layout(&harness, cx), ["Other", "old [Build, Third]"]);
+    }
+
+    /// This Mac's members leave the Group before its Core answers a repair, so it answers
+    /// Missing. When a member carrying the older name returns there, the window repairs it again.
+    #[gpui::test]
+    fn a_repair_answered_missing_should_be_asked_again_when_a_member_returns(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::{Mutation, Outcome};
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            group: Some(group("new", 5)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let repairs = |harness: &Harness| {
+            harness
+                .edits
+                .submitted()
+                .iter()
+                .filter(|mutation| matches!(mutation, Mutation::RenameGroup { .. }))
+                .count()
+        };
+        assert_eq!(repairs(&harness), 1);
+
+        let mut left = grouped(None);
+        left.revision = 3;
+        // The Core publishes the departure before it answers.
+        harness.edits.set_inventory(left.clone());
+        harness.edits.answer(Outcome::Missing);
+        publish_local(&harness, left, cx);
+        assert_eq!(repairs(&harness), 1, "no member there, nothing to repair");
+
+        let mut returned = grouped(Some(group("old", 1)));
+        returned.revision = 4;
+        publish_local(&harness, returned, cx);
+
+        assert_eq!(
+            repairs(&harness),
+            2,
+            "the returning member's older name is repaired"
+        );
+    }
+
+    /// Penguin's Core, holding a member of [`GROUP`] named "new" at 5, presented in this window.
+    fn present_penguin_named_new(
+        harness: &Harness,
+        connected: bool,
         cx: &mut VisualTestContext,
-    ) -> &'static str {
-        ["selected", "unselected"]
-            .into_iter()
-            .map(|state| -> &'static str {
-                format!("worktree-row-{}-{worktree_id}-{state}", workspace_id.get()).leak()
+    ) -> Rc<ScriptedEdits> {
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            group: Some(group("new", 5)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        penguin.set_connected(connected);
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        penguin
+    }
+
+    /// How many Group name repairs This Mac's Core was sent.
+    fn local_repairs(harness: &Harness) -> usize {
+        harness
+            .edits
+            .submitted()
+            .iter()
+            .filter(|mutation| {
+                matches!(
+                    mutation,
+                    spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
+                )
             })
-            .find(|selector| cx.debug_bounds(selector).is_some())
-            .unwrap_or_else(|| panic!("worktree row {worktree_id} was not rendered"))
+            .count()
+    }
+
+    /// Penguin isn't connected, and the name it holds may be newer than the one this window
+    /// read, so This Mac's older name is not repaired until penguin connects.
+    #[gpui::test]
+    fn name_repair_should_wait_while_another_holder_is_not_connected(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        let penguin = present_penguin_named_new(&harness, false, cx);
+        assert_eq!(local_repairs(&harness), 0, "This Mac waits for penguin");
+
+        penguin.reconnect();
+        let key = harness.manager.read_with(cx, |manager, _| {
+            manager
+                .binding
+                .keys()
+                .into_iter()
+                .find(|key| *key != MachineKey::LOCAL)
+                .expect("penguin is presented")
+        });
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(key, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(local_repairs(&harness), 1, "penguin connected");
+    }
+
+    /// This Mac's Core took a repair, then its members left the Group and rejoined it with
+    /// another client's older name. They return at newer Group versions, so the window repairs
+    /// them again.
+    #[gpui::test]
+    fn a_repaired_core_should_be_repaired_again_when_its_members_rejoin_with_an_older_name(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        present_penguin_named_new(&harness, true, cx);
+        assert_eq!(local_repairs(&harness), 1);
+
+        let mut renamed = grouped(Some(group("new", 5)));
+        renamed.revision = 3;
+        harness.edits.set_inventory(renamed.clone());
+        harness.edits.answer(Outcome::Accepted { target: GROUP });
+        publish_local(&harness, renamed, cx);
+        assert_eq!(local_repairs(&harness), 1, "This Mac holds the newest name");
+
+        let mut left = grouped(None);
+        left.revision = 4;
+        for member in &mut left.workspaces[1..] {
+            member.group_version = 1;
+        }
+        publish_local(&harness, left, cx);
+        let mut rejoined = grouped(Some(group("old", 1)));
+        rejoined.revision = 5;
+        for member in &mut rejoined.workspaces[1..] {
+            member.group_version = 2;
+        }
+        publish_local(&harness, rejoined, cx);
+
+        assert_eq!(
+            local_repairs(&harness),
+            2,
+            "the rejoined members' older name is repaired"
+        );
+    }
+
+    /// This Mac's Core took a repair, and before the window read its answer the members left
+    /// the Group and rejoined it with another client's older name. The answer covers the
+    /// members it was sent for, not the rejoined ones, so the window repairs them again.
+    #[gpui::test]
+    fn a_repair_answered_after_its_members_rejoined_should_repair_them_again(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        present_penguin_named_new(&harness, true, cx);
+        assert_eq!(local_repairs(&harness), 1);
+
+        let mut rejoined = grouped(Some(group("old", 1)));
+        rejoined.revision = 3;
+        for member in &mut rejoined.workspaces[1..] {
+            member.group_version = 2;
+        }
+        harness.edits.set_inventory(rejoined.clone());
+        harness.edits.answer(Outcome::Accepted { target: GROUP });
+        publish_local(&harness, rejoined, cx);
+
+        assert_eq!(
+            local_repairs(&harness),
+            2,
+            "the rejoined members' older name is repaired"
+        );
+    }
+
+    /// A repair the window asked for while This Mac's Core was busy is refused, and the Machine
+    /// disconnects. The next reading after it reconnects asks again.
+    #[gpui::test]
+    fn a_repair_dropped_before_it_was_sent_should_be_asked_again(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::Mutation;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        // An edit from an earlier run keeps This Mac's Core busy, so the repair is refused.
+        harness
+            .edits
+            .submit_for_recovery(Mutation::RenameWorkspace {
+                workspace: WORKSPACE,
+                version: 0,
+                name: "Build".to_owned(),
+            });
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            group: Some(group("new", 5)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let repairs = |harness: &Harness| {
+            harness
+                .edits
+                .submitted()
+                .iter()
+                .filter(|mutation| matches!(mutation, Mutation::RenameGroup { .. }))
+                .count()
+        };
+        assert_eq!(repairs(&harness), 0, "the busy Core refuses the repair");
+
+        harness.edits.set_connected(false);
+        harness
+            .edits
+            .set_error(spaceterm_core::CoreError::NotRunning);
+        publish_local(&harness, grouped(Some(group("old", 1))), cx);
+        harness.edits.reconnect();
+        harness
+            .edits
+            .answer(spaceterm_core::hierarchy::Outcome::Accepted { target: WORKSPACE });
+        let mut reconnected = grouped(Some(group("old", 1)));
+        reconnected.revision = 3;
+        publish_local(&harness, reconnected, cx);
+
+        assert_eq!(
+            harness.edits.submitted().last(),
+            Some(&Mutation::RenameGroup {
+                group: GROUP,
+                name: "new".to_owned(),
+                named_at: 5,
+            }),
+            "This Mac's Core is asked again for the newest name"
+        );
+    }
+
+    /// Penguin holds a member of the Group that this window keeps detached, behind a Workspace in
+    /// no Group that it presents. Returns penguin's edits and key.
+    fn with_detached_penguin_member(
+        harness: &Harness,
+        cx: &mut VisualTestContext,
+    ) -> (Rc<ScriptedEdits>, MachineKey) {
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![
+            lone_workspace([72; 32], [73; 32], [74; 32], "Lone"),
+            Workspace {
+                group: Some(group("app", 1)),
+                ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+            },
+        ];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let key = harness.manager.read_with(cx, |manager, _| {
+            manager
+                .binding
+                .keys()
+                .into_iter()
+                .find(|key| *key != MachineKey::LOCAL)
+                .expect("penguin is presented")
+        });
+        (penguin, key)
+    }
+
+    /// Kill closes the members this window presents, so only their Machines gate it. A detached
+    /// member on a disconnected Machine holds Rename Group and Ungroup, which change every
+    /// holder, but not Kill.
+    #[gpui::test]
+    fn a_detached_offline_member_should_leave_group_kill_available(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::{CloseInventory, ConfirmedPane};
+        use spaceterm_ui::a11y_testing::A11yTree;
+
+        let mut inventory = grouped(Some(group("app", 1)));
+        inventory.close = Some(CloseInventory {
+            boot: [1; 32],
+            controls: Vec::new(),
+            sessions: inventory
+                .workspaces
+                .iter()
+                .flat_map(|workspace| &workspace.tabs)
+                .flat_map(|tab| &tab.panes)
+                .map(|pane| ConfirmedPane {
+                    id: pane.id,
+                    session: None,
+                })
+                .collect(),
+        });
+        let (harness, cx) = grouped_harness(cx, inventory);
+        let (penguin, key) = with_detached_penguin_member(&harness, cx);
+        penguin.set_connected(false);
+        penguin.set_error(spaceterm_core::CoreError::NotRunning);
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(key, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&GROUP[..8]);
+        let number = u64::from_le_bytes(bytes) | (1 << 63);
+        right_click(&*format!("group-row-name-{number}").leak(), cx);
+        let tree = A11yTree::read(cx);
+        let disabled = |label: &str| {
+            tree.find(label)
+                .unwrap_or_else(|| panic!("the Group menu lists {label}"))["aria"]["disabled"]
+                == true
+        };
+        assert!(disabled("Rename Group\u{2026}"), "Rename waits for penguin");
+        assert!(
+            !disabled("Kill 2 Workspaces\u{2026}"),
+            "Kill closes only the presented members on This Mac"
+        );
+    }
+
+    /// Whether any Core was sent a Rename Group or an Ungroup.
+    fn sent_group_wide_edits(edits: &[&Rc<ScriptedEdits>]) -> bool {
+        edits.iter().any(|edits| {
+            edits.submitted().iter().any(|mutation| {
+                matches!(
+                    mutation,
+                    spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
+                        | spaceterm_core::hierarchy::Mutation::Ungroup { .. }
+                )
+            })
+        })
+    }
+
+    /// Rename Group and Ungroup change every Core that holds the Group, detached members
+    /// included, or none. A holder whose Machine disconnects while the name dialog is open
+    /// holds the rename at confirmation, and holds Ungroup, so nothing applies partly.
+    #[gpui::test]
+    fn group_wide_edits_should_wait_for_every_holder_including_detached_members(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::ui::workspace_sidebar::GroupMenuCommand;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let (penguin, key) = with_detached_penguin_member(&harness, cx);
+        assert_eq!(
+            layout(&harness, cx),
+            ["Other", "app [Build, Third]", "Lone"],
+            "penguin's member stays detached"
+        );
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(GROUP, GroupMenuCommand::Rename, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        penguin.set_connected(false);
+        penguin.set_error(spaceterm_core::CoreError::NotRunning);
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(key, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Renamed");
+        click("modal-action-group-name-confirm", cx);
+        cx.run_until_parked();
+        assert!(
+            !sent_group_wide_edits(&[&harness.edits, &penguin]),
+            "the rename waits for penguin"
+        );
+        click("modal-action-workspace-unavailable-ok", cx);
+
+        let reason = cx.update(|_, cx| {
+            harness
+                .manager
+                .read(cx)
+                .sidebar_items(cx)
+                .into_iter()
+                .find_map(|item| match item {
+                    crate::ui::workspace_sidebar::SidebarItem::Group(group) => {
+                        Some(group.edits_blocker)
+                    }
+                    crate::ui::workspace_sidebar::SidebarItem::Workspace(_) => None,
+                })
+                .expect("the Group is presented")
+        });
+        assert!(
+            reason.is_some(),
+            "the Group's menu says penguin isn't connected"
+        );
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            !sent_group_wide_edits(&[&harness.edits, &penguin]),
+            "Ungroup waits for penguin"
+        );
+    }
+
+    /// Unpin Directory needs a pinned Workspace on This Mac whose Pinned Directory is not a
+    /// Worktree. Remove Worktree needs a Workspace pinned to a Worktree other than the Main
+    /// Worktree.
+    #[gpui::test]
+    fn pin_and_worktree_commands_should_follow_what_the_workspace_is_pinned_to(
+        cx: &mut TestAppContext,
+    ) {
+        let mut inventory = with_outside_read(grouped(None));
+        inventory.workspaces[1].pinned_directory = Some(FEATURE_ROOT.into());
+        inventory.workspaces[2].pinned_directory = Some("/srv/third".into());
+        let (harness, cx) = grouped_harness(cx, inventory.clone());
+        let facts = |name: &str, cx: &mut VisualTestContext| {
+            let row = row_named(&harness, name, cx);
+            (row.unpins, row.worktree_removal.is_some())
+        };
+
+        assert_eq!(facts("Build", cx), (false, true));
+        assert_eq!(facts("Third", cx), (true, false));
+        assert_eq!(
+            facts("Other", cx),
+            (false, false),
+            "a Scratch Workspace has no pin"
+        );
+
+        inventory.workspaces[1].pinned_directory = Some(MAIN_ROOT.into());
+        inventory.revision = 3;
+        publish_local(&harness, inventory, cx);
+
+        assert_eq!(
+            facts("Build", cx),
+            (false, false),
+            "the Main Worktree is a Worktree, and it is never removed"
+        );
+    }
+
+    /// A remote Core refused removing its Worktree at a path where This Mac keeps a checkout of
+    /// its own. Review is offered only for a Workspace on the refusing Machine pinned in that
+    /// Worktree of that repository, never for This Mac's checkout.
+    #[gpui::test]
+    fn a_failed_remote_removal_should_never_review_a_local_checkout_at_the_same_path(
+        cx: &mut TestAppContext,
+    ) {
+        let mut inventory = with_outside_read(grouped(None));
+        inventory.workspaces[1].pinned_directory = Some(FEATURE_ROOT.into());
+        let (harness, cx) = grouped_harness(cx, inventory);
+        let (_, penguin) = with_detached_penguin_member(&harness, cx);
+        let retry = |machine: MachineKey, root: &str, cx: &mut VisualTestContext| {
+            harness.manager.read_with(cx, |manager, _| {
+                manager
+                    .removal_retry(
+                        machine,
+                        std::path::Path::new(root),
+                        std::path::Path::new(FEATURE_ROOT),
+                    )
+                    .is_some()
+            })
+        };
+
+        assert!(
+            !retry(penguin, MAIN_ROOT, cx),
+            "penguin's refusal never reviews This Mac's checkout"
+        );
+        assert!(retry(MachineKey::LOCAL, MAIN_ROOT, cx));
+        assert!(
+            !retry(MachineKey::LOCAL, "/srv/other-repository", cx),
+            "another repository's Worktree at the same path is not the one reviewed"
+        );
+    }
+
+    /// `inventory` with its server's reading of `/srv/third`, a directory outside every
+    /// repository.
+    fn with_outside_read(mut inventory: Inventory) -> Inventory {
+        if let Some(snapshot) = inventory.repositories.as_mut() {
+            snapshot
+                .directories
+                .push(spaceterm_core::repository::DirectoryFacts {
+                    directory: "/srv/third".into(),
+                    repository: None,
+                    worktrees: None,
+                    failure: None,
+                });
+            snapshot.revision += 1;
+        }
+        inventory
+    }
+
+    /// Until its server has read a Pinned Directory, nothing says whether it is a Worktree, so
+    /// Unpin Directory waits for that reading, and the Command rechecks when it runs.
+    #[gpui::test]
+    fn unpin_directory_should_wait_for_its_server_to_read_the_pin(cx: &mut TestAppContext) {
+        use crate::ui::workspace_sidebar::WorkspaceMenuCommand;
+
+        let mut inventory = grouped(None);
+        inventory.workspaces[2].pinned_directory = Some("/srv/third".into());
+        let (harness, cx) = grouped_harness(cx, inventory.clone());
+        let third = named(&harness, "Third", cx);
+        assert!(
+            !row_named(&harness, "Third", cx).unpins,
+            "an unread pin offers no Unpin Directory"
+        );
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_workspace_menu_command(
+                    third,
+                    WorkspaceMenuCommand::UnpinDirectory,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            !harness.edits.submitted().iter().any(|mutation| matches!(
+                mutation,
+                spaceterm_core::hierarchy::Mutation::PinWorkspace { .. }
+            )),
+            "the Command rechecks the pin and sends nothing"
+        );
+
+        inventory.revision = 3;
+        publish_local(&harness, with_outside_read(inventory), cx);
+        assert!(row_named(&harness, "Third", cx).unpins);
+    }
+
+    /// A newly pinned linked Worktree: its server publishes the repository before git lists
+    /// its Worktrees, so until that listing completes nothing says it is a Worktree. Unpin
+    /// Directory waits for the listing, and a failed read places it nowhere either.
+    #[gpui::test]
+    fn unpin_directory_should_wait_for_git_to_list_the_pins_worktrees(cx: &mut TestAppContext) {
+        use crate::ui::workspace_sidebar::WorkspaceMenuCommand;
+
+        const NEW_ROOT: &str = "/srv/app-new";
+        let mut inventory = grouped(None);
+        inventory.workspaces[2].pinned_directory = Some(NEW_ROOT.into());
+        let listed = [
+            record(MAIN_ROOT, "main", false),
+            record(FEATURE_ROOT, "feature", false),
+            record(NEW_ROOT, "new", false),
+        ];
+        let read = facts(NEW_ROOT, "new", &listed);
+        let with_read = |inventory: &Inventory, read: DirectoryFacts, revision: u64| {
+            let mut inventory = inventory.clone();
+            inventory.revision = revision;
+            if let Some(snapshot) = inventory.repositories.as_mut() {
+                snapshot.directories.push(read);
+                snapshot.revision += revision;
+            }
+            inventory
+        };
+        let early = DirectoryFacts {
+            worktrees: None,
+            ..read.clone()
+        };
+        let (harness, cx) = grouped_harness(cx, with_read(&inventory, early, 3));
+        let third = named(&harness, "Third", cx);
+        assert!(
+            !row_named(&harness, "Third", cx).unpins,
+            "the repository alone does not say whether the pin is a Worktree"
+        );
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_workspace_menu_command(
+                    third,
+                    WorkspaceMenuCommand::UnpinDirectory,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            !harness.edits.submitted().iter().any(|mutation| matches!(
+                mutation,
+                spaceterm_core::hierarchy::Mutation::PinWorkspace { .. }
+            )),
+            "the Command rechecks the pin and sends nothing"
+        );
+
+        let failed = DirectoryFacts {
+            repository: None,
+            worktrees: None,
+            failure: Some(spaceterm_core::repository::RepositoryReadError::Unavailable),
+            ..read.clone()
+        };
+        publish_local(&harness, with_read(&inventory, failed, 4), cx);
+        assert!(
+            !row_named(&harness, "Third", cx).unpins,
+            "a failed read places the pin nowhere"
+        );
+
+        publish_local(&harness, with_read(&inventory, read, 5), cx);
+        let row = row_named(&harness, "Third", cx);
+        assert_eq!(
+            (row.unpins, row.worktree_removal.is_some()),
+            (false, true),
+            "git listed the pin as a linked Worktree"
+        );
+    }
+
+    /// The pin spelling of the feature Worktree through a symbolic link, as `/tmp` names
+    /// `/private/tmp`. Its server's git reads the directory as inside the feature Worktree.
+    const FEATURE_LINK: &str = "/links/app-feature";
+
+    /// `inventory` with its server's reading of [`FEATURE_LINK`].
+    fn with_feature_link(mut inventory: Inventory) -> Inventory {
+        let listed = [
+            record(MAIN_ROOT, "main", false),
+            record(FEATURE_ROOT, "feature", false),
+        ];
+        let mut link = facts(FEATURE_LINK, "feature", &listed);
+        if let Some(read) = link.worktrees.as_mut() {
+            read.current = Some(1);
+        }
+        if let Some(snapshot) = inventory.repositories.as_mut() {
+            snapshot.directories.push(link);
+            snapshot.revision += 1;
+        }
+        inventory
+    }
+
+    /// A Workspace pinned to its Worktree through a symbolic link is a Worktree Workspace: it
+    /// offers Remove Worktree… and no Unpin Directory.
+    #[gpui::test]
+    fn a_pin_through_a_symbolic_link_should_follow_its_worktree(cx: &mut TestAppContext) {
+        let mut inventory = with_feature_link(grouped(None));
+        inventory.workspaces[1].pinned_directory = Some(FEATURE_LINK.into());
+        let (harness, cx) = grouped_harness(cx, inventory);
+
+        let row = row_named(&harness, "Build", cx);
+
+        assert_eq!((row.unpins, row.worktree_removal.is_some()), (false, true));
+    }
+
+    /// Remove Worktree reviews the Worktree its server's git names for a pin through a symbolic
+    /// link, not the link's spelling.
+    #[gpui::test]
+    fn removing_a_worktree_pinned_through_a_link_should_review_the_worktree(
+        cx: &mut TestAppContext,
+    ) {
+        let mut initial = with_feature_link(published(1, "main", true));
+        initial.workspaces[0].pinned_directory = Some(FEATURE_LINK.into());
+        let (harness, _, reads, cx) = paired_harness(cx, initial);
+        assert_eq!(
+            harness.row(cx).worktree_removal,
+            Some(WorktreeRemoval::Allowed)
+        );
+
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
+            })
+        });
+        cx.run_until_parked();
+
+        assert!(
+            reads.reads().iter().any(|read| matches!(
+                read,
+                spaceterm_core::worktree::Read::CheckRemoval { root, path }
+                    if root == std::path::Path::new(MAIN_ROOT)
+                        && path == std::path::Path::new(FEATURE_ROOT)
+            )),
+            "the review names the Worktree, which is what its server removes"
+        );
+    }
+
+    /// A Group's Rename, Ungroup and Kill wait, with the Machine's reason, while a member's
+    /// Machine is not connected.
+    #[gpui::test]
+    fn group_edits_should_wait_while_a_members_machine_is_offline(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let reason = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                harness
+                    .manager
+                    .read(cx)
+                    .sidebar_items(cx)
+                    .into_iter()
+                    .find_map(|item| match item {
+                        crate::ui::workspace_sidebar::SidebarItem::Group(group) => {
+                            Some(group.edits_blocker)
+                        }
+                        crate::ui::workspace_sidebar::SidebarItem::Workspace(_) => None,
+                    })
+                    .expect("the Group is presented")
+            })
+        };
+        assert_eq!(reason(cx), None);
+
+        harness.edits.set_connected(false);
+        harness
+            .edits
+            .set_error(spaceterm_core::CoreError::NotRunning);
+        let mut offline = grouped(Some(group("app", 1)));
+        offline.revision = 3;
+        publish_local(&harness, offline, cx);
+
+        assert!(reason(cx).is_some());
+    }
+
+    /// While This Mac isn't connected, the Group menu's Rename Group and Ungroup are disabled
+    /// and each names the Machine they wait for, with its reason as their description.
+    #[gpui::test]
+    fn group_wide_edits_should_name_the_machine_they_wait_for(cx: &mut TestAppContext) {
+        use spaceterm_ui::a11y_testing::A11yTree;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        harness.edits.set_connected(false);
+        harness
+            .edits
+            .set_error(spaceterm_core::CoreError::NotRunning);
+        let mut offline = grouped(Some(group("app", 1)));
+        offline.revision = 3;
+        publish_local(&harness, offline, cx);
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&GROUP[..8]);
+        let number = u64::from_le_bytes(bytes) | (1 << 63);
+        let row = &*format!("group-row-name-{number}").leak();
+        cx.update(|window, _| window.activate_window());
+        right_click(row, cx);
+        cx.run_until_parked();
+
+        let machine = cx.update(|_, cx| {
+            crate::desktop_profile::DesktopPresentation::get(cx)
+                .wording()
+                .this_computer
+        });
+        let tree = A11yTree::read(cx);
+        for label in ["Rename Group\u{2026}", "Ungroup"] {
+            let item = tree.node(label);
+            assert_eq!(item["aria"]["disabled"], true, "{label} waits");
+            assert!(
+                item["aria"]["description"]
+                    .as_str()
+                    .is_some_and(|description| description.starts_with(&format!("{machine}: "))),
+                "{label} says why"
+            );
+        }
+        assert!(tree.find(&format!("{machine} unavailable")).is_some());
+        for selector in ["group-menu-rename-detail", "group-menu-ungroup-detail"] {
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "{selector} names the Machine it waits for"
+            );
+        }
+    }
+
+    /// Group N Workspaces names a new Group and puts each selected Workspace in it, one edit at a
+    /// time on This Mac. A Workspace that was in another Group leaves it.
+    #[gpui::test]
+    fn grouping_a_selection_should_move_each_workspace_into_the_new_group(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::Mutation;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let selection = vec![named(&harness, "Other", cx), named(&harness, "Build", cx)];
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_new_group(selection, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let disabled = spaceterm_ui::a11y_testing::A11yTree::read(cx)
+            .find("Create")
+            .is_some_and(|button| button["aria"]["disabled"] == true);
+        cx.simulate_input("  Team  ");
+        click("modal-action-group-name-confirm", cx);
+        let first = harness.edits.submitted();
+        harness
+            .edits
+            .answer(spaceterm_core::hierarchy::Outcome::Accepted {
+                target: OTHER_WORKSPACE,
+            });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        let groups: Vec<_> = harness
+            .edits
+            .submitted()
+            .into_iter()
+            .filter_map(|mutation| match mutation {
+                Mutation::SetWorkspaceGroup {
+                    workspace,
+                    group: Some(group),
+                    ..
+                } => Some((workspace, group)),
+                _ => None,
+            })
+            .collect();
+
+        assert!(disabled, "Create waits for a name");
+        assert_eq!(
+            first
+                .iter()
+                .filter(|mutation| matches!(mutation, Mutation::SetWorkspaceGroup { .. }))
+                .count(),
+            1,
+            "This Mac's second edit waits for the first answer"
+        );
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(workspace, group)| (*workspace, group.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(OTHER_WORKSPACE, "Team"), (WORKSPACE, "Team")]
+        );
+        assert_ne!(groups[0].1.id, GROUP, "the selection forms a new Group");
+        assert_eq!(groups[0].1.id, groups[1].1.id);
+    }
+
+    /// Groups Other and Build on This Mac into a new Group named "Team".
+    fn group_other_and_build(harness: &Harness, cx: &mut VisualTestContext) {
+        let selection = vec![named(harness, "Other", cx), named(harness, "Build", cx)];
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_new_group(selection, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Team");
+        click("modal-action-group-name-confirm", cx);
+        cx.run_until_parked();
+    }
+
+    /// How many Workspaces This Mac's Core was asked to put in a Group.
+    fn grouped_edits(harness: &Harness) -> usize {
+        harness
+            .edits
+            .submitted()
+            .iter()
+            .filter(|mutation| {
+                matches!(
+                    mutation,
+                    spaceterm_core::hierarchy::Mutation::SetWorkspaceGroup { group: Some(_), .. }
+                )
+            })
+            .count()
+    }
+
+    /// This Mac's Core answers the first edit of a grouping before it is free for the next. The
+    /// next edit goes once it is free, rather than finding it busy and being refused.
+    #[gpui::test]
+    fn grouping_a_selection_should_send_each_edit_once_its_core_is_free(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        group_other_and_build(&harness, cx);
+        assert_eq!(grouped_edits(&harness), 1);
+
+        harness.edits.answer_still_running(Outcome::Accepted {
+            target: OTHER_WORKSPACE,
+        });
+        cx.run_until_parked();
+        assert_eq!(grouped_edits(&harness), 1, "the Core is still busy");
+
+        harness.edits.finish_edit();
+        cx.run_until_parked();
+        assert_eq!(
+            grouped_edits(&harness),
+            2,
+            "the next edit goes once it is free"
+        );
+        harness
+            .edits
+            .answer(Outcome::Accepted { target: WORKSPACE });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("modal-action-group-edit-result-ok")
+                .is_none(),
+            "every edit took"
+        );
+    }
+
+    /// This Mac disconnects after answering the first edit of a grouping and before it is free
+    /// again. The rest is not sent, and the result says what changed and what wasn't sent.
+    #[gpui::test]
+    fn grouping_a_selection_should_stop_when_its_core_disconnects_between_edits(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        group_other_and_build(&harness, cx);
+        harness.edits.answer_still_running(Outcome::Accepted {
+            target: OTHER_WORKSPACE,
+        });
+        cx.run_until_parked();
+        harness.edits.set_connected(false);
+        cx.run_until_parked();
+
+        assert_eq!(grouped_edits(&harness), 1, "the rest is not sent");
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        let lines: Vec<String> = tree
+            .with_role("Label")
+            .into_iter()
+            .filter_map(|node| node["aria"]["value"].as_str().map(str::to_owned))
+            .filter(|line| line.contains(": "))
+            .collect();
+        assert!(
+            lines.iter().any(|line| line.ends_with(": Changed.")),
+            "the result says what changed: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(
+                |line| line.ends_with(": The Machine disconnected before the change was sent.")
+            ),
+            "the result says what wasn't sent: {lines:?}"
+        );
+    }
+
+    /// Two Saved Connections reach penguin's Core, one over the local network and one over
+    /// Tailscale, and each presents its member of the Group. Ungroup goes to that Core once.
+    #[gpui::test]
+    fn ungroup_should_reach_a_core_two_saved_connections_present_once(cx: &mut TestAppContext) {
+        use crate::ui::workspace_sidebar::GroupMenuCommand;
+        use spaceterm_core::hierarchy::Mutation;
+
+        // The registry connects each route on its own thread.
+        cx.executor().allow_parking();
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let (direct, routes) = crate::direct_connections::tests::connected_routes_to_one_core(
+            &["penguin lan", "penguin tailscale"],
+            [0x5E; 32],
+        );
+        cx.update(|_, cx| crate::ui::direct_machines::install(direct, cx));
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            group: Some(group("app", 1)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let edits: Vec<Rc<ScriptedEdits>> = routes
+            .iter()
+            .map(|_| Rc::new(ScriptedEdits::new(Some(penguin_inventory.clone()))))
+            .collect();
+        for (route, edits) in routes.iter().zip(&edits) {
+            let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+            cx.update(|window, cx| {
+                crate::ui::core_worktrees::testing::present_direct(
+                    *route,
+                    Rc::clone(edits),
+                    reads,
+                    cx,
+                );
+                harness.manager.update(cx, |manager, cx| {
+                    present_route(manager, *route, edits, window, cx);
+                });
+            });
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let ungroups = |edits: &ScriptedEdits| {
+            edits
+                .submitted()
+                .iter()
+                .filter(|mutation| matches!(mutation, Mutation::Ungroup { .. }))
+                .count()
+        };
+        assert_eq!(ungroups(&harness.edits), 1);
+        assert_eq!(
+            edits.iter().map(|edits| ungroups(edits)).sum::<usize>(),
+            1,
+            "penguin's Core is asked once"
+        );
+    }
+
+    /// New Workspace in Group chose its Group before its directory picker opened. At
+    /// confirmation the creation takes the Group's current name, and once another client has
+    /// moved the Group's last member out, it is refused rather than bringing the Group back.
+    #[gpui::test]
+    fn a_creation_in_a_group_should_read_the_group_again_when_it_is_confirmed(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let create = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                harness.manager.update(cx, |manager, cx| {
+                    manager.create_workspace(String::new(), None, Some(group("app", 1)), window, cx)
+                })
+            })
+        };
+        let mut renamed = grouped(Some(group("renamed", 2)));
+        renamed.revision = 3;
+        publish_local(&harness, renamed, cx);
+        assert!(create(cx));
+        assert_eq!(created_groups(&harness), [Some("renamed".to_owned())]);
+        harness
+            .edits
+            .answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [90; 32] });
+
+        let mut ended = grouped(None);
+        ended.revision = 4;
+        publish_local(&harness, ended, cx);
+        cx.update(|window, _| window.activate_window());
+
+        assert!(!create(cx), "the ended Group is refused");
+        cx.run_until_parked();
+        assert_eq!(created_groups(&harness).len(), 1, "nothing more is created");
+        assert!(
+            cx.debug_bounds("modal-action-workspace-unavailable-ok")
+                .is_some(),
+            "the refusal says why"
+        );
+    }
+
+    /// Move to Group chose a Group that another client ended while the dialog was open. The
+    /// move is refused rather than bringing the Group back.
+    #[gpui::test]
+    fn move_to_group_should_refuse_a_group_that_ended_while_its_dialog_was_open(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let other = named(&harness, "Other", cx);
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_move_to_group(other, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let mut ended = grouped(None);
+        ended.revision = 3;
+        publish_local(&harness, ended, cx);
+        click("move-to-group-choice-0", cx);
+        click("modal-action-move-to-group-move", cx);
+        cx.run_until_parked();
+
+        assert_eq!(grouped_edits(&harness), 0, "nothing is sent");
+        assert!(
+            cx.debug_bounds("modal-action-workspace-unavailable-ok")
+                .is_some(),
+            "the refusal says why"
+        );
+    }
+
+    /// Ungroup changes every holder or none. This Mac's Core is still finishing another edit
+    /// while penguin's is free, so nothing is sent to either and the reason is presented.
+    #[gpui::test]
+    fn a_group_wide_edit_should_send_nothing_while_one_holder_is_busy(cx: &mut TestAppContext) {
+        use crate::ui::workspace_sidebar::GroupMenuCommand;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let (penguin, _) = with_detached_penguin_member(&harness, cx);
+        harness
+            .edits
+            .submit_for_recovery(spaceterm_core::hierarchy::Mutation::RenameWorkspace {
+                workspace: WORKSPACE,
+                version: 0,
+                name: "Build".to_owned(),
+            });
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(
+            !sent_group_wide_edits(&[&harness.edits, &penguin]),
+            "Ungroup waits for This Mac's Core"
+        );
+        assert!(
+            cx.debug_bounds("modal-action-workspace-unavailable-ok")
+                .is_some(),
+            "the reason is presented"
+        );
     }
 }
 
@@ -16115,7 +15165,13 @@ fn choosing_a_machine_should_browse_its_directories(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
-            manager.start_workspace_creation(WorkspaceCreation::Remote, String::new(), window, cx);
+            manager.start_workspace_creation(
+                WorkspaceCreation::Remote,
+                String::new(),
+                None,
+                window,
+                cx,
+            );
         })
     });
     cx.run_until_parked();
@@ -16397,6 +15453,7 @@ fn new_remote_workspace_should_pin_on_its_machine_and_reuse_a_workspace_pinned_t
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(PathBuf::from("/srv/other")),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
@@ -16444,6 +15501,7 @@ fn a_late_directory_creation_should_never_override_newer_navigation(cx: &mut Tes
             vec![Mutation::CreateWorkspace {
                 name: String::new(),
                 directory: Some(PathBuf::from("/srv/new")),
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             }]
         )
@@ -16695,6 +15753,7 @@ fn new_remote_workspace_should_wait_for_the_machines_edits(cx: &mut TestAppConte
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(PathBuf::from("/srv/app")),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );

@@ -177,6 +177,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Interactive input check".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;

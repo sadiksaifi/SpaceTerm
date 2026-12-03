@@ -1428,7 +1428,6 @@ mod tests {
                                     pairing: None,
                                 },
                                 name,
-                                work: protocol::version::WORK,
                             },
                             crate::connection::outbox::Outbox::new(
                                 wake,
@@ -1876,6 +1875,7 @@ mod tests {
         let mutation = crate::hierarchy::Mutation::CreateWorkspace {
             name: "Pending".into(),
             directory: None,
+            group: None,
             control: crate::hierarchy::CreateControl::Unclaimed,
         };
         let far = Instant::now() + Duration::from_secs(5);
@@ -2090,6 +2090,7 @@ mod tests {
         let mutation = Mutation::CreateWorkspace {
             name: "Remote original".into(),
             directory: None,
+            group: None,
             control: crate::hierarchy::CreateControl::Creator,
         };
         first
@@ -2325,6 +2326,7 @@ mod tests {
         let mutation = crate::hierarchy::Mutation::CreateWorkspace {
             name: "Original".into(),
             directory: None,
+            group: None,
             control: crate::hierarchy::CreateControl::Creator,
         };
         {

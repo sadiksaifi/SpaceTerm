@@ -681,7 +681,7 @@ fn palette_items() -> Vec<CommandPaletteItem<u8>> {
             .leading_icon(icon(IconName::Folder)),
         CommandPaletteItem::new(PALETTE_OPEN_REMOTE_WORKSPACE, "Open Remote Workspace")
             .description("Hover this row to compare it with the selection")
-            .leading_icon(icon(IconName::Globe)),
+            .leading_icon(icon(IconName::Monitor)),
         CommandPaletteItem::new(PALETTE_UNAVAILABLE, "Unavailable Workspace").disabled(true),
     ]
 }

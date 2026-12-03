@@ -120,12 +120,31 @@ def protocols(root=ROOT):
     return result
 
 
+def previous_majors(root=ROOT):
+    """The previous major each protocol's client still speaks in the source tree at `root`, or
+    None where it keeps no code for the previous major."""
+    text = (root / PROTOCOL_SOURCE).read_text()
+    result = {}
+    for key, constant in PROTOCOL_NAMES.items():
+        found = re.findall(
+            rf"^pub const PREVIOUS_{constant}: Option<ProtocolVersion> =\s*"
+            r"(None|Some\(ProtocolVersion \{ major: ([1-9][0-9]*), minor: (?:0|[1-9][0-9]*) \}\));$",
+            text,
+            re.MULTILINE,
+        )
+        if len(found) != 1:
+            raise TaskError("the protocol source must declare each previous protocol version once")
+        result[key] = int(found[0][1]) if found[0][1] else None
+    return result
+
+
 def protocol_major(root=ROOT):
     """Returns the work protocol major of the source tree at `root`."""
     return protocols(root)["work"]["major"]
 
 
 PROTOCOLS = protocols()
+PREVIOUS_MAJORS = previous_majors()
 PROTOCOL_MAJOR = PROTOCOLS["work"]["major"]
 BUILD_KEYS = {
     "schema",

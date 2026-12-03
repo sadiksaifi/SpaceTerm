@@ -633,7 +633,7 @@ fn an_overdue_pending_version_keeps_the_overdue_value_every_peer_accepts() {
             pending.overdue_since,
             Some(pending.installed_at + OVERDUE_SINCE_AFTER)
         );
-        // A desktop of 0.11.2 checks the same value at work 1.0.
+        // A desktop of 0.11.2 checks the same value at service 1.0.
         let older = ProtocolVersion { major: 1, minor: 0 };
         assert_eq!(two_days.for_selected(older).validate(), Ok(()));
     });
@@ -1083,7 +1083,7 @@ fn a_restart_without_a_pending_version_shows_that_the_version_stays() {
         );
         let facts = updates.facts();
         assert_eq!(facts.operation, Some(Operation::RestartingSameVersion));
-        // A desktop whose admission selected work 1.0 reads the restart it knows.
+        // A desktop whose service admission selected 1.0 reads the restart it knows.
         let older = ProtocolVersion { major: 1, minor: 0 };
         assert_eq!(
             facts.for_selected(older).operation,

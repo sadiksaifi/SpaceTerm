@@ -799,6 +799,7 @@ mod tests {
                     shell: Some("zsh".into()),
                 }],
             }],
+            group: None,
         };
         let retained = RetainedInventory {
             revision: 4,
@@ -894,13 +895,13 @@ mod tests {
                 id: [1; 32],
                 name: "work".into(),
                 name_version: 0,
+                group: None,
+                group_version: 0,
+                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: [2; 32],
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: crate::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: [2; 32],
                     root_pane: [3; 32],
                     panes: vec![Pane {

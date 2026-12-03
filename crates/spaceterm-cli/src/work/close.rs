@@ -94,7 +94,6 @@ pub fn review(
         controlled_by_other_clients: others,
         removes_tab: confirmation.removes_tab,
         removes_workspace: confirmation.removes_workspace,
-        fallback: None,
     };
     if matches!(target, CloseTarget::Pane { .. } | CloseTarget::Tab { .. })
         && !confirmation.removes_workspace

@@ -38,7 +38,7 @@ impl CoreRestart {
         }
     }
 
-    /// The restart a Core of work minor 2 or later announces, with why it began.
+    /// The restart a Core announces in its detailed update facts, with why it began.
     pub(crate) fn of_detailed(detailed: &DetailedUpdateFacts) -> Option<Self> {
         Self::of(&detailed.facts).map(|restart| Self {
             while_idle: detailed.restart == Some(RestartCause::NothingRunning),

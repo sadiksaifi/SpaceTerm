@@ -50,7 +50,7 @@ Machines this CLI reaches. These commands reject --machine.
   machine           Add, list, rename and remove machines
 
 Work on the selected machine:
-  list              Show Workspaces, Worktrees, Tabs and Panes
+  list              Show Workspaces, Tabs and Panes
   workspace         Create, rename, pin, unpin and kill Workspaces
   worktree          Create and remove Worktrees
   tab               Create and close Tabs
@@ -102,7 +102,7 @@ pub enum Command {
     /// Add, list, rename and remove machines.
     #[command(subcommand)]
     Machine(MachineCommand),
-    /// Show Workspaces, Worktrees, Tabs and Panes.
+    /// Show Workspaces, Tabs and Panes.
     List(ListArgs),
     /// Create, rename, pin, unpin and kill Workspaces.
     #[command(subcommand)]
@@ -395,15 +395,12 @@ pub enum MachineCommand {
     },
 }
 
-/// `--workspace`, `--worktree`, `--tab` and `--pane`.
+/// `--workspace`, `--tab` and `--pane`.
 #[derive(Debug, Args)]
 pub struct Scope {
     /// A Workspace: `current`, `id:HEX` or its name.
     #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
     pub workspace: Option<Selector>,
-    /// A Worktree: `current`, `path:DIR`, a branch or `main-worktree`.
-    #[arg(long, value_name = "WORKTREE", value_parser = selector)]
-    pub worktree: Option<Selector>,
     /// A Tab: `current`, `id:HEX` or what one of its Panes shows.
     #[arg(long, value_name = "TAB", value_parser = selector)]
     pub tab: Option<Selector>,
@@ -416,7 +413,6 @@ impl Scope {
     pub fn args(&self) -> ScopeArgs {
         ScopeArgs {
             workspace: self.workspace.clone(),
-            worktree: self.worktree.clone(),
             tab: self.tab.clone(),
             pane: self.pane.clone(),
         }
@@ -472,22 +468,16 @@ pub enum TabCommand {
     Create {
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
         workspace: Option<Selector>,
-        #[arg(long, value_name = "WORKTREE", value_parser = selector)]
-        worktree: Option<Selector>,
         /// The source Pane.
         #[arg(long, value_name = "PANE", value_parser = selector)]
         pane: Option<Selector>,
     },
-    /// Close one Tab, or every Tab of the Worktree with --all.
+    /// Close a Tab.
     Close {
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
         workspace: Option<Selector>,
-        #[arg(long, value_name = "WORKTREE", value_parser = selector)]
-        worktree: Option<Selector>,
-        #[arg(long, value_name = "TAB", value_parser = selector, conflicts_with = "all")]
+        #[arg(long, value_name = "TAB", value_parser = selector)]
         tab: Option<Selector>,
-        #[arg(long)]
-        all: bool,
         #[arg(long, value_name = "TOKEN")]
         confirm: Option<String>,
     },
@@ -639,7 +629,7 @@ pub struct ShowArgs {
 
 #[derive(Debug, Subcommand)]
 pub enum WorktreeCommand {
-    /// Create a Worktree.
+    /// Create a Worktree as its own Workspace, in the Workspace Group of `--workspace`.
     Create {
         branch: String,
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
@@ -650,12 +640,10 @@ pub enum WorktreeCommand {
         #[arg(long, value_name = "DIR")]
         path: Option<PathBuf>,
     },
-    /// Remove a Worktree.
+    /// Remove the Worktree a Workspace is pinned in, and every Workspace pinned in it.
     Remove {
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
         workspace: Option<Selector>,
-        #[arg(long, value_name = "WORKTREE", value_parser = selector)]
-        worktree: Option<Selector>,
         #[arg(long, value_name = "TOKEN")]
         confirm: Option<String>,
     },
@@ -958,8 +946,8 @@ mod tests {
             ],
             &["workspace", "rename", "api-v2", "--workspace", "api"],
             &["workspace", "kill", "--workspace", "id:0be4f3"],
-            &["tab", "create", "--worktree", "main-worktree"],
-            &["tab", "close", "--worktree", "path:/srv/x", "--all"],
+            &["tab", "create", "--workspace", "api"],
+            &["tab", "close", "--tab", "id:0be4f3"],
             &["pane", "split", "--down"],
             &["pane", "close", "--pane", "current"],
             &[
@@ -976,7 +964,7 @@ mod tests {
             &["pane", "read", "--wait-idle", "2s", "--format", "ansi"],
             &["pane", "release"],
             &["worktree", "create", "feature-y"],
-            &["worktree", "remove", "--worktree", "feature-x"],
+            &["worktree", "remove", "--workspace", "feature-x"],
             &["open", "notes.md", "--preview"],
             &["show", "--tab", "id:0be4f3"],
             &["completion", "zsh"],
@@ -1064,6 +1052,20 @@ mod tests {
             &["--server", "local", "list"],
             &["machine", "add", "--join"],
             &["worktree", "create", "feature-y", "--open"],
+            &["tab", "create", "--worktree", "main-worktree"],
+            &["tab", "close", "--all"],
+            &["worktree", "remove", "--worktree", "feature-x"],
+            &["list", "--worktree", "main-worktree"],
+            &["show", "--worktree", "feature-x"],
+            &["pane", "split", "--worktree", "feature-x"],
+            &[
+                "tab",
+                "close",
+                "--worktree",
+                "feature-x",
+                "--tab",
+                "id:0be4f3",
+            ],
             &["permissions", "request", "device-control"],
             &["internal", "uninstall"],
         ] {
@@ -1074,10 +1076,9 @@ mod tests {
     #[test]
     fn flag_rules_are_usage_errors() {
         for args in [
-            &["tab", "close", "--tab", "x", "--all"][..],
             &[
                 "pane", "read", "--tail", "1", "--rows", "2", "--after", "h1-AA",
-            ],
+            ][..],
             &["pane", "read", "--wait-for", "x", "--wait-idle", "1s"],
             &["pane", "read", "--wait-regex", "x", "--wait-for", "y"],
             &["pane", "send", "--key", "Enter", "--paste"],

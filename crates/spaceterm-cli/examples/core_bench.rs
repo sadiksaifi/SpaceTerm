@@ -149,6 +149,7 @@ fn run(options: &Options) -> Result<()> {
     let mutation = Mutation::CreateWorkspace {
         name: format!("Server bench {}", std::process::id()),
         directory: None,
+        group: None,
         control: CreateControl::Creator,
     };
     let Outcome::Accepted { target: workspace } = mutate(&link, sequence, mutation)? else {

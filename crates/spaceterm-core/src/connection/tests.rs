@@ -624,10 +624,9 @@ fn a_claim_past_the_channel_bound_is_refused_and_the_connection_continues() {
 }
 
 #[test]
-fn an_idle_close_requires_its_work_1_5_request_with_the_idle_marker() {
+fn an_idle_close_requires_its_own_request_with_the_idle_marker() {
     use crate::hierarchy::{CloseConfirmation, CloseTarget, ConfirmedPane, Mutation};
     use crate::protocol::frame::{Assembler, encode_client};
-    use crate::protocol::version::ProtocolVersion;
     use crate::protocol::{ClientMessage, CoreMessage, RawFrame, Request};
 
     let pane = [3; 32];
@@ -655,10 +654,8 @@ fn an_idle_close_requires_its_work_1_5_request_with_the_idle_marker() {
         target,
         confirmation: idle.clone(),
     };
-    for (minor, operation, admitted) in [
-        (4, idle_close.clone(), false),
+    for (operation, admitted) in [
         (
-            5,
             Operation::Mutate {
                 sequence: 1,
                 mutation: Mutation::Close {
@@ -669,7 +666,6 @@ fn an_idle_close_requires_its_work_1_5_request_with_the_idle_marker() {
             false,
         ),
         (
-            5,
             Operation::CloseIfIdle {
                 sequence: 1,
                 target,
@@ -677,9 +673,9 @@ fn an_idle_close_requires_its_work_1_5_request_with_the_idle_marker() {
             },
             false,
         ),
-        (5, idle_close, true),
+        (idle_close, true),
     ] {
-        let mut harness = Harness::selecting(None, ProtocolVersion { major: 1, minor });
+        let mut harness = Harness::new(None);
         let id = RequestId(1);
         let message = ClientMessage::Request(Box::new(Request { id, operation }));
         let frame = encode_client(&message).unwrap().frames.remove(0);
@@ -703,115 +699,6 @@ fn an_idle_close_requires_its_work_1_5_request_with_the_idle_marker() {
             assert!(!harness.connection.outbox().is_closing());
         }
     }
-}
-
-#[test]
-fn a_new_read_is_refused_before_its_work_minor() {
-    use crate::protocol::frame::{Assembler, encode_client};
-    use crate::protocol::version::ProtocolVersion;
-    use crate::protocol::{ClientMessage, CoreMessage, RawFrame, Request};
-    use crate::worktree::Read;
-
-    for (minor, operation) in [
-        (
-            5,
-            Operation::WorktreeRead(Read::ContextWithDefault {
-                root: "/repo".into(),
-            }),
-        ),
-        (
-            6,
-            Operation::PanePreviewsWithPalette {
-                panes: vec![[3; 32]],
-            },
-        ),
-    ] {
-        let work = ProtocolVersion { major: 1, minor };
-        let mut harness = Harness::selecting(None, work);
-        harness.link.select_work(work);
-        assert!(matches!(
-            harness.link.request(operation.clone()),
-            Err(LinkError::Unsupported)
-        ));
-        assert!(harness.link.next_frame().is_none());
-
-        let id = RequestId(1);
-        let message = ClientMessage::Request(Box::new(Request { id, operation }));
-        let frame = encode_client(&message).unwrap().frames.remove(0);
-        assert!(
-            harness
-                .connection
-                .receive(RawFrame::parse(&frame).unwrap(), Instant::now())
-                .unwrap()
-                .is_none()
-        );
-        let (frame, _) = harness.connection.outbox().next_frame().unwrap();
-        let reply = Assembler::default()
-            .core(RawFrame::parse(&frame).unwrap())
-            .unwrap();
-        assert!(
-            matches!(reply, Some(CoreMessage::Reply(reply)) if reply.id == id && matches!(reply.result, Err(Refusal::Unsupported)))
-        );
-        assert!(!harness.connection.outbox().is_closing());
-    }
-}
-
-/// A background start that arrives on a connection whose admission selected work 1.3 is refused
-/// before its channel opens or the service sees it. The connection continues, and the same
-/// channel number stays available. Work 1.4 admits it.
-#[test]
-fn a_background_start_on_a_work_1_3_connection_is_refused_before_its_channel() {
-    use crate::protocol::frame::encode_client;
-    use crate::protocol::{Claim, ClientMessage, Request};
-    let prepare = |id: u32| {
-        let message = ClientMessage::Request(Box::new(Request {
-            id: RequestId(id),
-            operation: Operation::Claim(Claim {
-                channel: Channel(1),
-                attachment: attachment(),
-                pane: [2; 32],
-                claim: AttachmentClaim::Prepare { core: [7; 32] },
-                size: Some(size()),
-                style: None,
-            }),
-        }));
-        let frame = encode_client(&message).unwrap().frames.remove(0);
-        crate::protocol::RawFrame::parse(&frame).unwrap()
-    };
-    let replies = |harness: &Harness| {
-        let outbox = harness.connection.outbox().clone();
-        let mut assembler = crate::protocol::frame::Assembler::default();
-        let mut refused = Vec::new();
-        while let Some((frame, _)) = outbox.next_frame() {
-            if let Some(crate::protocol::CoreMessage::Reply(reply)) = assembler
-                .core(crate::protocol::RawFrame::parse(&frame).unwrap())
-                .unwrap()
-            {
-                refused.push((reply.id, matches!(reply.result, Err(Refusal::Unsupported))));
-            }
-        }
-        refused
-    };
-
-    let older = crate::protocol::version::ProtocolVersion { major: 1, minor: 3 };
-    let mut harness = Harness::selecting(None, older);
-    assert!(matches!(
-        harness.connection.receive(prepare(1), Instant::now()),
-        Ok(None)
-    ));
-    assert_eq!(replies(&harness), [(RequestId(1), true)]);
-    assert!(!harness.connection.outbox().is_closing());
-    // Channel 1 was never admitted, so a claim may still introduce it.
-    assert!(matches!(
-        harness.connection.receive(prepare(2), Instant::now()),
-        Ok(None)
-    ));
-
-    let mut harness = Harness::new(None);
-    assert!(matches!(
-        harness.connection.receive(prepare(3), Instant::now()),
-        Ok(Some(super::admitted::Inbound::Request(_)))
-    ));
 }
 
 /// Pane workers can open handles in one order and reach claim submission in another.

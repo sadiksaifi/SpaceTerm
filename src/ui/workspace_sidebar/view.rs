@@ -116,35 +116,17 @@ pub(super) struct RowHover {
 pub(super) struct RowFade {
     fade: HoverFade,
     level: f32,
-    /// Each disclosed Worktree row's hover, in list order.
-    worktrees: Vec<RowFade>,
-}
-
-/// How far a Workspace row discloses its Worktree rows this frame.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct RowDisclosure {
-    /// From 0 with the Worktree rows hidden to 1 with them disclosed.
-    pub(super) disclosed: f32,
-    /// How far the chevron shows, from 0 without a Worktree section to 1 with one.
-    pub(super) chevron: f32,
-}
-
-impl RowDisclosure {
-    /// A row at rest with `section`.
-    pub(super) fn at_rest(section: Option<&WorktreeSection>) -> Self {
-        let frame = GroupFrame::at_rest(section);
-        Self {
-            disclosed: frame.disclosed.reveal,
-            chevron: frame.disclosing.reveal,
-        }
-    }
+    /// Each disclosed member row's hover, in list order.
+    members: Vec<RowFade>,
 }
 
 const DISCLOSURE_WIDTH: f32 = 16.0;
-const ICON_COLUMN_WIDTH: f32 = 18.0;
+const ICON_COLUMN_WIDTH: f32 = 16.0;
+/// How far a Group's member rows indent their content under the Group's row. Every member
+/// indents the same, so their icons stand in one column.
+const MEMBER_INDENT: f32 = 16.0;
 const ROW_CONTENT_GAP: f32 = 10.0;
 const SINGLE_LINE_ROW_HEIGHT: f32 = 32.0;
-const WORKTREE_LEVEL_INDENT: f32 = 14.0;
 
 /// The chip carrying a sidebar row's hover and selection paint.
 fn row_chip(
@@ -259,11 +241,6 @@ fn row_paint(
     (chip, row_colors)
 }
 
-/// Where a Worktree row's icon starts: one level inside its Workspace's icon.
-fn worktree_indent(appearance: &crate::ui::appearance::ChromeAppearance, cx: &App) -> Pixels {
-    row_padding(appearance, cx).0 + appearance.spacing(WORKTREE_LEVEL_INDENT)
-}
-
 /// The one muted line an empty Workspace list shows where its first row would be. It speaks for
 /// the whole list, never for one server, so the list keeps no per-server placeholder. The stage
 /// beside it already says no Workspace is attached, so the line only says where they appear.
@@ -291,10 +268,9 @@ fn empty_list_caption(
         .into_any_element()
 }
 
-const NO_TABS: &str = "No Tabs";
 pub(super) const EMPTY_LIST_DETAIL: &str = "Workspaces you attach appear here.";
 
-/// The height of a row that holds one line: an expanded Workspace's.
+/// The height of a row that holds one line: a Group's.
 fn single_line_row_height(appearance: &crate::ui::appearance::ChromeAppearance) -> Pixels {
     appearance.spacing(SINGLE_LINE_ROW_HEIGHT).max(
         appearance
@@ -304,27 +280,6 @@ fn single_line_row_height(appearance: &crate::ui::appearance::ChromeAppearance) 
             + appearance
                 .spacing(SIDEBAR_ROW_TITLE_LINE_PADDING + 2.0 * SIDEBAR_ROW_SELECTION_INSET_Y),
     )
-}
-
-/// The height of a Workspace row `disclosed` of the way from collapsed to expanded.
-fn workspace_row_height(
-    appearance: &crate::ui::appearance::ChromeAppearance,
-    disclosed: f32,
-) -> Pixels {
-    let (collapsed, expanded) = (row_height(appearance), single_line_row_height(appearance));
-    if disclosed <= 0.0 {
-        collapsed
-    } else if disclosed >= 1.0 {
-        expanded
-    } else {
-        collapsed + (expanded - collapsed) * disclosed
-    }
-}
-
-/// How much taller line 2 makes a row, with the gap above it.
-fn detail_line_height(appearance: &crate::ui::appearance::ChromeAppearance) -> Pixels {
-    appearance.typography.style(TextRole::Secondary).line_height
-        + appearance.spacing(SIDEBAR_ROW_DETAIL_LINE_PADDING + SIDEBAR_ROW_LINE_GAP)
 }
 
 fn row_height(appearance: &crate::ui::appearance::ChromeAppearance) -> Pixels {
@@ -406,18 +361,18 @@ pub(super) enum RowRole {
 }
 
 impl WorkspaceSidebar {
-    /// One Workspace row, or the lifted copy that follows the pointer during a drag. The copy
-    /// claims no pointer input because it lies over every drop target.
+    /// One Workspace row, standing alone or as a Group's member, or the lifted copy that follows
+    /// the pointer during a drag. The copy claims no pointer input because it lies over every
+    /// drop target.
     #[expect(
         clippy::too_many_arguments,
-        reason = "one row render step needs its model, role, hover, disclosure, owner, presentation, and host geometry"
+        reason = "one row render step needs its model, role, hover, owner, presentation, and host geometry"
     )]
     pub(super) fn render_workspace_row(
         &self,
         row: WorkspaceRowViewModel,
         role: RowRole,
         hover: RowHover,
-        disclosure: RowDisclosure,
         sidebar: WeakEntity<Self>,
         presentation: &crate::desktop_profile::DesktopPresentation,
         window: &Window,
@@ -433,8 +388,10 @@ impl WorkspaceSidebar {
             pinned,
             remote_connection_phase,
             repository,
-            worktrees,
             creates_worktrees,
+            worktree_removal,
+            unpins,
+            group,
             active,
             binding,
         } = row;
@@ -443,6 +400,8 @@ impl WorkspaceSidebar {
         // A row outside the list takes no input and keeps the selection it showed.
         let detached = role != RowRole::InList;
         let key = SidebarRowKey::Workspace(workspace_id);
+        let item = self.item_of(key);
+        let member = matches!(item, Some(ItemKey::Group(_)));
         let animated_selection = match role {
             RowRole::InList => self.selected_key() == Some(key),
             RowRole::Lifted => active && self.batch_selection.is_none(),
@@ -464,38 +423,21 @@ impl WorkspaceSidebar {
         let hover = if appearance.active { hover } else { 0.0 };
         let level = f64::from(hover);
         let (chip, row_colors) = row_paint(highlighted, emphasized, hover, appearance, cx);
-        let chip = if !detached && self.workspace_reorder.motion(workspace_id, cx).lifted {
+        let item_motion = |cx: &App| match item {
+            Some(ItemKey::Group(group)) => self
+                .groups
+                .get(&ItemKey::Group(group))
+                .map(|motion| motion.rows.motion(GroupRow::Member(workspace_id), cx))
+                .unwrap_or_default(),
+            Some(item) => self.workspace_reorder.motion(item, cx),
+            None => ItemMotion::default(),
+        };
+        let motion = item_motion(cx);
+        let chip = if !detached && motion.lifted {
             chip.landing(row_colors.row_foreground)
         } else {
             chip
         };
-        let expanded = worktrees.as_ref().map(|section| section.expanded);
-        // A disclosing row describes the Workspace: its pin moves to line 1, and while expanded
-        // its one line leaves each directory and branch to the Worktree rows below it.
-        let disclosing = expanded.is_some();
-        let single_line = expanded == Some(true);
-        // Between collapsed and expanded, line 2 fades as the row's height eases between one and
-        // two lines, and line 1 moves between the centers of each.
-        let RowDisclosure { disclosed, chevron } = disclosure;
-        let shows_detail = disclosed < 1.0;
-        // A collapsed row stands for its Active Worktree, so its menu removes that Worktree.
-        let collapsed_worktree = worktrees
-            .as_ref()
-            .filter(|section| !section.expanded)
-            .and_then(|section| section.rows().find(|worktree| worktree.active))
-            .filter(|worktree| {
-                !matches!(
-                    worktree.removal,
-                    WorktreeRemoval::Main | WorktreeRemoval::Unlisted
-                )
-            })
-            .map(|worktree| {
-                (
-                    worktree.worktree_id,
-                    worktree.name.clone(),
-                    worktree.removal,
-                )
-            });
         // Text helpers consume no materials or surfaces. Give only those helpers the promoted
         // Panel-host row colors while all surface composition keeps the root appearance.
         let mut row_text_appearance = appearance.clone();
@@ -504,6 +446,12 @@ impl WorkspaceSidebar {
         let remote_status = remote_connection_phase.and_then(remote_connection_status);
         let remote_color =
             remote_connection_phase.map(|phase| remote_connection_color(phase, &row_colors));
+        let alert_color = remote_connection_phase
+            .and_then(|phase| connection_alert_color(phase, &row_colors))
+            .map(|color| {
+                let paint = workspace_row_status_paint(color, highlighted, 3.0, &row_colors);
+                paint.normal.fade(paint.hovered, level)
+            });
         // The Remote connection status takes line 2 from the repository, as it takes it from the
         // directory.
         let repository = repository.filter(|_| remote_status.is_none());
@@ -544,26 +492,12 @@ impl WorkspaceSidebar {
                 &row_colors,
             ))
         });
-        // The row icon carries the Remote connection status, as the collapsed identity does.
-        let icon_paint = remote_color.map(|color| {
-            under_pointer(workspace_row_status_paint(
-                color,
-                highlighted,
-                3.0,
-                &row_colors,
-            ))
-        });
         let target_name = name.clone();
-        let target_detail = if single_line {
-            tooltip.clone()
-        } else {
-            detail.clone()
-        };
         // Another computer's Workspace names that computer, as its title does, so same-named rows
         // on different servers stay distinguishable when a row is reached on its own.
         let target_detail: SharedString = match &machine {
-            Some(machine) => format!("{machine}, {target_detail}").into(),
-            None => target_detail,
+            Some(machine) => format!("{machine}, {detail}").into(),
+            None => detail.clone(),
         };
         let on_machine = machine
             .as_ref()
@@ -613,19 +547,27 @@ impl WorkspaceSidebar {
             "Workspace"
         } else if remote_status.is_some() {
             "Workspace connection"
-        } else if disclosing {
-            "Workspace"
         } else {
             "Directory"
         };
 
         let (row_padding_leading, row_padding_trailing) = row_padding(appearance, cx);
+        // A departed member no longer stands in its Group, so its own model says it was one.
+        let indented = match role {
+            RowRole::Leaving { .. } => group.is_some(),
+            RowRole::InList | RowRole::Lifted => member,
+        };
+        let row_padding_leading = if indented {
+            row_padding_leading + appearance.spacing(MEMBER_INDENT)
+        } else {
+            row_padding_leading
+        };
         let drag_sidebar = sidebar.clone();
         let owner = sidebar.entity_id();
         // The lifted copy shows its whole lift; the row in the list shows what remains of its
         // lift as it settles.
         let lift = match role {
-            RowRole::InList => self.workspace_reorder.motion(workspace_id, cx).lift,
+            RowRole::InList => motion.lift,
             RowRole::Lifted => 1.0,
             RowRole::Leaving { .. } => 0.0,
         };
@@ -634,45 +576,19 @@ impl WorkspaceSidebar {
             RowRole::Lifted => "workspace-row-preview",
             RowRole::Leaving { .. } => "workspace-row-leaving",
         };
-        // The chevron, and the "+" of an expanded row, trail the name on line 1, so line 2 runs
-        // to the row's end like a row without Worktrees. A collapsed row offers New Worktree from
-        // its menu.
-        // A row whose Worktree section left keeps its fading chevron, which no longer acts.
-        let trailing = expanded
-            .or((chevron > 0.0).then_some(false))
-            .map(|shown_expanded| {
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .when(
-                        shown_expanded && creates_worktrees && !detached && !renaming,
-                        |trailing| {
-                            trailing.child(new_worktree_button(
-                                workspace_id,
-                                // The button keeps its place while hidden, so the row never
-                                // shifts.
-                                (if selected { 1.0 } else { hover }) * disclosed,
-                                sidebar.clone(),
-                                binding.as_ref().is_none_or(|s| s.edits),
-                                appearance,
-                            ))
-                        },
-                    )
-                    .child(self.render_disclosure(
-                        workspace_id,
-                        expanded,
-                        disclosure,
-                        !detached,
-                        row_colors.row_icon,
-                        sidebar.clone(),
-                        appearance,
-                    ))
-            });
+        let drag_target = match item {
+            Some(ItemKey::Group(group)) => Some(DragTarget::Member(group, workspace_id)),
+            Some(item) => Some(DragTarget::Item(item)),
+            None => None,
+        };
         // The moving single-selection chip paints beneath the list, clear of the row's clip.
         // Explicit selections use the same chip paint on each Workspace row.
-        let drawn_chip =
-            !animated_selection || lifted || self.workspace_reorder.motion(workspace_id, cx).lifted;
+        let drawn_chip = !animated_selection || lifted || motion.lifted;
+        let icon = if pinned {
+            CustomIconName::LayersWorkspace
+        } else {
+            CustomIconName::LayersScratch
+        };
         let row_content = div()
             .id((element_name, workspace_id.get()))
             .debug_selector(move || {
@@ -684,7 +600,7 @@ impl WorkspaceSidebar {
             })
             .relative()
             .w_full()
-            .h(workspace_row_height(appearance, disclosed))
+            .h(row_height(appearance))
             .flex_shrink_0()
             .pl(row_padding_leading)
             .pr(row_padding_trailing)
@@ -713,48 +629,43 @@ impl WorkspaceSidebar {
                     cx.stop_propagation();
                 })
             })
-            .when(!renaming && !detached, |row| {
-                row.on_drag(
-                    DraggedWorkspace {
-                        workspace_id,
-                        owner,
-                    },
-                    move |_, cursor_offset, window, cx| {
-                        let preview = drag_sidebar
-                            .update(cx, |sidebar, cx| {
-                                sidebar.begin_workspace_drag(
-                                    workspace_id,
-                                    cursor_offset,
-                                    window,
-                                    cx,
-                                )
-                            })
-                            .unwrap_or_else(|_| DragPreview::empty());
-                        cx.new(|_| preview)
-                    },
-                )
-            })
+            .when_some(
+                drag_target.filter(|_| !renaming && !detached),
+                |row, target| {
+                    row.on_drag(
+                        DraggedWorkspace { target, owner },
+                        move |_, cursor_offset, window, cx| {
+                            let preview = drag_sidebar
+                                .update(cx, |sidebar, cx| {
+                                    sidebar.begin_drag(target, cursor_offset, window, cx)
+                                })
+                                .unwrap_or_else(|_| DragPreview::empty());
+                            cx.new(|_| preview)
+                        },
+                    )
+                },
+            )
+            // The icon says whether the Workspace has a Pinned Directory, which its path and
+            // tooltip also say.
             .child(
                 div()
+                    .debug_selector(move || {
+                        format!(
+                            "workspace-row-icon-{}-{}",
+                            workspace_id.get(),
+                            if pinned { "pinned" } else { "scratch" }
+                        )
+                    })
                     .w(appearance.spacing(ICON_COLUMN_WIDTH))
                     .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
-                            .text_color(gpui_color(
-                                icon_paint.map_or(row_colors.row_icon, |paint| paint.normal),
-                            ))
-                            .child(Icon::inherited(
-                                if remote_connection_phase.is_some() {
-                                    IconName::Globe
-                                } else {
-                                    IconName::Terminal
-                                },
-                                appearance.icons.metrics(IconRole::Row).glyph_size,
-                            )),
-                    ),
+                    .child(Icon::custom(
+                        icon,
+                        appearance.icons.metrics(IconRole::Row).glyph_size,
+                        gpui_color(row_colors.row_icon),
+                    )),
             )
             .child(
                 div()
@@ -763,57 +674,31 @@ impl WorkspaceSidebar {
                     .flex()
                     .flex_col()
                     .gap(appearance.spacing(SIDEBAR_ROW_LINE_GAP))
-                    // Between one and two lines, the lines fill the row and clip there, so line 2
-                    // never draws over the row below. The padding moves line 1 from where two
-                    // lines center it toward where one line centers it.
-                    .when(shows_detail && disclosed > 0.0, |lines| {
-                        lines
-                            .debug_selector(move || {
-                                format!("workspace-row-lines-{}", workspace_id.get())
-                            })
-                            .h(workspace_row_height(appearance, disclosed))
-                            .justify_center()
-                            .overflow_hidden()
-                            .pt(detail_line_height(appearance) * disclosed)
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .gap(appearance.spacing(ROW_CONTENT_GAP))
-                            .child(
-                                div().min_w_0().flex_1().child(text::title(
-                                    name,
-                                    first_line,
-                                    if renaming { None } else { machine },
-                                    (pinned && disclosing && !renaming)
-                                        .then_some(text::TitleMark::Pinned),
-                                    workspace_id.get(),
-                                    row_text_appearance.clone(),
-                                )),
-                            )
-                            .children(trailing),
-                    )
-                    .when(shows_detail, |lines| {
-                        let detail = text::detail(
-                            detail,
-                            repository.map(|badge| text::RowRepository {
-                                badge,
-                                pull_request_paint,
-                                // A row outside the list opens no Pull Request.
-                                interactive: !detached,
+                    .child(text::title(
+                        name,
+                        first_line,
+                        machine
+                            .filter(|_| !renaming)
+                            .map(|name| text::TitleMachine {
+                                name,
+                                alert: alert_color,
                             }),
-                            pinned && !disclosing && detail_color.is_none(),
-                            detail_paint,
-                            detail_selector,
-                            workspace_id.get(),
-                            row_text_appearance,
-                        );
-                        if disclosed > 0.0 {
-                            lines.child(div().opacity(1.0 - disclosed).child(detail))
-                        } else {
-                            lines.child(detail)
-                        }
-                    }),
+                        workspace_id.get(),
+                        row_text_appearance.clone(),
+                    ))
+                    .child(text::detail(
+                        detail,
+                        repository.map(|badge| text::RowRepository {
+                            badge,
+                            pull_request_paint,
+                            // A row outside the list opens no Pull Request.
+                            interactive: !detached,
+                        }),
+                        detail_paint,
+                        detail_selector,
+                        workspace_id.get(),
+                        row_text_appearance,
+                    )),
             )
             // Rows rest on the continuous base surface without separators. The hover and selection
             // chips alone give each Workspace its shape; collection focus never adds a row ring.
@@ -846,21 +731,16 @@ impl WorkspaceSidebar {
         let target = ContextMenuTarget::new(accesskit::Role::TreeItem, target_name)
             .description(target_detail)
             .selected(selected)
-            .level(1);
-        let target = match expanded {
-            Some(expanded) => target.expanded(expanded),
-            None => target,
-        };
-        let target = target.on_press(move |_, cx| {
-            let _ = press_sidebar.update(cx, |sidebar, cx| {
-                sidebar.activate_workspace_row(workspace_id, cx);
+            .level(if member { 2 } else { 1 })
+            .on_press(move |_, cx| {
+                let _ = press_sidebar.update(cx, |sidebar, cx| {
+                    sidebar.activate_workspace_row(workspace_id, cx);
+                });
             });
-        });
         let selector = format!("workspace-menu-controls-{}", workspace_id.get());
         let menu = if let Some(selection) = self.batch_menu_selection(key) {
             let rows: Vec<_> = self
-                .rows
-                .iter()
+                .all_rows()
                 .filter(|row| selection.contains(&row.workspace_id))
                 .collect();
             let workspaces: Vec<_> = rows.iter().map(|row| row.workspace_id).collect();
@@ -886,13 +766,15 @@ impl WorkspaceSidebar {
                 selector,
                 accessibility_name,
                 row,
-                // An expanded Workspace's Tabs belong to its Worktrees, whose rows open them.
                 workspace_menu_entries(
-                    !single_line,
-                    creates_worktrees,
-                    collapsed_worktree,
-                    pinned,
-                    remote_connection_phase,
+                    WorkspaceMenuFacts {
+                        new_worktree: creates_worktrees,
+                        worktree_removal,
+                        pinned,
+                        unpins,
+                        group: group.as_ref().map(|(_, name)| name.clone()),
+                        remote_connection_phase,
+                    },
                     binding.as_ref(),
                     presentation,
                 ),
@@ -913,15 +795,251 @@ impl WorkspaceSidebar {
             .into_any_element()
     }
 
-    /// Each row a Workspace group draws this frame, in order, with how far its face stands from
-    /// the group's start and how tall its slot is, closing gaps and growth included.
+    /// A Group's own row: its name in semibold and a trailing disclosure chevron, on one line.
+    /// `disclosed` turns the chevron as the members disclose.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one row render step needs its model, role, hover, disclosure, owner, and host geometry"
+    )]
+    pub(super) fn render_group_row(
+        &self,
+        group: GroupRowViewModel,
+        role: RowRole,
+        hover: RowHover,
+        disclosed: f32,
+        sidebar: WeakEntity<Self>,
+        window: &Window,
+        appearance: &crate::ui::appearance::ChromeAppearance,
+        cx: &App,
+    ) -> AnyElement {
+        let GroupRowViewModel {
+            group: id,
+            name,
+            expanded,
+            members,
+            edits_blocker,
+            creates,
+        } = group;
+        let number = group_number(id);
+        let key = SidebarRowKey::Group(id);
+        let item = ItemKey::Group(id);
+        let lifted = role == RowRole::Lifted;
+        let detached = role != RowRole::InList;
+        let animated_selection = match role {
+            RowRole::InList => self.selected_key() == Some(key),
+            RowRole::Lifted => false,
+            RowRole::Leaving { selected } => selected,
+        };
+        let menu_target = !detached && self.menu_targets(key);
+        let highlighted = animated_selection || menu_target;
+        let emphasized = menu_target || self.emphasizes_keyboard_selection(window, appearance);
+        let RowHover {
+            level: hover,
+            tracker,
+        } = hover;
+        let hover = if appearance.active { hover } else { 0.0 };
+        let (chip, row_colors) = row_paint(highlighted, emphasized, hover, appearance, cx);
+        let motion = self.workspace_reorder.motion(item, cx);
+        let chip = if !detached && motion.lifted {
+            chip.landing(row_colors.row_foreground)
+        } else {
+            chip
+        };
+        let lift = match role {
+            RowRole::InList => motion.lift,
+            RowRole::Lifted => 1.0,
+            RowRole::Leaving { .. } => 0.0,
+        };
+        let element_name = match role {
+            RowRole::InList => "group-row",
+            RowRole::Lifted => "group-row-preview",
+            RowRole::Leaving { .. } => "group-row-leaving",
+        };
+        let drawn_chip = !animated_selection || lifted || motion.lifted;
+        let (row_padding_leading, row_padding_trailing) = row_padding(appearance, cx);
+        let click_sidebar = sidebar.clone();
+        let drag_sidebar = sidebar.clone();
+        let owner = sidebar.entity_id();
+        let count = members.len();
+        let row_content = div()
+            .id((element_name, number))
+            .debug_selector(move || {
+                format!(
+                    "{element_name}-{number}-{}",
+                    if expanded { "expanded" } else { "collapsed" }
+                )
+            })
+            .relative()
+            .w_full()
+            .h(single_line_row_height(appearance))
+            .flex_shrink_0()
+            .pl(row_padding_leading)
+            .pr(row_padding_trailing)
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(appearance.spacing(ROW_CONTENT_GAP))
+            .when(!detached, |row| row.block_mouse_except_scroll())
+            .when_some(row_background(appearance), |row, background| {
+                row.bg(gpui_color(background))
+            })
+            .when(lifted, |row| row.opacity(LIFTED_OPACITY))
+            .when(drawn_chip, |row| {
+                let selector = format!("{element_name}-selection-{number}");
+                row.child(if lift > 0.0 {
+                    chip.render_lifted(selector, hover.max(lift), lift_shadow(appearance, lift))
+                } else {
+                    chip.render(selector, hover)
+                })
+            })
+            .when(!detached, |row| {
+                row.on_click(move |_, window, cx| {
+                    let _ = click_sidebar.update(cx, |sidebar, cx| {
+                        sidebar.click_group_row(id, window, cx);
+                    });
+                    cx.stop_propagation();
+                })
+                .on_drag(
+                    DraggedWorkspace {
+                        target: DragTarget::Item(item),
+                        owner,
+                    },
+                    move |_, cursor_offset, window, cx| {
+                        let preview = drag_sidebar
+                            .update(cx, |sidebar, cx| {
+                                sidebar.begin_drag(
+                                    DragTarget::Item(item),
+                                    cursor_offset,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .unwrap_or_else(|_| DragPreview::empty());
+                        cx.new(|_| preview)
+                    },
+                )
+            })
+            .child(
+                div()
+                    .id(("group-row-name", number))
+                    .debug_selector(move || format!("group-row-name-{number}"))
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .chrome_text(appearance.typography.style(TextRole::BodyEmphasis))
+                    .text_color(gpui_color(row_colors.row_foreground))
+                    .child(name.clone()),
+            )
+            .child(self.render_disclosure(
+                id,
+                expanded,
+                disclosed,
+                !detached,
+                row_colors.row_icon,
+                sidebar.clone(),
+                appearance,
+            ))
+            .when_some(tracker, |row, tracker| row.child(tracker.tracker()));
+        if detached {
+            return row_content.into_any_element();
+        }
+        let press_sidebar = sidebar.clone();
+        let target = ContextMenuTarget::new(accesskit::Role::TreeItem, name.clone())
+            .description(format!(
+                "Workspace Group, {count} {}",
+                if count == 1 {
+                    "Workspace"
+                } else {
+                    "Workspaces"
+                }
+            ))
+            .selected(animated_selection)
+            .level(1)
+            .expanded(expanded)
+            .on_press(move |window, cx| {
+                let _ = press_sidebar.update(cx, |sidebar, cx| {
+                    sidebar.click_group_row(id, window, cx);
+                });
+            });
+        let rows: Vec<&WorkspaceRowViewModel> = members.iter().collect();
+        let entries = group_menu_entries(expanded, edits_blocker, creates, &rows);
+        let menu = self.row_menu(
+            key,
+            format!("group-menu-controls-{number}"),
+            format!("Workspace Group actions for {name}"),
+            row_content.into_any_element(),
+            entries,
+            target,
+            sidebar,
+            window,
+            move |sidebar, command, window, cx| match command {
+                GroupRowCommand::ToggleExpanded => {
+                    sidebar.set_expanded(id, !expanded, window, cx);
+                }
+                GroupRowCommand::Group(command) => {
+                    cx.emit(SidebarEvent::GroupCommand { group: id, command });
+                }
+            },
+        );
+        div()
+            .id(("group-menu", number))
+            .debug_selector(move || format!("group-menu-{number}"))
+            .w_full()
+            .flex_shrink_0()
+            .child(menu)
+            .into_any_element()
+    }
+
+    /// The header row an item draws: the Workspace standing alone or the Group's row.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one row render step needs its model, role, hover, disclosure, owner, presentation, and host geometry"
+    )]
+    fn render_header(
+        &self,
+        item: &SidebarItem,
+        role: RowRole,
+        hover: RowHover,
+        disclosed: f32,
+        sidebar: WeakEntity<Self>,
+        presentation: &crate::desktop_profile::DesktopPresentation,
+        window: &Window,
+        appearance: &crate::ui::appearance::ChromeAppearance,
+        cx: &App,
+    ) -> AnyElement {
+        match item {
+            SidebarItem::Workspace(row) => self.render_workspace_row(
+                row.clone(),
+                role,
+                hover,
+                sidebar,
+                presentation,
+                window,
+                appearance,
+                cx,
+            ),
+            SidebarItem::Group(group) => self.render_group_row(
+                group.clone(),
+                role,
+                hover,
+                disclosed,
+                sidebar,
+                window,
+                appearance,
+                cx,
+            ),
+        }
+    }
+
+    /// Each row an item draws this frame, in order, with how far its face stands from the item's
+    /// start and how tall its slot is, closing gaps and growth included.
     fn group_layout(
         &self,
-        workspace_id: WorkspaceId,
+        item: ItemKey,
         appearance: &crate::ui::appearance::ChromeAppearance,
         cx: &App,
     ) -> Vec<(GroupRow, Pixels, Pixels)> {
-        let Some(group) = self.groups.get(&workspace_id) else {
+        let Some(group) = self.groups.get(&item) else {
             return Vec::new();
         };
         let mut top = px(0.0);
@@ -929,11 +1047,9 @@ impl WorkspaceSidebar {
             .row_ids()
             .into_iter()
             .map(|row| {
-                let natural = match row {
-                    GroupRow::Workspace => {
-                        workspace_row_height(appearance, group.frame.disclosed.reveal)
-                    }
-                    GroupRow::Worktree(_) => row_height(appearance),
+                let natural = match (row, item) {
+                    (GroupRow::Header, ItemKey::Group(_)) => single_line_row_height(appearance),
+                    _ => row_height(appearance),
                 };
                 let motion = group.rows.motion(row, cx);
                 let face = top + motion.leading_gap;
@@ -945,12 +1061,12 @@ impl WorkspaceSidebar {
             .collect()
     }
 
-    /// The groups of Workspaces that left the list from a closing gap, each as it drew as it
-    /// left and as much of it as shows, fading before the gap closes. Their rows take no input
-    /// and present no accessible element.
+    /// The items that left the list from a closing gap, each as it drew as it left and as much
+    /// of it as shows, fading before the gap closes. Their rows take no input and present no
+    /// accessible element.
     fn render_departed_rows(
         &self,
-        leaving: &[crate::ui::drag_and_drop::Leaving<WorkspaceId>],
+        leaving: &[crate::ui::drag_and_drop::Leaving<ItemKey>],
         presentation: &crate::desktop_profile::DesktopPresentation,
         sidebar: WeakEntity<Self>,
         window: &Window,
@@ -963,18 +1079,16 @@ impl WorkspaceSidebar {
                 .flex()
                 .flex_col()
                 .children(leaving.iter().map(|leaving| {
-                    let departed = leaving
-                        .id
-                        .and_then(|workspace_id| self.departed_groups.get(&workspace_id));
+                    let departed = leaving.id.and_then(|item| self.departed_items.get(&item));
                     div()
                         .w_full()
                         .h(leaving.extent)
                         .flex_shrink_0()
                         .overflow_hidden()
                         .opacity(leaving.opacity(cx) * leaving.motion().reveal(ROW_REVEAL))
-                        .children(departed.map(|group| {
-                            self.render_departed_group(
-                                group,
+                        .children(departed.map(|departed| {
+                            self.render_departed_item(
+                                departed,
                                 presentation,
                                 sidebar.clone(),
                                 window,
@@ -987,39 +1101,76 @@ impl WorkspaceSidebar {
         })
     }
 
-    /// The rows of a Workspace group that left, as it drew them as it left: its Workspace row,
-    /// and below it its Worktree rows as far as they had disclosed, with the selection's row
-    /// still painted as selected. None of them takes input.
-    fn render_departed_group(
+    /// A departed member row, which takes no input.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one row render step needs its model, selection, owner, presentation, and host geometry"
+    )]
+    fn render_departed_member(
         &self,
-        group: &DepartedGroup,
+        member: &WorkspaceRowViewModel,
+        selected: bool,
         presentation: &crate::desktop_profile::DesktopPresentation,
         sidebar: WeakEntity<Self>,
         window: &Window,
         appearance: &crate::ui::appearance::ChromeAppearance,
         cx: &App,
     ) -> AnyElement {
-        let workspace_id = group.row.workspace_id;
-        let header = self.render_workspace_row(
-            group.row.clone(),
+        self.render_workspace_row(
+            member.clone(),
+            RowRole::Leaving { selected },
+            RowHover {
+                level: 0.0,
+                tracker: None,
+            },
+            sidebar,
+            presentation,
+            window,
+            appearance,
+            cx,
+        )
+    }
+
+    /// The rows of an item that left, as it drew them as it left: its own row, and below it its
+    /// member rows as far as they had disclosed, with the selection's row still painted as
+    /// selected. None of them takes input.
+    fn render_departed_item(
+        &self,
+        departed: &DepartedItem,
+        presentation: &crate::desktop_profile::DesktopPresentation,
+        sidebar: WeakEntity<Self>,
+        window: &Window,
+        appearance: &crate::ui::appearance::ChromeAppearance,
+        cx: &App,
+    ) -> AnyElement {
+        let number = departed.item.key().number();
+        let header_selected = match (&departed.item, departed.selected) {
+            (SidebarItem::Workspace(row), Some(SidebarRowKey::Workspace(id))) => {
+                row.workspace_id == id
+            }
+            (SidebarItem::Group(group), Some(SidebarRowKey::Group(id))) => group.group == id,
+            _ => false,
+        };
+        let header = self.render_header(
+            &departed.item,
             RowRole::Leaving {
-                selected: group.selected == Some(SidebarRowKey::Workspace(workspace_id)),
+                selected: header_selected,
             },
             RowHover {
                 level: 0.0,
                 tracker: None,
             },
-            group.disclosure,
+            departed.disclosed,
             sidebar.clone(),
             presentation,
             window,
             appearance,
             cx,
         );
-        // Each Worktree row keeps the slot it was drawn in, how far it had grown, and the rows
-        // fading beside it, so nothing it showed comes back and nothing it hid shows.
-        // A closing gap shows as much of the rows in it as its drawn height holds.
-        let gap = |extent: Pixels, rows: &[(Option<WorktreeRowViewModel>, Pixels, f32)]| {
+        // Each member row keeps the slot it was drawn in, how far it had grown, and the rows
+        // fading beside it, so nothing it showed comes back and nothing it hid shows. A closing
+        // gap shows as much of the rows in it as its drawn height holds.
+        let gap = |extent: Pixels, rows: &[(Option<WorkspaceRowViewModel>, Pixels, f32)]| {
             div()
                 .w_full()
                 .h(extent)
@@ -1035,12 +1186,10 @@ impl WorkspaceSidebar {
                         .overflow_hidden()
                         .opacity(*opacity)
                         .children(departed.as_ref().map(|departed| {
-                            self.render_worktree_row(
-                                workspace_id,
+                            self.render_departed_member(
                                 departed,
-                                (1, 1),
-                                None,
-                                Some(false),
+                                false,
+                                presentation,
                                 sidebar.clone(),
                                 window,
                                 appearance,
@@ -1049,25 +1198,23 @@ impl WorkspaceSidebar {
                         }))
                 }))
         };
-        let worktrees = group.slots.iter().map(|slot| {
-            let key = SidebarRowKey::Worktree(workspace_id, slot.worktree.worktree_id);
+        let members = departed.slots.iter().map(|slot| {
+            let workspace_id = slot.member.workspace_id;
+            let key = SidebarRowKey::Workspace(workspace_id);
             let row = div().w_full().flex_shrink_0().opacity(slot.reveal).child(
-                self.render_worktree_row(
-                    workspace_id,
-                    &slot.worktree,
-                    slot.position,
-                    None,
-                    Some(group.selected == Some(key)),
+                self.render_departed_member(
+                    &slot.member,
+                    departed.selected == Some(key),
+                    presentation,
                     sidebar.clone(),
                     window,
                     appearance,
                     cx,
                 ),
             );
-            let worktree_id = slot.worktree.worktree_id;
             div()
                 .debug_selector(move || {
-                    format!("worktree-slot-leaving-{}-{worktree_id}", workspace_id.get())
+                    format!("member-slot-leaving-{number}-{}", workspace_id.get())
                 })
                 .w_full()
                 .h(slot.height)
@@ -1076,19 +1223,19 @@ impl WorkspaceSidebar {
                 .flex()
                 .flex_col()
                 .when(slot.grows_from_end, |slot| slot.justify_end())
-                // Worktree rows fade as they disclose, and keep how far they had.
-                .opacity(group.disclosure.disclosed)
+                // Member rows fade as they disclose, and keep how far they had.
+                .opacity(departed.disclosed)
                 .child(gap(slot.leading_gap, &slot.before))
                 .child(row)
                 .child(gap(slot.trailing_gap, &slot.after))
         });
         div()
-            .debug_selector(move || format!("workspace-group-leaving-{}", workspace_id.get()))
+            .debug_selector(move || format!("workspace-group-leaving-{number}"))
             .w_full()
             .flex()
             .flex_col()
             .child(header)
-            .children(worktrees)
+            .children(members)
             .into_any_element()
     }
 
@@ -1102,43 +1249,41 @@ impl WorkspaceSidebar {
         window: &Window,
         appearance: &crate::ui::appearance::ChromeAppearance,
         cx: &App,
-    ) -> SelectionOverlay {
-        let workspace_id = key.workspace_id();
+    ) -> Option<SelectionOverlay> {
+        let item = self.item_of(key)?;
+        let row = self.group_row(key);
         let emphasized =
             self.menu_targets(key) || self.emphasizes_keyboard_selection(window, appearance);
         let hover = if appearance.active { hover } else { 0.0 };
         let (chip, _) = row_paint(true, emphasized, hover, appearance, cx);
-        let motion = self.workspace_reorder.motion(workspace_id, cx);
-        // A lifted Workspace shows where a release would land it instead. One that settles from
-        // a drop carries the selection with what remains of its lift.
-        let lifted = motion.lifted;
-        let lift = match key {
-            SidebarRowKey::Workspace(_) => motion.lift,
-            SidebarRowKey::Worktree(..) => 0.0,
+        let group = self.groups.get(&item);
+        // A lifted row shows where a release would land it instead. One that settles from a drop
+        // carries the selection with what remains of its lift.
+        let motion = match row {
+            GroupRow::Header => self.workspace_reorder.motion(item, cx),
+            GroupRow::Member(_) => group
+                .map(|group| group.rows.motion(row, cx))
+                .unwrap_or_default(),
         };
+        let lifted = motion.lifted;
+        let lift = motion.lift;
         let shadow = lift_shadow(appearance, lift);
         let selector = match key {
             SidebarRowKey::Workspace(workspace_id) => {
                 format!("workspace-row-selection-{}", workspace_id.get())
             }
-            SidebarRowKey::Worktree(workspace_id, worktree_id) => {
-                format!(
-                    "worktree-row-{}-{worktree_id}-selection",
-                    workspace_id.get()
-                )
-            }
+            SidebarRowKey::Group(group) => format!("group-row-selection-{}", group_number(group)),
         };
-        let group = self.groups.get(&workspace_id);
         let place = group.map(|group| {
             group
                 .rows
-                .place_face(key.group_row(), &group.row_ids(), &group.items, cx)
+                .place_face(row, &group.row_ids(), &group.items, cx)
         });
-        // Worktree rows that disclose or close show only as far as their group has opened, so a
-        // selection on one stands within that, whole, and follows the group as it opens.
+        // Member rows that disclose or close show only as far as their Group has opened, so a
+        // selection on one stands within that, whole, and follows the Group as it opens.
         let disclosing = group
             .filter(|group| group.frame.disclosed.moving)
-            .and(self.row_position(workspace_id))
+            .and(self.item_position(item))
             .map(|position| (self.scroll_handle.clone(), position));
         let place = move |cx: &App| {
             if lifted {
@@ -1156,11 +1301,14 @@ impl WorkspaceSidebar {
             let along = face.top().min(bottom - face.size.height).max(top);
             Some(gpui::Bounds::new(point(face.origin.x, along), face.size))
         };
-        SelectionOverlay::new(
+        let sub_row = match row {
+            GroupRow::Member(workspace_id) => Some(workspace_id),
+            GroupRow::Header => None,
+        };
+        Some(SelectionOverlay::new(
             gpui::Axis::Vertical,
             &self.scroll_handle,
-            self.workspace_reorder
-                .selection_motion(workspace_id, key.worktree_id(), cx),
+            self.workspace_reorder.selection_motion(item, sub_row, cx),
             place,
             move |size, opacity, part| {
                 let face = div()
@@ -1169,7 +1317,7 @@ impl WorkspaceSidebar {
                     .h(size.height)
                     .opacity(opacity);
                 match part {
-                    // The selection a Workspace that left held fades where it was drawn.
+                    // The selection an item that left held fades where it was drawn.
                     SelectionPart::Departing => {
                         face.child(chip.render("workspace-departing-selection".to_owned(), 0.0))
                     }
@@ -1182,7 +1330,7 @@ impl WorkspaceSidebar {
                 }
                 .into_any_element()
             },
-        )
+        ))
     }
 
     fn menu_targets(&self, key: SidebarRowKey) -> bool {
@@ -1254,39 +1402,39 @@ impl WorkspaceSidebar {
         .into_any_element()
     }
 
-    /// Each row's hover, in list order.
+    /// Each item's hover, in list order.
     pub(super) fn row_hovers(&self, window: &mut Window, cx: &mut App) -> Vec<RowFade> {
-        self.rows
+        self.items
             .iter()
-            .map(|row| {
-                let fade =
-                    HoverFade::new(("workspace-row-hover", row.workspace_id.get()), window, cx);
-                let worktrees = row
-                    .worktrees
+            .map(|item| {
+                let fade = HoverFade::new(
+                    SharedString::from(format!("sidebar-row-hover-{}", item.key().number())),
+                    window,
+                    cx,
+                );
+                let members = item
+                    .section()
+                    .filter(|group| group.expanded)
+                    .map(|group| group.members.as_slice())
+                    .unwrap_or_default()
                     .iter()
-                    .filter(|section| section.expanded)
-                    .flat_map(|section| section.rows())
-                    .map(|worktree| {
+                    .map(|member| {
                         let fade = HoverFade::new(
-                            SharedString::from(format!(
-                                "worktree-row-hover-{}-{}",
-                                row.workspace_id.get(),
-                                worktree.worktree_id
-                            )),
+                            ("workspace-row-hover", member.workspace_id.get()),
                             window,
                             cx,
                         );
                         RowFade {
                             level: fade.level(window, cx),
                             fade,
-                            worktrees: Vec::new(),
+                            members: Vec::new(),
                         }
                     })
                     .collect();
                 RowFade {
                     level: fade.level(window, cx),
                     fade,
-                    worktrees,
+                    members,
                 }
             })
             .collect()
@@ -1327,79 +1475,70 @@ impl WorkspaceSidebar {
                 if dragged.owner != owner {
                     return;
                 }
-                let workspace_id = dragged.workspace_id;
+                let target = dragged.target;
                 let pointer = event.event.position;
                 let _ = reorder_sidebar.update(cx, |sidebar, cx| {
-                    sidebar.drag_workspace_to(workspace_id, pointer, cx);
+                    sidebar.drag_to(target, pointer, cx);
                 });
             })
             .occlude();
-        // The observer stays outside the list, whose children are exactly its rows.
+        // The observer stays outside the list, whose children are exactly its items.
         let release_sidebar = sidebar.clone();
         let release_observer = drag_release_observer(move |window, cx| {
             let pointer = window.mouse_position();
             let _ = release_sidebar.update(cx, |sidebar, cx| {
-                sidebar.finish_workspace_drag(pointer, cx);
+                sidebar.finish_drag(pointer, cx);
             });
         });
-        // Each Workspace and its Worktrees are one scroll child, so reordering, revealing, and
-        // drag previews stay indexed by Workspace.
+        // Each item and its members are one scroll child, so reordering, revealing, and drag
+        // previews stay indexed by item.
         let selected_key = self.selected_key();
         // How far the selected row has eased toward its hovered paint, which the selection drawn
         // beneath it follows.
         let mut selected_hover = 0.0;
-        for (row, fade) in self.rows.iter().zip(hovers) {
-            let workspace_id = row.workspace_id;
-            if selected_key == Some(SidebarRowKey::Workspace(workspace_id)) {
+        for (item, fade) in self.items.iter().zip(hovers) {
+            let key = item.key();
+            let header_key = match key {
+                ItemKey::Workspace(workspace_id) => SidebarRowKey::Workspace(workspace_id),
+                ItemKey::Group(group) => SidebarRowKey::Group(group),
+            };
+            if selected_key == Some(header_key) {
                 selected_hover = fade.level;
             }
-            let group = self.groups.get(&workspace_id);
-            let frame = group.map_or_else(
-                || GroupFrame::at_rest(row.worktrees.as_ref()),
-                |group| group.frame,
-            );
-            // Worktree rows that are closing still draw, from the section the group last
-            // presented, but take no input and are not announced.
-            let open = row.worktrees.as_ref().filter(|section| section.expanded);
-            let drawn = row
-                .worktrees
-                .as_ref()
+            let group = self.groups.get(&key);
+            let frame =
+                group.map_or_else(|| GroupFrame::at_rest(item.section()), |group| group.frame);
+            // Member rows that are closing still draw, from the Group the item last presented,
+            // but take no input and are not announced.
+            let open = item.section().filter(|section| section.expanded);
+            let drawn = item
+                .section()
                 .or(group.and_then(|group| group.section.as_ref()))
-                .filter(|_| frame.draws_worktrees());
-            let parent = self.render_workspace_row(
-                row.clone(),
+                .filter(|_| frame.draws_members());
+            let header = self.render_header(
+                item,
                 RowRole::InList,
                 RowHover {
                     level: fade.level,
                     tracker: Some(fade.fade),
                 },
-                RowDisclosure {
-                    disclosed: frame.disclosed.reveal,
-                    chevron: frame.disclosing.reveal,
-                },
+                frame.disclosed.reveal,
                 sidebar.clone(),
                 presentation,
                 window,
                 appearance,
                 cx,
             );
-            let worktree_rows = drawn.map(worktree_group_rows).unwrap_or_default();
-            let keys: Vec<Option<SidebarRowKey>> =
-                std::iter::once(Some(SidebarRowKey::Workspace(workspace_id)))
-                    .chain(worktree_rows.iter().map(|(row, _)| match row {
-                        GroupRow::Worktree(worktree_id) => {
-                            Some(SidebarRowKey::Worktree(workspace_id, *worktree_id))
-                        }
-                        GroupRow::Workspace => None,
-                    }))
-                    .collect();
-            let mut fades = open
-                .is_some()
-                .then_some(fade.worktrees)
-                .into_iter()
-                .flatten();
-            let mut elements = vec![(GroupRow::Workspace, parent)];
-            for (row, (worktree, position)) in worktree_rows {
+            let members = drawn.map(member_rows).unwrap_or_default();
+            let keys: Vec<SidebarRowKey> = std::iter::once(header_key)
+                .chain(members.iter().map(|(row, _)| match row {
+                    GroupRow::Member(workspace_id) => SidebarRowKey::Workspace(*workspace_id),
+                    GroupRow::Header => header_key,
+                }))
+                .collect();
+            let mut fades = open.is_some().then_some(fade.members).into_iter().flatten();
+            let mut elements = vec![(GroupRow::Header, header)];
+            for (row, (member, _)) in members {
                 let fade = match open {
                     Some(_) => match fades.next() {
                         Some(fade) => Some(fade),
@@ -1408,22 +1547,35 @@ impl WorkspaceSidebar {
                     None => None,
                 };
                 if let Some(fade) = fade.as_ref()
-                    && selected_key
-                        == Some(SidebarRowKey::Worktree(workspace_id, worktree.worktree_id))
+                    && selected_key == Some(SidebarRowKey::Workspace(member.workspace_id))
                 {
                     selected_hover = fade.level;
                 }
-                let element = self.render_worktree_row(
-                    workspace_id,
-                    worktree,
-                    position,
-                    fade,
-                    None,
-                    sidebar.clone(),
-                    window,
-                    appearance,
-                    cx,
-                );
+                let element = match fade {
+                    Some(fade) => self.render_workspace_row(
+                        member.clone(),
+                        RowRole::InList,
+                        RowHover {
+                            level: fade.level,
+                            tracker: Some(fade.fade),
+                        },
+                        sidebar.clone(),
+                        presentation,
+                        window,
+                        appearance,
+                        cx,
+                    ),
+                    // A closing member draws its face alone, which takes no input.
+                    None => self.render_departed_member(
+                        member,
+                        selected_key == Some(SidebarRowKey::Workspace(member.workspace_id)),
+                        presentation,
+                        sidebar.clone(),
+                        window,
+                        appearance,
+                        cx,
+                    ),
+                };
                 elements.push((row, element));
             }
             // Every row holds a slot that grows it in, and draws the rows that left beside it,
@@ -1443,12 +1595,10 @@ impl WorkspaceSidebar {
                                 .overflow_hidden()
                                 .opacity(departed.opacity * departed.motion.reveal(ROW_REVEAL))
                                 .children(departed.row.map(|departed| {
-                                    self.render_worktree_row(
-                                        workspace_id,
+                                    self.render_departed_member(
                                         departed,
-                                        (1, 1),
-                                        None,
-                                        None,
+                                        false,
+                                        presentation,
                                         sidebar.clone(),
                                         window,
                                         appearance,
@@ -1465,9 +1615,15 @@ impl WorkspaceSidebar {
                     group.map_or_else(ItemMotion::default, |group| group.rows.motion(row, cx));
                 let (before, after) =
                     group.map_or_else(Default::default, |group| group.departed_beside(row, cx));
-                // A row growing in shows once it nearly fits, so its slot never cuts its words.
+                // A member being dragged slides with the pointer, as a lifted item does.
                 let element = div()
+                    .relative()
                     .w_full()
+                    .when(row != GroupRow::Header, |slot| {
+                        slot.left(motion.offset.x).top(motion.offset.y)
+                    })
+                    // A row growing in shows once it nearly fits, so its slot never cuts its
+                    // words.
                     .opacity(motion.reveal(ROW_REVEAL))
                     .child(element)
                     .into_any_element();
@@ -1480,41 +1636,41 @@ impl WorkspaceSidebar {
                         departed(after),
                         move |size, cx| {
                             let _ = measure_sidebar.update(cx, |sidebar, _| {
-                                if let Some(group) = sidebar.groups.get_mut(&workspace_id) {
+                                if let Some(group) = sidebar.groups.get_mut(&key) {
                                     group.rows.measure(row, size);
                                 }
                             });
                         },
                     )
-                    // Worktree rows fade as they disclose and close.
-                    .when(
-                        row != GroupRow::Workspace && frame.disclosed.moving,
-                        |slot| slot.opacity(frame.disclosed.reveal),
-                    )
+                    // Member rows fade as they disclose and close.
+                    .when(row != GroupRow::Header && frame.disclosed.moving, |slot| {
+                        slot.opacity(frame.disclosed.reveal)
+                    })
             });
-            // While the Worktree rows disclose or close, the group shows as much of them as the
-            // motion has reached, from the height they are drawn at, and the groups below follow.
+            // While the member rows disclose or close, the item shows as much of them as the
+            // motion has reached, from the height they are drawn at, and the items below follow.
             let disclosing_height = drawn.filter(|_| frame.disclosed.moving).map(|_| {
-                let parent = workspace_row_height(appearance, frame.disclosed.reveal);
+                let parent = single_line_row_height(appearance);
                 let drawn = self
-                    .group_layout(workspace_id, appearance, cx)
+                    .group_layout(key, appearance, cx)
                     .into_iter()
                     .fold(px(0.0), |height, (_, _, slot)| height + slot);
                 parent + (drawn - parent) * frame.disclosed.reveal
             });
             let measure_sidebar = sidebar.clone();
             let grow_sidebar = sidebar.clone();
-            let motion = self.workspace_reorder.motion(workspace_id, cx);
-            // The group's scroll handle tracks its rows, which leaves the prepaint listener none,
+            let motion = self.workspace_reorder.motion(key, cx);
+            let number = key.number();
+            // The item's scroll handle tracks its rows, which leaves the prepaint listener none,
             // so the listener reads them from the handle.
             let group_element = div()
                 .on_children_prepainted(move |_, _, cx| {
                     let _ = measure_sidebar.update(cx, |sidebar, _| {
-                        sidebar.record_row_spans(workspace_id, &keys);
+                        sidebar.record_row_spans(key, &keys);
                     });
                 })
-                .id(("workspace-group", workspace_id.get()))
-                .debug_selector(move || format!("workspace-group-{}", workspace_id.get()))
+                .id(("workspace-group", number))
+                .debug_selector(move || format!("workspace-group-{number}"))
                 .relative()
                 .left(motion.offset.x)
                 .top(motion.offset.y)
@@ -1527,10 +1683,10 @@ impl WorkspaceSidebar {
                 })
                 .when_some(group, |element, group| element.track_scroll(&group.items))
                 .children(children);
-            // The slot keeps the group's laid-out place, so a drag measures every group at rest
-            // while the group itself slides. It also grows a new group in, and draws the rows of
-            // Workspaces that left beside it, fading, while their places close.
-            let (before, after) = self.workspace_reorder.leaving_beside(workspace_id);
+            // The slot keeps the item's laid-out place, so a drag measures every item at rest
+            // while the item itself slides. It also grows a new item in, and draws the rows of
+            // items that left beside it, fading, while their places close.
+            let (before, after) = self.workspace_reorder.leaving_beside(key);
             list = list.child(motion.frame_item(
                 gpui::Axis::Vertical,
                 div().w_full().flex_shrink_0(),
@@ -1553,7 +1709,7 @@ impl WorkspaceSidebar {
                 ),
                 move |size, cx| {
                     let _ = grow_sidebar.update(cx, |sidebar, _| {
-                        sidebar.workspace_reorder.measure(workspace_id, size);
+                        sidebar.workspace_reorder.measure(key, size);
                     });
                 },
             ));
@@ -1561,7 +1717,7 @@ impl WorkspaceSidebar {
         // The selection paints beneath the rows, and prepaints after them, from the layout and
         // scroll the frame settles.
         let selection = selected_key
-            .map(|key| self.render_selection(key, selected_hover, window, appearance, cx));
+            .and_then(|key| self.render_selection(key, selected_hover, window, appearance, cx));
         let children = 1 + usize::from(selection.is_some());
         let list = div()
             .relative()
@@ -1654,7 +1810,7 @@ impl WorkspaceSidebar {
                 crate::ui::workspace_frame::base_surface(&appearance.colors),
             )))
             .occlude()
-            .when(self.rows.is_empty(), |sidebar| {
+            .when(self.items.is_empty(), |sidebar| {
                 sidebar.child(empty_list_caption(appearance, cx))
             })
             .child(list)
@@ -1792,25 +1948,23 @@ impl RenderOnce for SidebarResizeHandle {
 }
 
 impl WorkspaceSidebar {
-    /// The trailing chevron that shows or hides a git Workspace's Worktrees, `expanded` or not,
-    /// or `None` once the Workspace has no Worktree section. It turns as the rows disclose and
-    /// fades as the section comes and goes. The lifted copy of a dragged row, and a row whose
-    /// section left, draw it without taking input.
+    /// The trailing chevron that shows or hides a Group's members, turning as they disclose. The
+    /// lifted copy of a dragged row, and a row that left, draw it without taking input.
     #[expect(
         clippy::too_many_arguments,
         reason = "one chevron render step needs its state, motion, owner, and host geometry"
     )]
     fn render_disclosure(
         &self,
-        workspace_id: WorkspaceId,
-        expanded: Option<bool>,
-        disclosure: RowDisclosure,
+        group: GroupId,
+        expanded: bool,
+        disclosed: f32,
         interactive: bool,
         color: Color,
         sidebar: WeakEntity<Self>,
         appearance: &crate::ui::appearance::ChromeAppearance,
     ) -> AnyElement {
-        let RowDisclosure { disclosed, chevron } = disclosure;
+        let number = group_number(group);
         let glyph_size = appearance.icons.metrics(IconRole::Caption).glyph_size;
         let glyph = if disclosed >= 1.0 {
             Icon::inherited(IconName::ChevronDown, glyph_size)
@@ -1818,26 +1972,22 @@ impl WorkspaceSidebar {
             Icon::inherited(IconName::ChevronRight, glyph_size)
                 .rotated(gpui::radians(std::f32::consts::FRAC_PI_2 * disclosed))
         };
-        let icon = div()
-            .text_color(gpui_color(color))
-            .when(chevron < 1.0, |icon| icon.opacity(chevron))
-            .child(glyph);
+        let icon = div().text_color(gpui_color(color)).child(glyph);
         let column = div()
-            .id(("workspace-disclosure", workspace_id.get()))
+            .id(("group-disclosure", number))
             .w(appearance.spacing(DISCLOSURE_WIDTH))
             .h_full()
             .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center();
-        let Some(expanded) = expanded.filter(|_| interactive) else {
+        if !interactive {
             return column.child(icon).into_any_element();
-        };
+        }
         column
             .debug_selector(move || {
                 format!(
-                    "workspace-disclosure-{}-{}",
-                    workspace_id.get(),
+                    "group-disclosure-{number}-{}",
                     if expanded { "expanded" } else { "collapsed" }
                 )
             })
@@ -1845,344 +1995,13 @@ impl WorkspaceSidebar {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(move |_, window, cx| {
                 let _ = sidebar.update(cx, |sidebar, cx| {
-                    sidebar.set_expanded(workspace_id, !expanded, window, cx);
+                    sidebar.set_expanded(group, !expanded, window, cx);
                 });
                 cx.stop_propagation();
             })
             .child(icon)
             .into_any_element()
     }
-
-    /// A Worktree row below a Workspace row. Without `fade` it is closing or has left, so it
-    /// takes no input.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "one row render step needs its model, set position, hover, owner, and host geometry"
-    )]
-    fn render_worktree_row(
-        &self,
-        workspace_id: WorkspaceId,
-        worktree: &WorktreeRowViewModel,
-        (position, size): (usize, usize),
-        fade: Option<RowFade>,
-        departed_selection: Option<bool>,
-        sidebar: WeakEntity<Self>,
-        window: &Window,
-        appearance: &crate::ui::appearance::ChromeAppearance,
-        cx: &App,
-    ) -> AnyElement {
-        let worktree_id = worktree.worktree_id;
-        let key = SidebarRowKey::Worktree(workspace_id, worktree_id);
-        // A row of a Workspace that left keeps whether it carried the selection.
-        let selected = departed_selection.unwrap_or_else(|| self.selected_key() == Some(key));
-        // A closing row draws its face alone, which takes no input.
-        let closing = fade.is_none();
-        let menu_target = !closing && self.menu_targets(key);
-        let highlighted = selected || menu_target;
-        let emphasized = menu_target || self.emphasizes_keyboard_selection(window, appearance);
-        let hover = match &fade {
-            Some(fade) if appearance.active => fade.level,
-            _ => 0.0,
-        };
-        let (chip, row_colors) = row_paint(highlighted, emphasized, hover, appearance, cx);
-        let openable = worktree.openable() && !closing;
-        // A Worktree with no Tabs reads as secondary until it is opened.
-        let title_color = if worktree.has_tabs && !worktree.missing {
-            row_colors.row_foreground
-        } else {
-            row_colors.row_secondary
-        };
-        let mut text_appearance = appearance.clone();
-        text_appearance.colors = row_colors.clone();
-        let text_id = worktree_text_id(workspace_id, worktree_id);
-        let selector = format!("worktree-row-{}-{worktree_id}", workspace_id.get());
-        // A Worktree whose head this client never saw listed names no branch.
-        let head = if worktree.label.is_empty() {
-            String::new()
-        } else if worktree.detached {
-            format!("Detached at {}", worktree.label)
-        } else {
-            format!("Branch {}", worktree.label)
-        };
-        let mut states = Vec::new();
-        if worktree.main {
-            states.push("Main Worktree");
-        }
-        if worktree.missing {
-            states.push("Missing");
-        } else if worktree.locked {
-            states.push("Locked");
-        }
-        if !worktree.has_tabs {
-            states.push(NO_TABS);
-        }
-        // A Pane that left the Worktree is named apart, so its directory never reads as the
-        // Worktree's.
-        let outside_pane = worktree
-            .outside_pane_directory
-            .as_ref()
-            .map(|directory| format!("{OUTSIDE_PANE_LABEL}: {directory}"))
-            .unwrap_or_default();
-        let description = std::iter::once(head.as_str())
-            .chain([worktree.directory_tooltip.as_ref(), outside_pane.as_str()])
-            .chain(states.iter().copied())
-            .filter(|part| !part.is_empty())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let tooltip_detail = std::iter::once(worktree.name.as_ref())
-            .chain([
-                head.as_str(),
-                worktree.directory_tooltip.as_ref(),
-                outside_pane.as_str(),
-            ])
-            .filter(|part| !part.is_empty())
-            .chain(
-                states
-                    .iter()
-                    .copied()
-                    .filter(|state| *state != "Main Worktree"),
-            )
-            .collect::<Vec<_>>()
-            .join("\n");
-        // A Missing Worktree's directory gives way to its state, as an unavailable Workspace's does.
-        let (detail, detail_paint, detail_selector) = if worktree.missing {
-            (
-                SharedString::from("Directory missing"),
-                Some(workspace_row_status_paint(
-                    row_colors.warning,
-                    highlighted,
-                    4.5,
-                    &row_colors,
-                )),
-                format!("{selector}-missing"),
-            )
-        } else if !worktree.has_tabs {
-            // A Worktree with no Tabs says so where its directory would be; its tooltip keeps
-            // the directory.
-            (
-                SharedString::from(NO_TABS),
-                None,
-                format!("{selector}-no-tabs"),
-            )
-        } else {
-            (worktree.directory.clone(), None, format!("{selector}-path"))
-        };
-        let pull_request_paint = appearance.colors.pull_request(if highlighted {
-            row_colors.row_selected_background
-        } else {
-            crate::ui::workspace_frame::base_surface(&appearance.colors)
-        });
-        let id = SharedString::from(selector.clone());
-        let state = if closing {
-            "closing"
-        } else if selected {
-            "selected"
-        } else {
-            "unselected"
-        };
-        let click_sidebar = sidebar.clone();
-        let press_sidebar = sidebar.clone();
-        let menu_sidebar = sidebar;
-        let icon_size = appearance.icons.metrics(IconRole::Row).glyph_size;
-        let row = div()
-            .id(id)
-            .debug_selector({
-                let selector = selector.clone();
-                move || format!("{selector}-{state}")
-            })
-            .relative()
-            .w_full()
-            .h(row_height(appearance))
-            .flex_shrink_0()
-            .pl(worktree_indent(appearance, cx))
-            .pr(row_padding(appearance, cx).1)
-            .flex()
-            .items_center()
-            .gap(appearance.spacing(ROW_CONTENT_GAP))
-            .block_mouse_except_scroll()
-            .when_some(row_background(appearance), |row, background| {
-                row.bg(gpui_color(background))
-            })
-            // The list draws the selection beneath every row, and fades the selection of a
-            // Workspace that left where it drew it.
-            .when(!selected, |row| {
-                row.child(chip.render(format!("{selector}-selection"), hover))
-            })
-            .when(openable, |row| {
-                row.on_click(move |event, _, cx| {
-                    let modifiers = event.modifiers();
-                    if modifiers.shift
-                        || spaceterm_ui::PointerConventions::get(cx).activates_link(modifiers)
-                    {
-                        cx.stop_propagation();
-                        return;
-                    }
-                    let _ = click_sidebar.update(cx, |sidebar, cx| {
-                        sidebar.clear_workspace_selection();
-                        sidebar.cursor = None;
-                        cx.emit(SidebarEvent::ActivateWorktree {
-                            workspace_id,
-                            worktree_id,
-                            focus_pane: true,
-                        });
-                    });
-                    cx.stop_propagation();
-                })
-            })
-            .child(
-                div()
-                    .w(appearance.spacing(ICON_COLUMN_WIDTH))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_color(gpui_color(
-                        detail_paint.map_or(row_colors.row_icon, |paint| paint.normal),
-                    ))
-                    .child(Icon::inherited(
-                        if worktree.locked && !worktree.missing {
-                            IconName::Lock
-                        } else {
-                            IconName::Folder
-                        },
-                        icon_size,
-                    )),
-            )
-            .child(
-                div()
-                    .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .flex_col()
-                    .gap(appearance.spacing(SIDEBAR_ROW_LINE_GAP))
-                    .child(text::title(
-                        worktree.name.clone(),
-                        div()
-                            .debug_selector({
-                                let selector = selector.clone();
-                                move || format!("{selector}-name")
-                            })
-                            .w_full()
-                            .truncate()
-                            .chrome_text(appearance.typography.style(TextRole::Navigation))
-                            .text_color(gpui_color(title_color))
-                            .child(worktree.name.clone())
-                            .into_any_element(),
-                        None,
-                        worktree
-                            .outside_pane_directory
-                            .is_some()
-                            .then(|| text::TitleMark::OutsidePane(selector.clone().into())),
-                        text_id,
-                        text_appearance.clone(),
-                    ))
-                    .child(text::detail(
-                        detail,
-                        worktree
-                            .repository
-                            .clone()
-                            .filter(|_| !worktree.missing)
-                            .map(|badge| text::RowRepository {
-                                badge,
-                                pull_request_paint,
-                                interactive: !closing,
-                            }),
-                        false,
-                        detail_paint,
-                        Some(detail_selector),
-                        text_id,
-                        text_appearance,
-                    )),
-            )
-            .when_some(fade, |row, fade| row.child(fade.fade.tracker()));
-        if closing {
-            return row.into_any_element();
-        }
-        let row = Tooltip::new(
-            SharedString::from(format!("{selector}-tooltip")),
-            if worktree.main {
-                "Main Worktree"
-            } else {
-                "Worktree"
-            },
-        )
-        .detail(tooltip_detail)
-        .debug_selector(format!("{selector}-tooltip"))
-        .attach(row, TooltipTargetVisibility::Visible)
-        .into_any_element();
-        let target = ContextMenuTarget::new(accesskit::Role::TreeItem, worktree.name.clone())
-            .description(description)
-            .selected(selected && self.batch_selection.is_none())
-            .level(2)
-            .set_position(position, size);
-        // A Worktree that can't open keeps its menu, which still copies and removes it.
-        let target = if openable {
-            target.on_press(move |_, cx| {
-                let _ = press_sidebar.update(cx, |sidebar, cx| {
-                    sidebar.clear_workspace_selection();
-                    sidebar.cursor = None;
-                    cx.emit(SidebarEvent::ActivateWorktree {
-                        workspace_id,
-                        worktree_id,
-                        focus_pane: true,
-                    });
-                });
-            })
-        } else {
-            target
-        };
-        let presentation = crate::desktop_profile::DesktopPresentation::get(cx);
-        let mut entries = vec![
-            new_tab_entry(
-                WorktreeMenuCommand::NewTab,
-                "worktree-menu-row-new-tab",
-                presentation,
-            )
-            .disabled(!worktree.opens_tabs()),
-            MenuEntry::action("Copy Path", WorktreeMenuCommand::CopyPath)
-                .icon(|foreground, size| {
-                    Icon::new(IconName::Copy, size, foreground).into_any_element()
-                })
-                .debug_selector("worktree-menu-row-copy-path"),
-            MenuEntry::action("Close Tabs", WorktreeMenuCommand::CloseTabs)
-                .disabled(!worktree.closes_tabs)
-                .icon(|foreground, size| {
-                    Icon::new(IconName::X, size, foreground).into_any_element()
-                })
-                .debug_selector("worktree-menu-row-close-tabs"),
-        ];
-        if let Some(remove) = remove_worktree_entry(
-            WorktreeMenuCommand::Remove,
-            worktree.removal,
-            None,
-            "worktree-menu-row-remove",
-        ) {
-            entries.extend([MenuEntry::separator(), remove]);
-        }
-        self.row_menu(
-            key,
-            format!("{selector}-menu"),
-            format!("Worktree actions for {}", worktree.name),
-            row,
-            entries,
-            target,
-            menu_sidebar,
-            window,
-            move |_, command, _, cx| {
-                cx.emit(SidebarEvent::WorktreeCommand {
-                    workspace_id,
-                    worktree_id,
-                    command,
-                });
-            },
-        )
-    }
-}
-
-/// The element id a Worktree row's text uses. Workspace rows use their Workspace id, so a Worktree
-/// row takes the upper half of the id space.
-fn worktree_text_id(workspace_id: WorkspaceId, worktree_id: WorktreeId) -> u64 {
-    (1 << 63) | ((workspace_id.get() & 0x7fff_ffff) << 32) | (worktree_id.get() & 0xffff_ffff)
 }
 
 /// "New Tab", with the Shortcut that creates a Tab.
@@ -2200,123 +2019,40 @@ fn new_tab_entry<A: Clone>(
     .debug_selector(selector)
 }
 
-/// "Remove Worktree…", named when a Workspace row stands for the Worktree. A Worktree that can't
-/// be removed says why in place of the action; one git no longer lists offers none.
+/// "Remove Worktree…" for a Workspace pinned to a Worktree. One that can't be removed says why in
+/// place of the action.
 fn remove_worktree_entry<A: Clone>(
     command: A,
     removal: WorktreeRemoval,
-    name: Option<&str>,
     selector: &'static str,
-) -> Option<MenuEntry<A>> {
+) -> MenuEntry<A> {
     let reason = match removal {
         WorktreeRemoval::Allowed => None,
-        WorktreeRemoval::NeedsCore => Some("Remove Worktree…"),
-        WorktreeRemoval::Main => Some("Can\u{2019}t Remove Main Worktree"),
+        WorktreeRemoval::NeedsCore => Some("Remove Worktree\u{2026}"),
         WorktreeRemoval::Locked => Some("Can\u{2019}t Remove Locked Worktree"),
-        WorktreeRemoval::HoldsPinnedDirectory => Some("Unpin Directory to Remove"),
-        WorktreeRemoval::CheckingPinnedDirectories => {
-            Some("Checking for Pinned Directories\u{2026}")
-        }
-        WorktreeRemoval::PinnedDirectoriesUnavailable => {
-            Some("Pinned Directories Couldn\u{2019}t Be Checked")
-        }
         // The removal may still be checking, so the label names no Git step.
         WorktreeRemoval::RemovalRunning => Some("Removal in Progress\u{2026}"),
-        WorktreeRemoval::Unlisted => return None,
     };
-    let label = match (reason, name) {
-        (Some(reason), _) => SharedString::from(reason),
-        (None, Some(name)) => format!("Remove Worktree \u{201c}{name}\u{201d}\u{2026}").into(),
-        (None, None) => SharedString::from("Remove Worktree\u{2026}"),
-    };
-    Some(
-        MenuEntry::action(label, command)
-            .disabled(reason.is_some())
-            .destructive(reason.is_none())
-            .icon(|foreground, size| {
-                Icon::new(IconName::Trash2, size, foreground).into_any_element()
-            })
-            .debug_selector(selector),
-    )
+    MenuEntry::action(reason.unwrap_or("Remove Worktree\u{2026}"), command)
+        .disabled(reason.is_some())
+        .destructive(reason.is_none())
+        .icon(|foreground, size| Icon::new(IconName::Trash2, size, foreground).into_any_element())
+        .debug_selector(selector)
 }
 
 /// "New Worktree…", which presents the New Worktree dialog.
 fn new_worktree_entry<A: Clone>(
     command: A,
     selector: &'static str,
-    enabled: bool,
     presentation: &crate::desktop_profile::DesktopPresentation,
 ) -> MenuEntry<A> {
-    let entry = MenuEntry::action(
-        if enabled {
-            NEW_WORKTREE_LABEL
-        } else {
-            "New Worktree…"
-        },
-        command,
-    );
+    let entry = MenuEntry::action("New Worktree\u{2026}", command);
     match presentation.shortcut(&crate::ui::NewWorktree) {
         Some(shortcut) => entry.shortcut(shortcut),
         None => entry,
     }
     .icon(|foreground, size| Icon::new(IconName::GitBranch, size, foreground).into_any_element())
     .debug_selector(selector)
-}
-
-const NEW_WORKTREE_LABEL: &str = "New Worktree\u{2026}";
-
-/// The "+" an expanded git Workspace row shows under the pointer and while selected.
-fn new_worktree_button(
-    workspace_id: WorkspaceId,
-    reveal: f32,
-    sidebar: WeakEntity<WorkspaceSidebar>,
-    enabled: bool,
-    appearance: &crate::ui::appearance::ChromeAppearance,
-) -> AnyElement {
-    let label = if enabled {
-        NEW_WORKTREE_LABEL
-    } else {
-        "New Worktree…"
-    };
-    let glyph_size = appearance.icons.metrics(IconRole::Caption).glyph_size;
-    div()
-        .flex_shrink_0()
-        .opacity(reveal)
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .child(
-            IconButton::new(
-                ("workspace-new-worktree", workspace_id.get()),
-                label,
-                move |foreground| {
-                    Icon::new(IconName::Plus, glyph_size, foreground).into_any_element()
-                },
-            )
-            .disabled(!enabled)
-            .variant(ButtonVariant::Ghost)
-            .size(ButtonSize::Small)
-            .tab_stop(false)
-            .preserve_ancestor_hover()
-            .debug_selector(format!("workspace-new-worktree-{}", workspace_id.get()))
-            .tooltip(
-                Tooltip::new(
-                    ("workspace-new-worktree-tooltip", workspace_id.get()),
-                    label,
-                )
-                .debug_selector(format!(
-                    "workspace-new-worktree-tooltip-{}",
-                    workspace_id.get()
-                )),
-            )
-            .on_activate(move |_, _, cx| {
-                let _ = sidebar.update(cx, |_, cx| {
-                    cx.emit(SidebarEvent::Command {
-                        workspace_id,
-                        command: WorkspaceMenuCommand::NewWorktree,
-                    });
-                });
-            }),
-        )
-        .into_any_element()
 }
 
 /// An application command the sidebar footer offers in place of a menu bar.
@@ -2422,22 +2158,17 @@ fn create_workspace_menu_entries(
                 None => entry,
             };
             entry
-                .icon(move |foreground, size| {
-                    Icon::custom(creation.icon(), size, foreground).into_any_element()
-                })
+                .icon(move |foreground, size| creation.icon(size, foreground))
                 .debug_selector(format!("create-workspace-menu-{}", creation.selector()))
         })
         .collect()
 }
 
-fn workspace_batch_menu_entries(
-    rows: &[&WorkspaceRowViewModel],
-) -> Vec<MenuEntry<WorkspaceBatchCommand>> {
-    let count = rows.len();
-    let detach_blocked = rows
-        .iter()
-        .find(|row| !row.binding.as_ref().is_some_and(|binding| binding.detaches));
-    let kill_blocked = rows.iter().find_map(|row| {
+/// The first selected Workspace a batch Kill can't capture yet, with why.
+fn kill_blocker<'a>(
+    rows: &[&'a WorkspaceRowViewModel],
+) -> Option<(&'a WorkspaceRowViewModel, &'static str)> {
+    rows.iter().find_map(|row| {
         let reason = row
             .binding
             .as_ref()
@@ -2445,25 +2176,40 @@ fn workspace_batch_menu_entries(
                 binding.batch_kill_blocked
             })?;
         Some((*row, reason))
-    });
-    let mut detach = MenuEntry::action(
-        format!("Detach {count} Workspaces"),
-        WorkspaceBatchCommand::Detach,
-    )
-    .disabled(detach_blocked.is_some())
-    .icon(|foreground, size| Icon::new(IconName::Minus, size, foreground).into_any_element())
-    .debug_selector("workspace-menu-batch-detach");
+    })
+}
+
+/// "Detach N Workspaces" and "Kill N Workspaces…" for several Workspaces. Kill closes exactly
+/// these Workspaces, so only their own Machines and Terminal Session facts hold it.
+fn detach_and_kill_entries<A: Clone + 'static>(
+    rows: &[&WorkspaceRowViewModel],
+    detach: A,
+    kill: A,
+    selector: &'static str,
+) -> [MenuEntry<A>; 3] {
+    let count = rows.len();
+    let noun = if count == 1 {
+        "Workspace"
+    } else {
+        "Workspaces"
+    };
+    let detach_blocked = rows
+        .iter()
+        .find(|row| !row.binding.as_ref().is_some_and(|binding| binding.detaches));
+    let mut detach = MenuEntry::action(format!("Detach {count} {noun}"), detach)
+        .disabled(detach_blocked.is_some())
+        .icon(|foreground, size| Icon::new(IconName::Minus, size, foreground).into_any_element())
+        .debug_selector(format!("{selector}-detach"));
     if let Some(row) = detach_blocked {
         detach = detach.detail(format!("{} is unavailable for Detach.", row.name));
     }
-    let mut kill = MenuEntry::action(
-        format!("Kill {count} Workspaces…"),
-        WorkspaceBatchCommand::Kill,
-    )
-    .disabled(kill_blocked.is_some())
-    .destructive(kill_blocked.is_none())
-    .icon(|foreground, size| Icon::new(IconName::X, size, foreground).into_any_element())
-    .debug_selector("workspace-menu-batch-kill");
+    let kill_blocked = kill_blocker(rows);
+    let blocked = kill_blocked.is_some();
+    let mut kill = MenuEntry::action(format!("Kill {count} {noun}\u{2026}"), kill)
+        .disabled(blocked)
+        .destructive(!blocked)
+        .icon(|foreground, size| Icon::new(IconName::X, size, foreground).into_any_element())
+        .debug_selector(format!("{selector}-kill"));
     if let Some((row, reason)) = kill_blocked {
         let target = row.machine.as_ref().map_or_else(
             || row.name.to_string(),
@@ -2473,37 +2219,159 @@ fn workspace_batch_menu_entries(
             .detail(format!("{target} unavailable"))
             .description(format!("{target}: {reason}"));
     }
-    vec![detach, MenuEntry::separator(), kill]
+    [detach, MenuEntry::separator(), kill]
+}
+
+fn workspace_batch_menu_entries(
+    rows: &[&WorkspaceRowViewModel],
+) -> Vec<MenuEntry<WorkspaceBatchCommand>> {
+    let count = rows.len();
+    // Each selected Workspace's Core takes the new Group, so every one of them must take edits.
+    let edits_reason = rows
+        .iter()
+        .find_map(|row| row.binding.as_ref().filter(|binding| !binding.edits))
+        .map(|binding| binding.edits_reason);
+    let mut group = MenuEntry::action(
+        format!("Group {count} Workspaces\u{2026}"),
+        WorkspaceBatchCommand::Group,
+    )
+    .disabled(edits_reason.is_some())
+    .icon(|foreground, size| {
+        Icon::custom(CustomIconName::LayersWorkspace, size, foreground).into_any_element()
+    })
+    .debug_selector("workspace-menu-batch-group");
+    if let Some(reason) = edits_reason {
+        group = group.description(reason);
+    }
+    let mut entries = vec![group, MenuEntry::separator()];
+    entries.extend(detach_and_kill_entries(
+        rows,
+        WorkspaceBatchCommand::Detach,
+        WorkspaceBatchCommand::Kill,
+        "workspace-menu-batch",
+    ));
+    entries
+}
+
+/// A Group row's menu.
+fn group_menu_entries(
+    expanded: bool,
+    edits_blocker: Option<GroupEditsBlocker>,
+    creates: bool,
+    members: &[&WorkspaceRowViewModel],
+) -> Vec<MenuEntry<GroupRowCommand>> {
+    // As a batch Kill does, the entry names the Machine it waits for, and its description says
+    // why.
+    let with_reason = |entry: MenuEntry<GroupRowCommand>| match &edits_blocker {
+        Some(GroupEditsBlocker { machine, reason }) => entry
+            .disabled(true)
+            .detail(format!("{machine} unavailable"))
+            .description(format!("{machine}: {reason}")),
+        None => entry,
+    };
+    let mut entries = vec![
+        MenuEntry::action(
+            WorkspaceCreation::Local.label(),
+            GroupRowCommand::Group(GroupMenuCommand::NewWorkspace),
+        )
+        .disabled(!creates)
+        .icon(|foreground, size| {
+            Icon::custom(CustomIconName::LayersWorkspace, size, foreground).into_any_element()
+        })
+        .debug_selector("group-menu-new-workspace"),
+        MenuEntry::action(
+            WorkspaceCreation::Scratch.label(),
+            GroupRowCommand::Group(GroupMenuCommand::NewScratchWorkspace),
+        )
+        .disabled(!creates)
+        .icon(|foreground, size| {
+            Icon::custom(CustomIconName::LayersScratch, size, foreground).into_any_element()
+        })
+        .debug_selector("group-menu-new-scratch-workspace"),
+        MenuEntry::separator(),
+        with_reason(
+            MenuEntry::action(
+                "Rename Group\u{2026}",
+                GroupRowCommand::Group(GroupMenuCommand::Rename),
+            )
+            .icon(|foreground, size| {
+                Icon::new(IconName::Pencil, size, foreground).into_any_element()
+            })
+            .debug_selector("group-menu-rename"),
+        ),
+        MenuEntry::action(
+            if expanded {
+                "Collapse Group"
+            } else {
+                "Expand Group"
+            },
+            GroupRowCommand::ToggleExpanded,
+        )
+        .icon(move |foreground, size| {
+            Icon::new(
+                if expanded {
+                    IconName::ChevronUp
+                } else {
+                    IconName::ChevronDown
+                },
+                size,
+                foreground,
+            )
+            .into_any_element()
+        })
+        .debug_selector("group-menu-toggle"),
+        with_reason(
+            MenuEntry::action("Ungroup", GroupRowCommand::Group(GroupMenuCommand::Ungroup))
+                .icon(|foreground, size| {
+                    Icon::new(IconName::Minus, size, foreground).into_any_element()
+                })
+                .debug_selector("group-menu-ungroup"),
+        ),
+        MenuEntry::separator(),
+    ];
+    let [detach, separator, kill] = detach_and_kill_entries(
+        members,
+        GroupRowCommand::Group(GroupMenuCommand::Detach),
+        GroupRowCommand::Group(GroupMenuCommand::Kill),
+        "group-menu",
+    );
+    entries.extend([detach, separator, kill]);
+    entries
+}
+
+/// What a Workspace row's menu offers beyond the commands every Workspace has.
+struct WorkspaceMenuFacts {
+    new_worktree: bool,
+    worktree_removal: Option<WorktreeRemoval>,
+    pinned: bool,
+    unpins: bool,
+    /// The name of the Group the Workspace is in.
+    group: Option<SharedString>,
+    remote_connection_phase: Option<MachineConnectionPhase>,
 }
 
 /// Every Workspace command carries a symbol, so all labels share the icon column.
 fn workspace_menu_entries(
-    new_tab: bool,
-    new_worktree: bool,
-    active_worktree: Option<(WorktreeId, SharedString, WorktreeRemoval)>,
-    pinned: bool,
-    remote_connection_phase: Option<MachineConnectionPhase>,
+    facts: WorkspaceMenuFacts,
     binding: Option<&WorkspaceRow>,
     presentation: &crate::desktop_profile::DesktopPresentation,
 ) -> Vec<MenuEntry<RowMenuCommand>> {
-    // A Workspace's New Tab, Rename, and pin commands ask the server, so they wait while
+    // A Workspace's New Tab, Rename, pin and Group commands ask the server, so they wait while
     // this client is offline or an earlier edit is unanswered.
     let edits = binding.is_none_or(|binding| binding.edits);
-    let new_tab = new_tab && edits;
     let mut entries = Vec::new();
-    if new_tab {
+    if edits {
         entries.push(new_tab_entry(
             RowMenuCommand::Workspace(WorkspaceMenuCommand::NewTab),
             "workspace-menu-row-new-tab",
             presentation,
         ));
     }
-    if new_worktree {
+    if facts.new_worktree {
         entries.push(
             new_worktree_entry(
                 RowMenuCommand::Workspace(WorkspaceMenuCommand::NewWorktree),
                 "workspace-menu-row-new-worktree",
-                edits,
                 presentation,
             )
             .disabled(!edits),
@@ -2519,10 +2387,10 @@ fn workspace_menu_entries(
     );
     entries.push(
         MenuEntry::action(
-            if pinned {
-                "Change Pinned Directory"
+            if facts.pinned {
+                "Change Pinned Directory\u{2026}"
             } else {
-                "Pin to Directory"
+                "Pin to Directory\u{2026}"
             },
             RowMenuCommand::Workspace(WorkspaceMenuCommand::PinDirectory),
         )
@@ -2530,7 +2398,7 @@ fn workspace_menu_entries(
         .icon(|foreground, size| Icon::new(IconName::Pin, size, foreground).into_any_element())
         .debug_selector("workspace-menu-row-pin-directory"),
     );
-    if pinned {
+    if facts.pinned && facts.unpins {
         entries.push(
             MenuEntry::action(
                 "Unpin Directory",
@@ -2543,8 +2411,32 @@ fn workspace_menu_entries(
             .debug_selector("workspace-menu-row-unpin-directory"),
         );
     }
+    entries.push(
+        MenuEntry::action(
+            "Move to Group\u{2026}",
+            RowMenuCommand::Workspace(WorkspaceMenuCommand::MoveToGroup),
+        )
+        .disabled(!edits)
+        .icon(|foreground, size| {
+            Icon::custom(CustomIconName::LayersWorkspace, size, foreground).into_any_element()
+        })
+        .debug_selector("workspace-menu-row-move-to-group"),
+    );
+    if let Some(group) = facts.group {
+        entries.push(
+            MenuEntry::action(
+                format!("Remove from \u{201c}{group}\u{201d}"),
+                RowMenuCommand::Workspace(WorkspaceMenuCommand::RemoveFromGroup),
+            )
+            .disabled(!edits)
+            .icon(|foreground, size| {
+                Icon::new(IconName::Minus, size, foreground).into_any_element()
+            })
+            .debug_selector("workspace-menu-row-remove-from-group"),
+        );
+    }
     if matches!(
-        remote_connection_phase,
+        facts.remote_connection_phase,
         Some(MachineConnectionPhase::Disconnected | MachineConnectionPhase::Failed)
     ) {
         entries.push(
@@ -2587,15 +2479,12 @@ fn workspace_menu_entries(
     }
     // The destructive commands sit together below the divider.
     entries.push(MenuEntry::separator());
-    if let Some((worktree_id, name, removal)) = active_worktree
-        && let Some(entry) = remove_worktree_entry(
-            RowMenuCommand::Worktree(worktree_id, WorktreeMenuCommand::Remove),
+    if let Some(removal) = facts.worktree_removal {
+        entries.push(remove_worktree_entry(
+            RowMenuCommand::Workspace(WorkspaceMenuCommand::RemoveWorktree),
             removal,
-            Some(&name),
             "workspace-menu-row-remove-worktree",
-        )
-    {
-        entries.push(entry);
+        ));
     }
     entries.push(
         // Kill Workspace ends every Pane in the Workspace after a confirmation. It asks the

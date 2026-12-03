@@ -44,8 +44,7 @@ impl WorkspaceManager {
             .iter()
             .filter_map(|entry| {
                 let reference = self.workspace_reference(entry.id())?;
-                let mut remembered = entry.payload().read(cx).remember(cx)?;
-                remembered.worktrees_expanded = self.worktrees_expanded(entry.id());
+                let remembered = entry.payload().read(cx).remember(cx)?;
                 Some((reference, remembered))
             })
             .collect();
@@ -180,9 +179,6 @@ impl WorkspaceManager {
         };
         let keyboard = self.content_holds_keyboard(window, cx);
         if let Some(remembered) = self.restoration.take_workspace(&reference) {
-            if let Some(expanded) = remembered.worktrees_expanded {
-                self.restore_worktrees_expanded(workspace_id, expanded);
-            }
             manager.update(cx, |manager, cx| {
                 manager.restore_remembered(&remembered, window, cx);
             });

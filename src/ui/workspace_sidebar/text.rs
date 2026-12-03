@@ -13,31 +13,21 @@ use crate::ui::workspace_status::WorkspaceStatusPaint;
 use crate::ui::appearance::gpui_color;
 
 const GAP: f32 = 8.0;
-const PIN_WIDTH: f32 = 16.0;
-/// The space between a name and the pin that follows it.
-const NAME_PIN_GAP: f32 = 4.0;
-/// How much smaller than a caption icon the pin draws, so it annotates the text it marks.
-const PIN_GLYPH_REDUCTION: f32 = 2.0;
-/// How far the pin sits below center. Its head spans the cap height, so a centered pin reads high
-/// beside lowercase text.
-const PIN_OPTICAL_OFFSET: f32 = 0.5;
+/// The space between the connection alert and the Machine name it precedes.
+const ALERT_GAP: f32 = 4.0;
 
-/// What follows a row's name on its first line.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) enum TitleMark {
-    /// A Workspace with a Pinned Directory, whose row leaves line 2 to its Worktrees.
-    Pinned,
-    /// A Worktree whose last-used Pane is outside it, named by its row's selector. The Tab
-    /// stays in the Worktree.
-    OutsidePane(SharedString),
+/// The Machine a remote Workspace's first line ends with, and the color of the alert that
+/// precedes its name while the connection is in trouble.
+pub(super) struct TitleMachine {
+    pub(super) name: SharedString,
+    pub(super) alert: Option<crate::appearance::Color>,
 }
 
-/// A row's first line.
+/// A row's first line: its name, then the Machine of a remote Workspace at the trailing edge.
 pub(super) fn title(
     name: SharedString,
     name_element: AnyElement,
-    machine: Option<SharedString>,
-    mark: Option<TitleMark>,
+    machine: Option<TitleMachine>,
     id: u64,
     appearance: ChromeAppearance,
 ) -> AnyElement {
@@ -54,56 +44,58 @@ pub(super) fn title(
                     .measure(TextRole::Navigation, &name, window),
                 window,
             );
-            let pin_width = if mark.is_some() {
-                window.pixel_snap(appearance.spacing(NAME_PIN_GAP + PIN_WIDTH))
-            } else {
-                px(0.0)
-            };
+            let alert_size = appearance.icons.metrics(IconRole::Caption).glyph_size;
             let machine = machine.and_then(|machine| {
+                let alert_width = machine.alert.map_or(px(0.0), |_| {
+                    window.pixel_snap(alert_size + appearance.spacing(ALERT_GAP))
+                });
                 let full_width = ChromeTypography::round_measurement_up(
                     appearance
                         .typography
-                        .measure(TextRole::Secondary, &machine, window),
+                        .measure(TextRole::Secondary, &machine.name, window),
                     window,
-                );
-                machine_width(bounds.size.width, name_width + pin_width, full_width)
+                ) + alert_width;
+                machine_width(bounds.size.width, name_width, full_width)
                     .map(|width| (machine, width))
             });
-            // A mark follows the name it marks, so the name takes only its text's width and the
-            // rest of the line stays empty.
-            let name_column = div().min_w_0().child(name_element);
-            let name_column = if mark.is_some() {
-                name_column.w(name_width).flex_shrink_1()
-            } else {
-                name_column.flex_1()
-            };
             let mut content = div()
                 .w_full()
                 .h_full()
                 .flex()
                 .items_center()
-                .child(name_column)
-                .when_some(mark, |row, mark| {
-                    row.child(
-                        div()
-                            .flex_shrink_0()
-                            .pl(appearance.spacing(NAME_PIN_GAP))
-                            .child(title_mark(mark, id, &appearance)),
-                    )
-                    .child(div().flex_1())
-                })
+                .child(div().min_w_0().flex_1().child(name_element))
                 .when_some(machine, |row, (machine, width)| {
                     row.child(
                         div()
-                            .id(("workspace-machine", id))
-                            .debug_selector(move || format!("workspace-machine-{id}"))
                             .w(width)
                             .flex_shrink_0()
                             .ml(appearance.spacing(GAP))
-                            .truncate()
-                            .chrome_text(appearance.typography.style(TextRole::Secondary))
-                            .text_color(gpui_color(appearance.colors.row_secondary))
-                            .child(machine),
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .gap(appearance.spacing(ALERT_GAP))
+                            .when_some(machine.alert, |line, alert| {
+                                line.child(
+                                    div()
+                                        .id(("workspace-machine-alert", id))
+                                        .debug_selector(move || {
+                                            format!("workspace-machine-alert-{id}")
+                                        })
+                                        .flex_shrink_0()
+                                        .text_color(gpui_color(alert))
+                                        .child(Icon::inherited(IconName::CircleAlert, alert_size)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .id(("workspace-machine", id))
+                                    .debug_selector(move || format!("workspace-machine-{id}"))
+                                    .min_w_0()
+                                    .truncate()
+                                    .chrome_text(appearance.typography.style(TextRole::Secondary))
+                                    .text_color(gpui_color(appearance.colors.row_secondary))
+                                    .child(machine.name),
+                            ),
                     )
                 })
                 .into_any_element();
@@ -116,35 +108,6 @@ pub(super) fn title(
     .w_full()
     .h(height)
     .into_any_element()
-}
-
-/// The glyph that follows a marked row's name.
-fn title_mark(mark: TitleMark, id: u64, appearance: &ChromeAppearance) -> AnyElement {
-    let (element, selector, icon) = match mark {
-        TitleMark::Pinned => (
-            "workspace-row-pin",
-            format!("workspace-row-pin-{id}"),
-            IconName::Pin,
-        ),
-        TitleMark::OutsidePane(row) => (
-            "worktree-row-outside-pane",
-            format!("{row}-outside-pane"),
-            IconName::ExternalLink,
-        ),
-    };
-    div()
-        .w(appearance.spacing(PIN_WIDTH))
-        .flex_shrink_0()
-        .relative()
-        .top(px(PIN_OPTICAL_OFFSET))
-        .id((element, id))
-        .debug_selector(move || selector.clone())
-        .text_color(gpui_color(appearance.colors.row_secondary))
-        .child(Icon::inherited(
-            icon,
-            appearance.icons.metrics(IconRole::Caption).glyph_size - px(PIN_GLYPH_REDUCTION),
-        ))
-        .into_any_element()
 }
 
 fn machine_width(available: Pixels, name: Pixels, machine: Pixels) -> Option<Pixels> {
@@ -169,7 +132,6 @@ const BRANCH_GLYPH_GAP: f32 = 4.0;
 pub(super) fn detail(
     text: SharedString,
     repository: Option<RowRepository>,
-    pinned: bool,
     status_paint: Option<WorkspaceStatusPaint>,
     selector: Option<String>,
     id: u64,
@@ -179,12 +141,7 @@ pub(super) fn detail(
         + appearance.spacing(super::SIDEBAR_ROW_DETAIL_LINE_PADDING);
     canvas(
         move |bounds, window, cx| {
-            let pin_width = if pinned {
-                window.pixel_snap(appearance.spacing(PIN_WIDTH))
-            } else {
-                px(0.0)
-            };
-            let row_width = (bounds.size.width - pin_width).max(px(0.0));
+            let row_width = bounds.size.width;
             let measure = |value: &str| {
                 ChromeTypography::round_measurement_up(
                     appearance
@@ -231,9 +188,6 @@ pub(super) fn detail(
                 .flex_1()
                 .flex()
                 .items_center()
-                .when(pinned, |path| {
-                    path.child(title_mark(TitleMark::Pinned, id, &appearance))
-                })
                 .child(
                     div()
                         .min_w_0()
@@ -412,7 +366,6 @@ mod tests {
                         .pull_request(appearance.colors.panel_background),
                     interactive: true,
                 }),
-                false,
                 None,
                 None,
                 1,
@@ -462,8 +415,10 @@ mod tests {
             div().w(px(400.0)).child(title(
                 "Workspace".into(),
                 div().child("Workspace").into_any_element(),
-                Some(self.machine.into()),
-                None,
+                Some(TitleMachine {
+                    name: self.machine.into(),
+                    alert: None,
+                }),
                 1,
                 ChromeAppearance::default(),
             ))

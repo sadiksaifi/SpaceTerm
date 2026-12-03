@@ -345,6 +345,7 @@ fn a_fresh_client_process_observes_a_successful_start_after_its_reply_is_lost() 
                         mutation: Mutation::CreateWorkspace {
                             name: "Start recovery".into(),
                             directory: None,
+                            group: None,
                             control: spaceterm_core::hierarchy::CreateControl::Creator,
                         },
                     }

@@ -1,4 +1,5 @@
-//! This desktop client's continuous Workspace order, separate from per-server arrangements.
+//! This desktop client's continuous Workspace order, separate from per-server arrangements, and
+//! which Workspace Groups it shows collapsed.
 use crate::CoreError;
 use crate::hierarchy::Id;
 use serde::{Deserialize, Serialize};
@@ -28,11 +29,14 @@ pub struct WorkspaceReference {
     pub workspace: Id,
 }
 
-/// Retains slots for detached Workspaces and servers that have not reconnected yet.
+/// Retains slots for detached Workspaces and servers that have not reconnected yet, and the
+/// Workspace Groups this client collapsed, which stay collapsed while no member is presented.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WorkspaceOrder {
     workspaces: Vec<WorkspaceReference>,
+    /// Group identities, as each member's Core carries them. They grant nothing.
+    collapsed_groups: BTreeSet<Id>,
 }
 
 impl WorkspaceOrder {
@@ -78,6 +82,27 @@ impl WorkspaceOrder {
         Ok(())
     }
 
+    /// The Workspace Groups this client shows collapsed.
+    pub const fn collapsed_groups(&self) -> &BTreeSet<Id> {
+        &self.collapsed_groups
+    }
+
+    /// Shows `group` collapsed or expanded from now on.
+    pub fn set_collapsed(&mut self, group: Id, collapsed: bool) -> Result<(), CoreError> {
+        if !collapsed {
+            self.collapsed_groups.remove(&group);
+            return Ok(());
+        }
+        if group == [0; 32] {
+            return Err(CoreError::UnsafeStorage);
+        }
+        if !self.collapsed_groups.contains(&group) && self.collapsed_groups.len() >= MAX_ENTRIES {
+            return Err(CoreError::Capacity);
+        }
+        self.collapsed_groups.insert(group);
+        Ok(())
+    }
+
     /// Forgets deleted Workspaces only after a complete inventory for this presentation owner.
     /// Detached Workspaces and other owners' presentations retain their positions.
     pub fn reconcile_owner(&mut self, owner: OwnerId, inventory: &[Id]) {
@@ -88,6 +113,9 @@ impl WorkspaceOrder {
     }
 
     fn validate(&self) -> Result<(), CoreError> {
+        if self.collapsed_groups.len() > MAX_ENTRIES || self.collapsed_groups.contains(&[0; 32]) {
+            return Err(CoreError::UnsafeStorage);
+        }
         validate(&self.workspaces)
     }
 }
@@ -274,6 +302,23 @@ mod tests {
         assert_eq!(restored.restore(&[a, b, c]), [b, c, a]);
         restored.reconcile_owner(c.owner, &[]);
         assert_eq!(restored.restore(&[a, b, c]), [b, a, c]);
+    }
+
+    #[test]
+    fn collapsed_groups_survive_a_roundtrip_and_a_recording() {
+        let a = workspace(1, 1);
+        let mut order = WorkspaceOrder::default();
+        order.set_collapsed([5; 32], true).unwrap();
+        order.set_collapsed([6; 32], true).unwrap();
+        order.set_collapsed([6; 32], false).unwrap();
+        order.record(&[a]).unwrap();
+        let restored: WorkspaceOrder =
+            serde_json::from_slice(&serde_json::to_vec(&order).unwrap()).unwrap();
+        assert_eq!(restored.collapsed_groups(), &BTreeSet::from([[5; 32]]));
+        assert_eq!(
+            order.set_collapsed([0; 32], true),
+            Err(CoreError::UnsafeStorage)
+        );
     }
 
     #[test]

@@ -29,7 +29,6 @@ use crate::appearance::ChromeColors;
 use crate::appearance::Color;
 use crate::domain::{
     CloseTabOutcome, PaneId, SplitAxis, TabCollection, TabError, TabId, TabStep, WorkspaceId,
-    WorktreeId,
 };
 use crate::platform::window_movement::{
     OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform, WindowMoveStart,
@@ -444,9 +443,6 @@ pub(crate) struct TabManager {
     tab_selector_pressed: Option<TabId>,
     tab_menu: Option<TabId>,
     tab_reorder: ReorderableStrip<TabId>,
-    /// The Worktree whose Tabs the strip showed in the last frame of this Workspace's presentation,
-    /// or `None` before its first frame since it was last activated.
-    presented_scope: Option<Option<WorktreeId>>,
     operating_system_window_drag_platform: Rc<dyn OperatingSystemWindowDragPlatform>,
     window_drag_status: WindowDragRegionStatus,
     tab_bar_scroll_handle: ScrollHandle,
@@ -553,7 +549,6 @@ impl TabManager {
             // move while it still shows.
             tab_reorder: ReorderableStrip::joinable(gpui::Axis::Horizontal)
                 .with_place_closing(super::drag_and_drop::PlaceClosing::WithFade),
-            presented_scope: None,
             operating_system_window_drag_platform,
             window_drag_status: WindowDragRegionStatus::new(),
             tab_bar_scroll_handle: ScrollHandle::new(),
@@ -751,7 +746,6 @@ impl TabManager {
 
     pub(crate) fn deactivate(&mut self, cx: &mut Context<Self>) {
         self.active = false;
-        self.presented_scope = None;
         self.tabs
             .active_tab()
             .update(cx, |view, cx| view.deactivate(cx));
@@ -1417,13 +1411,10 @@ impl TabManager {
             Self::present_tab_move(moved, cx);
             return;
         }
-        let Ok(scope) = self.tabs.scope_of(tab_id) else {
+        let Some(from) = self.tabs.position_of(tab_id) else {
             return;
         };
-        let Some(from) = self.tabs.tabs_in(scope).position(|(id, _)| id == tab_id) else {
-            return;
-        };
-        let Some((landing, _)) = self.tabs.tabs_in(scope).nth(position) else {
+        let Some((landing, _)) = self.tabs.iter().nth(position) else {
             return;
         };
         if landing == tab_id || !self.binding.editability().available() {
@@ -1457,10 +1448,7 @@ impl TabManager {
             Self::present_tab_move(moved, cx);
             return;
         }
-        let Ok(scope) = self.tabs.scope_of(tab_id) else {
-            return;
-        };
-        let Some(position) = self.tabs.tabs_in(scope).position(|(id, _)| id == tab_id) else {
+        let Some(position) = self.tabs.position_of(tab_id) else {
             return;
         };
         let landing = match step {
@@ -1483,14 +1471,13 @@ impl TabManager {
         }
     }
 
-    /// A Tab's position in the tab strip, which shows the Active Worktree's Tabs.
+    /// A Tab's position in the tab strip, which shows every Tab of the Workspace.
     fn tab_position(&self, tab_id: TabId) -> Option<usize> {
-        self.visible_tabs()
-            .position(|(candidate, _)| candidate == tab_id)
+        self.tabs.position_of(tab_id)
     }
 
     fn visible_tabs(&self) -> impl Iterator<Item = (TabId, &Entity<TabView>)> {
-        self.tabs.tabs_in(self.tabs.active_scope())
+        self.tabs.iter()
     }
 
     fn visible_tab_ids(&self) -> Vec<TabId> {
@@ -1586,65 +1573,6 @@ impl TabManager {
     /// its initiating interaction presents it provisionally until then.
     pub(crate) fn create_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request_tab(window, cx);
-    }
-
-    /// The Active Tab's Worktree.
-    pub(crate) fn active_worktree(&self) -> Option<WorktreeId> {
-        self.tabs.active_scope()
-    }
-
-    /// Whether any Tab sits outside every listed Worktree, as a Tab does until the server reads
-    /// which Worktree it joins.
-    pub(crate) fn has_unscoped_tabs(&self) -> bool {
-        self.tabs.tabs_in(None).next().is_some()
-    }
-
-    /// Shows the most recent Tab outside every Worktree when a Worktree's Tabs are shown.
-    /// Returns whether the Active Tab changed. Showing the Tab moves focus to it only when
-    /// `focus` is set.
-    pub(crate) fn show_unscoped_tabs(
-        &mut self,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        if self.tabs.active_scope().is_none() {
-            return false;
-        }
-        let Some(tab_id) = self
-            .tabs
-            .most_recent_tab_in(None)
-            .or_else(|| self.tabs.tabs_in(None).map(|(tab_id, _)| tab_id).next())
-        else {
-            return false;
-        };
-        self.activate_tab_focusing(tab_id, focus, window, cx)
-    }
-
-    /// Whether any Tab is not among `tab_ids`, so closing them leaves a Tab.
-    pub(crate) fn has_tabs_besides(&self, tab_ids: &[TabId]) -> bool {
-        self.tabs
-            .iter()
-            .any(|(tab_id, _)| !tab_ids.contains(&tab_id))
-    }
-
-    /// The Tabs of a Worktree, in Tab order.
-    pub(crate) fn worktree_tab_ids(&self, id: WorktreeId) -> Vec<TabId> {
-        self.tabs
-            .tabs_in(Some(id))
-            .map(|(tab_id, _)| tab_id)
-            .collect()
-    }
-
-    /// The number of Tabs each Worktree holds. Tabs outside any Worktree are not counted.
-    pub(crate) fn worktree_tab_counts(&self) -> std::collections::BTreeMap<WorktreeId, usize> {
-        let mut counts = std::collections::BTreeMap::new();
-        for (tab_id, _) in self.tabs.iter() {
-            if let Ok(Some(scope)) = self.tabs.scope_of(tab_id) {
-                *counts.entry(scope).or_insert(0) += 1;
-            }
-        }
-        counts
     }
 
     /// Opens `tab_id` for a person. Choosing a Tab, even the Active Tab, is an explicit
@@ -2970,20 +2898,6 @@ impl Render for TabManager {
         debug_assert!(self.tabs.len() > 0);
         self.sync_terminal_focus_blocker(cx);
         let ids = self.visible_tab_ids();
-        // Another Active Worktree's Tabs take the place of the old ones, as another Workspace's
-        // strip takes this one's.
-        let scope = self.tabs.active_scope();
-        if self
-            .presented_scope
-            .replace(scope)
-            .is_some_and(|presented| presented != scope)
-        {
-            // A Tab closed as the last of its Worktree's Tabs fades where it stood while the
-            // other Worktree's Tabs take its strip's place.
-            let departed = self.leaving_tabs.keys().copied().collect::<Vec<_>>();
-            self.tab_reorder
-                .take_place(&self.tab_bar_scroll_handle, &ids, &departed, cx);
-        }
         self.wait_for_tab_names(cx);
         // A Pane drag that ended without a drop on the Tab bar closes the gap it opened. A Pane
         // drag still in progress follows the strip as it moves beneath a still pointer.
@@ -3723,7 +3637,6 @@ impl TabManager {
                     Some((binding.core_tab(tab_id)?, view.read(cx).remember(cx)?))
                 })
                 .collect(),
-            worktrees_expanded: None,
         })
     }
 
@@ -3774,7 +3687,6 @@ impl TabManager {
                 },
             ))
             .collect(),
-            worktrees_expanded: None,
         };
         self.restore_selection(&remembered, window, cx);
     }
@@ -3874,7 +3786,7 @@ impl TabManager {
         for tab in &workspace.tabs {
             let tab_id = match self.binding.local_tab(tab.id) {
                 Some(tab_id) => tab_id,
-                None => match self.submit_tab_creation(&workspace.tabs, tab, window, cx) {
+                None => match self.submit_tab_creation(tab, window, cx) {
                     Some(tab_id) => {
                         changed = true;
                         tab_id
@@ -4068,12 +3980,8 @@ impl TabManager {
     /// Presents one server Tab this client has not seen before. It appends to the strip and keeps
     /// the Tab a person is working in active, because another client's creation is membership and
     /// not a view change here.
-    ///
-    /// The Tab joins the Worktree of a presented Tab the server places in the same Worktree, so
-    /// it appears in that Worktree's strip before the server's Git facts name the Worktree.
     fn submit_tab_creation(
         &mut self,
-        workspace_tabs: &[spaceterm_core::hierarchy::Tab],
         tab: &spaceterm_core::hierarchy::Tab,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -4085,9 +3993,8 @@ impl TabManager {
         let (session_factory, state) = sessions.open(tab.root_pane)?;
         let pane_construction = sessions.panes().clone();
         let active_tab_id = self.tabs.active_tab_id();
-        let scope = self.presented_worktree(workspace_tabs, tab);
         let panes = super::workspaces::WorkspacePanes::new(edits, sessions, workspace, tab.id);
-        let created = self.tabs.create_tab_in(scope, |tab_id| {
+        let created = self.tabs.create_tab(|tab_id| {
             Self::create_tab_view(
                 tab_id,
                 session_factory,
@@ -4105,8 +4012,7 @@ impl TabManager {
                 return None;
             }
         };
-        // A Tab created after the strip first drew waits for its Terminal Session to name it,
-        // in whichever Worktree it shows. One the strip held from the start says what it is
+        // A Tab created after the strip first drew waits for its Terminal Session to name it. One the strip held from the start says what it is
         // called, or Terminal, at once.
         if self.presented {
             self.unnamed_since
@@ -4125,30 +4031,6 @@ impl TabManager {
         self.binding.register(tab_id, tab.id);
         self.sync_terminal_focus_blocker(cx);
         Some(tab_id)
-    }
-
-    /// The Worktree this strip presents for Tabs the server places with `tab`, read from the
-    /// presented Tabs among `workspace_tabs` that share its Worktree.
-    fn presented_worktree(
-        &self,
-        workspace_tabs: &[spaceterm_core::hierarchy::Tab],
-        tab: &spaceterm_core::hierarchy::Tab,
-    ) -> Option<WorktreeId> {
-        let binding = &self.binding;
-        tab.worktree.as_ref()?;
-        workspace_tabs
-            .iter()
-            .filter(|other| {
-                other.id != tab.id
-                    && other.worktree == tab.worktree
-                    && other.worktree_repository == tab.worktree_repository
-            })
-            .find_map(|other| {
-                self.tabs
-                    .scope_of(binding.local_tab(other.id)?)
-                    .ok()
-                    .flatten()
-            })
     }
 
     /// Asks the server for another Tab in this Workspace.
@@ -4581,79 +4463,7 @@ impl TabManager {
             .any(|(_, view)| view.read(cx).holds_keyboard(window, cx))
     }
 
-    /// Tags each Tab with the Worktree the server says it belongs to. The server owns
-    /// membership, so this client only mirrors it; the Tab strip and the Tab Commands then act on
-    /// the Active Worktree's Tabs, as they do in a local Workspace.
-    ///
-    /// `scope` answers `None` for a Tab the server has not published yet. Such a Tab keeps the
-    /// Worktree it was presented in, so a pending new Tab never leaves its Worktree's strip.
-    pub(crate) fn apply_worktrees(
-        &mut self,
-        workspace: &spaceterm_core::hierarchy::Workspace,
-        scope: &dyn Fn(spaceterm_core::hierarchy::Id) -> Option<Option<WorktreeId>>,
-        cx: &mut Context<Self>,
-    ) {
-        let binding = &self.binding;
-        let scopes: Vec<_> = self
-            .tabs
-            .iter()
-            .filter_map(|(tab_id, _)| Some((tab_id, scope(binding.core_tab(tab_id)?)?)))
-            .collect();
-        // Only the scope changes. A Tab's launch policy never takes the server's root,
-        // which names no directory this client may validate or start in.
-        let mut changed = false;
-        for (tab_id, scope) in scopes {
-            if self.tabs.scope_of(tab_id) == Ok(scope) {
-                continue;
-            }
-            if let Err(error) = self.tabs.set_tab_scope(tab_id, scope) {
-                Self::report_tab_error("move", error);
-                continue;
-            }
-            changed = true;
-        }
-        if self.binding.shared_order() {
-            changed |= self.align_shared_order(workspace);
-        }
-        if changed {
-            self.scroll_active_tab_into_view();
-            cx.emit(TabManagerEvent::PresentationChanged);
-            cx.notify();
-        }
-    }
-
-    /// Shows a Worktree's most recent Tab, and reports whether it has one. It never opens a
-    /// Tab: the server opens none in a chosen Worktree yet.
-    pub(crate) fn show_worktree(
-        &mut self,
-        id: WorktreeId,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(tab_id) = self.tabs.most_recent_tab_in(Some(id)) else {
-            return false;
-        };
-        self.activate_tab_focusing(tab_id, focus, window, cx);
-        true
-    }
-
-    /// The server Pane a Worktree row describes: the Focused Pane of the Worktree's most recently
-    /// active Tab.
-    pub(crate) fn worktree_pane(
-        &self,
-        id: WorktreeId,
-        cx: &App,
-    ) -> Option<spaceterm_core::hierarchy::Id> {
-        let view = self
-            .tabs
-            .tab(self.tabs.most_recent_tab_in(Some(id))?)?
-            .read(cx);
-        view.core_pane(view.focused_pane_id())
-    }
-
-    /// Presents the Repository Status the server read for every Pane in this strip,
-    /// including Tabs outside the Active Worktree.
+    /// Presents the Repository Status the server read for every Pane in this strip.
     pub(crate) fn present_repositories(
         &mut self,
         view: &dyn Fn(spaceterm_core::hierarchy::Id) -> crate::repository_status::RepositoryView,
@@ -4666,7 +4476,7 @@ impl TabManager {
     }
 
     /// Presents the Terminal Metadata the server published for every Pane in this strip,
-    /// including Tabs outside the Active Worktree and Tabs this client never opened.
+    /// including Tabs this client never opened.
     pub(crate) fn present_metadata<'p>(
         &mut self,
         published: &dyn Fn(
@@ -7292,38 +7102,6 @@ mod tests {
             manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
             TabId::new(2)
         );
-    }
-
-    #[gpui::test]
-    fn the_desktop_uses_shared_order_after_ungrouping_worktree_tabs(cx: &mut TestAppContext) {
-        cx.update(crate::ui::init).unwrap();
-        let (manager, edits, cx) = standalone_tab_manager_with_edits(cx);
-        edits.set_shared_tab_order();
-        for _ in 0..3 {
-            cx.dispatch_action(NewTab);
-            cx.run_until_parked();
-        }
-        let inventory = edits.applied_inventory();
-        let workspace = &inventory.workspaces[0];
-        cx.update(|_, cx| {
-            manager.update(cx, |manager, cx| {
-                manager.apply_worktrees(
-                    workspace,
-                    &|tab| {
-                        let position = workspace.tabs.iter().position(|entry| entry.id == tab)?;
-                        Some(Some(WorktreeId::new((position % 2 + 1) as u64)))
-                    },
-                    cx,
-                );
-            });
-        });
-        assert_eq!(tab_order(&manager, cx), vec![1, 3, 2, 4]);
-        cx.update(|_, cx| {
-            manager.update(cx, |manager, cx| {
-                manager.apply_worktrees(workspace, &|_| Some(None), cx);
-            });
-        });
-        assert_eq!(tab_order(&manager, cx), vec![1, 2, 3, 4]);
     }
 
     #[gpui::test]

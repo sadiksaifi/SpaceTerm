@@ -108,16 +108,12 @@ fn repository_sources_follow_owning_prompts_while_osc7_keeps_live_directory_disp
         facts.repository.is_some() && facts.worktrees.is_some()
     });
     let workspace = &current.workspaces[0];
-    // The Workspace is named for its repository's Main Worktree, not the linked Worktree.
-    assert_eq!(
-        Some(workspace.name.as_str()),
-        git.0.file_name().and_then(|name| name.to_str())
-    );
+    // An unpinned Workspace is named for its Root Pane's directory, a linked Worktree too.
+    assert_eq!(workspace.name, "live-worktree");
     assert_eq!(
         super::repositories::workspace_directory(workspace),
         Some(tree.as_path())
     );
-    assert_eq!(workspace.tabs[0].worktree.as_ref(), Some(&tree));
     assert_eq!(workspace.tabs[0].panes[0].confirmed_directory, None);
     assert_eq!(
         current
@@ -223,13 +219,12 @@ fn repository_sources_follow_owning_prompts_while_osc7_keeps_live_directory_disp
             Some(tree.as_path()),
             "{marker} must not move the Repository Source Directory"
         );
-        assert_eq!(workspace.tabs[0].worktree.as_ref(), Some(&tree));
         assert_eq!(
             workspace.tabs[0].panes[0].confirmed_directory.as_ref(),
             Some(&tree)
         );
     }
-    // Only the genuine owning-shell prompt moves repository discovery and Root Tab grouping.
+    // Only the genuine owning-shell prompt moves repository discovery.
     command(
         &mut host,
         1,
@@ -243,7 +238,6 @@ fn repository_sources_follow_owning_prompts_while_osc7_keeps_live_directory_disp
         super::repositories::workspace_directory(workspace),
         Some(git.0.as_path())
     );
-    assert_eq!(workspace.tabs[0].worktree.as_ref(), Some(&git.0));
     assert_eq!(
         workspace.tabs[0].panes[0].confirmed_directory.as_ref(),
         Some(&git.0)
@@ -360,7 +354,7 @@ fn assert_count_failure_keeps_facts(timeout: bool) {
     assert!(!git.0.join(".git/filter-finished").exists());
 }
 #[test]
-fn git_reads_publish_external_changes_to_two_clients_and_retain_worktree_membership() {
+fn git_reads_publish_external_changes_to_two_clients_and_keep_a_workspace_whose_worktree_is_gone() {
     use spaceterm_core::hierarchy::Mutation;
     use spaceterm_core::repository::{ChangeTotal, RepositoryHead};
     let git = GitFixture::new();
@@ -400,8 +394,6 @@ fn git_reads_publish_external_changes_to_two_clients_and_retain_worktree_members
             },
         );
     };
-    let tab = &first.workspaces[0].tabs[0];
-    assert_eq!(tab.worktree.as_ref(), Some(&tree));
     let Reply::Inventory {
         inventory: second, ..
     } = host.request([3; 32], [3; 32], Request::Inventory)
@@ -450,14 +442,8 @@ fn git_reads_publish_external_changes_to_two_clients_and_retain_worktree_members
                 .is_ok_and(|changes| changes.total == ChangeTotal::Exact(1))
         })
     });
-    let tab_id = changed
-        .workspaces
-        .iter()
-        .find(|w| w.id == workspace)
-        .unwrap()
-        .tabs[0]
-        .id;
-    // Missing directories remain saved membership and are never recreated by reconciliation.
+    assert!(changed.workspaces.iter().any(|w| w.id == workspace));
+    // A missing directory is never recreated, and its Workspace stays.
     std::fs::remove_dir_all(&tree).unwrap();
     focus(&mut host);
     let missing = git_facts(&mut host, &git.0, |facts| {
@@ -472,93 +458,16 @@ fn git_reads_publish_external_changes_to_two_clients_and_retain_worktree_members
     let envelope = retained.envelope();
     let restored = *envelope.shared;
     assert!(restored.inventory.repositories.is_none());
-    assert_eq!(
+    assert!(
         restored
             .inventory
             .workspaces
             .iter()
-            .find(|w| w.id == workspace)
-            .unwrap()
-            .tabs
-            .iter()
-            .find(|t| t.id == tab_id)
-            .unwrap()
-            .worktree
-            .as_ref(),
-        Some(&tree)
+            .any(|w| w.id == workspace)
     );
     assert!(!tree.exists());
     assert!(missing.workspaces.iter().any(|w| w.id == workspace));
     host.shutdown().unwrap();
-}
-
-#[test]
-fn a_deleted_sole_worktree_rediscovers_its_repository_after_restart() {
-    use spaceterm_core::{hierarchy::State, repository::WorktreeInventory};
-    let git = GitFixture::new();
-    let tree = git.0.join("linked");
-    git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
-    let mut prototype = host();
-    prototype.directory = tree.clone();
-    let mut host = WorkspaceHost::new(prototype);
-    create_workspace(&mut host, 1);
-    let inventory = git_facts(&mut host, &tree, |facts| facts.worktrees.is_some());
-    let saved_tab = inventory.workspaces[0].tabs[0].clone();
-    let mut state = State::empty();
-    state.inventory = inventory;
-    // Exercise the actual retained serialization, with no live repository facts at restore.
-    let bytes = serde_json::to_vec(&state.envelope()).unwrap();
-    host.shutdown().unwrap();
-    std::fs::remove_dir_all(&tree).unwrap();
-    let mut restored =
-        *serde_json::from_slice::<spaceterm_core::organization::Organization>(&bytes)
-            .unwrap()
-            .shared;
-    restored.begin_boot([9; 32]);
-    assert!(restored.inventory.repositories.is_none());
-    let mut repositories = super::repositories::CoreRepositories::new([9; 32]);
-    repositories.subscribe([1; 32]);
-    let mut wait_for = |predicate: &dyn Fn(&WorktreeInventory) -> bool| {
-        let until = Instant::now() + Duration::from_secs(12);
-        loop {
-            repositories.update(&mut restored);
-            if repositories.snapshot().directories.iter().any(|facts| {
-                facts.directory == git.0
-                    && facts.failure.is_none()
-                    && facts.worktrees.as_ref().is_some_and(predicate)
-            }) {
-                break;
-            }
-            assert!(
-                Instant::now() < until,
-                "restored repository was not rediscovered"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    };
-    wait_for(&|list| {
-        list.worktrees
-            .iter()
-            .any(|record| record.root == tree && record.missing)
-    });
-    let extra = git.0.join("external");
-    git.git(&["worktree", "add", "-b", "external", extra.to_str().unwrap()]);
-    wait_for(&|list| list.worktrees.iter().any(|record| record.root == extra));
-    git.git(&["worktree", "prune"]);
-    wait_for(&|list| {
-        !list.worktrees.iter().any(|record| record.root == tree)
-            && list.worktrees.iter().any(|record| record.root == extra)
-    });
-    assert_eq!(restored.inventory.workspaces.len(), 1);
-    let tabs = &restored.inventory.workspaces[0].tabs;
-    assert_eq!(tabs.len(), 1);
-    assert_eq!(tabs[0].id, saved_tab.id);
-    assert_eq!(tabs[0].root_pane, saved_tab.root_pane);
-    assert_eq!(tabs[0].worktree.as_ref(), Some(&tree));
-    assert_eq!(tabs[0].worktree_repository.as_ref(), Some(&git.0));
-    assert!(tabs[0].panes.iter().all(|pane| pane.creator.is_none()));
-    assert!(!tree.exists());
-    repositories.shutdown();
 }
 
 #[test]
@@ -618,587 +527,6 @@ fn abandoned_core_git_reads_cancel_on_disconnect_and_stop_without_losing_tabs() 
 }
 
 #[test]
-fn every_tab_retains_its_repository_after_both_shells_change_repositories() {
-    use spaceterm_core::hierarchy::{CloseTarget, Mutation, Outcome};
-    use spaceterm_core::repository::RepositoryHead;
-    let original = GitFixture::new();
-    let destination = GitFixture::new();
-    destination.git(&["checkout", "-b", "destination"]);
-    let mut prototype = host();
-    prototype.directory = original.0.clone();
-    let mut host = WorkspaceHost::new(prototype);
-    host.prepare_initial_organization().unwrap();
-    let first = git_facts(&mut host, &original.0, |facts| facts.worktrees.is_some());
-    let workspace = first.workspaces[0].id;
-    let root_id = first.workspaces[0].root_tab;
-    let Reply::Outcome(created) = host.request(
-        [1; 32],
-        [1; 32],
-        Request::Mutate {
-            sequence: 1,
-            mutation: Mutation::CreateTab {
-                workspace,
-                source: None,
-                control: spaceterm_core::hierarchy::CreateControl::Creator,
-            },
-        },
-    ) else {
-        panic!("second Tab creation unavailable")
-    };
-    let Outcome::Accepted { target: other_id } = created.outcome else {
-        panic!("second Tab creation refused")
-    };
-    let initial = workspace_inventory(&mut host);
-    assert!(initial.workspaces[0].pinned_directory.is_none());
-    assert_ne!(root_id, other_id);
-    assert_eq!(initial.workspaces[0].tabs.len(), 2);
-    for tab in &initial.workspaces[0].tabs {
-        assert_eq!(tab.worktree.as_ref(), Some(&original.0));
-        assert_eq!(tab.worktree_repository.as_ref(), Some(&original.0));
-        assert_eq!(tab.panes[0].starting_directory, original.0);
-    }
-    for (tab_id, marker) in [
-        (root_id, "ROOT-IN-DESTINATION"),
-        (other_id, "OTHER-IN-DESTINATION"),
-    ] {
-        let tab = initial.workspaces[0]
-            .tabs
-            .iter()
-            .find(|tab| tab.id == tab_id)
-            .unwrap();
-        let Reply::Attached { lease } = host.request(
-            [1; 32],
-            [1; 32],
-            Request::SelectPane {
-                pane: tab.root_pane,
-                explicit: true,
-                size: size(),
-                style: None,
-            },
-        ) else {
-            panic!("Pane did not start")
-        };
-        command(
-            &mut host,
-            1,
-            lease,
-            &format!(
-                "stty -echo; cd '{}'; printf '\\033]7;file://localhost%s\\007\\033]133;A;spaceterm=%s\\007' \"$PWD\" \"$SPACETERM_PROMPT_OWNER\"; printf '\\033[2J\\033[H{marker}\\n'",
-                destination.0.display()
-            ),
-        );
-        await_text(&mut host, lease, marker);
-        let moved = git_facts(&mut host, &destination.0, |facts| {
-            facts.repository.as_ref().is_some_and(|repository| {
-                repository.root == destination.0
-                    && repository.head == RepositoryHead::Branch("destination".into())
-            }) && facts.worktrees.is_some()
-        });
-        let current = &moved.workspaces[0];
-        assert_eq!(current.root_tab, root_id);
-        assert_eq!(
-            super::repositories::workspace_directory(current),
-            Some(destination.0.as_path())
-        );
-        // Two Tabs are in the original repository, so no `cd` moves either, the Root Tab's too.
-        for tab in &current.tabs {
-            assert_eq!(tab.worktree.as_ref(), Some(&original.0));
-            assert_eq!(tab.worktree_repository.as_ref(), Some(&original.0));
-            if tab.id == tab_id {
-                assert_eq!(
-                    tab.panes[0].confirmed_directory.as_ref(),
-                    Some(&destination.0)
-                );
-                assert_eq!(tab.panes[0].presented_directory(), destination.0.as_path());
-                assert_eq!(tab.panes[0].repository_directory(), destination.0.as_path());
-            }
-        }
-    }
-    let retained = git_facts(&mut host, &original.0, |facts| facts.worktrees.is_some());
-    assert!(retained.workspaces[0].tabs.iter().all(|tab| {
-        tab.panes[0].repository_directory() == destination.0
-            && tab.panes[0].presented_directory() == destination.0
-    }));
-    let target = CloseTarget::Tab {
-        workspace,
-        tab: other_id,
-    };
-    let confirmation = retained.close_confirmation(target).unwrap();
-    assert!(matches!(
-        host.request(
-            [1; 32],
-            [1; 32],
-            Request::Mutate {
-                sequence: 2,
-                mutation: Mutation::Close {
-                    target,
-                    confirmation,
-                },
-            }
-        ),
-        Reply::Outcome(result) if matches!(result.outcome, Outcome::Accepted { .. })
-    ));
-    let closed = workspace_inventory(&mut host);
-    assert_eq!(closed.workspaces[0].tabs.len(), 1);
-    assert_eq!(closed.workspaces[0].tabs[0].id, root_id);
-    // Closing the other Tab moves nothing: the Tab left alone stays until its next `cd`.
-    assert_eq!(
-        closed.workspaces[0].tabs[0].worktree.as_ref(),
-        Some(&original.0)
-    );
-    let facts = &closed.repositories.as_ref().unwrap().directories;
-    assert!(facts.iter().any(|facts| facts.directory == destination.0));
-    assert!(facts.iter().any(|facts| facts.directory == original.0));
-    assert!(original.0.is_dir());
-    host.shutdown().unwrap();
-}
-
-#[test]
-fn a_root_pane_leaving_and_entering_git_moves_no_tab_while_another_tab_is_in_the_repository() {
-    use spaceterm_core::hierarchy::Mutation;
-    let git = GitFixture::new();
-    let outside = GitFixture::new();
-    std::fs::remove_dir_all(outside.0.join(".git")).unwrap();
-    let mut prototype = host();
-    prototype.directory = git.0.clone();
-    let mut host = WorkspaceHost::new(prototype);
-    let workspace = create_workspace(&mut host, 1);
-    git_facts(&mut host, &git.0, |facts| facts.worktrees.is_some());
-    assert!(matches!(
-        host.request(
-            [1; 32],
-            [1; 32],
-            Request::Mutate {
-                sequence: 2,
-                mutation: Mutation::CreateTab {
-                    workspace,
-                    source: None,
-                    control: spaceterm_core::hierarchy::CreateControl::Creator,
-                }
-            }
-        ),
-        Reply::Outcome(_)
-    ));
-    let initial = workspace_inventory(&mut host);
-    let root = &initial.workspaces[0].tabs[0];
-    let root_id = root.id;
-    let other_id = initial.workspaces[0].tabs[1].id;
-    assert!(
-        initial.workspaces[0]
-            .tabs
-            .iter()
-            .all(|tab| tab.worktree.as_ref() == Some(&git.0))
-    );
-    let Reply::Attached { lease } = host.request(
-        [1; 32],
-        [1; 32],
-        Request::SelectPane {
-            pane: root.root_pane,
-            explicit: true,
-            size: size(),
-            style: None,
-        },
-    ) else {
-        panic!("Root Pane did not start")
-    };
-    command(
-        &mut host,
-        1,
-        lease,
-        &format!(
-            "stty -echo; cd '{}'; printf '\\033]7;file://localhost%s\\007\\033]133;A;spaceterm=%s\\007' \"$PWD\" \"$SPACETERM_PROMPT_OWNER\"; printf '\\033[2J\\033[HLEFT-REPOSITORY\\n'",
-            outside.0.display()
-        ),
-    );
-    await_text(&mut host, lease, "LEFT-REPOSITORY");
-    let left = git_facts(&mut host, &outside.0, |facts| {
-        facts.failure.is_none() && facts.repository.is_none()
-    });
-    let workspace = &left.workspaces[0];
-    for id in [root_id, other_id] {
-        let tab = workspace.tabs.iter().find(|tab| tab.id == id).unwrap();
-        assert_eq!(tab.worktree.as_ref(), Some(&git.0));
-        assert_eq!(tab.worktree_repository.as_ref(), Some(&git.0));
-    }
-    command(
-        &mut host,
-        1,
-        lease,
-        &format!(
-            "cd '{}'; printf '\\033]7;file://localhost%s\\007\\033]133;A;spaceterm=%s\\007' \"$PWD\" \"$SPACETERM_PROMPT_OWNER\"; printf '\\033[2J\\033[HENTERED-REPOSITORY\\n'",
-            git.0.display()
-        ),
-    );
-    await_text(&mut host, lease, "ENTERED-REPOSITORY");
-    let entered = workspace_inventory(&mut host);
-    assert!(
-        entered.workspaces[0]
-            .tabs
-            .iter()
-            .all(|tab| tab.worktree.as_ref() == Some(&git.0))
-    );
-    host.shutdown().unwrap();
-}
-
-#[test]
-fn a_promoted_only_tab_leaves_its_worktree_at_its_next_cd_and_after_restart() {
-    use spaceterm_core::hierarchy::{CloseTarget, Mutation, Outcome, State, WorktreeMembership};
-    use spaceterm_core::worktree::Operation;
-    let git = GitFixture::new();
-    let outside = GitFixture::new();
-    std::fs::remove_dir_all(outside.0.join(".git")).unwrap();
-    let mut prototype = host();
-    prototype.directory = git.0.clone();
-    let mut host = WorkspaceHost::new(prototype);
-    let workspace = create_workspace(&mut host, 1);
-    let first = git_facts(&mut host, &git.0, |facts| facts.worktrees.is_some());
-    let root_id = first.workspaces[0].root_tab;
-    let Outcome::Accepted { target: opened } = finish_write(
-        &mut host,
-        2,
-        Operation::OpenTab {
-            workspace,
-            root: git.0.clone(),
-            path: git.0.clone(),
-            source: None,
-            control: spaceterm_core::hierarchy::CreateControl::Creator,
-        },
-    ) else {
-        panic!("open a Tab in the Worktree")
-    };
-    let before = workspace_inventory(&mut host);
-    let tab = before.workspaces[0]
-        .tabs
-        .iter()
-        .find(|tab| tab.id == opened)
-        .unwrap();
-    assert_eq!(tab.worktree_membership, WorktreeMembership::Opened);
-    assert_eq!(tab.worktree.as_ref(), Some(&git.0));
-    let target = CloseTarget::Tab {
-        workspace,
-        tab: root_id,
-    };
-    let confirmation = before.close_confirmation(target).unwrap();
-    assert!(matches!(
-        host.request(
-            [1; 32],
-            [1; 32],
-            Request::Mutate {
-                sequence: 3,
-                mutation: Mutation::Close {
-                    target,
-                    confirmation,
-                },
-            }
-        ),
-        Reply::Outcome(result) if matches!(result.outcome, Outcome::Accepted { .. })
-    ));
-    let promoted = workspace_inventory(&mut host);
-    assert!(promoted.workspaces[0].pinned_directory.is_none());
-    assert_eq!(promoted.workspaces[0].root_tab, opened);
-    let tab = &promoted.workspaces[0].tabs[0];
-    // Promotion moves no Tab. Its next `cd` as the only Tab does.
-    assert_eq!(tab.worktree_membership, WorktreeMembership::Opened);
-    assert_eq!(tab.worktree.as_ref(), Some(&git.0));
-    let Reply::Attached { lease } = host.request(
-        [1; 32],
-        [1; 32],
-        Request::SelectPane {
-            pane: tab.root_pane,
-            explicit: true,
-            size: size(),
-            style: None,
-        },
-    ) else {
-        panic!("Root Pane did not start")
-    };
-    command(
-        &mut host,
-        1,
-        lease,
-        &format!(
-            "stty -echo; cd '{}'; printf '\\033]7;file://localhost%s\\007\\033]133;A;spaceterm=%s\\007' \"$PWD\" \"$SPACETERM_PROMPT_OWNER\"; printf '\\033[2J\\033[HLEFT-REPOSITORY\\n'",
-            outside.0.display()
-        ),
-    );
-    await_text(&mut host, lease, "LEFT-REPOSITORY");
-    git_facts(&mut host, &outside.0, |facts| {
-        facts.failure.is_none() && facts.repository.is_none()
-    });
-    // The former repository's facts leave once no Tab retains membership in it.
-    let until = Instant::now() + Duration::from_secs(12);
-    let left = loop {
-        let inventory = workspace_inventory(&mut host);
-        if inventory
-            .repositories
-            .as_ref()
-            .is_some_and(|snapshot| snapshot.directories.iter().all(|f| f.directory != git.0))
-        {
-            break inventory;
-        }
-        assert!(Instant::now() < until, "former repository facts remained");
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let current = &left.workspaces[0];
-    assert_eq!(
-        super::repositories::workspace_directory(current),
-        Some(outside.0.as_path())
-    );
-    assert_eq!(current.tabs.len(), 1);
-    assert_eq!(current.tabs[0].worktree, None);
-    assert_eq!(current.tabs[0].worktree_repository, None);
-    assert_eq!(
-        current.tabs[0].worktree_membership,
-        WorktreeMembership::Following
-    );
-    let saved = current.clone();
-    let mut state = State::empty();
-    state.inventory = left;
-    let bytes = serde_json::to_vec(&state.envelope()).unwrap();
-    host.shutdown().unwrap();
-    let mut restored =
-        *serde_json::from_slice::<spaceterm_core::organization::Organization>(&bytes)
-            .unwrap()
-            .shared;
-    restored.begin_boot([9; 32]);
-    let mut reads = super::repositories::CoreRepositories::new([9; 32]);
-    reads.subscribe([1; 32]);
-    let until = Instant::now() + Duration::from_secs(12);
-    while !reads.snapshot().directories.iter().any(|facts| {
-        facts.directory == outside.0 && facts.failure.is_none() && facts.repository.is_none()
-    }) {
-        reads.update(&mut restored);
-        assert!(Instant::now() < until, "restored directory was not read");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    reads.update(&mut restored);
-    let current = &restored.inventory.workspaces[0];
-    assert_eq!(current.root_tab, opened);
-    assert_eq!(current.tabs.len(), 1);
-    assert_eq!(current.tabs[0].id, saved.tabs[0].id);
-    assert_eq!(current.tabs[0].worktree, None);
-    assert_eq!(current.tabs[0].worktree_repository, None);
-    assert_eq!(
-        current.tabs[0].worktree_membership,
-        WorktreeMembership::Following
-    );
-    assert!(
-        reads
-            .snapshot()
-            .directories
-            .iter()
-            .all(|facts| facts.directory != git.0)
-    );
-    reads.shutdown();
-}
-
-#[test]
-fn a_repaired_tab_promoted_to_root_tab_keeps_its_missing_worktree() {
-    use spaceterm_core::hierarchy::{CloseTarget, Mutation, Outcome, WorktreeMembership};
-    use spaceterm_core::worktree::Operation;
-    let git = GitFixture::new();
-    let tree = git.0.join("repair-linked");
-    git.git(&["worktree", "add", "-b", "repair", tree.to_str().unwrap()]);
-    let mut prototype = host();
-    prototype.directory = git.0.clone();
-    let mut host = WorkspaceHost::new(prototype);
-    let workspace = create_workspace(&mut host, 1);
-    let first = git_facts(&mut host, &git.0, |facts| facts.worktrees.is_some());
-    let root_id = first.workspaces[0].root_tab;
-    let Outcome::Accepted { target: opened } = finish_write(
-        &mut host,
-        2,
-        Operation::OpenTab {
-            workspace,
-            root: git.0.clone(),
-            path: tree.clone(),
-            source: None,
-            control: spaceterm_core::hierarchy::CreateControl::Creator,
-        },
-    ) else {
-        panic!("open a Tab in the linked Worktree")
-    };
-    let pane = workspace_inventory(&mut host).workspaces[0]
-        .tabs
-        .iter()
-        .find(|tab| tab.id == opened)
-        .unwrap()
-        .root_pane;
-    std::fs::remove_dir_all(&tree).unwrap();
-    assert!(matches!(
-        host.request(
-            [1; 32],
-            [1; 32],
-            Request::SelectPane {
-                pane,
-                explicit: true,
-                size: size(),
-                style: None
-            }
-        ),
-        Reply::Refused(Refusal::DirectoryUnavailable)
-    ));
-    let Reply::Restored {
-        recovery: Some(target),
-        ..
-    } = host.request(
-        [1; 32],
-        [1; 32],
-        Request::SelectPane {
-            pane,
-            explicit: false,
-            size: size(),
-            style: None,
-        },
-    )
-    else {
-        panic!("dormant recovery target")
-    };
-    assert!(matches!(
-        host.request(
-            [1; 32],
-            [1; 32],
-            Request::RepairDirectory {
-                target,
-                replacement: Some(git.0.clone()),
-                size: size(),
-                style: None
-            }
-        ),
-        Reply::Attached { .. }
-    ));
-    let before = workspace_inventory(&mut host);
-    let target = CloseTarget::Tab {
-        workspace,
-        tab: root_id,
-    };
-    let confirmation = before.close_confirmation(target).unwrap();
-    assert!(matches!(
-        host.request(
-            [1; 32],
-            [1; 32],
-            Request::Mutate {
-                sequence: 3,
-                mutation: Mutation::Close {
-                    target,
-                    confirmation,
-                },
-            }
-        ),
-        Reply::Outcome(result) if matches!(result.outcome, Outcome::Accepted { .. })
-    ));
-    // Reads of the replacement directory, in the Main Worktree, must not move the Tab there.
-    let after = git_facts(&mut host, &git.0, |facts| {
-        facts.failure.is_none() && facts.worktrees.is_some()
-    });
-    let current = &after.workspaces[0];
-    assert!(current.pinned_directory.is_none());
-    assert_eq!(current.root_tab, opened);
-    assert_eq!(current.tabs.len(), 1);
-    let tab = &current.tabs[0];
-    assert_eq!(tab.panes[0].confirmed_directory.as_ref(), Some(&git.0));
-    assert_eq!(tab.worktree.as_ref(), Some(&tree));
-    assert_eq!(tab.worktree_repository.as_ref(), Some(&git.0));
-    assert_eq!(tab.worktree_membership, WorktreeMembership::Repaired);
-    assert!(!tree.exists());
-    host.shutdown().unwrap();
-}
-
-#[test]
-fn repairing_an_unpinned_root_preserves_missing_worktree_membership_after_reads_and_restore() {
-    use spaceterm_core::hierarchy::State;
-    let git = GitFixture::new();
-    let tree = git.0.join("repair-linked");
-    git.git(&["worktree", "add", "-b", "repair", tree.to_str().unwrap()]);
-    let mut prototype = host();
-    prototype.directory = tree.clone();
-    let mut host = WorkspaceHost::new(prototype);
-    create_workspace(&mut host, 1);
-    let before = git_facts(&mut host, &tree, |facts| facts.worktrees.is_some());
-    let original = before.workspaces[0].clone();
-    let id = original.tabs[0].root_pane;
-    std::fs::remove_dir_all(&tree).unwrap();
-    assert!(matches!(
-        host.request(
-            [1; 32],
-            [1; 32],
-            Request::SelectPane {
-                pane: id,
-                explicit: true,
-                size: size(),
-                style: None
-            }
-        ),
-        Reply::Refused(Refusal::DirectoryUnavailable)
-    ));
-    let Reply::Restored {
-        recovery: Some(target),
-        ..
-    } = host.request(
-        [1; 32],
-        [1; 32],
-        Request::SelectPane {
-            pane: id,
-            explicit: false,
-            size: size(),
-            style: None,
-        },
-    )
-    else {
-        panic!("dormant recovery target")
-    };
-    assert!(matches!(
-        host.request(
-            [1; 32],
-            [1; 32],
-            Request::RepairDirectory {
-                target,
-                replacement: Some(git.0.clone()),
-                size: size(),
-                style: None
-            }
-        ),
-        Reply::Attached { .. }
-    ));
-    let after = git_facts(&mut host, &git.0, |facts| facts.worktrees.is_some());
-    let mut expected = original.clone();
-    expected.tabs[0].panes[0].confirmed_directory = Some(git.0.clone());
-    expected.tabs[0].worktree_membership = spaceterm_core::hierarchy::WorktreeMembership::Repaired;
-    let mut organization = after.workspaces[0].clone();
-    // Live terminal presentation is independent of the repaired saved organization.
-    organization.tabs[0].panes[0].presentation = None;
-    organization.tabs[0].panes[0].activity = None;
-    expected.tabs[0].panes[0].activity = None;
-    assert_eq!(organization, expected);
-    assert!(
-        !tree.exists(),
-        "repair must never recreate a missing Worktree"
-    );
-    let mut state = State::empty();
-    state.inventory = after;
-    let bytes = serde_json::to_vec(&state.envelope()).unwrap();
-    host.shutdown().unwrap();
-    let mut restored =
-        *serde_json::from_slice::<spaceterm_core::organization::Organization>(&bytes)
-            .unwrap()
-            .shared;
-    restored.begin_boot([9; 32]);
-    let mut reads = super::repositories::CoreRepositories::new([9; 32]);
-    reads.subscribe([1; 32]);
-    let until = Instant::now() + Duration::from_secs(10);
-    while reads.snapshot().directories.is_empty() && Instant::now() < until {
-        reads.update(&mut restored);
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert_eq!(
-        restored.inventory.workspaces[0].tabs[0].worktree,
-        original.tabs[0].worktree
-    );
-    assert_eq!(restored.inventory.workspaces[0].root_tab, original.root_tab);
-    reads.shutdown();
-}
-
-#[test]
 fn worktree_write_retries_resolve_the_original_and_never_recreate_removed_state() {
     use spaceterm_core::{
         hierarchy::{Mutation, Outcome},
@@ -1247,210 +575,6 @@ fn worktree_write_retries_resolve_the_original_and_never_recreate_removed_state(
     );
     assert!(!tree.exists());
     host.shutdown().unwrap();
-}
-
-/// A new Tab that joins its source Tab's own linked Worktree, which the latest Git read lists,
-/// opens in the same request without running git again.
-#[test]
-fn a_new_tab_in_its_source_tabs_listed_worktree_opens_without_waiting_for_git() {
-    a_new_tab_opens_without_waiting_for_git(linked_worktree);
-}
-
-/// So does a new Tab in its source Tab's Main Worktree.
-#[test]
-fn a_new_tab_in_its_source_tabs_main_worktree_opens_without_waiting_for_git() {
-    a_new_tab_opens_without_waiting_for_git(|git| git.0.clone());
-}
-
-fn a_new_tab_opens_without_waiting_for_git(path: impl FnOnce(&GitFixture) -> std::path::PathBuf) {
-    use spaceterm_core::hierarchy::{CreateControl, Mutation, Outcome, WorktreeMembership};
-    use spaceterm_core::worktree::Operation;
-    let git = GitFixture::new();
-    let tree = path(&git);
-    let mut prototype = host();
-    prototype.directory = git.0.clone();
-    let mut host = WorkspaceHost::new(prototype);
-    let workspace = create_workspace(&mut host, 1);
-    git_facts(&mut host, &git.0, |facts| {
-        facts
-            .worktrees
-            .as_ref()
-            .is_some_and(|listing| listing.worktrees.iter().any(|w| w.root == tree))
-    });
-    let open = |source| Operation::OpenTab {
-        workspace,
-        source,
-        root: git.0.clone(),
-        path: tree.clone(),
-        control: CreateControl::Creator,
-    };
-    let Outcome::Accepted { target: first } = finish_write(&mut host, 2, open(None)) else {
-        panic!("open a Tab in the linked Worktree")
-    };
-    let source = workspace_inventory(&mut host).workspaces[0]
-        .tabs
-        .iter()
-        .find(|tab| tab.id == first)
-        .unwrap()
-        .root_pane;
-    let reply = host.request(
-        [1; 32],
-        [1; 32],
-        Request::Mutate {
-            sequence: 3,
-            mutation: Mutation::Worktree(open(Some(source))),
-        },
-    );
-    let Reply::Outcome(record) = reply else {
-        panic!("the new Tab waited for git: {reply:?}")
-    };
-    let Outcome::Accepted { target: second } = record.outcome else {
-        panic!("the new Tab was refused: {:?}", record.outcome)
-    };
-    let inventory = workspace_inventory(&mut host);
-    let tab = inventory.workspaces[0]
-        .tabs
-        .iter()
-        .find(|tab| tab.id == second)
-        .unwrap();
-    assert_eq!(tab.worktree.as_ref(), Some(&tree));
-    assert_eq!(tab.worktree_repository.as_ref(), Some(&git.0));
-    assert_eq!(tab.worktree_membership, WorktreeMembership::Opened);
-    assert_eq!(tab.panes[0].starting_directory, tree);
-    host.shutdown().unwrap();
-}
-
-/// Opens a Tab in Worktree `path` of a fresh repository through Git, applies `change`, which
-/// Git's next read would refuse, and checks that a new Tab from the first one is read through Git
-/// again and refused, even while the latest Git read still lists `path`.
-fn a_new_tab_after_a_change_waits_for_git(
-    path: impl FnOnce(&GitFixture) -> std::path::PathBuf,
-    change: impl FnOnce(&GitFixture, &std::path::Path),
-) {
-    use spaceterm_core::hierarchy::{CreateControl, Mutation, Outcome};
-    use spaceterm_core::worktree::Operation;
-    let git = GitFixture::new();
-    let tree = path(&git);
-    let mut prototype = host();
-    prototype.directory = git.0.clone();
-    let mut host = WorkspaceHost::new(prototype);
-    let workspace = create_workspace(&mut host, 1);
-    git_facts(&mut host, &git.0, |facts| {
-        facts
-            .worktrees
-            .as_ref()
-            .is_some_and(|listing| listing.worktrees.iter().any(|w| w.root == tree))
-    });
-    let open = |source| Operation::OpenTab {
-        workspace,
-        source,
-        root: git.0.clone(),
-        path: tree.clone(),
-        control: CreateControl::Creator,
-    };
-    let Outcome::Accepted { target: first } = finish_write(&mut host, 2, open(None)) else {
-        panic!("open a Tab in the Worktree")
-    };
-    let source = workspace_inventory(&mut host).workspaces[0]
-        .tabs
-        .iter()
-        .find(|tab| tab.id == first)
-        .unwrap()
-        .root_pane;
-    change(&git, &tree);
-    let reply = host.request(
-        [1; 32],
-        [1; 32],
-        Request::Mutate {
-            sequence: 3,
-            mutation: Mutation::Worktree(open(Some(source))),
-        },
-    );
-    assert!(
-        matches!(reply, Reply::MutationPending),
-        "the changed Worktree is read through Git again: {reply:?}"
-    );
-    assert!(matches!(
-        finish_write(&mut host, 3, open(Some(source))),
-        Outcome::WorktreeFailed(_)
-    ));
-    host.shutdown().unwrap();
-}
-
-fn linked_worktree(git: &GitFixture) -> std::path::PathBuf {
-    let tree = git.0.join("linked");
-    git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
-    tree
-}
-
-fn move_worktree(git: &GitFixture, tree: &std::path::Path) -> std::path::PathBuf {
-    let moved = git.0.join("moved");
-    git.git(&[
-        "worktree",
-        "move",
-        tree.to_str().unwrap(),
-        moved.to_str().unwrap(),
-    ]);
-    moved
-}
-
-/// A Worktree moved outside SpaceTerm, with an ordinary directory recreated at its old path,
-/// sends a new Tab from its source Tab through Git again.
-#[test]
-fn a_new_tab_in_a_worktree_moved_since_the_last_git_read_waits_for_git() {
-    a_new_tab_after_a_change_waits_for_git(linked_worktree, |git, tree| {
-        move_worktree(git, tree);
-        std::fs::create_dir(tree).unwrap();
-    });
-}
-
-/// A symbolic link at a moved Worktree's old path leads to the same files, but Git lists only
-/// the new path, so a new Tab at the old one is read through Git again.
-#[test]
-fn a_new_tab_at_a_symlink_to_a_moved_worktree_waits_for_git() {
-    a_new_tab_after_a_change_waits_for_git(linked_worktree, |git, tree| {
-        let moved = move_worktree(git, tree);
-        std::os::unix::fs::symlink(moved, tree).unwrap();
-    });
-}
-
-/// A setting on the same line as its section header is valid Git configuration, so a Main
-/// Worktree made bare that way is read through Git again.
-#[test]
-fn a_new_tab_in_a_main_worktree_made_bare_on_its_header_line_waits_for_git() {
-    a_new_tab_after_a_change_waits_for_git(
-        |git| git.0.clone(),
-        |git, _| {
-            use std::io::Write as _;
-            std::fs::OpenOptions::new()
-                .append(true)
-                .open(git.0.join(".git/config"))
-                .unwrap()
-                .write_all(b"[core] bare = true\n")
-                .unwrap();
-        },
-    );
-}
-
-/// Git treats a linked Worktree whose recorded path goes through a missing directory as prunable,
-/// even when the path resolves to the Worktree by name, so a new Tab there is read through Git.
-#[test]
-fn a_new_tab_in_a_worktree_recorded_through_a_missing_directory_waits_for_git() {
-    a_new_tab_after_a_change_waits_for_git(linked_worktree, |git, tree| {
-        let entry = git.0.join(".git/worktrees/linked/gitdir");
-        let recorded = format!("{}/missing/../.git\n", tree.display());
-        std::fs::write(entry, recorded).unwrap();
-    });
-}
-
-/// A Main Worktree whose repository became bare since the last Git read has no work tree, so a
-/// new Tab there is read through Git again.
-#[test]
-fn a_new_tab_in_a_main_worktree_made_bare_waits_for_git() {
-    a_new_tab_after_a_change_waits_for_git(
-        |git| git.0.clone(),
-        |git, _| git.git(&["config", "core.bare", "true"]),
-    );
 }
 
 pub(super) fn finish_write(
@@ -1505,7 +629,7 @@ pub(super) fn read_worktree(
     }
 }
 #[test]
-fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_before_git() {
+fn removal_revalidates_other_workspace_sessions_and_kills_the_workspaces_pinned_in_it() {
     use spaceterm_core::{
         hierarchy::Outcome,
         worktree::{Error, Operation},
@@ -1516,8 +640,15 @@ fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_befor
     let mut prototype = host();
     prototype.directory = tree.clone();
     let mut host = WorkspaceHost::new(prototype);
-    create_workspace(&mut host, 1);
-    create_workspace(&mut host, 2);
+    // Two Workspaces pinned at and inside the Worktree, and one whose shell only sits in it.
+    let pinned = [
+        create_workspace(&mut host, 1),
+        create_workspace(&mut host, 2),
+    ];
+    let unpinned = create_workspace(&mut host, 3);
+    std::fs::create_dir(tree.join("src")).unwrap();
+    pin_workspace(&mut host, 4, pinned[0], &tree);
+    pin_workspace(&mut host, 5, pinned[1], &tree.join("src"));
     git_facts(&mut host, &tree, |facts| facts.worktrees.is_some());
     let review = review_removal(&mut host, &git.0, &tree);
     assert_eq!(review.tabs.len(), 2);
@@ -1560,7 +691,7 @@ fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_befor
         confirmation: review.confirmation,
     };
     assert_eq!(
-        finish_write(&mut host, 3, operation),
+        finish_write(&mut host, 6, operation),
         Outcome::WorktreeFailed(Error::Changed)
     );
     assert!(tree.exists());
@@ -1581,7 +712,7 @@ fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_befor
         confirmation: review.confirmation,
     };
     assert!(matches!(
-        finish_write(&mut host, 4, operation),
+        finish_write(&mut host, 7, operation),
         Outcome::Accepted { .. }
     ));
     assert!(!tree.exists());
@@ -1594,14 +725,40 @@ fn removal_revalidates_other_workspace_sessions_and_closes_unattached_work_befor
             .all(|p| p.session.is_none())
     );
     let inventory = workspace_inventory(&mut host);
-    assert_eq!(inventory.workspaces.len(), 2);
-    assert!(
-        inventory
-            .workspaces
-            .iter()
-            .all(|w| w.tabs.len() == 1 && w.tabs[0].worktree.as_ref() == Some(&git.0))
-    );
+    let survivors: Vec<_> = inventory.workspaces.iter().map(|w| w.id).collect();
+    assert_eq!(survivors, [unpinned]);
     host.shutdown().unwrap();
+}
+
+/// Pins `workspace` to `directory` as client `[1; 32]`'s edit `sequence`.
+fn pin_workspace(
+    host: &mut WorkspaceHost,
+    sequence: u64,
+    workspace: [u8; 32],
+    directory: &std::path::Path,
+) {
+    let version = workspace_inventory(host)
+        .workspaces
+        .iter()
+        .find(|w| w.id == workspace)
+        .unwrap()
+        .pin_version;
+    let reply = host.request(
+        [1; 32],
+        [1; 32],
+        Request::Mutate {
+            sequence,
+            mutation: spaceterm_core::hierarchy::Mutation::PinWorkspace {
+                workspace,
+                version,
+                directory: Some(directory.to_owned()),
+            },
+        },
+    );
+    assert!(
+        matches!(&reply, Reply::Outcome(record) if matches!(record.outcome, spaceterm_core::hierarchy::Outcome::Accepted { .. })),
+        "{reply:?}"
+    );
 }
 #[test]
 fn replaced_worktree_and_main_worktree_are_preserved_after_confirmation() {
@@ -1894,10 +1051,10 @@ fn worktree_location_uses_machine_defaults_and_validates_explicit_edits() {
 }
 
 #[test]
-fn machine_removal_protects_pins_in_unattached_workspaces_and_rechecks_missing_locations() {
+fn machine_removal_reviews_linked_pins_in_unattached_workspaces_and_rechecks_missing_locations() {
     use spaceterm_core::{
         hierarchy::{Mutation, Outcome},
-        worktree::{Error, Operation, Read},
+        worktree::{Error, Operation},
     };
     let git = GitFixture::new();
     let tree = git.0.join("linked");
@@ -1921,36 +1078,11 @@ fn machine_removal_protects_pins_in_unattached_workspaces_and_rechecks_missing_l
             },
         },
     );
-    let mut inventory = git_facts(&mut host, &git.0, |facts| facts.worktrees.is_some());
-    let until = Instant::now() + Duration::from_secs(3);
-    while inventory.repositories.as_ref().unwrap().pin_check
-        == spaceterm_core::repository::PinCheckState::Checking
-    {
-        assert!(
-            Instant::now() < until,
-            "the owning server must finish physical pin discovery"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-        inventory = workspace_inventory(&mut host);
-    }
-    assert!(
-        inventory
-            .repositories
-            .unwrap()
-            .pinned_worktrees
-            .contains(&tree),
-        "the server publishes physical containment for a pin in another Workspace"
-    );
-    assert!(matches!(
-        read_worktree(
-            &mut host,
-            Read::CheckRemoval {
-                root: git.0.clone(),
-                path: tree.clone()
-            }
-        ),
-        Err(Error::Pinned)
-    ));
+    git_facts(&mut host, &git.0, |facts| facts.worktrees.is_some());
+    // The Workspace pinned inside the Worktree through a link is reviewed for closing.
+    let review = review_removal(&mut host, &git.0, &tree);
+    assert!(!review.tabs.is_empty());
+    assert!(review.tabs.iter().all(|tab| tab.workspace == other));
     host.request(
         [1; 32],
         [1; 32],
@@ -1963,15 +1095,8 @@ fn machine_removal_protects_pins_in_unattached_workspaces_and_rechecks_missing_l
             },
         },
     );
-    assert!(
-        !workspace_inventory(&mut host)
-            .repositories
-            .unwrap()
-            .pinned_worktrees
-            .contains(&tree),
-        "unpinning removes the server's removal restriction"
-    );
     let review = review_removal(&mut host, &git.0, &tree);
+    assert!(review.tabs.is_empty(), "an unpinned Workspace stays open");
     std::fs::remove_dir_all(&tree).unwrap();
     assert!(matches!(
         finish_write(
@@ -2036,7 +1161,7 @@ fn machine_removal_protects_pins_in_unattached_workspaces_and_rechecks_missing_l
 }
 
 #[test]
-fn created_worktrees_use_gits_physical_directory_in_saved_membership() {
+fn a_created_worktree_gets_a_workspace_pinned_to_gits_physical_directory_in_a_group() {
     use spaceterm_core::{
         hierarchy::Outcome,
         worktree::{Branch, BranchName, Operation},
@@ -2068,13 +1193,20 @@ fn created_worktrees_use_gits_physical_directory_in_saved_membership() {
         panic!("creation through alias: {result:?}")
     };
     let inventory = workspace_inventory(&mut host);
-    let tab = inventory
-        .workspaces
-        .iter()
-        .flat_map(|w| &w.tabs)
-        .find(|t| t.id == target)
-        .unwrap();
-    assert_eq!(tab.worktree.as_ref(), Some(&actual.join("created")));
+    let [source, created] = inventory.workspaces.as_slice() else {
+        panic!("the Worktree has its own Workspace")
+    };
+    assert_eq!(created.id, target);
+    let physical = actual.join("created");
+    assert_eq!(created.pinned_directory.as_ref(), Some(&physical));
+    assert_eq!(created.tabs[0].panes[0].starting_directory, physical);
+    assert_eq!(created.name, "created");
+    let group = source.group.as_ref().expect("the source forms a Group");
+    assert_eq!(created.group.as_ref(), Some(group));
+    assert_eq!(
+        Some(group.name.as_str()),
+        git.0.file_name().and_then(|n| n.to_str())
+    );
     host.shutdown().unwrap();
 }
 

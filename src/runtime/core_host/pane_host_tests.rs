@@ -1133,6 +1133,7 @@ fn detached_attachment_fences_lost_claim_replies_and_late_release_preserves_reat
             mutation: Mutation::CreateWorkspace {
                 name: "work".into(),
                 directory: None,
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         },

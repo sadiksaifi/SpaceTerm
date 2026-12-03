@@ -329,7 +329,6 @@ impl Fixture {
                         pairing: None,
                     },
                     name: "Local".into(),
-                    work: crate::protocol::version::WORK,
                 },
                 Outbox::new(wake, crate::protocol::version::WORK),
                 waker,
@@ -2750,6 +2749,7 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
     let mutation = Mutation::CreateWorkspace {
         name: "Original".into(),
         directory: None,
+        group: None,
         control: CreateControl::Creator,
     };
     let until = || Instant::now() + Duration::from_secs(5);
@@ -2791,6 +2791,7 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
             Mutation::CreateWorkspace {
                 name: "Replacement".into(),
                 directory: None,
+                group: None,
                 control: CreateControl::Creator,
             },
             until(),
@@ -2879,6 +2880,7 @@ fn paired_workspace_cancels_a_stalled_admission_before_journaling() {
             Mutation::CreateWorkspace {
                 name: "Original".into(),
                 directory: None,
+                group: None,
                 control: CreateControl::Creator,
             },
             wait,
@@ -2964,6 +2966,7 @@ fn end_all_sessions_requires_account_local_admission_but_workspace_mutations_do_
                 mutation: crate::hierarchy::Mutation::CreateWorkspace {
                     name: "Remote Workspace".into(),
                     directory: None,
+                    group: None,
                     control: crate::hierarchy::CreateControl::Creator,
                 },
             }
@@ -3132,9 +3135,10 @@ fn a_shared_handle_keeps_the_restart_facts_until_the_next_link_reports_newer_one
     let restarting = facts::Operation::Restarting {
         to: Version::parse("1.5.0").unwrap(),
     };
-    let older = ProtocolVersion {
+    // A Core a minor ahead selects this build's version, as any Core of its major does.
+    let newer_minor = ProtocolVersion {
         major: WORK.major,
-        minor: 1,
+        minor: WORK.minor + 1,
     };
     let incompatible = ProtocolVersion {
         major: WORK.major + 1,
@@ -3151,10 +3155,10 @@ fn a_shared_handle_keeps_the_restart_facts_until_the_next_link_reports_newer_one
     drop(session);
     service.join().unwrap().unwrap();
 
-    let other = serve(older, None);
+    let other = serve(newer_minor, None);
     let independent = core.connect(Arc::new(|_| {})).unwrap();
-    assert_eq!(independent.work(), Some(older));
-    assert_eq!(core.core_versions().unwrap().work, older);
+    assert_eq!(independent.work(), Some(WORK));
+    assert_eq!(core.core_versions().unwrap().work, newer_minor);
     assert_eq!(core.capabilities().work(), Ok(WORK));
     assert_eq!(machine.refresh().unwrap().work, WORK);
     assert_eq!(core.refresh().unwrap().work, WORK);
@@ -3178,9 +3182,9 @@ fn a_shared_handle_keeps_the_restart_facts_until_the_next_link_reports_newer_one
     assert_eq!(operation(&core), Some(Some(restarting)));
     let _ = first.join().unwrap();
     // The next link's facts replace them.
-    let second = serve(older, None);
-    assert_eq!(core.link().unwrap().work(), Some(older));
-    assert_eq!(core.capabilities().work(), Ok(older));
+    let second = serve(newer_minor, None);
+    assert_eq!(core.link().unwrap().work(), Some(WORK));
+    assert_eq!(core.capabilities().work(), Ok(WORK));
     until(&core, Some(None));
     core.disconnect();
     assert_eq!(core.capabilities().work(), Err(Unavailable::NotConnected));

@@ -48,12 +48,8 @@ pub enum CoreMessage {
     Pane(PaneMessage),
     /// The latest Workspace inventory. A newer revision replaces one not yet written.
     Inventory(Box<InventoryRevision>),
-    /// The Core's update facts: the first message after admission, then again after every
-    /// change. A newer value replaces one not yet written.
-    UpdateFacts(Box<crate::update::facts::UpdateFacts>),
-    /// The Core's detailed update facts, in place of `UpdateFacts` for a connection whose
-    /// admission selected work [`crate::update::facts::MINOR_DETAILED_FACTS`] or later. A newer
-    /// value replaces one not yet written.
+    /// The Core's detailed update facts: the first message after admission, then again after
+    /// every change. A newer value replaces one not yet written.
     DetailedUpdateFacts(Box<crate::update::facts::DetailedUpdateFacts>),
     Ping(Ping),
     Pong(Pong),
@@ -224,7 +220,8 @@ pub enum PaneEvent {
     /// The channel's run settled. Boxed to keep events small; postcard encodes it as the bare
     /// receipt.
     RunFinished(Box<super::operation::RunReceipt>),
-    /// Work 1.3 only: no event of this Input was admitted. The sender retains it unsent.
+    /// No event of this Input was admitted because SpaceTerm Core is restarting. The sender
+    /// retains it unsent.
     InputRestarting { channel: Channel, serial: u32 },
 }
 
@@ -359,7 +356,6 @@ impl CoreMessage {
                 }
                 Ok(())
             }
-            Self::UpdateFacts(facts) => check(facts.validate().is_ok()),
             Self::DetailedUpdateFacts(detailed) => check(detailed.validate().is_ok()),
             Self::Pane(_) | Self::Ping(_) | Self::Pong(_) | Self::Goodbye(_) => Ok(()),
         }

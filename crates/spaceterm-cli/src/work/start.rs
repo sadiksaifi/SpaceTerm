@@ -440,7 +440,7 @@ mod tests {
             (&["tab", "create"][..], true),
             (&["pane", "split"][..], true),
             (&["worktree", "create", "feature"][..], true),
-            (&["worktree", "remove", "--worktree", "feature"][..], true),
+            (&["worktree", "remove", "--workspace", "feature"][..], true),
             (&["show"][..], false),
         ] {
             let cli = Cli::try_parse_from(std::iter::once("spaceterm").chain(argv.iter().copied()))

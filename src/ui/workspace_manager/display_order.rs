@@ -7,10 +7,14 @@
 //! server reconnecting later therefore returns each Workspace to where the person left it,
 //! whichever server arrives first. Each reference names the authenticated presentation that shows
 //! the Workspace, so two saved routes to one server keep their own places.
+//!
+//! The same record keeps which Workspace Groups this client collapsed, so a Group stays as the
+//! person left it across launches.
 
 use std::collections::BTreeSet;
 
 use gpui::{Context, Task, Window};
+use spaceterm_core::hierarchy::Id;
 use spaceterm_core::workspace_order::{WorkspaceOrder, WorkspaceReference};
 
 use super::WorkspaceManager;
@@ -29,6 +33,9 @@ pub(super) struct DisplayOrder {
     /// Whether the person arranged Workspaces while the saved order was being read. Their
     /// arrangement is newer than the saved one, so it wins once reading ends.
     reordered_while_reading: bool,
+    /// The Groups the person collapsed or expanded while the saved order was being read, which
+    /// win over the saved ones in turn.
+    collapsed_while_reading: Vec<(Id, bool)>,
     /// The presented Workspaces whose creation the server hadn't confirmed at the last
     /// arrangement. They have no reference yet, so the order can't hold their places.
     pending_creations: BTreeSet<WorkspaceId>,
@@ -49,6 +56,10 @@ impl DisplayOrder {
     ) -> bool {
         if let Some(saved) = saved {
             self.order = saved;
+        }
+        for (group, collapsed) in std::mem::take(&mut self.collapsed_while_reading) {
+            // A change the order refuses leaves the saved Groups as they were.
+            let _ = self.order.set_collapsed(group, collapsed);
         }
         self.ready = true;
         if std::mem::take(&mut self.reordered_while_reading) {
@@ -115,6 +126,27 @@ impl WorkspaceManager {
         self.select_remembered_fallback(window, cx);
         self.report_client_view_error(window, cx);
         cx.notify();
+    }
+
+    /// The Workspace Groups this client shows collapsed.
+    pub(super) const fn collapsed_groups(&self) -> &BTreeSet<Id> {
+        self.display_order.order.collapsed_groups()
+    }
+
+    /// Shows `group` collapsed or expanded, and keeps that across launches. Before the saved
+    /// order is read, the change waits for it and then wins over it.
+    pub(super) fn set_group_collapsed(&mut self, group: Id, collapsed: bool) {
+        if !self.display_order.ready {
+            self.display_order
+                .collapsed_while_reading
+                .push((group, collapsed));
+        }
+        let previous = self.display_order.order.clone();
+        // A change the order refuses leaves the Groups as they were.
+        let _ = self.display_order.order.set_collapsed(group, collapsed);
+        if self.display_order.ready {
+            self.save_display_order(&previous);
+        }
     }
 
     /// Whether the saved order was read, or reading ended without one.

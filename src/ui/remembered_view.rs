@@ -246,8 +246,6 @@ pub(crate) struct WindowView {
 pub(crate) struct RememberedWorkspace {
     pub(crate) active_tab: Option<Id>,
     pub(crate) tabs: HashMap<Id, RememberedTab>,
-    /// The person's choice for the Workspace's Worktree group, or `None` for the default.
-    pub(crate) worktrees_expanded: Option<bool>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -483,7 +481,6 @@ mod tests {
                 RememberedWorkspace {
                     active_tab: Some([2; 32]),
                     tabs: HashMap::new(),
-                    worktrees_expanded: Some(false),
                 },
             )]),
         }
@@ -675,8 +672,8 @@ mod tests {
         assert_eq!(
             restoration
                 .take_workspace(&reference(1, 1))
-                .and_then(|workspace| workspace.worktrees_expanded),
-            Some(false)
+                .and_then(|workspace| workspace.active_tab),
+            Some([2; 32])
         );
         assert_eq!(restoration.take_workspace(&reference(1, 1)), None);
         assert_eq!(restoration.take_workspace(&reference(1, 2)), None);

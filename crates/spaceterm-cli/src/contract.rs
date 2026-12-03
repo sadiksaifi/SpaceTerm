@@ -1,4 +1,4 @@
-//! The CLI output contract, `spaceterm.cli.v1`: the envelope, codes, exit classes, bounded
+//! The CLI output contract, `spaceterm.cli.v2`: the envelope, codes, exit classes, bounded
 //! details and per-command data.
 //!
 //! Errors and warnings carry fixed messages and closed `details` structs only: IDs, counts,
@@ -7,8 +7,8 @@
 //! strings never appear in them. Operational facts such as candidates and captured output go in
 //! `data`.
 //!
-//! Within v1, fields are only added. Removing, renaming or retyping one creates
-//! `spaceterm.cli.v2`.
+//! Within v2, fields are only added. Removing, renaming or retyping one creates
+//! `spaceterm.cli.v3`.
 use serde::{Serialize, Serializer};
 use spaceterm_core::{
     CoreError,
@@ -21,7 +21,7 @@ use spaceterm_core::{
 };
 use std::borrow::Cow;
 
-pub const SCHEMA: &str = "spaceterm.cli.v1";
+pub const SCHEMA: &str = "spaceterm.cli.v2";
 /// A broken stdout pipe stops output and exits with this status, without a message.
 pub const EXIT_BROKEN_PIPE: u8 = 141;
 
@@ -551,7 +551,7 @@ pub struct TargetDetails {
     /// How many candidates matched, for `ambiguous_target`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub count: Option<u32>,
-    /// The candidates' IDs, 64 hex, for `ambiguous_target`. Worktrees have none.
+    /// The candidates' IDs, 64 hex, for `ambiguous_target`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ids: Vec<String>,
 }
@@ -595,11 +595,8 @@ const fn not_found_message(level: Level) -> &'static str {
 
 const fn mismatch_message(level: Level, parent: Level) -> Option<&'static str> {
     Some(match (level, parent) {
-        (Level::Worktree, Level::Workspace) => "The Worktree is not in the given Workspace.",
         (Level::Tab, Level::Workspace) => "The Tab is not in the given Workspace.",
-        (Level::Tab, Level::Worktree) => "The Tab is not in the given Worktree.",
         (Level::Pane, Level::Workspace) => "The Pane is not in the given Workspace.",
-        (Level::Pane, Level::Worktree) => "The Pane is not in the given Worktree.",
         (Level::Pane, Level::Tab) => "The Pane is not in the given Tab.",
         _ => return None,
     })
@@ -907,7 +904,6 @@ codes! {
     SessionEnded = "session_ended", Target, false, "The Terminal Session ended.";
     NotAtPrompt = "not_at_prompt", Target, true, "The shell is not waiting at an empty prompt.";
     RepairNotNeeded = "repair_not_needed", Target, false, "The Terminal Session's directory is available.";
-    NoFallbackWorktree = "no_fallback_worktree", Target, false, "No other Worktree can keep the Workspace open.";
     // CLI-native: the desktop on this machine.
     NotShown = "not_shown", Target, false, "The desktop on this machine doesn\u{2019}t show this work.";
     RemoteSession = "remote_session", Target, false, "This Terminal Session runs on another machine. Its paths grant no local file access.";
@@ -997,7 +993,6 @@ codes! {
     // worktree::Error.
     MainWorktree = "main_worktree", Target, false, "This is the Main Worktree.";
     WorktreeLocked = "worktree_locked", Failed, false, "The Worktree is locked.";
-    WorktreePinned = "worktree_pinned", Target, false, "A Workspace is pinned inside this Worktree.";
     InvalidLocation = "invalid_location", Failed, false, "The Worktree location is invalid.";
     GitFailed = "git_failed", Failed, false, "Git could not finish the Worktree change.";
     InvalidBranchName = "invalid_branch_name", Failed, false, "Git refuses this branch name.";
@@ -1128,7 +1123,6 @@ pub fn from_worktree_error(error: worktree::Error) -> Failure {
         worktree::Error::Missing => return target(Level::Worktree),
         worktree::Error::Main => Code::MainWorktree,
         worktree::Error::Locked => Code::WorktreeLocked,
-        worktree::Error::Pinned => Code::WorktreePinned,
         worktree::Error::Changed => Code::Changed,
         worktree::Error::ChangedAfterClosing => Code::WorktreeChangedAfterClosing,
         worktree::Error::Location => Code::InvalidLocation,
@@ -1452,7 +1446,7 @@ pub struct OtherController {
     pub client_name: String,
 }
 
-/// `effects` of `workspace.kill`, `tab.close`, `pane.close` and `worktree.remove`.
+/// `effects` of `workspace.kill`, `tab.close` and `pane.close`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CloseEffects {
     pub ends_sessions: u32,
@@ -1460,7 +1454,24 @@ pub struct CloseEffects {
     pub controlled_by_other_clients: Vec<OtherController>,
     pub removes_tab: bool,
     pub removes_workspace: bool,
-    pub fallback: Option<Ref>,
+}
+
+/// `effects` of `worktree.remove`: everything the removal destroys, as SpaceTerm Core reviewed
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorktreeRemoveEffects {
+    /// The Worktree directory Git removes.
+    pub worktree: String,
+    /// Git discards the Worktree's uncommitted changes and untracked files.
+    pub discards_changes: bool,
+    /// Git deletes the Worktree's submodule directories.
+    pub deletes_submodules: bool,
+    /// Every Workspace pinned at or inside the Worktree, which the removal kills for every
+    /// client, including those without a live Terminal Session.
+    pub kills_workspaces: Vec<Ref>,
+    pub ends_sessions: u32,
+    pub sessions: Vec<EndedSession>,
+    pub controlled_by_other_clients: Vec<OtherController>,
 }
 
 // Shared data types
@@ -1473,13 +1484,11 @@ pub struct Ref {
     pub line: String,
 }
 
-/// Worktrees have path identity, not IDs.
+/// A Worktree SpaceTerm Core created. Worktrees have path identity, not IDs.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WorktreeRef {
     pub path: String,
-    pub branch: Option<String>,
-    pub main: bool,
-    pub missing: bool,
+    pub branch: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -1499,8 +1508,6 @@ pub struct TargetStep {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     pub source: Source,
 }
@@ -1511,11 +1518,8 @@ pub struct Candidate {
     pub level: Level,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
     pub label: String,
     pub directory: Option<String>,
-    pub worktree: Option<String>,
     pub panes: u32,
 }
 
@@ -1531,8 +1535,6 @@ pub struct Actual {
     pub level: Level,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub path: Option<String>,
     pub label: String,
 }
 
@@ -2163,10 +2165,21 @@ pub struct ListTab {
     pub panes: Vec<ListPane>,
 }
 
+/// A Workspace Group as one Workspace carries it. `id` is 64 hex and names the same Group on
+/// every Machine.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct ListWorktree {
-    pub worktree: WorktreeRef,
-    pub tabs: Vec<ListTab>,
+pub struct WorkspaceGroup {
+    pub id: String,
+    pub name: String,
+}
+
+impl From<&hierarchy::Group> for WorkspaceGroup {
+    fn from(group: &hierarchy::Group) -> Self {
+        Self {
+            id: group.id.iter().map(|b| format!("{b:02x}")).collect(),
+            name: group.name.clone(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -2174,8 +2187,7 @@ pub struct ListWorkspace {
     #[serde(rename = "ref")]
     pub reference: Ref,
     pub directory: Option<String>,
-    pub worktrees: Vec<ListWorktree>,
-    /// Tabs outside any Worktree.
+    pub group: Option<WorkspaceGroup>,
     pub tabs: Vec<ListTab>,
 }
 
@@ -2243,15 +2255,19 @@ pub struct Created {
     pub revision: u64,
 }
 
-/// `worktree.create`.
+/// `worktree.create`: the Workspace SpaceTerm Core created, pinned to the new Worktree, in the
+/// source Workspace's Group or the repository Group it formed.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct WorktreeCreate {
     pub target: Vec<TargetStep>,
-    pub directory: String,
-    /// Worktree Create opens one creator-controlled Tab on the machine.
-    pub control: CreatedControl,
+    pub workspace: Ref,
+    pub group: Option<WorkspaceGroup>,
     pub worktree: WorktreeRef,
-    pub tab: Option<Ref>,
+    /// The Starting Directory of the new Workspace's Root Pane.
+    pub directory: String,
+    /// Worktree Create opens one creator-controlled Pane on the machine.
+    pub control: CreatedControl,
+    pub revision: u64,
 }
 
 /// A run receipt's state.
@@ -2495,7 +2511,6 @@ mod tests {
                     SessionEnded,
                     NotAtPrompt,
                     RepairNotNeeded,
-                    NoFallbackWorktree,
                     NotShown,
                     RemoteSession,
                     FileUnavailable,
@@ -2633,7 +2648,6 @@ mod tests {
             (E::Missing, "not_found", 4),
             (E::Main, "main_worktree", 4),
             (E::Locked, "worktree_locked", 1),
-            (E::Pinned, "worktree_pinned", 4),
             (E::Changed, "changed", 4),
             (E::ChangedAfterClosing, "worktree_changed_after_closing", 4),
             (E::Location, "invalid_location", 1),
@@ -2893,10 +2907,8 @@ mod tests {
                 candidates: vec![Candidate {
                     level: Level::Tab,
                     id: Some("0b".repeat(32)),
-                    path: None,
                     label: "cargo test".into(),
                     directory: Some("/home/build/api".into()),
-                    worktree: None,
                     panes: 1,
                 }],
             },

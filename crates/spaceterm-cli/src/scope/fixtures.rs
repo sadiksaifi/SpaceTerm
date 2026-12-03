@@ -1,5 +1,5 @@
 use super::*;
-use spaceterm_core::hierarchy::{Pane, Side, Tab, Workspace, WorktreeMembership};
+use spaceterm_core::hierarchy::{Pane, Side, Tab, Workspace};
 use spaceterm_core::repository::{self, WorktreeHead, WorktreeRecord};
 
 pub(crate) fn id(byte: u8) -> Id {
@@ -24,10 +24,7 @@ pub(crate) fn fixture() -> Snapshot {
         boot: id(8),
         revision: 4,
         git: repository::GitToolStatus::Unknown,
-        pinned_worktrees: Vec::new(),
-        pin_check: repository::PinCheckState::Ready,
         directories: vec![repository::DirectoryFacts {
-            inside_git_directory: false,
             directory: "/repo".into(),
             repository: None,
             failure: None,
@@ -55,6 +52,9 @@ fn workspace(byte: u8, name: &str) -> Workspace {
         id: id(byte),
         name: name.into(),
         name_version: 2,
+        group: None,
+        group_version: 0,
+        split_from: None,
         pin_version: 0,
         pinned_directory: None,
         root_tab: id(0),
@@ -83,9 +83,6 @@ fn tab(byte: u8, pane: u8, path: &str, activity: &str) -> Tab {
     Tab {
         id: id(byte),
         root_pane: id(pane),
-        worktree_membership: WorktreeMembership::Following,
-        worktree: (!path.is_empty()).then(|| path.into()),
-        worktree_repository: (!path.is_empty()).then(|| "/repo".into()),
         panes: vec![Pane {
             id: id(pane),
             source: None,

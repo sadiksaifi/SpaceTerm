@@ -112,6 +112,7 @@ fn native_core_owned_work(
             Mutation::CreateWorkspace {
                 name: "QUIC native semantics".into(),
                 directory: None,
+                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         ),
@@ -312,9 +313,9 @@ fn native_core_owned_work(
                 }),
             ),
         )?;
-        if !matches!(created.outcome, Outcome::Accepted { .. }) {
+        let Outcome::Accepted { target: created } = created.outcome else {
             return Err("QUIC Worktree creation refused".into());
-        }
+        };
         let published = api(
             "quic-observe-created-worktree",
             repository::await_facts(&connection, &path, |facts| {
@@ -324,17 +325,13 @@ fn native_core_owned_work(
                     .is_some_and(|list| list.worktrees.iter().any(|row| row.root == worktree))
             }),
         )?;
+        // New Worktree creates a Workspace pinned to the Worktree on its owning server.
         if !published
             .workspaces
             .iter()
-            .filter(|work| work.id == workspace)
-            .flat_map(|work| &work.tabs)
-            .any(|tab| {
-                tab.worktree.as_ref() == Some(&worktree)
-                    && tab.worktree_repository.as_ref() == Some(&path)
-            })
+            .any(|work| work.id == created && work.pinned_directory.as_ref() == Some(&worktree))
         {
-            return Err("QUIC Worktree Tab did not belong to its owning server".into());
+            return Err("QUIC Worktree Workspace did not belong to its owning server".into());
         }
         terminal_fixture_command(
             shell,

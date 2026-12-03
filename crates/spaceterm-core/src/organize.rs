@@ -1,30 +1,11 @@
 //! Shared organization plans, so the desktop and the CLI create and close work identically.
 use crate::hierarchy::{Axis, CreateControl, Id, Inventory, Mutation, Workspace};
-use crate::{repository, worktree};
-use std::path::Path;
-
-/// The mutation that opens a new Tab.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub enum NewTab {
-    Mutation(Mutation),
-    Worktree(worktree::Operation),
-}
-
-/// How closing every Tab of a Worktree keeps its Workspace open.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ClosePlan {
-    /// Opens the fallback Tab first, when the Workspace would otherwise lose its last Tab.
-    pub fallback: Option<worktree::Operation>,
-    /// The Tabs to close.
-    pub tabs: Vec<Id>,
-}
+use crate::repository;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum OrganizeError {
     #[error("The target is not in the inventory.")]
     Missing,
-    #[error("No other Worktree can hold the fallback Tab.")]
-    NoFallbackWorktree,
 }
 
 /// The Workspace's repository facts, including Worktrees that have no Tabs.
@@ -38,25 +19,31 @@ pub fn workspace_worktrees<'a>(
 
 /// The Worktrees of the repository a Workspace is in, as git on the server lists them.
 ///
-/// The Workspace is in the repository its Tabs' saved memberships name
-/// ([`Workspace::repository`]), wherever its shells and its Pinned Directory are. The saved Main
-/// Worktree is only where to look: what the server reads there decides the listing, so a
-/// Worktree removed outside SpaceTerm leaves it, and a restarted server lists a repository again
-/// once it reads any directory in it.
+/// The Workspace is in the repository containing its Pinned Directory, else its Root Tab's Root
+/// Pane's Repository Source Directory, under
+/// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
 pub fn workspace_listing<'a>(
     workspace: &Workspace,
     repos: &'a repository::Snapshot,
 ) -> Option<&'a repository::WorktreeInventory> {
-    repos.repository_worktrees(workspace.repository()?)
+    let directory = workspace.pinned_directory.as_deref().or_else(|| {
+        let tab = workspace.tabs.iter().find(|t| t.id == workspace.root_tab)?;
+        tab.panes
+            .iter()
+            .find(|p| p.id == tab.root_pane)
+            .map(crate::hierarchy::Pane::repository_directory)
+    })?;
+    repos.directory_worktrees(directory)
 }
 
+/// The mutation that opens a new Tab in `workspace`, beside the Pane `source` when that Pane is
+/// in the Workspace, else beside its Root Tab's Root Pane.
 pub fn new_tab(
     inv: &Inventory,
     workspace: Id,
     source: Option<Id>,
-    worktree: Option<&Path>,
     control: CreateControl,
-) -> Result<NewTab, OrganizeError> {
+) -> Result<Mutation, OrganizeError> {
     let w = inv
         .workspaces
         .iter()
@@ -76,36 +63,11 @@ pub fn new_tab(
     if !tab.panes.iter().any(|p| p.id == source) {
         return Err(OrganizeError::Missing);
     }
-    let path = worktree.or(tab.worktree.as_deref());
-    if let Some(path) = path {
-        let root = if worktree.is_none() || tab.worktree.as_deref() == Some(path) {
-            tab.worktree_repository.clone()
-        } else {
-            None
-        }
-        .or_else(|| {
-            let repos = inv.repositories.as_ref()?;
-            let trees = workspace_worktrees(inv, repos, workspace)?;
-            trees
-                .worktrees
-                .iter()
-                .any(|t| t.root == path)
-                .then(|| trees.main_root.clone())
-        })
-        .ok_or(OrganizeError::Missing)?;
-        return Ok(NewTab::Worktree(worktree::Operation::OpenTab {
-            workspace,
-            source: Some(source),
-            root,
-            path: path.to_path_buf(),
-            control,
-        }));
-    }
-    Ok(NewTab::Mutation(Mutation::CreateTab {
+    Ok(Mutation::CreateTab {
         workspace,
         source: Some(source),
         control,
-    }))
+    })
 }
 
 pub fn split(
@@ -135,77 +97,14 @@ pub fn split(
     })
 }
 
-/// Main Worktree first, then Git's order, excluding missing and bare checkouts.
-pub fn fallback_destination<'a>(
-    inventory: &'a repository::WorktreeInventory,
-    target: &Path,
-) -> Option<&'a Path> {
-    let usable = |record: &&repository::WorktreeRecord| {
-        record.root != target && !record.missing && record.head != repository::WorktreeHead::Bare
-    };
-    inventory
-        .worktrees
-        .iter()
-        .filter(usable)
-        .find(|r| r.root == inventory.main_root)
-        .or_else(|| inventory.worktrees.iter().find(usable))
-        .map(|r| r.root.as_path())
-}
-
-pub fn worktree_close_plan(
-    inv: &Inventory,
-    repos: &repository::Snapshot,
-    workspace: Id,
-    anchor_tab: Id,
-) -> Result<ClosePlan, OrganizeError> {
-    let w = inv
-        .workspaces
-        .iter()
-        .find(|w| w.id == workspace)
-        .ok_or(OrganizeError::Missing)?;
-    let anchor = w
-        .tabs
-        .iter()
-        .find(|t| t.id == anchor_tab)
-        .ok_or(OrganizeError::Missing)?;
-    let path = anchor.worktree.as_ref().ok_or(OrganizeError::Missing)?;
-    let tabs: Vec<_> = w
-        .tabs
-        .iter()
-        .filter(|t| {
-            t.worktree == anchor.worktree && t.worktree_repository == anchor.worktree_repository
-        })
-        .map(|t| t.id)
-        .collect();
-    let fallback = if tabs.len() == w.tabs.len() {
-        let trees = anchor
-            .worktree_repository
-            .as_deref()
-            .and_then(|repository| repos.repository_worktrees(repository))
-            .ok_or(OrganizeError::NoFallbackWorktree)?;
-        let outside = fallback_destination(trees, path).ok_or(OrganizeError::NoFallbackWorktree)?;
-        Some(worktree::Operation::OpenTab {
-            workspace,
-            source: None,
-            root: trees.main_root.clone(),
-            path: outside.to_path_buf(),
-            control: CreateControl::Unclaimed,
-        })
-    } else {
-        None
-    };
-    Ok(ClosePlan { fallback, tabs })
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::hierarchy::{Outcome, State};
     use crate::repository::{
-        DirectoryFacts, GitToolStatus, PinCheckState, WorktreeHead, WorktreeInventory,
-        WorktreeRecord,
+        DirectoryFacts, GitToolStatus, WorktreeHead, WorktreeInventory, WorktreeRecord,
     };
-    use std::path::PathBuf;
+    use std::path::{Path, PathBuf};
 
     fn state(pin: Option<&str>) -> State {
         let mut state = State::empty();
@@ -216,6 +115,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "api".into(),
                     directory: pin.map(Into::into),
+                    group: None,
                     control: CreateControl::Creator,
                 },
                 Path::new("/home/account"),
@@ -232,10 +132,7 @@ mod tests {
             boot: [9; 32],
             revision: 1,
             git: GitToolStatus::Unknown,
-            pinned_worktrees: Vec::new(),
-            pin_check: PinCheckState::Ready,
             directories: vec![DirectoryFacts {
-                inside_git_directory: false,
                 directory: "/repo/source".into(),
                 repository: None,
                 failure: None,
@@ -266,16 +163,8 @@ mod tests {
         for (pin, expected) in [(None, "/repo/source"), (Some("/pinned"), "/pinned")] {
             let mut state = state(pin);
             let workspace = state.inventory.workspaces[0].id;
-            let NewTab::Mutation(mutation) = new_tab(
-                &state.inventory,
-                workspace,
-                None,
-                None,
-                CreateControl::Unclaimed,
-            )
-            .unwrap() else {
-                panic!("expected ordinary Tab")
-            };
+            let mutation =
+                new_tab(&state.inventory, workspace, None, CreateControl::Unclaimed).unwrap();
             let Outcome::Accepted { target } = state
                 .apply([1; 32], 2, mutation, Path::new("/home/account"), |_| true)
                 .unwrap()
@@ -310,36 +199,6 @@ mod tests {
     }
 
     #[test]
-    fn new_tab_inherits_source_membership_and_explicit_worktree_wins() {
-        let mut state = state(None);
-        let workspace = &mut state.inventory.workspaces[0];
-        let source = workspace.tabs[0].root_pane;
-        workspace.tabs[0].worktree = Some("/feature".into());
-        workspace.tabs[0].worktree_repository = Some("/repo".into());
-        let workspace = workspace.id;
-        state.inventory.repositories = Some(trees());
-        for (explicit, expected) in [(None, "/feature"), (Some(Path::new("/repo")), "/repo")] {
-            assert_eq!(
-                new_tab(
-                    &state.inventory,
-                    workspace,
-                    Some(source),
-                    explicit,
-                    CreateControl::Creator
-                )
-                .unwrap(),
-                NewTab::Worktree(worktree::Operation::OpenTab {
-                    workspace,
-                    source: Some(source),
-                    root: "/repo".into(),
-                    path: expected.into(),
-                    control: CreateControl::Creator,
-                })
-            );
-        }
-    }
-
-    #[test]
     fn unrelated_current_panes_use_stable_roots() {
         let state = state(None);
         let workspace = &state.inventory.workspaces[0];
@@ -348,15 +207,14 @@ mod tests {
                 &state.inventory,
                 workspace.id,
                 Some([99; 32]),
-                None,
                 CreateControl::Unclaimed
             )
             .unwrap(),
-            NewTab::Mutation(Mutation::CreateTab {
+            Mutation::CreateTab {
                 workspace: workspace.id,
                 source: Some(workspace.tabs[0].root_pane),
                 control: CreateControl::Unclaimed,
-            })
+            }
         );
         assert_eq!(
             split(
@@ -377,83 +235,8 @@ mod tests {
         );
     }
 
-    #[test]
-    fn close_all_requires_a_usable_fallback_before_emptying_the_workspace() {
-        let mut state = state(None);
-        let workspace = &mut state.inventory.workspaces[0];
-        workspace.tabs[0].worktree = Some("/feature".into());
-        workspace.tabs[0].worktree_repository = Some("/repo".into());
-        let (workspace, anchor) = (workspace.id, workspace.root_tab);
-        let mut repos = trees();
-        let plan = worktree_close_plan(&state.inventory, &repos, workspace, anchor).unwrap();
-        assert_eq!(plan.tabs, vec![anchor]);
-        assert!(
-            matches!(plan.fallback, Some(worktree::Operation::OpenTab { path, .. }) if path == Path::new("/repo"))
-        );
-        repos.directories[0].worktrees.as_mut().unwrap().worktrees[0].missing = true;
-        assert_eq!(
-            worktree_close_plan(&state.inventory, &repos, workspace, anchor),
-            Err(OrganizeError::NoFallbackWorktree)
-        );
-        repos.directories[0].worktrees.as_mut().unwrap().worktrees[0].head = WorktreeHead::Bare;
-        assert_eq!(
-            worktree_close_plan(&state.inventory, &repos, workspace, anchor),
-            Err(OrganizeError::NoFallbackWorktree)
-        );
-
-        // Git lists another Worktree before the main one.
-        let record = |root: &str| WorktreeRecord {
-            root: root.into(),
-            head: WorktreeHead::Branch("branch".into()),
-            locked: false,
-            missing: false,
-        };
-        let mut listing = WorktreeInventory {
-            main_root: "/repo".into(),
-            current: None,
-            worktrees: vec![record("/extra"), record("/repo"), record("/feature")],
-        };
-        assert_eq!(
-            fallback_destination(&listing, Path::new("/feature")),
-            Some(Path::new("/repo"))
-        );
-        listing.worktrees[1].missing = true;
-        assert_eq!(
-            fallback_destination(&listing, Path::new("/feature")),
-            Some(Path::new("/extra"))
-        );
-        listing.worktrees[0].head = WorktreeHead::Bare;
-        assert_eq!(fallback_destination(&listing, Path::new("/feature")), None);
-        listing.worktrees[1].missing = false;
-        assert_eq!(
-            fallback_destination(&listing, Path::new("/repo")),
-            Some(Path::new("/feature"))
-        );
-    }
-
-    #[test]
-    fn close_all_preserves_existing_tabs_outside_the_target_worktree() {
-        let mut state = state(None);
-        let workspace = &mut state.inventory.workspaces[0];
-        workspace.tabs[0].worktree = Some("/feature".into());
-        workspace.tabs[0].worktree_repository = Some("/repo".into());
-        let mut outside = workspace.tabs[0].clone();
-        outside.id = [2; 32];
-        outside.worktree = Some("/repo".into());
-        workspace.tabs.push(outside);
-        let (workspace, anchor) = (workspace.id, workspace.root_tab);
-        assert_eq!(
-            worktree_close_plan(&state.inventory, &trees(), workspace, anchor).unwrap(),
-            ClosePlan {
-                fallback: None,
-                tabs: vec![anchor]
-            }
-        );
-    }
-
     fn listing(directory: &str, main_root: &str, roots: &[&str]) -> DirectoryFacts {
         DirectoryFacts {
-            inside_git_directory: false,
             directory: directory.into(),
             repository: None,
             failure: None,
@@ -483,10 +266,7 @@ mod tests {
     /// no longer lists it.
     #[test]
     fn a_failed_read_lists_the_repository_another_directory_still_reads() {
-        let mut state = state(None);
-        let workspace = &mut state.inventory.workspaces[0];
-        workspace.tabs[0].worktree = Some("/repo/source".into());
-        workspace.tabs[0].worktree_repository = Some("/repo".into());
+        let state = state(None);
         let mut repos = trees();
         repos.directories = vec![
             DirectoryFacts {
@@ -502,32 +282,37 @@ mod tests {
         );
     }
 
-    /// No Tab is in a Worktree, so the Workspace is in no repository, even while another
-    /// Tab's shell sits in one.
+    /// A Workspace is in the repository of its Pinned Directory, wherever its shells are.
     #[test]
-    fn a_workspace_in_no_repository_lists_nothing() {
-        let state = state(None);
+    fn a_workspace_lists_its_pinned_directory_else_its_root_panes_repository() {
         let mut repos = trees();
-        repos.directories = vec![listing("/repo/source", "/repo", &["/repo"])];
+        repos.directories = vec![
+            listing("/repo/source", "/repo", &["/repo"]),
+            DirectoryFacts {
+                directory: "/outside".into(),
+                repository: None,
+                worktrees: None,
+                failure: None,
+            },
+        ];
 
-        assert_eq!(listed(&state.inventory, &repos), None);
+        assert_eq!(
+            listed(&state(None).inventory, &repos),
+            Some(vec![PathBuf::from("/repo")])
+        );
+        assert_eq!(listed(&state(Some("/outside")).inventory, &repos), None);
     }
 
-    /// The Root Pane ran `cd` into a directory the server has not read yet. The Root Tab is
-    /// still in a linked Worktree of a bare repository, whose directory the server reads outside
-    /// any work tree.
+    /// A Workspace pinned to a linked Worktree of a bare repository, whose Main Worktree the
+    /// server reads outside any work tree.
     #[test]
-    fn a_pending_read_lists_the_root_tab_repository_when_its_main_worktree_is_bare() {
-        let mut state = state(None);
-        let workspace = &mut state.inventory.workspaces[0];
-        workspace.tabs[0].worktree = Some("/wt".into());
-        workspace.tabs[0].worktree_repository = Some("/app.git".into());
+    fn a_workspace_in_a_linked_worktree_of_a_bare_repository_lists_it() {
+        let state = state(Some("/wt"));
         let mut repos = trees();
         let mut linked = listing("/wt", "/app.git", &["/app.git", "/wt"]);
         linked.worktrees.as_mut().unwrap().worktrees[0].head = WorktreeHead::Bare;
         repos.directories = vec![
             DirectoryFacts {
-                inside_git_directory: false,
                 directory: "/app.git".into(),
                 repository: None,
                 worktrees: None,

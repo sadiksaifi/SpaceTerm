@@ -7,8 +7,6 @@ use super::version::{Incompatible, ProtocolVersion};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Capability {
-    /// Work: the UpdateFacts message. Service: Facts and WaitFacts.
-    UpdateFacts,
     /// Service: StageFetch, and StageUpload with UploadChunk for a desktop push.
     Install,
     /// Service: Preview and Execute Restart, into the Pending Version when one waits.
@@ -22,52 +20,26 @@ pub enum Capability {
     MovePaneToTab,
     /// Work: merge a Tab back into another Tab as a Pane.
     MergeTab,
-    /// Work: close an idle Pane or Tab independently of its control grants.
-    CloseIfIdle,
-    /// Work: read a batch of Pane previews without opening channels.
-    PanePreview,
-    /// Work: report Machine-observed foreground and close activity in inventory.
-    PaneActivity,
-    /// Work: report the repository's default branch in the Worktree context.
-    WorktreeDefaultBranch,
-    /// Work: move a Tab or place a new Tab from a moved Pane in the Workspace's shared order.
-    ReorderTab,
-    /// Work: read Pane previews that preserve palette indexes in style colors.
-    PanePreviewPalette,
 }
 
 impl Capability {
     /// Every capability, in declaration order.
-    pub const ALL: [Self; 13] = [
-        Self::UpdateFacts,
+    pub const ALL: [Self; 6] = [
         Self::Install,
         Self::Restart,
         Self::Uninstall,
         Self::SwapPanes,
         Self::MovePaneToTab,
         Self::MergeTab,
-        Self::CloseIfIdle,
-        Self::PanePreview,
-        Self::PaneActivity,
-        Self::WorktreeDefaultBranch,
-        Self::ReorderTab,
-        Self::PanePreviewPalette,
     ];
 
     /// The lane that carries it and the first version that has it.
     pub const fn since(self) -> (Lane, ProtocolVersion) {
-        const V1_0: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+        const SERVICE_1_0: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
+        const WORK_2_0: ProtocolVersion = ProtocolVersion { major: 2, minor: 0 };
         match self {
-            Self::UpdateFacts | Self::SwapPanes | Self::MovePaneToTab | Self::MergeTab => {
-                (Lane::Work, V1_0)
-            }
-            Self::Install | Self::Restart | Self::Uninstall => (Lane::Service, V1_0),
-            Self::CloseIfIdle => (Lane::Work, ProtocolVersion { major: 1, minor: 5 }),
-            Self::PanePreview
-            | Self::PaneActivity
-            | Self::WorktreeDefaultBranch
-            | Self::ReorderTab => (Lane::Work, ProtocolVersion { major: 1, minor: 6 }),
-            Self::PanePreviewPalette => (Lane::Work, ProtocolVersion { major: 1, minor: 7 }),
+            Self::SwapPanes | Self::MovePaneToTab | Self::MergeTab => (Lane::Work, WORK_2_0),
+            Self::Install | Self::Restart | Self::Uninstall => (Lane::Service, SERVICE_1_0),
         }
     }
 }
@@ -169,9 +141,8 @@ mod tests {
 
     #[test]
     fn a_capability_needs_its_lane_admitted_at_its_version() {
-        let capabilities = Capabilities::new(Ok(v(1, 0)), Err(Unavailable::ClientTooOld));
+        let capabilities = Capabilities::new(Ok(v(2, 0)), Err(Unavailable::ClientTooOld));
         assert_eq!(capabilities.check(Capability::SwapPanes), Ok(()));
-        assert_eq!(capabilities.check(Capability::UpdateFacts), Ok(()));
         assert_eq!(
             capabilities.check(Capability::Uninstall),
             Err(Unavailable::ClientTooOld)

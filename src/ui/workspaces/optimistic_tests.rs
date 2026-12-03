@@ -732,6 +732,7 @@ fn a_machines_account_is_learned_from_a_workspace_nobody_presents() {
                 Mutation::CreateWorkspace {
                     name: "Elsewhere".into(),
                     directory: None,
+                    group: None,
                     control: spaceterm_core::hierarchy::CreateControl::Creator,
                 },
                 std::path::Path::new("/fixture/home"),
@@ -819,6 +820,7 @@ fn an_optimistic_unpinned_workspace_starts_where_core_starts_it() {
         source.submit(Mutation::CreateWorkspace {
             name: "Second".into(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Submitted
@@ -843,35 +845,20 @@ fn an_optimistic_unpinned_workspace_starts_where_core_starts_it() {
     assert_eq!(projected, confirmed);
 }
 
-/// A pending Split in a Worktree Tab starts inside that Worktree, as SpaceTerm Core's scoped
-/// launch rule does: the Pinned Directory when it is inside, otherwise the source Pane's
-/// directory when that is inside, otherwise the Worktree's own directory.
+/// A pending Split starts in the Pinned Directory, otherwise in the directory SpaceTerm Core
+/// confirmed for the source Pane, as Core's launch rule does.
 #[test]
-fn an_optimistic_split_in_a_worktree_tab_starts_inside_the_worktree() {
-    let worktree = std::path::PathBuf::from("/repo/feature");
+fn an_optimistic_split_starts_in_the_pinned_directory_or_the_source_panes() {
     for (pin, confirmed, expected) in [
-        (
-            Some("/repo/feature/crates"),
-            Some("/repo/feature/src"),
-            "/repo/feature/crates",
-        ),
-        (
-            Some("/repo"),
-            Some("/repo/feature/src"),
-            "/repo/feature/src",
-        ),
-        (Some("/repo"), None, "/repo/feature"),
-        (None, None, "/repo/feature"),
+        (Some("/repo/feature"), Some("/elsewhere"), "/repo/feature"),
+        (None, Some("/repo/feature/src"), "/repo/feature/src"),
     ] {
         let core = DelayedCore::new();
         let workspace = core.inventory().workspaces[0].id;
         let tab = core.inventory().workspaces[0].tabs[0].clone();
         {
             let mut delivery = core.0.borrow_mut();
-            let published = &mut delivery.core.inventory.workspaces[0];
-            published.pinned_directory = pin.map(Into::into);
-            published.tabs[0].worktree = Some(worktree.clone());
-            published.tabs[0].worktree_repository = Some("/repo".into());
+            delivery.core.inventory.workspaces[0].pinned_directory = pin.map(Into::into);
             if let Some(confirmed) = confirmed {
                 delivery
                     .core
@@ -905,70 +892,65 @@ fn an_optimistic_split_in_a_worktree_tab_starts_inside_the_worktree() {
     }
 }
 
-/// A Tab opening in a Worktree is in that Worktree before SpaceTerm Core answers, so a Split
-/// submitted meanwhile starts there and not in a Pinned Directory of another Worktree.
+/// A Workspace shows the Group it joins, and a Group the name it takes, before SpaceTerm Core
+/// answers. Ungroup clears the Group at once too.
 #[test]
-fn an_optimistic_split_of_a_pending_worktree_tab_starts_in_its_worktree() {
+fn optimistic_group_edits_show_before_the_core_answers() {
+    use spaceterm_core::hierarchy::Group;
+
     let core = DelayedCore::new();
     let workspace = core.inventory().workspaces[0].id;
-    {
-        let mut delivery = core.0.borrow_mut();
-        delivery.core.inventory.workspaces[0].pinned_directory = Some("/repo".into());
-        delivery.snapshot.inventory = Some(live_inventory(&delivery.core));
-    }
     let (source, _model) = model(&core);
-    let control = spaceterm_core::hierarchy::CreateControl::Creator;
+    let group = Group {
+        id: [9; 32],
+        name: "app".into(),
+        named_at: 5,
+    };
+    let carried = |source: &WorkspaceEditSource| {
+        source.presentation_inventory().unwrap().workspaces[0]
+            .group
+            .clone()
+    };
+
     assert_eq!(
-        source.submit(Mutation::Worktree(
-            spaceterm_core::worktree::Operation::OpenTab {
-                workspace,
-                source: None,
-                root: "/repo".into(),
-                path: "/repo-feature".into(),
-                control,
-            }
-        )),
-        WorkspaceSubmission::Submitted
-    );
-    let projected = source.presentation_inventory().unwrap();
-    let pending = projected.workspaces[0].tabs.last().unwrap().clone();
-    assert_eq!(
-        (
-            pending.worktree.as_deref(),
-            pending.worktree_repository.as_deref()
-        ),
-        (
-            Some(std::path::Path::new("/repo-feature")),
-            Some(std::path::Path::new("/repo"))
-        )
-    );
-    assert_eq!(
-        source.submit(Mutation::SplitPane {
+        source.submit(Mutation::SetWorkspaceGroup {
             workspace,
-            tab: pending.id,
-            source: pending.root_pane,
-            axis: Axis::Right,
-            control,
+            version: 0,
+            group: Some(group.clone()),
         }),
         WorkspaceSubmission::Submitted
     );
-
-    let projected = source.presentation_inventory().unwrap();
-    let directories: Vec<_> = projected.workspaces[0]
-        .tabs
-        .last()
-        .unwrap()
-        .panes
-        .iter()
-        .map(|pane| pane.starting_directory.clone())
-        .collect();
+    assert_eq!(carried(&source), Some(group.clone()));
     assert_eq!(
-        directories,
-        [
-            std::path::PathBuf::from("/repo-feature"),
-            std::path::PathBuf::from("/repo-feature")
-        ]
+        source.submit(Mutation::RenameGroup {
+            group: group.id,
+            name: "older".into(),
+            named_at: 4,
+        }),
+        WorkspaceSubmission::Submitted
     );
+    assert_eq!(
+        carried(&source).map(|group| group.name),
+        Some("app".to_owned()),
+        "an older name never replaces a newer one"
+    );
+    assert_eq!(
+        source.submit(Mutation::RenameGroup {
+            group: group.id,
+            name: "renamed".into(),
+            named_at: 6,
+        }),
+        WorkspaceSubmission::Submitted
+    );
+    assert_eq!(
+        carried(&source).map(|group| group.name),
+        Some("renamed".to_owned())
+    );
+    assert_eq!(
+        source.submit(Mutation::Ungroup { group: group.id }),
+        WorkspaceSubmission::Submitted
+    );
+    assert_eq!(carried(&source), None);
 }
 
 #[test]
@@ -1229,6 +1211,7 @@ fn batched_independent_conflicts_keep_both_drafts_and_their_reviewed_values() {
     source.submit(Mutation::CreateWorkspace {
         name: "Second".into(),
         directory: None,
+        group: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     core.finish(true, true);

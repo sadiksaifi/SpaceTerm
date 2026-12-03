@@ -63,7 +63,6 @@ pub struct Planned {
 pub(crate) fn organize_error(error: spaceterm_core::organize::OrganizeError) -> Code {
     match error {
         spaceterm_core::organize::OrganizeError::Missing => Code::NotFound,
-        spaceterm_core::organize::OrganizeError::NoFallbackWorktree => Code::NoFallbackWorktree,
     }
 }
 
@@ -72,21 +71,16 @@ pub(crate) fn root_source(snapshot: &Snapshot, target: &mut Resolved, pane: Id) 
         target.pane = Some(pane);
         target.sources.pane = Some(Source::Root);
     }
-    if let Some(tab) = snapshot
-        .inventory
-        .workspaces
-        .iter()
-        .flat_map(|w| &w.tabs)
-        .find(|t| t.panes.iter().any(|p| p.id == pane))
+    if target.tab.is_none()
+        && let Some(tab) = snapshot
+            .inventory
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .find(|t| t.panes.iter().any(|p| p.id == pane))
     {
-        if target.tab.is_none() {
-            target.tab = Some(tab.id);
-            target.sources.tab = Some(Source::Root);
-        }
-        if target.worktree.is_none() && tab.worktree.is_some() {
-            target.worktree.clone_from(&tab.worktree);
-            target.sources.worktree = Some(Source::Root);
-        }
+        target.tab = Some(tab.id);
+        target.sources.tab = Some(Source::Root);
     }
 }
 
@@ -97,19 +91,18 @@ mod tests {
         ScopeArgs, Selector,
         fixtures::{fixture, id},
     };
-    use spaceterm_core::{hierarchy::Axis, worktree::Operation};
+    use spaceterm_core::hierarchy::Axis;
 
-    fn args(workspace: Option<&str>, worktree: Option<&str>, tab: Option<&str>) -> ScopeArgs {
+    fn args(workspace: Option<&str>, tab: Option<&str>) -> ScopeArgs {
         ScopeArgs {
             workspace: workspace.map(|s| Selector::parse(s).unwrap()),
-            worktree: worktree.map(|s| Selector::parse(s).unwrap()),
             tab: tab.map(|s| Selector::parse(s).unwrap()),
             pane: None,
         }
     }
 
     #[test]
-    fn tab_creation_in_the_current_workspace_keeps_its_worktree() {
+    fn tab_creation_in_the_current_workspace_opens_from_the_current_pane() {
         let snapshot = fixture();
         let current = Current {
             core: id(9),
@@ -117,17 +110,22 @@ mod tests {
         };
         let plan = tab::create(
             &snapshot,
-            &args(Some("api"), None, None),
+            &args(Some("api"), None),
             Some(&current),
             CreateControl::Creator,
         )
         .unwrap();
-        assert!(
-            matches!(plan.mutation, Mutation::Worktree(Operation::OpenTab { path, source, .. }) if path == std::path::Path::new("/trees/feature") && source == Some(id(22)))
+        assert_eq!(
+            plan.mutation,
+            Mutation::CreateTab {
+                workspace: id(1),
+                source: Some(id(22)),
+                control: CreateControl::Creator,
+            }
         );
         let split = pane::split(
             &snapshot,
-            &args(None, None, Some("id:0b0b0b")),
+            &args(None, Some("id:0b0b0b")),
             None,
             Axis::Down,
             CreateControl::Unclaimed,
@@ -137,39 +135,6 @@ mod tests {
             matches!(split.mutation, Mutation::SplitPane { source, axis: Axis::Down, .. } if source == id(21))
         );
         assert_eq!(split.target.sources.pane, Some(Source::Root));
-    }
-
-    #[test]
-    fn all_closes_keep_an_existing_outside_tab_or_require_a_fallback() {
-        let mut snapshot = fixture();
-        let scope = args(Some("api"), Some("feature/x"), None);
-        assert!(
-            tab::close(&snapshot, &scope, None, true)
-                .unwrap()
-                .fallback
-                .is_none()
-        );
-        snapshot.inventory.workspaces[0].tabs.remove(0);
-        snapshot.inventory.workspaces[0].root_tab = id(12);
-        assert!(
-            matches!(tab::close(&snapshot, &scope, None, true).unwrap().fallback, Some(Mutation::Worktree(Operation::OpenTab { path, .. })) if path == std::path::Path::new("/repo"))
-        );
-        snapshot.repositories.as_mut().unwrap().directories[0]
-            .worktrees
-            .as_mut()
-            .unwrap()
-            .worktrees[0]
-            .missing = true;
-        snapshot.repositories.as_mut().unwrap().directories[0]
-            .worktrees
-            .as_mut()
-            .unwrap()
-            .worktrees[2]
-            .missing = true;
-        assert!(matches!(
-            tab::close(&snapshot, &scope, None, true),
-            Err(WorkError::Code(Code::NoFallbackWorktree))
-        ));
     }
 
     #[test]

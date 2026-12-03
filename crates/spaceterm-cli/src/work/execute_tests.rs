@@ -17,6 +17,7 @@ struct Script {
     replies: VecDeque<ReadReply>,
     outcomes: VecDeque<Result<Outcome, Failure>>,
     sent: Vec<Mutation>,
+    reads: Vec<WorktreeRead>,
     events: Vec<&'static str>,
     recovery_failure: Option<Failure>,
     recovered: Vec<RecoveredOperation>,
@@ -55,9 +56,10 @@ impl Read for Double {
         self.0.borrow_mut().events.push("home");
         Ok("/server/home".into())
     }
-    fn worktree(&mut self, _read: WorktreeRead) -> Result<ReadReply, Failure> {
-        self.0
-            .borrow_mut()
+    fn worktree(&mut self, read: WorktreeRead) -> Result<ReadReply, Failure> {
+        let mut script = self.0.borrow_mut();
+        script.reads.push(read);
+        script
             .replies
             .pop_front()
             .ok_or_else(|| Failure::new(Code::ProtocolError))
@@ -247,82 +249,6 @@ fn workspace_kill_previews_exact_work_then_refuses_changed_sessions() {
 }
 
 #[test]
-fn fallback_creation_must_be_accepted_before_a_fresh_close_preview() {
-    let mut initial = live(fixture().inventory);
-    initial.workspaces[0].tabs.remove(0);
-    initial.workspaces[0].root_tab = id(12);
-    initial
-        .close
-        .as_mut()
-        .unwrap()
-        .sessions
-        .retain(|s| s.id != id(21));
-    let mut updated = initial.clone();
-    let mut outside = fixture().inventory.workspaces[0].tabs[0].clone();
-    outside.id = id(40);
-    outside.root_pane = id(41);
-    outside.panes[0].id = id(41);
-    updated.workspaces[0].tabs.push(outside);
-    updated = live(updated);
-    let script = Rc::new(RefCell::new(Script {
-        inventories: VecDeque::from([initial, updated]),
-        outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(40) })]),
-        ..Default::default()
-    }));
-    let output = run_script(
-        &[
-            "tab",
-            "close",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-            "--all",
-        ],
-        &env(),
-        &script,
-    );
-    assert_eq!(output.envelope.exit(), 3);
-    let script = script.borrow();
-    assert_eq!(script.sent.len(), 1);
-    assert!(
-        matches!(&script.sent[0],Mutation::Worktree(spaceterm_core::worktree::Operation::OpenTab {path,..}) if path==Path::new("/repo"))
-    );
-    let sessions = &output.envelope.data.body["confirmation"]["effects"]["sessions"];
-    assert_eq!(sessions.as_array().unwrap().len(), 1);
-    assert_eq!(sessions[0]["pane"], hex(&id(22)));
-}
-
-#[test]
-fn failed_fallback_keeps_all_original_tabs_and_dispatches_no_close() {
-    let mut initial = live(fixture().inventory);
-    initial.workspaces[0].tabs.remove(0);
-    initial.workspaces[0].root_tab = id(12);
-    let script = Rc::new(RefCell::new(Script {
-        inventories: VecDeque::from([initial]),
-        outcomes: VecDeque::from([Ok(Outcome::WorktreeFailed(
-            spaceterm_core::worktree::Error::Missing,
-        ))]),
-        ..Default::default()
-    }));
-    let output = run_script(
-        &[
-            "tab",
-            "close",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-            "--all",
-        ],
-        &env(),
-        &script,
-    );
-    assert_eq!(output.envelope.exit(), 4);
-    assert_eq!(script.borrow().sent.len(), 1);
-}
-
-#[test]
 fn list_output_keeps_operational_titles_and_paths_out_of_diagnostics() {
     let mut initial = fixture().inventory;
     initial.workspaces[0].tabs[0].panes[0]
@@ -358,6 +284,34 @@ fn list_output_keeps_operational_titles_and_paths_out_of_diagnostics() {
     assert!(!diagnostics.contains("private-title"));
     assert!(!diagnostics.contains("/private-path"));
     assert!(script.borrow().sent.is_empty());
+}
+
+#[test]
+fn list_reports_each_workspace_group_and_every_tab() {
+    let mut initial = fixture().inventory;
+    initial.workspaces[0].group = Some(hierarchy::Group {
+        id: id(60),
+        name: "repo".into(),
+        named_at: 1,
+    });
+    let script = Rc::new(RefCell::new(Script {
+        inventories: VecDeque::from([initial]),
+        replies: VecDeque::from([ReadReply::MachineFacts(
+            spaceterm_core::worktree::MachineFacts::new("fixture", "test", "1").unwrap(),
+        )]),
+        ..Default::default()
+    }));
+    let output = run_script(&["list"], &env(), &script);
+    assert_eq!(output.envelope.exit(), 0);
+    assert_golden("work_list", &output.envelope);
+    let workspaces = &output.envelope.data.body["workspaces"];
+    assert_eq!(
+        workspaces[0]["group"],
+        serde_json::json!({"id": hex(&id(60)), "name": "repo"})
+    );
+    assert!(workspaces[1]["group"].is_null());
+    assert_eq!(workspaces[0]["tabs"].as_array().unwrap().len(), 2);
+    assert!(workspaces[0].get("worktrees").is_none());
 }
 
 #[test]
@@ -403,41 +357,6 @@ fn a_broken_output_pipe_is_silent_and_exits_141() {
         141
     );
     assert!(errors.is_empty());
-}
-
-#[test]
-fn an_anchor_that_changes_worktree_during_fallback_cannot_change_the_close_scope() {
-    let mut initial = live(fixture().inventory);
-    initial.workspaces[0].tabs.remove(0);
-    initial.workspaces[0].root_tab = id(12);
-    let mut updated = initial.clone();
-    updated.workspaces[0].tabs[0].worktree = Some("/repo".into());
-    let mut outside = fixture().inventory.workspaces[0].tabs[0].clone();
-    outside.id = id(40);
-    outside.root_pane = id(41);
-    outside.panes[0].id = id(41);
-    updated.workspaces[0].tabs.push(outside);
-    updated = live(updated);
-    let script = Rc::new(RefCell::new(Script {
-        inventories: VecDeque::from([initial, updated]),
-        outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(40) })]),
-        ..Default::default()
-    }));
-    let output = run_script(
-        &[
-            "tab",
-            "close",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-            "--all",
-        ],
-        &env(),
-        &script,
-    );
-    assert_eq!(output.envelope.error.unwrap().code, Code::Changed);
-    assert_eq!(script.borrow().sent.len(), 1);
 }
 
 #[test]
@@ -581,7 +500,7 @@ fn confirmed_pane_and_tab_closes_submit_only_the_original_review() {
 }
 
 #[test]
-fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
+fn worktree_creation_returns_the_new_workspace_pinned_to_the_worktree() {
     use spaceterm_core::worktree::{Branch, BranchName, Branches, Operation, Settings};
     for (agent, in_session, expected_control) in [
         (true, false, "self"),
@@ -591,10 +510,20 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
         {
             let initial = fixture().inventory;
             let mut updated = initial.clone();
-            let mut tab = updated.workspaces[0].tabs[0].clone();
+            let group = hierarchy::Group {
+                id: id(60),
+                name: "repo".into(),
+                named_at: 1,
+            };
+            updated.workspaces[0].group = Some(group.clone());
+            let mut created = updated.workspaces[0].clone();
+            created.id = id(44);
+            created.name = "feature-new".into();
+            created.pinned_directory = Some("/server/canonical/feature-new".into());
+            created.root_tab = id(40);
+            let mut tab = created.tabs[0].clone();
             tab.id = id(40);
             tab.root_pane = id(41);
-            tab.worktree = Some("/server/canonical/feature-new".into());
             tab.panes[0].id = id(41);
             tab.panes[0].starting_directory = "/server/canonical/feature-new".into();
             tab.panes[0].presentation = None;
@@ -605,7 +534,8 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
             } else {
                 None
             };
-            updated.workspaces[0].tabs.push(tab);
+            created.tabs = vec![tab];
+            updated.workspaces.push(created);
             updated.revision = 8;
             let script = Rc::new(RefCell::new(Script {
                 inventories: VecDeque::from([initial, updated]),
@@ -616,8 +546,9 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
                         local: vec!["main".into()],
                         remote: Vec::new(),
                     },
+                    default_branch: None,
                 }]),
-                outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(40) })]),
+                outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(44) })]),
                 ..Default::default()
             }));
             let args = ["worktree", "create", "feature/new", "--workspace", "api"];
@@ -635,16 +566,22 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
             if agent {
                 assert_golden("work_worktree_created", &output.envelope);
             }
+            let body = &output.envelope.data.body;
+            assert_eq!(body["workspace"]["id"], hex(&id(44)));
             assert_eq!(
-                output.envelope.data.body["worktree"]["path"],
-                "/server/canonical/feature-new"
+                body["group"],
+                serde_json::json!({"id": hex(&id(60)), "name": "repo"})
             );
             assert_eq!(
-                output.envelope.data.body["directory"],
-                "/server/canonical/feature-new"
+                body["worktree"],
+                serde_json::json!({
+                    "path": "/server/canonical/feature-new",
+                    "branch": "feature/new",
+                })
             );
-            assert_eq!(output.envelope.data.body["control"], expected_control);
-            assert_eq!(output.envelope.data.body["tab"]["id"], hex(&id(40)));
+            assert_eq!(body["directory"], "/server/canonical/feature-new");
+            assert_eq!(body["control"], expected_control);
+            assert!(body.get("tab").is_none());
             assert_eq!(script.borrow().sent.len(), 1);
             let requested = match &script.borrow().sent[0] {
                 Mutation::Worktree(Operation::Create { control, .. }) => *control,
@@ -667,10 +604,30 @@ fn worktree_creation_uses_the_main_branch_and_opens_exactly_one_tab() {
     }
 }
 
+/// The fixture with Worktree `/trees/feature` as its own Workspace `feature`, pinned there
+/// through the symbolic link `/links/feature`. Git on the server reports the physical root.
+fn worktree_workspace() -> Inventory {
+    let mut inventory = live(fixture().inventory);
+    let mut feature = inventory.workspaces[0].clone();
+    let tab = inventory.workspaces[0].tabs.remove(1);
+    feature.id = id(3);
+    feature.name = "feature".into();
+    feature.pinned_directory = Some("/links/feature".into());
+    feature.root_tab = tab.id;
+    feature.tabs = vec![tab];
+    inventory.workspaces.push(feature);
+    let repositories = inventory.repositories.as_mut().unwrap();
+    let mut facts = repositories.directories[0].clone();
+    facts.directory = "/links/feature".into();
+    facts.worktrees.as_mut().unwrap().current = Some(1);
+    repositories.directories.push(facts);
+    inventory
+}
+
 #[test]
-fn worktree_removal_reuses_the_machine_approval_without_requesting_a_new_one() {
-    use spaceterm_core::worktree::{AffectedTab, Operation};
-    let initial = live(fixture().inventory);
+fn worktree_removal_targets_the_worktree_its_workspace_is_pinned_in() {
+    use spaceterm_core::worktree::{AffectedTab, Operation, Read as WorktreeRead};
+    let initial = worktree_workspace();
     let removal = Removal {
         boot: id(9),
         confirmation: id(70),
@@ -679,7 +636,7 @@ fn worktree_removal_reuses_the_machine_approval_without_requesting_a_new_one() {
         changes: false,
         submodules: false,
         tabs: vec![AffectedTab {
-            workspace: id(1),
+            workspace: id(3),
             tab: id(12),
             panes: vec![ConfirmedPane {
                 id: id(22),
@@ -692,53 +649,197 @@ fn worktree_removal_reuses_the_machine_approval_without_requesting_a_new_one() {
         replies: VecDeque::from([ReadReply::Removal(removal.clone())]),
         ..Default::default()
     }));
-    let output = run_script(
-        &[
-            "worktree",
-            "remove",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-        ],
-        &env(),
-        &script,
-    );
+    let args = ["worktree", "remove", "--workspace", "feature"];
+    let output = run_script(&args, &env(), &script);
     assert_eq!(output.envelope.exit(), 3);
+    assert!(matches!(
+        &script.borrow().reads[..],
+        [WorktreeRead::CheckRemoval { root, path }]
+            if root == Path::new("/repo") && path == Path::new("/trees/feature")
+    ));
+    assert_eq!(
+        output.envelope.data.body["confirmation"]["effects"]["kills_workspaces"][0]["id"],
+        hex(&id(3))
+    );
     assert_golden("work_worktree_remove_preview", &output.envelope);
     let token = output.envelope.data.body["confirmation"]["token"]
         .as_str()
         .unwrap()
         .to_owned();
     let mut updated = initial.clone();
-    updated.workspaces[0].tabs.remove(1);
+    updated.workspaces.pop();
     updated.revision = 8;
     {
         let mut script = script.borrow_mut();
         script.inventories.extend([initial, updated]);
         script
             .outcomes
-            .push_back(Ok(Outcome::Accepted { target: id(12) }));
+            .push_back(Ok(Outcome::Accepted { target: id(3) }));
     }
     let mut env = env();
     env.confirmation = Some(&token);
-    let output = run_script(
-        &[
-            "worktree",
-            "remove",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-        ],
-        &env,
-        &script,
-    );
+    let output = run_script(&args, &env, &script);
     assert_eq!(output.envelope.exit(), 0);
     assert_golden("work_worktree_removed", &output.envelope);
     assert!(
         matches!(&script.borrow().sent[0],Mutation::Worktree(Operation::Remove {confirmation,boot,..}) if *confirmation==id(70)&&*boot==id(9))
     );
+}
+
+/// Removing a dirty Worktree with submodules that two Workspaces are pinned in, one of them
+/// without a live shell, names everything the removal destroys before it is confirmed.
+#[test]
+fn worktree_removal_preview_names_every_workspace_and_what_git_discards() {
+    use spaceterm_core::worktree::AffectedTab;
+    let mut initial = worktree_workspace();
+    let mut idle = initial.workspaces[2].clone();
+    idle.id = id(4);
+    idle.name = "feature docs".into();
+    idle.pinned_directory = Some("/trees/feature/docs".into());
+    idle.root_tab = id(14);
+    idle.tabs[0].id = id(14);
+    idle.tabs[0].root_pane = id(24);
+    idle.tabs[0].panes[0].id = id(24);
+    initial.workspaces.push(idle);
+    initial
+        .close
+        .as_mut()
+        .unwrap()
+        .sessions
+        .push(ConfirmedPane {
+            id: id(24),
+            session: None,
+        });
+    let removal = Removal {
+        boot: id(9),
+        confirmation: id(70),
+        root: "/repo".into(),
+        path: "/trees/feature".into(),
+        changes: true,
+        submodules: true,
+        tabs: vec![
+            AffectedTab {
+                workspace: id(3),
+                tab: id(12),
+                panes: vec![ConfirmedPane {
+                    id: id(22),
+                    session: Some(id(22)),
+                }],
+            },
+            AffectedTab {
+                workspace: id(4),
+                tab: id(14),
+                panes: vec![ConfirmedPane {
+                    id: id(24),
+                    session: None,
+                }],
+            },
+        ],
+    };
+    let script = Rc::new(RefCell::new(Script {
+        inventories: VecDeque::from([initial]),
+        replies: VecDeque::from([ReadReply::Removal(removal)]),
+        ..Default::default()
+    }));
+    let output = run_script(
+        &["worktree", "remove", "--workspace", "feature"],
+        &env(),
+        &script,
+    );
+    assert_eq!(output.envelope.exit(), 3);
+    let effects = &output.envelope.data.body["confirmation"]["effects"];
+    assert_eq!(
+        effects["kills_workspaces"],
+        serde_json::json!([
+            {"id": hex(&id(3)), "label": "feature", "line": "feature"},
+            {"id": hex(&id(4)), "label": "feature docs", "line": "feature docs"},
+        ])
+    );
+    assert_eq!(effects["worktree"], "/trees/feature");
+    assert_eq!(effects["discards_changes"], true);
+    assert_eq!(effects["deletes_submodules"], true);
+    assert_eq!(effects["ends_sessions"], 1);
+    assert_eq!(effects["sessions"][0]["pane"], hex(&id(22)));
+    for expected in [
+        "uncommitted changes and untracked files",
+        "submodule directories",
+        "2 Workspaces",
+        &format!("feature --workspace id:{}", hex(&id(3))),
+        &format!("feature docs --workspace id:{}", hex(&id(4))),
+        &format!("--pane id:{}", hex(&id(22))),
+    ] {
+        assert!(
+            output.text.contains(expected),
+            "{expected:?} in {}",
+            output.text
+        );
+    }
+}
+
+#[test]
+fn worktree_removal_preview_refuses_a_review_that_names_sessions_it_did_not_show() {
+    use spaceterm_core::worktree::AffectedTab;
+    // Another client starts a Terminal Session in the affected Tab after the CLI read the
+    // inventory and before the Core reviewed the removal.
+    let mut initial = worktree_workspace();
+    let sessions = &mut initial.close.as_mut().unwrap().sessions;
+    sessions
+        .iter_mut()
+        .find(|s| s.id == id(22))
+        .unwrap()
+        .session = None;
+    let removal = Removal {
+        boot: id(9),
+        confirmation: id(70),
+        root: "/repo".into(),
+        path: "/trees/feature".into(),
+        changes: false,
+        submodules: false,
+        tabs: vec![AffectedTab {
+            workspace: id(3),
+            tab: id(12),
+            panes: vec![ConfirmedPane {
+                id: id(22),
+                session: Some(id(22)),
+            }],
+        }],
+    };
+    let script = Rc::new(RefCell::new(Script {
+        inventories: VecDeque::from([initial]),
+        replies: VecDeque::from([ReadReply::Removal(removal)]),
+        ..Default::default()
+    }));
+    let output = run_script(
+        &["worktree", "remove", "--workspace", "feature"],
+        &env(),
+        &script,
+    );
+    assert_eq!(output.envelope.error.unwrap().code, Code::Changed);
+    assert!(output.envelope.data.body.get("confirmation").is_none());
+}
+
+#[test]
+fn worktree_removal_needs_a_workspace_pinned_in_a_worktree() {
+    let mut initial = worktree_workspace();
+    initial.workspaces[2].pinned_directory = None;
+    for args in [
+        &["worktree", "remove", "--workspace", "tools"][..],
+        &["worktree", "remove", "--workspace", "feature"],
+    ] {
+        let script = Rc::new(RefCell::new(Script {
+            inventories: VecDeque::from([initial.clone()]),
+            ..Default::default()
+        }));
+        let output = run_script(args, &env(), &script);
+        let error = output.envelope.error.unwrap();
+        assert_eq!(error.code, Code::NotFound, "{args:?}");
+        assert_eq!(
+            serde_json::to_value(&error.details).unwrap(),
+            serde_json::json!({"level": "worktree"}),
+            "{args:?}"
+        );
+        assert!(script.borrow().reads.is_empty());
+    }
 }
 
 #[test]
@@ -771,7 +872,7 @@ fn every_command_reports_settled_leftovers_and_a_bounded_warning() {
 }
 
 #[test]
-fn unconfirmed_worktree_creation_never_retries_or_opens_another_tab() {
+fn unconfirmed_worktree_creation_never_retries_or_creates_another_workspace() {
     use spaceterm_core::worktree::{Branches, Settings};
     let script = Rc::new(RefCell::new(Script {
         inventories: VecDeque::from([fixture().inventory]),
@@ -782,6 +883,7 @@ fn unconfirmed_worktree_creation_never_retries_or_opens_another_tab() {
                 local: vec!["main".into()],
                 remote: Vec::new(),
             },
+            default_branch: None,
         }]),
         outcomes: VecDeque::from([Err(Failure::new(Code::OutcomeUnconfirmed))]),
         ..Default::default()

@@ -9,12 +9,6 @@
         "source": "current"
       },
       {
-        "label": "feature/x",
-        "level": "worktree",
-        "path": "/trees/feature",
-        "source": "current"
-      },
-      {
         "id": "0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c",
         "label": "cargo test · feature",
         "level": "tab",
@@ -34,7 +28,7 @@
     "name": "fixture",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v1",
+  "schema": "spaceterm.cli.v2",
   "status": "ok",
   "warnings": []
 }

@@ -10,18 +10,10 @@ pub struct ProtocolVersion {
     pub minor: u16,
 }
 
-/// This build's work protocol version. Each version is 1.0 at the first release. Work 1.1 adds
-/// the update fact values of [`crate::update::facts::MINOR_RESTART_FACTS`], the
-/// [`crate::protocol::Kind::GitDirectoryInventory`] frame kind of
-/// [`crate::protocol::inventory_1_0::MINOR_GIT_DIRECTORY_INVENTORY`], and the Worktree error of
-/// [`crate::worktree::MINOR_CHANGED_AFTER_CLOSING`]. Work 1.2 adds the
-/// [`crate::protocol::Kind::DetailedUpdateFacts`] message of
-/// [`crate::update::facts::MINOR_DETAILED_FACTS`]. Work 1.3 adds the restarting input refusal.
-/// Work 1.4 adds the background start of [`crate::pane::MINOR_PREPARE`].
-/// Work 1.5 adds [`crate::protocol::Operation::CloseIfIdle`]. Work 1.6 adds Pane previews,
-/// foreground activity in inventory, the Worktree default branch, and shared Tab reorder.
-/// Work 1.7 adds the Pane preview read that preserves palette indexes.
-pub const WORK: ProtocolVersion = ProtocolVersion { major: 1, minor: 7 };
+/// This build's work protocol version. Work 2.0 gives each Worktree its own Workspace and adds
+/// Workspace Groups under ADR 0067. It carries everything work 1.7 had and replaces work 1 in
+/// place.
+pub const WORK: ProtocolVersion = ProtocolVersion { major: 2, minor: 0 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
 
@@ -34,8 +26,9 @@ pub const SERVICE: ProtocolVersion = ProtocolVersion { major: 1, minor: 4 };
 /// This build's Desktop Channel version.
 pub const DESKTOP_CHANNEL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
 
-/// The previous work major at its last minor, which this build still speaks as a caller. None
-/// until a major 2 exists.
+/// The previous work major at its last minor, which this build still speaks as a caller. Work 2
+/// keeps no work 1 code under ADR 0067, so a Work 2 client names a work 1 Core as the side to
+/// update.
 pub const PREVIOUS_WORK: Option<ProtocolVersion> = None;
 /// The previous service major at its last minor.
 pub const PREVIOUS_SERVICE: Option<ProtocolVersion> = None;
@@ -75,7 +68,7 @@ pub fn negotiate(
     }
 }
 
-/// Work and service minor that add the Stop grant and the retained-input refusal.
+/// Service minor that adds the Stop grant.
 pub const MINOR_IDLE_RESTART: u16 = 3;
 
 /// Service minor that reads, installs and removes the Machine's Command Line Tool, so a paired

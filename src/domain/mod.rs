@@ -18,6 +18,6 @@ pub(crate) use workspace_collection::{
     CurrentDirectory, RemoteDirectory, SshDestination, ValidatedLocalDirectory,
     WorkspaceCollection, WorkspaceEntry, WorkspaceError, WorkspaceId,
 };
-pub(crate) use worktree::{RepositoryIdentity, WorktreeId, WorktreeKey, WorktreeRegistry};
+pub(crate) use worktree::RepositoryIdentity;
 
 pub(crate) use machine_connection::MachineConnectionPhase;

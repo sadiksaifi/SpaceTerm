@@ -226,17 +226,6 @@ fn target(
         std::env::var("SPACETERM_MACHINE_ID").ok().as_deref(),
         std::env::var("SPACETERM_PANE").ok().as_deref(),
     );
-    let home = reader.home().map_err(fail)?;
-    let cwd =
-        std::env::current_dir().map_err(|_| fail(Failure::new(Code::DirectoryUnavailable)))?;
-    let local = route::selector(&cli.global).is_ok_and(|selector| selector == "local");
-    let scope_args = paths::Paths {
-        local,
-        cwd: &cwd,
-        home: &home,
-    }
-    .scope(&scope_args)
-    .map_err(|code| fail(Failure::new(code)))?;
     let resolved = scope::resolve(
         &snapshot,
         &scope_args,

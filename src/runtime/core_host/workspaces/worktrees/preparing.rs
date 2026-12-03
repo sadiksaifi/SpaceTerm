@@ -2,13 +2,6 @@
 use super::*;
 
 pub(super) enum Prepared {
-    Open {
-        workspace: Id,
-        source: Option<Id>,
-        root: PathBuf,
-        path: PathBuf,
-        control: CreateControl,
-    },
     Write(Box<Write>),
 }
 pub(super) struct Write {
@@ -16,26 +9,12 @@ pub(super) struct Write {
     pub run: Box<dyn FnOnce(LocalWorktreeGit) -> Result<Option<PathBuf>, Error> + Send>,
     pub removal: Option<RemovalPlan>,
 }
+/// Closes every Workspace pinned in the Worktree, as its removal was reviewed.
 pub(super) struct RemovalPlan {
     review: Removal,
-    fallback: PathBuf,
-    sources: Vec<(Id, PathBuf)>,
     pins: Vec<(Id, PathBuf)>,
+    /// The Pinned Directories the Worktree physically contains.
     contained: Vec<PathBuf>,
-}
-fn sources(inventory: &Inventory) -> Vec<(Id, PathBuf)> {
-    inventory
-        .workspaces
-        .iter()
-        .flat_map(|w| &w.tabs)
-        .flat_map(|t| &t.panes)
-        .map(|p| {
-            (
-                p.id,
-                crate::runtime::core_host::repositories::pane_directory(p).to_owned(),
-            )
-        })
-        .collect()
 }
 fn pins(inventory: &Inventory) -> Vec<(Id, PathBuf)> {
     inventory
@@ -50,55 +29,25 @@ fn same_affected_tabs(current: &[AffectedTab], reviewed: &[AffectedTab]) -> bool
 }
 
 impl RemovalPlan {
-    pub fn apply(&self, device: Id, current: &Inventory, next: &mut State) -> Result<(), Error> {
-        // New or changed directory sources require another physical check. Session changes are
-        // compared only for the exact affected Tabs, so unrelated terminal input remains live.
-        if sources(current)
-            .iter()
-            .any(|source| !self.sources.contains(source))
-            || pins(current) != self.pins
+    pub fn apply(&self, current: &Inventory, next: &mut State) -> Result<(), Error> {
+        // A new or changed pin requires another physical check. Session changes are compared
+        // only for the exact affected Tabs, so unrelated terminal input remains live.
+        if pins(current) != self.pins
             || current
                 .close
                 .as_ref()
                 .is_none_or(|close| close.boot != self.review.boot)
             || !same_affected_tabs(
-                &current.affected_worktree_tabs_in(
-                    &self.review.root,
-                    &self.review.path,
-                    |directory| {
-                        directory.starts_with(&self.review.path)
-                            || self.contained.iter().any(|path| path == directory)
-                    },
-                ),
+                &current.affected_worktree_tabs_in(&self.review.path, |pin| {
+                    self.contained.iter().any(|path| path == pin)
+                }),
                 &self.review.tabs,
             )
         {
             return Err(Error::Changed);
         }
-        for affected in &self.review.tabs {
-            let workspace = next
-                .inventory
-                .workspaces
-                .iter()
-                .find(|w| w.id == affected.workspace)
-                .ok_or(Error::Changed)?;
-            if workspace
-                .tabs
-                .iter()
-                .all(|t| self.review.tabs.iter().any(|a| a.tab == t.id))
-            {
-                next.add_worktree_tab(
-                    Some(device),
-                    workspace.id,
-                    self.review.root.clone(),
-                    self.fallback.clone(),
-                    self.fallback.clone(),
-                )
-                .map_err(|_| Error::Unavailable)?;
-            }
-            for pane in &affected.panes {
-                next.remove_pane(pane.id);
-            }
+        for pane in self.review.tabs.iter().flat_map(|affected| &affected.panes) {
+            next.remove_pane(pane.id);
         }
         Ok(())
     }
@@ -114,32 +63,6 @@ pub(super) fn prepare(
     let token = CancellationToken::default();
     let (git, _) = git(lock, &token, write_timeout)?;
     match operation {
-        Operation::OpenTab {
-            workspace,
-            source,
-            root,
-            path,
-            control,
-        } => {
-            let list = list(&git, &root, &token)?;
-            if !list.worktrees.iter().any(|r| {
-                r.root == path
-                    && !r.missing
-                    && r.head != crate::worktrees::listing::WorktreeHead::Bare
-            }) {
-                return Err(Error::Missing);
-            }
-            local_filesystem()
-                .validate_directory(&path)
-                .map_err(|_| Error::Location)?;
-            Ok(Prepared::Open {
-                workspace,
-                source,
-                root,
-                path,
-                control,
-            })
-        }
         Operation::Create {
             workspace,
             root,
@@ -220,19 +143,16 @@ pub(super) fn prepare(
             {
                 return Err(Error::Changed);
             }
-            let sources = sources(&inventory);
-            let contained: Vec<_> = sources
+            let pins = pins(&inventory);
+            let contained: Vec<_> = pins
                 .iter()
-                .map(|(_, directory)| directory)
-                .filter(|directory| {
-                    directory.starts_with(&path)
-                        || local_filesystem().physically_contains(&path, directory)
-                })
+                .map(|(_, pin)| pin)
+                .filter(|pin| local_filesystem().physically_contains(&path, pin))
                 .cloned()
                 .collect();
             if !same_affected_tabs(
-                &inventory.affected_worktree_tabs_in(&root, &path, |directory| {
-                    contained.iter().any(|path| path == directory)
+                &inventory.affected_worktree_tabs_in(&path, |pin| {
+                    contained.iter().any(|path| path == pin)
                 }),
                 &approval.review.tabs,
             ) {
@@ -245,38 +165,16 @@ pub(super) fn prepare(
             if !snapshot.worktrees.iter().any(|r| r == &approval.record) {
                 return Err(Error::Changed);
             }
-            if pinned_in_worktree(
-                inventory
-                    .workspaces
-                    .iter()
-                    .filter_map(|w| w.pinned_directory.as_deref()),
-                &path,
-            )? {
-                return Err(Error::Pinned);
-            }
             git.confirm_location(&path, &approval.expected, &token)
                 .map_err(removal_error)?;
-            let fallback = snapshot
-                .worktrees
-                .iter()
-                .find(|r| {
-                    r.root != path
-                        && !r.missing
-                        && r.head != crate::worktrees::listing::WorktreeHead::Bare
-                })
-                .ok_or(Error::Unavailable)?
-                .root
-                .clone();
             let force = approval.review.changes || approval.review.submodules;
             // Git checks the Worktree again after the reviewed Tabs close.
             let closes_tabs = !approval.review.tabs.is_empty();
             let expected = approval.expected;
             let removal = RemovalPlan {
-                pins: pins(&inventory),
-                sources,
+                pins,
                 contained,
                 review: approval.review,
-                fallback,
             };
             Ok(Prepared::Write(Box::new(Write {
                 git,

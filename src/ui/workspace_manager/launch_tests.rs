@@ -30,13 +30,13 @@ fn inventory() -> Inventory {
             id: WORKSPACE,
             name: "Default".to_owned(),
             name_version: 0,
+            group: None,
+            group_version: 0,
+            split_from: None,
             pin_version: 0,
             pinned_directory: None,
             root_tab: TAB,
             tabs: vec![Tab {
-                worktree: None,
-                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                worktree_repository: None,
                 id: TAB,
                 root_pane: PANE,
                 panes: vec![Pane {
@@ -518,6 +518,7 @@ fn the_persons_launch_creates_one_workspace_when_none_is_attached(cx: &mut TestA
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "one launch creates one Workspace"
@@ -553,6 +554,7 @@ fn a_cold_launch_creates_its_workspace_once_the_core_can_take_it(cx: &mut TestAp
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "the launch creates one Workspace once"
@@ -1497,6 +1499,7 @@ fn new_workspace_presents_a_pending_creation_without_core_authority(cx: &mut Tes
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "the server allocates the automatic name"
@@ -1549,6 +1552,7 @@ fn new_workspace_without_a_window_creates_once_the_core_presents_its_workspaces(
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: None,
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "one request creates one Workspace"
@@ -1569,10 +1573,11 @@ fn new_workspace_creates_a_core_workspace_rooted_there(cx: &mut TestAppContext) 
     sync(&harness, cx);
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
-            manager.choose_local_workspace_directory(String::new(), window, cx);
+            manager.choose_local_workspace_directory(String::new(), None, window, cx);
             manager.choose_local_pin_directory(
                 PinTarget::NewLocalWorkspace {
                     name: String::new(),
+                    group: None,
                 },
                 window,
                 cx,
@@ -1586,12 +1591,72 @@ fn new_workspace_creates_a_core_workspace_rooted_there(cx: &mut TestAppContext) 
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(chosen.clone()),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
     assert_eq!(harness.workspace_count(cx), 2);
     assert_eq!(harness.authoritative_inventory(cx), inventory());
     assert_eq!(harness.panes.opened().len(), 1);
+    std::fs::remove_dir_all(chosen).unwrap();
+}
+
+/// New Workspace in Group creates the Workspace for the directory the Directory Picker chose,
+/// already in the Group its presented Workspace is in.
+#[gpui::test]
+fn new_workspace_in_group_creates_its_workspace_in_the_group(cx: &mut TestAppContext) {
+    use spaceterm_core::hierarchy::{Group, Mutation};
+
+    let chosen = std::env::temp_dir()
+        .canonicalize()
+        .unwrap()
+        .join(format!("st-launch-group-{}", std::process::id()));
+    std::fs::create_dir_all(&chosen).unwrap();
+    let group = Group {
+        id: [71; 32],
+        name: "app".into(),
+        named_at: 1,
+    };
+    let mut grouped = inventory();
+    grouped.workspaces[0].group = Some(group.clone());
+    let (harness, cx) = launch_harness_with(
+        vec![ready()],
+        ScriptedEdits::new(Some(grouped)),
+        [Ok(Some(chosen.clone()))],
+        cx,
+    );
+    cx.run_until_parked();
+    sync(&harness, cx);
+    cx.update(|window, cx| {
+        harness.manager.update(cx, |manager, cx| {
+            manager.create_workspace_in_group(
+                group.clone(),
+                crate::ui::workspace_creation::WorkspaceCreation::Local,
+                window,
+                cx,
+            );
+            // System Directory Selection answers the picker the creation opened.
+            manager.choose_local_pin_directory(
+                PinTarget::NewLocalWorkspace {
+                    name: String::new(),
+                    group: Some(group.clone()),
+                },
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        harness.edits.submitted(),
+        vec![Mutation::CreateWorkspace {
+            name: String::new(),
+            directory: Some(chosen.clone()),
+            group: Some(group),
+            control: spaceterm_core::hierarchy::CreateControl::Creator,
+        }]
+    );
     std::fs::remove_dir_all(chosen).unwrap();
 }
 
@@ -2142,6 +2207,7 @@ fn new_workspace_from_the_sidebar_names_by_directory_or_creates_nothing(cx: &mut
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(project.clone()),
+            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
@@ -2459,9 +2525,6 @@ fn with_hidden_tab(
     let mut inventory = inventory();
     inventory.revision = revision;
     inventory.workspaces[0].tabs.push(Tab {
-        worktree: None,
-        worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-        worktree_repository: None,
         id: HIDDEN_TAB,
         root_pane: HIDDEN_PANE,
         panes: vec![Pane {
@@ -2615,9 +2678,6 @@ fn with_detached_workspace() -> Inventory {
         creator: None,
     };
     let tab = |id, root_pane, pane| Tab {
-        worktree: None,
-        worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-        worktree_repository: None,
         id,
         root_pane,
         panes: vec![pane],
@@ -2627,6 +2687,9 @@ fn with_detached_workspace() -> Inventory {
         id: OTHER_WORKSPACE,
         name: "Other".to_owned(),
         name_version: 0,
+        group: None,
+        group_version: 0,
+        split_from: None,
         pin_version: 0,
         pinned_directory: None,
         root_tab: OTHER_TAB,
@@ -2861,9 +2924,6 @@ fn server_pane(id: [u8; 32], source: Option<[u8; 32]>) -> Pane {
 
 fn server_tab(id: [u8; 32], panes: Vec<Pane>) -> Tab {
     Tab {
-        worktree: None,
-        worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-        worktree_repository: None,
         id,
         root_pane: panes[0].id,
         panes,
@@ -2877,6 +2937,9 @@ fn two_workspaces() -> Inventory {
         id: WORK,
         name: "Work".to_owned(),
         name_version: 0,
+        group: None,
+        group_version: 0,
+        split_from: None,
         pin_version: 0,
         pinned_directory: None,
         root_tab: WORK_ROOT_TAB,

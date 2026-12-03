@@ -6,12 +6,75 @@ use gpui::AppContext as _;
 use super::*;
 use crate::repository_status::presentation::{MAXIMUM_NAME_CHARS, sanitize_for_display};
 use crate::ui::core_worktrees::{Client, FormBackend, WriteError};
-use crate::ui::workspaces::{OutcomeNotice, WorkspaceSubmission};
-use crate::ui::worktree_form::{WorktreeFormContext, WorktreeFormEvent};
+use crate::ui::workspace_manager::MachineKey;
+use crate::ui::workspaces::OutcomeNotice;
+use crate::ui::worktree_form::WorktreeFormContext;
 use crate::worktrees::listing::{WorktreeHead, WorktreeRecord};
-use spaceterm_core::hierarchy::Mutation;
 use spaceterm_core::worktree::{Operation, Read, ReadReply};
+
+/// The removal a failed Worktree removal offers to review again: the Workspace pinned in the
+/// Worktree, on the Machine whose Core refused the removal, and the repository and Worktree it
+/// reviewed. Review opens only for that same Workspace, Machine, and Worktree, so a checkout
+/// another Machine keeps at the same path is never offered.
+#[derive(Clone, Debug)]
+pub(in crate::ui::workspace_manager) struct RemovalRetry {
+    machine: MachineKey,
+    workspace: WorkspaceId,
+    root: std::path::PathBuf,
+    path: std::path::PathBuf,
+}
+
 impl WorkspaceManager {
+    /// The presented Workspace on `machine` pinned in the Worktree at `path` of the repository at
+    /// `root`, which a failed removal of that Worktree offers to review again.
+    pub(in crate::ui::workspace_manager) fn removal_retry(
+        &self,
+        machine: MachineKey,
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> Option<RemovalRetry> {
+        self.workspaces
+            .iter()
+            .map(|workspace| workspace.id())
+            .find(|id| self.retries_removal(*id, machine, root, path))
+            .map(|workspace| RemovalRetry {
+                machine,
+                workspace,
+                root: root.to_owned(),
+                path: path.to_owned(),
+            })
+    }
+
+    /// Whether `workspace_id` is on `machine` and pinned in the non-Main Worktree at `path` of
+    /// the repository at `root`, as its Core's git reads it now.
+    fn retries_removal(
+        &self,
+        workspace_id: WorkspaceId,
+        machine: MachineKey,
+        root: &std::path::Path,
+        path: &std::path::Path,
+    ) -> bool {
+        self.binding.owner(workspace_id) == Some(machine)
+            && self.pinned_worktree(workspace_id).is_some_and(|pinned| {
+                !pinned.main && pinned.main_root == root && pinned.root == path
+            })
+    }
+
+    /// Review in a failed removal's alert: reviews the same Worktree's removal again, unless
+    /// its Workspace left that Machine or that Worktree meanwhile.
+    fn retry_machine_worktree_removal(
+        &mut self,
+        retry: RemovalRetry,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.retries_removal(retry.workspace, retry.machine, &retry.root, &retry.path) {
+            self.request_machine_worktree_removal(retry.workspace, window, cx);
+        } else {
+            self.core_worktree_failure("Worktree Changed", Error::Missing, None, None, window, cx);
+        }
+    }
+
     pub(in crate::ui::workspace_manager) fn new_core_worktree(
         &mut self,
         workspace_id: WorkspaceId,
@@ -44,11 +107,8 @@ impl WorkspaceManager {
             .owning_machine(workspace_id)
             .map(|machine| sanitize_for_display(&machine, MAXIMUM_NAME_CHARS));
         let root = inventory.main_root.clone();
-        let active_path = self
-            .workspaces
-            .workspace(workspace_id)
-            .and_then(|w| w.payload().read(cx).active_worktree())
-            .and_then(|id| self.worktree_root(workspace_id, id));
+        // The Worktree the Workspace is pinned in suggests its branch as the base.
+        let active_path = self.pinned_worktree(workspace_id).map(|pinned| pinned.root);
         let context = client.read(Read::Context { root: root.clone() }, cx);
         let handle = window.window_handle().downcast::<WorkspaceManager>();
         cx.spawn(async move |_, cx| {
@@ -57,6 +117,7 @@ impl WorkspaceManager {
                 settings,
                 home,
                 branches,
+                ..
             }) = result
             else {
                 if let Some(handle) = handle {
@@ -130,121 +191,11 @@ impl WorkspaceManager {
                     stage: Rc::default(),
                 });
                 let form = cx.new(|cx| WorktreeForm::new(backend, context, window, cx));
-                cx.subscribe_in(
-                    &form,
-                    window,
-                    move |manager, _, event: &WorktreeFormEvent, window, cx| {
-                        if let WorktreeFormEvent::Created(path) = event {
-                            let revision =
-                                client.source.snapshot().inventory.map_or(0, |i| i.revision);
-                            manager.sidebar_worktrees.created =
-                                Some((workspace_id, path.clone(), revision));
-                            manager.set_worktrees_expanded(workspace_id, true);
-                            manager.open_created_core_worktree(window, cx);
-                            cx.notify();
-                        }
-                    },
-                )
-                .detach();
                 form.update(cx, |f, cx| f.present(window, cx));
                 manager.sidebar_worktrees.form = Some(form);
             });
         })
         .detach();
-        true
-    }
-    pub(in crate::ui::workspace_manager) fn open_created_core_worktree(
-        &mut self,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some((workspace, path, minimum_revision)) = self.sidebar_worktrees.created.as_ref()
-        else {
-            return;
-        };
-        let Some(core) = self
-            .binding
-            .owning(*workspace)
-            .and_then(|s| s.core_workspace(*workspace))
-        else {
-            self.sidebar_worktrees.created = None;
-            return;
-        };
-        let Some(tab) = core
-            .tabs
-            .iter()
-            .find(|t| t.worktree.as_ref() == Some(path))
-            .map(|t| t.id)
-        else {
-            if self
-                .binding
-                .owning(*workspace)
-                .and_then(|s| s.latest_inventory())
-                .is_some_and(|i| i.revision >= *minimum_revision)
-            {
-                self.sidebar_worktrees.created = None;
-            }
-            return;
-        };
-        let workspace = *workspace;
-        self.sidebar_worktrees.created = None;
-        if self.activate_workspace(workspace, window, cx)
-            && let Some(manager) = self
-                .workspaces
-                .workspace(workspace)
-                .map(|w| w.payload().clone())
-        {
-            manager.update(cx, |m, cx| m.open_accepted(tab, window, cx));
-        }
-    }
-    pub(in crate::ui::workspace_manager) fn open_core_worktree_tab(
-        &mut self,
-        workspace_id: WorkspaceId,
-        worktree_id: WorktreeId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(binding) = self.binding.owning(workspace_id) else {
-            return false;
-        };
-        let Some(workspace) = binding.core_workspace(workspace_id).map(|w| w.id) else {
-            return false;
-        };
-        let Some(root) = self
-            .workspace_inventory(workspace_id)
-            .map(|i| i.main_root.clone())
-        else {
-            return false;
-        };
-        let Some(path) = self.worktree_root(workspace_id, worktree_id) else {
-            return false;
-        };
-        if !binding.editability().available() {
-            Self::show_refusal(
-                "open the Worktree",
-                binding.editability().into(),
-                window,
-                cx,
-            );
-            return false;
-        }
-        let source = self
-            .workspaces
-            .workspace(workspace_id)
-            .and_then(|w| w.payload().read(cx).worktree_pane(worktree_id, cx));
-        let submission = binding
-            .edits()
-            .submit(Mutation::Worktree(Operation::OpenTab {
-                workspace,
-                source,
-                root,
-                path,
-                control: spaceterm_core::hierarchy::CreateControl::Creator,
-            }));
-        if let WorkspaceSubmission::Refused(reason) = submission {
-            Self::show_refusal("open the Worktree", reason, window, cx);
-            return false;
-        }
         true
     }
 }
@@ -256,7 +207,6 @@ use spaceterm_ui::{
 };
 pub(super) struct RemovalReview {
     pub workspace: WorkspaceId,
-    pub worktree: WorktreeId,
     pub review: Removal,
     pub presentation: ModalPresentationHandle,
 }
@@ -264,7 +214,6 @@ impl WorkspaceManager {
     pub(in crate::ui::workspace_manager) fn request_machine_worktree_removal(
         &mut self,
         workspace_id: WorkspaceId,
-        worktree_id: WorktreeId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -283,15 +232,14 @@ impl WorkspaceManager {
             );
             return;
         }
-        let Some(root) = self
-            .workspace_inventory(workspace_id)
-            .map(|i| i.main_root.clone())
+        // The Worktree the Workspace's Pinned Directory is in, as its server's git found it.
+        let Some(pinned) = self
+            .pinned_worktree(workspace_id)
+            .filter(|pinned| !pinned.main)
         else {
             return;
         };
-        let Some(path) = self.worktree_root(workspace_id, worktree_id) else {
-            return;
-        };
+        let (root, path) = (pinned.main_root, pinned.root);
         let Some(client) = self.owning_worktree_client(workspace_id, cx) else {
             return;
         };
@@ -314,14 +262,9 @@ impl WorkspaceManager {
                     return;
                 }
                 match result {
-                    Ok(ReadReply::Removal(review)) => manager.present_machine_removal(
-                        workspace_id,
-                        worktree_id,
-                        review,
-                        client,
-                        window,
-                        cx,
-                    ),
+                    Ok(ReadReply::Removal(review)) => {
+                        manager.present_machine_removal(workspace_id, review, client, window, cx)
+                    }
                     _ => {
                         manager.sidebar_worktrees.removal = None;
                         cx.notify();
@@ -368,7 +311,6 @@ impl WorkspaceManager {
     fn present_machine_removal(
         &mut self,
         workspace: WorkspaceId,
-        worktree: WorktreeId,
         review: Removal,
         client: Client,
         window: &mut Window,
@@ -391,32 +333,57 @@ impl WorkspaceManager {
                 }
                 _ => None,
             });
-        let tabs = review.tabs.len();
+        // Removing the Worktree kills every Workspace pinned in it, which the alert names, with
+        // their Machine when it is another computer, as Kill Workspaces names them.
+        let mut workspaces: Vec<_> = review.tabs.iter().map(|tab| tab.workspace).collect();
+        workspaces.sort_unstable();
+        workspaces.dedup();
+        let killed = workspaces.len();
+        let inventory = self
+            .binding
+            .owning(workspace)
+            .and_then(|binding| binding.latest_inventory());
+        let machine_name = machine
+            .as_deref()
+            .map(|machine| sanitize_for_display(machine, MAXIMUM_NAME_CHARS));
+        let mut named: Vec<String> = workspaces
+            .iter()
+            .filter_map(|id| inventory?.workspaces.iter().find(|w| w.id == *id))
+            .map(|w| {
+                let name = sanitize_for_display(&w.name, MAXIMUM_NAME_CHARS);
+                match &machine_name {
+                    Some(machine) => format!("\u{201C}{name}\u{201D} ({machine})"),
+                    None => format!("\u{201C}{name}\u{201D}"),
+                }
+            })
+            .collect();
+        // A Workspace the server published after this window's last reading is counted.
+        let unnamed = killed - named.len();
+        if unnamed > 0 {
+            let other = if named.is_empty() { "" } else { " other" };
+            let noun = if unnamed == 1 {
+                "Workspace"
+            } else {
+                "Workspaces"
+            };
+            named.push(format!("{unnamed}{other} {noun}"));
+        }
+        let named = list_names(&named);
         let sessions = review
             .tabs
             .iter()
             .flat_map(|tab| &tab.panes)
             .filter(|pane| pane.session.is_some())
             .count();
-        let other = review
-            .tabs
-            .iter()
-            .filter(|tab| {
-                self.binding
-                    .owning(workspace)
-                    .and_then(|core| core.local(tab.workspace))
-                    != Some(workspace)
-            })
-            .count();
-        let specific = review.changes && review.submodules && tabs > 1 && other > 1 && sessions > 1;
+        let specific = review.changes && review.submodules && killed > 1 && sessions > 1;
         let message = if let Some(branch) = branch.as_ref().filter(|_| specific) {
             match &machine {
                 Some(machine) => format!(
-                    "This deletes its uncommitted changes, untracked files, and submodule directories on \u{201C}{}\u{201D}, closes {tabs} Tabs, and ends {sessions} Terminal Sessions for every client. The branch \u{201C}{branch}\u{201D} is kept.",
+                    "This deletes its uncommitted changes, untracked files, and submodule directories on \u{201C}{}\u{201D}, kills {named}, and ends {sessions} Terminal Sessions for every client. The branch \u{201C}{branch}\u{201D} is kept.",
                     sanitize_for_display(machine, MAXIMUM_NAME_CHARS)
                 ),
                 None => format!(
-                    "This deletes its uncommitted changes, untracked files, and submodule directories, closes {tabs} Tabs, and ends {sessions} Terminal Sessions for every client. The branch \u{201C}{branch}\u{201D} is kept."
+                    "This deletes its uncommitted changes, untracked files, and submodule directories, kills {named}, and ends {sessions} Terminal Sessions for every client. The branch \u{201C}{branch}\u{201D} is kept."
                 ),
             }
         } else {
@@ -436,9 +403,8 @@ impl WorkspaceManager {
                 (false, false) => ".",
             };
             let mut message = format!("{directory}{deleted}");
-            if tabs > 0 {
-                let noun = if tabs == 1 { "Tab" } else { "Tabs" };
-                message.push_str(&format!(" Closes {tabs} {noun} for every client."));
+            if killed > 0 {
+                message.push_str(&format!(" Kills {named} for every client."));
                 match sessions {
                     0 => {}
                     1 => message.push_str(" Ends 1 Terminal Session."),
@@ -527,7 +493,6 @@ impl WorkspaceManager {
             Ok(presentation) => {
                 self.sidebar_worktrees.core_review = Some(RemovalReview {
                     workspace,
-                    worktree,
                     review,
                     presentation,
                 })
@@ -569,6 +534,15 @@ impl WorkspaceManager {
             };
             self.sidebar_worktrees.removal = None;
             let _ = review.presentation.dismiss(window, cx);
+            let retry = self
+                .binding
+                .owner(review.workspace)
+                .map(|machine| RemovalRetry {
+                    machine,
+                    workspace: review.workspace,
+                    root: review.review.root.clone(),
+                    path: review.review.path.clone(),
+                });
             self.core_worktree_failure(
                 "Worktree Changed",
                 if missing {
@@ -576,7 +550,7 @@ impl WorkspaceManager {
                 } else {
                     Error::Changed
                 },
-                Some((review.workspace, review.worktree)),
+                retry,
                 None,
                 window,
                 cx,
@@ -621,6 +595,7 @@ impl WorkspaceManager {
     /// presented or its alert admitted; `notice` records the presentation.
     pub(in crate::ui::workspace_manager) fn core_worktree_operation_failure(
         &mut self,
+        machine: MachineKey,
         operation: &Operation,
         error: Error,
         notice: &OutcomeNotice,
@@ -629,24 +604,20 @@ impl WorkspaceManager {
     ) -> bool {
         let (path, creating) = match operation {
             Operation::Create { path, .. } => (path, true),
-            Operation::Remove { path, .. } | Operation::OpenTab { path, .. } => (path, false),
+            Operation::Remove { path, .. } => (path, false),
             // Settings presents its own change unless it closed or moved to another server.
             Operation::SetLocation { .. } => {
                 return self.machine_location_failure(error, notice, window, cx);
             }
         };
-        if error == Error::Interrupted && !matches!(operation, Operation::OpenTab { .. }) {
+        if error == Error::Interrupted {
             return self.core_worktree_interrupted(creating, path, notice, window, cx);
         }
         let name = sanitize_for_display(&directory_name(path), MAXIMUM_NAME_CHARS);
-        if matches!(operation, Operation::Remove { .. }) {
-            let review = self.workspaces.iter().find_map(|workspace| {
-                let id = workspace.id();
-                self.core_worktree_section(id, cx)?.rows().find_map(|row| {
-                    (self.worktree_root(id, row.worktree_id).as_ref() == Some(path))
-                        .then_some((id, row.worktree_id))
-                })
-            });
+        if let Operation::Remove { root, .. } = operation {
+            // The Workspace pinned in the Worktree on the Machine that refused the removal
+            // offers it again.
+            let review = self.removal_retry(machine, root, path);
             return self.core_worktree_failure(
                 &format!("Couldn\u{2019}t Remove \u{201c}{name}\u{201d}"),
                 error,
@@ -763,7 +734,7 @@ impl WorkspaceManager {
         &mut self,
         title: &str,
         error: Error,
-        review: Option<(WorkspaceId, WorktreeId)>,
+        review: Option<RemovalRetry>,
         notice: Option<&OutcomeNotice>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -782,7 +753,6 @@ impl WorkspaceManager {
             }
             Error::Main => "The Main Worktree cannot be removed.",
             Error::Locked => "Unlock the Worktree with Git before removing it.",
-            Error::Pinned => "Unpin the directory before removing it.",
             Error::Missing => "Another client or Git removed it.",
             Error::Interrupted => {
                 "SpaceTerm Core stopped before SpaceTerm could confirm the result. Review the sidebar before trying again."
@@ -854,11 +824,11 @@ impl WorkspaceManager {
                         action_id: true,
                         ..
                     }
-                ) && let Some((workspace, worktree)) = review
+                ) && let Some(retry) = review.clone()
                 {
                     let _ = handle.update(cx, |_, window, cx| {
                         let _ = owner.update(cx, |m, cx| {
-                            m.request_machine_worktree_removal(workspace, worktree, window, cx)
+                            m.retry_machine_worktree_removal(retry, window, cx)
                         });
                     });
                 }
@@ -870,5 +840,15 @@ impl WorkspaceManager {
             },
         )
         .is_ok()
+    }
+}
+
+/// `names` as one phrase: “A”, “A” and “B”, or “A”, “B”, and “C”.
+fn list_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
     }
 }

@@ -127,9 +127,7 @@ pub fn resolve(selector: &str, store: &ConnectionStore) -> Result<Route, Resolut
                     level: Level::Machine,
                     id: Some(super::hex(&record.route)),
                     label: record.name,
-                    path: None,
                     directory: None,
-                    worktree: None,
                     panes: 0,
                 })
                 .collect();

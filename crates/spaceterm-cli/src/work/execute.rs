@@ -10,7 +10,7 @@ use crate::{
     args::{Command, Global, PaneCommand, TabCommand, WorkspaceCommand, WorktreeCommand},
     contract::*,
     list,
-    scope::{self, ScopeArgs, Selector, TargetData},
+    scope::{self, ScopeArgs, TargetData},
 };
 use spaceterm_core::{
     hierarchy::{self, CloseTarget, Outcome},
@@ -92,21 +92,6 @@ pub fn validate(command: &Command, local: bool) -> Result<(), Failure> {
             path(p.as_deref(), local, "--path")?
         }
         _ => {}
-    }
-    let scope = command_scope(command);
-    for (index, selector) in [&scope.workspace, &scope.worktree, &scope.tab, &scope.pane]
-        .into_iter()
-        .enumerate()
-    {
-        if let Some(Selector::Path(p)) = selector {
-            if index != 1 {
-                return Err(Failure::new(Code::InvalidArguments));
-            }
-            path(Some(p), local, "--worktree")?;
-        }
-        if index == 1 && matches!(selector, Some(Selector::Id(_))) {
-            return Err(Failure::new(Code::InvalidArguments));
-        }
     }
     Ok(())
 }
@@ -270,7 +255,7 @@ fn execute(
         cwd: env.cwd,
         home: &home,
     };
-    let args = paths.scope(&command_scope(command))?;
+    let args = command_scope(command);
     let control = create_control(env.agent, current.as_ref(), &initial);
     let path = command.path();
     match command {
@@ -318,11 +303,9 @@ fn execute(
         }
         Command::Show(_) => {
             // The deepest explicit level is shown. Without one, the current Pane is.
-            let want = if args.pane.is_some()
-                || (args.workspace.is_none() && args.worktree.is_none() && args.tab.is_none())
-            {
+            let want = if args.pane.is_some() || (args.workspace.is_none() && args.tab.is_none()) {
                 scope::Want::Pane
-            } else if args.tab.is_some() || args.worktree.is_some() {
+            } else if args.tab.is_some() {
                 scope::Want::Tab
             } else {
                 scope::Want::Workspace
@@ -376,7 +359,6 @@ fn execute(
             let steps = vec![TargetStep {
                 level: Level::Workspace,
                 id: Some(hex(&id)),
-                path: None,
                 label: Some(workspace.name.clone()),
                 source: Source::Created,
             }];
@@ -484,10 +466,7 @@ fn execute(
                 _ => unreachable!(),
             };
             let source = match &plan.mutation {
-                Mutation::CreateTab { source, .. }
-                | Mutation::Worktree(spaceterm_core::worktree::Operation::OpenTab {
-                    source, ..
-                }) => *source,
+                Mutation::CreateTab { source, .. } => *source,
                 Mutation::SplitPane { source, .. } => Some(*source),
                 _ => None,
             };
@@ -551,7 +530,6 @@ fn execute(
                     target,
                     close,
                     token: confirm.as_deref().or(env.confirmation),
-                    fallback: None,
                 },
                 env,
                 journal,
@@ -568,7 +546,6 @@ fn execute(
                     target,
                     close,
                     token: confirm.as_deref().or(env.confirmation),
-                    fallback: None,
                 },
                 env,
                 journal,
@@ -576,80 +553,15 @@ fn execute(
                 core,
             )
         }
-        Command::Tab(TabCommand::Close { all, confirm, .. }) => {
-            let mut plan = tab::close(&initial, &args, current.as_ref(), *all)?;
-            let token = confirm.as_deref().or(env.confirmation);
-            let mut reviewed = initial.clone();
-            let mut fallback_reference = None;
-            if let Some(mut fallback) = plan.fallback.take() {
-                if token.is_some() {
-                    return Err(Code::Changed.into());
-                }
-                if let Mutation::Worktree(spaceterm_core::worktree::Operation::OpenTab {
-                    control: requested,
-                    ..
-                }) = &mut fallback
-                {
-                    *requested = control;
-                }
-                let Mutation::Worktree(spaceterm_core::worktree::Operation::OpenTab {
-                    root: expected_root,
-                    path: expected_path,
-                    ..
-                }) = &fallback
-                else {
-                    return Err(Code::ProtocolError.into());
-                };
-                let (expected_root, expected_path) = (expected_root.clone(), expected_path.clone());
-                let id = submit(journal, fallback)?;
-                reviewed = snapshot(reader, initial.core)?;
-                let valid = reviewed
-                    .inventory
-                    .workspaces
-                    .iter()
-                    .find(|w| Some(w.id) == plan.target.workspace)
-                    .is_some_and(|w| {
-                        w.tabs.iter().any(|t| {
-                            t.id == id
-                                && t.worktree.as_ref() == Some(&expected_path)
-                                && t.worktree_repository.as_ref() == Some(&expected_root)
-                                && t.panes.iter().any(|p| p.id == t.root_pane)
-                        })
-                    });
-                if !valid {
-                    return Err(Code::NoFallbackWorktree.into());
-                }
-                if let CloseTarget::Worktree { workspace, tab } = plan.close {
-                    let anchor = |inv: &hierarchy::Inventory| {
-                        inv.workspaces
-                            .iter()
-                            .find(|w| w.id == workspace)
-                            .and_then(|w| w.tabs.iter().find(|t| t.id == tab))
-                            .map(|t| (t.worktree.clone(), t.worktree_repository.clone()))
-                    };
-                    if anchor(&reviewed.inventory) != anchor(&initial.inventory) {
-                        return Err(Code::Changed.into());
-                    }
-                }
-                if reviewed.inventory.close_confirmation(plan.close).is_none() {
-                    return Err(Code::Changed.into());
-                }
-                fallback_reference = reviewed
-                    .inventory
-                    .workspaces
-                    .iter()
-                    .flat_map(|w| &w.tabs)
-                    .find(|t| t.id == id)
-                    .map(tab_ref);
-            }
+        Command::Tab(TabCommand::Close { confirm, .. }) => {
+            let (target, close) = tab::close(&initial, &args, current.as_ref())?;
             close_work(
                 path,
-                &reviewed,
+                &initial,
                 CloseRequest {
-                    target: plan.target,
-                    close: plan.close,
-                    token,
-                    fallback: fallback_reference,
+                    target,
+                    close,
+                    token: confirm.as_deref().or(env.confirmation),
                 },
                 env,
                 journal,
@@ -681,6 +593,7 @@ fn execute(
                 settings,
                 home: core_home,
                 branches,
+                ..
             } = reader.worktree(WorktreeRead::Context { root })?
             else {
                 return Err(Code::ProtocolError.into());
@@ -715,43 +628,45 @@ fn execute(
             let branch = branch.name().to_owned();
             let id = submit(journal, plan.mutation)?;
             let updated = snapshot(reader, initial.core)?;
-            let tab = updated
+            let created = updated
                 .inventory
                 .workspaces
                 .iter()
-                .find(|w| w.id == workspace)
-                .and_then(|w| w.tabs.iter().find(|t| t.id == id))
+                .find(|w| w.id == id)
                 .ok_or(Code::ProtocolError)?;
-            let actual_path = tab.worktree.as_ref().ok_or(Code::ProtocolError)?;
-            let pane = tab
-                .panes
+            let actual_path = created
+                .pinned_directory
+                .as_ref()
+                .ok_or(Code::ProtocolError)?;
+            let pane = created
+                .tabs
                 .iter()
-                .find(|p| p.id == tab.root_pane)
+                .find(|t| t.id == created.root_tab)
+                .and_then(|t| t.panes.iter().find(|p| p.id == t.root_pane))
                 .ok_or(Code::ProtocolError)?;
             let mut steps = scope::target_steps(&initial, &plan.target);
             steps.push(TargetStep {
-                level: Level::Worktree,
-                id: None,
-                path: Some(actual_path.to_string_lossy().into_owned()),
-                label: Some(branch.clone()),
+                level: Level::Workspace,
+                id: Some(hex(&id)),
+                label: Some(created.name.clone()),
                 source: Source::Created,
             });
             let data = WorktreeCreate {
                 target: steps.clone(),
-                directory: pane.starting_directory.to_string_lossy().into_owned(),
-                control: created_control(control, pane),
+                workspace: workspace_ref(created),
+                group: created.group.as_ref().map(WorkspaceGroup::from),
                 worktree: WorktreeRef {
                     path: actual_path.to_string_lossy().into_owned(),
-                    branch: Some(branch),
-                    main: false,
-                    missing: false,
+                    branch,
                 },
-                tab: Some(tab_ref(tab)),
+                directory: pane.starting_directory.to_string_lossy().into_owned(),
+                control: created_control(control, pane),
+                revision: updated.inventory.revision,
             };
             let text = format!(
-                "Created Worktree.\nDirectory: {}\nCreated Tab id:{}\nControl: {}\n",
+                "Created Worktree.\nDirectory: {}\nCreated Workspace id:{}\nControl: {}\n",
                 data.directory,
-                hex(&tab.id),
+                hex(&id),
                 match data.control {
                     CreatedControl::Own => "self",
                     CreatedControl::Unclaimed => "unclaimed",
@@ -782,6 +697,11 @@ fn execute(
                 else {
                     return Err(Code::ProtocolError.into());
                 };
+                // The preview shows the inventory, so it may sign only a review naming exactly
+                // the Tabs, Panes and Terminal Sessions that inventory shows.
+                if !removal.matches_inventory(&initial.inventory) {
+                    return Err(Code::Changed.into());
+                }
                 let effects = removal_effects(&initial, &removal, journal.client_id())?;
                 let (token, expires_at) = consent::issue(
                     initial.core,
@@ -791,7 +711,7 @@ fn execute(
                 )?;
                 let text = format!(
                     "{}Confirm with --confirm {}\n",
-                    output::preview(&effects),
+                    output::worktree_preview(&effects),
                     token
                 );
                 return Ok(Output::confirmation(
@@ -833,7 +753,6 @@ struct CloseRequest<'a> {
     target: Resolved,
     close: CloseTarget,
     token: Option<&'a str>,
-    fallback: Option<Ref>,
 }
 
 fn close_work(
@@ -849,7 +768,6 @@ fn close_work(
         target,
         close,
         token,
-        fallback,
     } = request;
     let mutation = if let Some(token) = token {
         let consent::Review::Close {
@@ -873,9 +791,8 @@ fn close_work(
             close::Review::Direct { mutation, .. } => mutation,
             close::Review::Confirm {
                 confirmation,
-                mut effects,
+                effects,
             } => {
-                effects.fallback = fallback;
                 let (token, expires_at) = consent::issue(
                     snapshot.core,
                     journal.client_id(),
@@ -961,20 +878,36 @@ fn close_facts(snapshot: &Snapshot, actor: Id) -> Vec<list::PaneFacts> {
         })
         .collect()
 }
+/// Everything removing the Worktree destroys, from the Core's review of it: the Worktree, what
+/// Git discards, every Workspace pinned in it and the Terminal Sessions they end.
 fn removal_effects(
     snapshot: &Snapshot,
     removal: &Removal,
     actor: Id,
-) -> Result<CloseEffects, Error> {
-    let mut effects = CloseEffects {
+) -> Result<WorktreeRemoveEffects, Error> {
+    let mut effects = WorktreeRemoveEffects {
+        worktree: removal.path.to_string_lossy().into_owned(),
+        discards_changes: removal.changes,
+        deletes_submodules: removal.submodules,
+        kills_workspaces: Vec::new(),
         ends_sessions: 0,
         sessions: Vec::new(),
         controlled_by_other_clients: Vec::new(),
-        removes_tab: !removal.tabs.is_empty(),
-        removes_workspace: false,
-        fallback: None,
     };
     for tab in &removal.tabs {
+        if !effects
+            .kills_workspaces
+            .iter()
+            .any(|killed| killed.id == hex(&tab.workspace))
+        {
+            let workspace = snapshot
+                .inventory
+                .workspaces
+                .iter()
+                .find(|w| w.id == tab.workspace)
+                .ok_or(Code::Changed)?;
+            effects.kills_workspaces.push(workspace_ref(workspace));
+        }
         let target = CloseTarget::Tab {
             workspace: tab.workspace,
             tab: tab.tab,
@@ -991,15 +924,6 @@ fn removal_effects(
             .extend(additional.controlled_by_other_clients);
         effects.ends_sessions += additional.ends_sessions;
     }
-    effects.removes_workspace = snapshot.inventory.workspaces.iter().any(|w| {
-        !w.tabs.is_empty()
-            && w.tabs.iter().all(|t| {
-                removal
-                    .tabs
-                    .iter()
-                    .any(|removed| removed.workspace == w.id && removed.tab == t.id)
-            })
-    });
     Ok(effects)
 }
 fn workspace_ref(workspace: &hierarchy::Workspace) -> Ref {
@@ -1039,41 +963,23 @@ fn command_scope(command: &Command) -> ScopeArgs {
             workspace: workspace.clone(),
             ..Default::default()
         },
-        Command::Tab(TabCommand::Create {
-            workspace,
-            worktree,
-            pane,
-        }) => ScopeArgs {
+        Command::Tab(TabCommand::Create { workspace, pane }) => ScopeArgs {
             workspace: workspace.clone(),
-            worktree: worktree.clone(),
             pane: pane.clone(),
-            tab: None,
+            ..Default::default()
         },
-        Command::Tab(TabCommand::Close {
-            workspace,
-            worktree,
-            tab,
-            ..
-        }) => ScopeArgs {
+        Command::Tab(TabCommand::Close { workspace, tab, .. }) => ScopeArgs {
             workspace: workspace.clone(),
-            worktree: worktree.clone(),
             tab: tab.clone(),
-            pane: None,
+            ..Default::default()
         },
         Command::Pane(PaneCommand::Split { scope, .. } | PaneCommand::Close { scope, .. }) => {
             scope.args()
         }
-        Command::Worktree(WorktreeCommand::Create { workspace, .. }) => ScopeArgs {
+        Command::Worktree(
+            WorktreeCommand::Create { workspace, .. } | WorktreeCommand::Remove { workspace, .. },
+        ) => ScopeArgs {
             workspace: workspace.clone(),
-            ..Default::default()
-        },
-        Command::Worktree(WorktreeCommand::Remove {
-            workspace,
-            worktree,
-            ..
-        }) => ScopeArgs {
-            workspace: workspace.clone(),
-            worktree: worktree.clone(),
             ..Default::default()
         },
         _ => ScopeArgs::default(),

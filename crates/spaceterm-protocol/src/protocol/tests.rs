@@ -1,8 +1,6 @@
 //! Golden vectors pin the wire bytes. Round trips cover every operation and every reused payload
 //! type, including optional fields in both states, because postcard has no field names.
-use super::frame::{
-    Assembler, DecodeError, FrameReader, Kind, encode_client, encode_core, encode_inventory,
-};
+use super::frame::{Assembler, DecodeError, FrameReader, Kind, encode_client, encode_core};
 use super::screen::{
     Cells, Cursor, CursorPosition, Geometry, History, Row, Run, ScrollShift, Style,
     StyleDefinition, StyleRef,
@@ -495,8 +493,7 @@ fn every_client_message_round_trips() {
 
 fn inventory() -> hierarchy::Inventory {
     use crate::repository::{
-        DirectoryFacts, GitToolStatus, PinCheckState, Repository, RepositoryHead,
-        RepositoryReadError, Snapshot,
+        DirectoryFacts, GitToolStatus, Repository, RepositoryHead, RepositoryReadError, Snapshot,
     };
     let pane = |current: Option<PathBuf>| hierarchy::Pane {
         id: [3; 32],
@@ -517,7 +514,6 @@ fn inventory() -> hierarchy::Inventory {
             revision: 2,
             git: GitToolStatus::NotFound,
             directories: vec![DirectoryFacts {
-                inside_git_directory: false,
                 directory: PathBuf::from("/repo"),
                 repository: Some(Repository {
                     root: PathBuf::from("/repo"),
@@ -532,21 +528,19 @@ fn inventory() -> hierarchy::Inventory {
                 worktrees: None,
                 failure: None,
             }],
-            pinned_worktrees: vec![],
-            pin_check: PinCheckState::Checking,
         }),
         revision: 4,
         workspaces: vec![hierarchy::Workspace {
             id: [1; 32],
             name: "SpaceTerm".into(),
             name_version: 1,
+            group: None,
+            group_version: 0,
+            split_from: None,
             pin_version: 0,
             pinned_directory: None,
             root_tab: [2; 32],
             tabs: vec![hierarchy::Tab {
-                worktree_membership: hierarchy::WorktreeMembership::Following,
-                worktree: Some(PathBuf::from("/repo")),
-                worktree_repository: None,
                 id: [2; 32],
                 root_pane: [3; 32],
                 panes: vec![pane(None), pane(Some(PathBuf::from("/tmp")))],
@@ -563,33 +557,6 @@ fn inventory() -> hierarchy::Inventory {
     }
 }
 
-/// A revision whose one directory is inside a Git directory, the fact work 1.1 added.
-fn git_directory_revision() -> InventoryRevision {
-    use crate::repository::{DirectoryFacts, GitToolStatus, PinCheckState, Snapshot};
-    InventoryRevision {
-        inventory: hierarchy::Inventory {
-            repositories: Some(Snapshot {
-                boot: [1; 32],
-                revision: 2,
-                git: GitToolStatus::NotFound,
-                directories: vec![DirectoryFacts {
-                    directory: PathBuf::from("/r"),
-                    repository: None,
-                    worktrees: None,
-                    failure: None,
-                    inside_git_directory: true,
-                }],
-                pinned_worktrees: vec![],
-                pin_check: PinCheckState::Checking,
-            }),
-            revision: 4,
-            workspaces: vec![],
-            close: None,
-        },
-        next_sequence: 9,
-    }
-}
-
 fn decoded_inventory(frames: &[Vec<u8>]) -> hierarchy::Inventory {
     let mut assembler = Assembler::default();
     let mut decoded = None;
@@ -603,50 +570,8 @@ fn decoded_inventory(frames: &[Vec<u8>]) -> hierarchy::Inventory {
     revision.inventory
 }
 
-/// Work 1.0 is what v0.11 Cores and clients speak, so its inventory keeps their bytes: no
-/// `inside_git_directory` after each directory's failure (ADR 0035).
 #[test]
-fn work_1_0_reads_and_writes_the_inventory_without_the_git_directory_fact() {
-    let wire = encode_inventory(
-        git_directory_revision(),
-        version::ProtocolVersion { major: 1, minor: 0 },
-    )
-    .unwrap();
-    let mut body = vec![1];
-    body.extend([1; 32]);
-    body.extend([
-        2, 3, // revision, git: NotFound
-        1, 2, b'/', b'r', 0, 0, 0, // one directory: path, repository, worktrees, failure
-        0, 1, // pinned worktrees, pin check: Checking
-        4, 0, 0, 9, // revision, workspaces, close, next sequence
-    ]);
-    let mut frame = vec![0, 0, 0, 49, 0x45];
-    frame.extend(&body);
-    assert_eq!(wire.kind, Kind::Inventory);
-    assert_eq!(wire.frames, [frame]);
-
-    let mut expected = git_directory_revision().inventory;
-    expected.repositories.as_mut().unwrap().directories[0].inside_git_directory = false;
-    assert_eq!(decoded_inventory(&wire.frames), expected);
-}
-
-#[test]
-fn work_1_1_carries_the_git_directory_fact_in_its_own_kind() {
-    let wire = encode_inventory(
-        git_directory_revision(),
-        version::ProtocolVersion { major: 1, minor: 1 },
-    )
-    .unwrap();
-    assert_eq!(wire.kind, Kind::GitDirectoryInventory);
-    assert_eq!(wire.frames[0][4], 0x4b);
-    assert_eq!(
-        decoded_inventory(&wire.frames),
-        git_directory_revision().inventory
-    );
-}
-
-#[test]
-fn work_1_6_activity_stays_with_its_pane_and_preserves_released_inventory_bytes() {
+fn inventory_activity_stays_with_its_pane() {
     use hierarchy::{CloseTarget, Foreground, PaneActivity};
 
     let mut revision = InventoryRevision {
@@ -658,28 +583,13 @@ fn work_1_6_activity_stays_with_its_pane_and_preserves_released_inventory_bytes(
         tab: [2; 32],
         pane: [3; 32],
     };
-    let work_1_5 = version::ProtocolVersion { major: 1, minor: 5 };
-    let released = encode_inventory(revision.clone(), work_1_5).unwrap();
     revision.inventory.workspaces[0].tabs[0].panes[0].activity = Some(PaneActivity {
         session: Some([6; 32]),
         foreground: Foreground::Program,
         needs_close_review: true,
     });
-    assert_eq!(
-        encode_inventory(revision.clone(), work_1_5).unwrap(),
-        released
-    );
-    assert_eq!(
-        decoded_inventory(&released.frames).close_would_end_work(target),
-        None
-    );
-
-    let active = encode_inventory(revision.clone(), version::WORK).unwrap();
-    assert_eq!(active.kind, Kind::PaneActivityInventory);
-    assert_eq!(
-        active,
-        encode_core(&CoreMessage::Inventory(Box::new(revision))).unwrap()
-    );
+    let active = encode_core(&CoreMessage::Inventory(Box::new(revision))).unwrap();
+    assert_eq!(active.kind, Kind::Inventory);
     let mut inventory = decoded_inventory(&active.frames);
     assert_eq!(inventory.close_would_end_work(target), Some(true));
     assert_eq!(
@@ -691,74 +601,6 @@ fn work_1_6_activity_stays_with_its_pane_and_preserves_released_inventory_bytes(
     );
     inventory.close.as_mut().unwrap().sessions[0].session = Some([7; 32]);
     assert_eq!(inventory.close_would_end_work(target), None);
-}
-
-/// Claim kinds keep the positions released work 1.3 encodes. Work 1.4 appends Prepare, so a
-/// 1.3 Core reads a 1.4 client's Take Over and directory repair, and a 1.4 Core reads a 1.3
-/// client's, exactly as before.
-#[test]
-fn claim_kinds_keep_their_work_1_3_positions() {
-    let position = |claim: &AttachmentClaim| postcard::to_allocvec(claim).unwrap()[0];
-    let target = directories::Target {
-        boot: [3; 32],
-        pane: [4; 32],
-        original: PathBuf::from("/home/a"),
-    };
-    assert_eq!(position(&AttachmentClaim::Select { explicit: true }), 0);
-    assert_eq!(position(&AttachmentClaim::Start { core: [5; 32] }), 1);
-    assert_eq!(
-        position(&AttachmentClaim::Repair {
-            target,
-            replacement: None
-        }),
-        2
-    );
-    let take_over = AttachmentClaim::TakeOver {
-        target: PaneTarget {
-            core: [6; 32],
-            session: [7; 32],
-        },
-    };
-    assert_eq!(position(&take_over), 3);
-    assert_eq!(position(&AttachmentClaim::Prepare { core: [5; 32] }), 4);
-
-    // A released 1.3 Take Over: its tag, then the target's two fixed arrays.
-    let released: Vec<u8> = [3].into_iter().chain([6; 32]).chain([7; 32]).collect();
-    assert_eq!(postcard::to_allocvec(&take_over).unwrap(), released);
-    let read: AttachmentClaim = postcard::from_bytes(&released).unwrap();
-    assert!(matches!(
-        read,
-        AttachmentClaim::TakeOver { target } if target.core == [6; 32] && target.session == [7; 32]
-    ));
-    // A released 1.3 Start.
-    let start: Vec<u8> = [1].into_iter().chain([5; 32]).collect();
-    assert!(matches!(
-        postcard::from_bytes::<AttachmentClaim>(&start).unwrap(),
-        AttachmentClaim::Start { core } if core == [5; 32]
-    ));
-}
-
-/// Worktree errors keep their v0.11 positions, and work 1.0 reads the error 1.1 added as the
-/// nearest one it has (ADR 0035).
-#[test]
-fn worktree_errors_keep_their_work_1_0_positions() {
-    use crate::worktree::Error;
-    let position = |error: Error| postcard::to_allocvec(&error).unwrap()[0];
-    assert_eq!(position(Error::Changed), 4);
-    assert_eq!(position(Error::Location), 5);
-    assert_eq!(position(Error::Unavailable), 11);
-    assert_eq!(position(Error::Interrupted), 12);
-    assert_eq!(position(Error::ChangedAfterClosing), 14);
-    let older = version::ProtocolVersion { major: 1, minor: 0 };
-    assert_eq!(
-        Error::ChangedAfterClosing.for_selected(older),
-        Error::Changed
-    );
-    assert_eq!(
-        Error::ChangedAfterClosing.for_selected(version::WORK),
-        Error::ChangedAfterClosing
-    );
-    assert_eq!(Error::Location.for_selected(older), Error::Location);
 }
 
 #[test]
@@ -1340,10 +1182,6 @@ fn update_facts_travel_as_their_own_kind_within_their_bound() {
             kind: FailureKind::Install(InstallFailure::Verification),
         }),
     };
-    let message = CoreMessage::UpdateFacts(Box::new(largest.clone()));
-    let wire = encode_core(&message).unwrap();
-    assert_eq!(wire.frames[0][4], 0x4a);
-    core_round_trip(message);
     // The detailed facts carry the largest facts within their own bound.
     let detailed = crate::update::facts::DetailedUpdateFacts {
         facts: largest.clone(),
@@ -1372,15 +1210,20 @@ fn update_facts_travel_as_their_own_kind_within_their_bound() {
         Some(DecodeError::OutOfBounds)
     );
 
-    let regressed = UpdateFacts {
-        operation: Some(Operation::Installing {
-            version: version("1.0.0"),
-            received: 2,
-            total: 1,
-        }),
-        ..largest
+    let regressed = crate::update::facts::DetailedUpdateFacts {
+        facts: UpdateFacts {
+            operation: Some(Operation::Installing {
+                version: version("1.0.0"),
+                received: 2,
+                total: 1,
+            }),
+            ..largest
+        },
+        continuation: None,
+        working: 0,
+        restart: None,
     };
-    let wire = encode_core(&CoreMessage::UpdateFacts(Box::new(regressed))).unwrap();
+    let wire = encode_core(&CoreMessage::DetailedUpdateFacts(Box::new(regressed))).unwrap();
     assert_eq!(
         Assembler::default()
             .core(RawFrame::parse(&wire.frames[0]).unwrap())
@@ -1389,9 +1232,9 @@ fn update_facts_travel_as_their_own_kind_within_their_bound() {
     );
 }
 
-/// Work 1.0 through 1.2 append no Pane variants before RunFinished (discriminant 9).
+/// RunFinished keeps its discriminant and its receipt's encoding.
 #[test]
-fn work_1_2_pane_discriminants_and_run_receipt_are_frozen() {
+fn pane_discriminants_and_run_receipt_are_frozen() {
     let receipt = RunReceipt {
         run: RunId([1; 16]),
         session: [2; 32],
@@ -1485,7 +1328,7 @@ fn work_1_2_pane_discriminants_and_run_receipt_are_frozen() {
 }
 
 #[test]
-fn work_1_2_detailed_snapshot_has_a_frozen_field_order() {
+fn the_detailed_snapshot_has_the_service_lane_field_order() {
     use crate::update::facts::{
         DetailedUpdateFacts, Operation, Platform, RestartCause, UpdateCheck, UpdateFacts, Version,
     };

@@ -20,23 +20,9 @@ pub struct Inventory {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CloseTarget {
-    Pane {
-        workspace: Id,
-        tab: Id,
-        pane: Id,
-    },
-    Tab {
-        workspace: Id,
-        tab: Id,
-    },
-    KillWorkspace {
-        workspace: Id,
-    },
-    /// One surviving Tab identifies the server-owned Worktree membership to close.
-    Worktree {
-        workspace: Id,
-        tab: Id,
-    },
+    Pane { workspace: Id, tab: Id, pane: Id },
+    Tab { workspace: Id, tab: Id },
+    KillWorkspace { workspace: Id },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,8 +154,7 @@ impl Inventory {
         let workspace = match target {
             CloseTarget::Pane { workspace, .. }
             | CloseTarget::Tab { workspace, .. }
-            | CloseTarget::KillWorkspace { workspace }
-            | CloseTarget::Worktree { workspace, .. } => workspace,
+            | CloseTarget::KillWorkspace { workspace } => workspace,
         };
         let workspace = self.workspaces.iter().find(|w| w.id == workspace)?;
         // Sibling removal can change the consequences without changing any target Pane.
@@ -177,9 +162,7 @@ impl Inventory {
             CloseTarget::Pane { tab, .. } => {
                 workspace.tabs.iter().find(|t| t.id == tab)?.panes.len() == 1
             }
-            CloseTarget::Tab { .. }
-            | CloseTarget::KillWorkspace { .. }
-            | CloseTarget::Worktree { .. } => true,
+            CloseTarget::Tab { .. } | CloseTarget::KillWorkspace { .. } => true,
         };
         let removes_workspace =
             ids.len() == workspace.tabs.iter().map(|t| t.panes.len()).sum::<usize>();
@@ -200,26 +183,10 @@ impl Inventory {
         let workspace = match target {
             CloseTarget::Pane { workspace, .. }
             | CloseTarget::Tab { workspace, .. }
-            | CloseTarget::KillWorkspace { workspace }
-            | CloseTarget::Worktree { workspace, .. } => workspace,
+            | CloseTarget::KillWorkspace { workspace } => workspace,
         };
         let w = self.workspaces.iter().find(|w| w.id == workspace)?;
         match target {
-            CloseTarget::Worktree { tab, .. } => {
-                let anchor = w.tabs.iter().find(|t| t.id == tab)?;
-                anchor.worktree.as_ref()?;
-                Some(
-                    w.tabs
-                        .iter()
-                        .filter(|t| {
-                            t.worktree == anchor.worktree
-                                && t.worktree_repository == anchor.worktree_repository
-                        })
-                        .flat_map(|t| &t.panes)
-                        .map(|p| p.id)
-                        .collect(),
-                )
-            }
             CloseTarget::KillWorkspace { .. } => {
                 Some(w.tabs.iter().flat_map(|t| &t.panes).map(|p| p.id).collect())
             }
@@ -252,9 +219,37 @@ pub struct Workspace {
     pub pinned_directory: Option<PathBuf>,
     pub root_tab: Id,
     pub tabs: Vec<Tab>,
+    /// The Workspace Group this Workspace is in, under
+    /// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
+    pub group: Option<Group>,
+    /// Counts changes of `group`. A Group's name converges by its naming time instead.
+    pub group_version: u64,
+    /// The Workspace that Core data generation 3 split this one from. Only that migration sets
+    /// it and no edit changes it, so a client that attached the original attaches exactly its
+    /// split parts once after the upgrade, under
+    /// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
+    pub split_from: Option<Id>,
+}
+
+/// A Workspace Group as one Workspace carries it. Every Workspace that carries the same `id` is in
+/// the same Group, on any Machine.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Group {
+    pub id: Id,
+    pub name: String,
+    /// When a person set `name`, in Unix milliseconds of the naming client's clock.
+    pub named_at: u64,
+}
+
+impl Group {
+    /// Whether this name was set after `other`'s. At equal times the lexically larger name counts
+    /// as newer, so every Core and client settles on the same name.
+    pub fn named_after(&self, other: &Self) -> bool {
+        (self.named_at, &self.name) > (other.named_at, &other.name)
+    }
 }
 impl Workspace {
-    /// Moves a Tab in this Workspace, keeping its identity, Panes, and Worktree membership.
+    /// Moves a Tab in this Workspace, keeping its identity and Panes.
     pub fn reorder_tab(&mut self, tab: Id, position: TabPosition) -> Result<(), Outcome> {
         let Some(from) = self.tabs.iter().position(|candidate| candidate.id == tab) else {
             return Err(Outcome::Missing);
@@ -262,17 +257,9 @@ impl Workspace {
         let to = match position {
             TabPosition::Index(index) => usize::from(index),
             TabPosition::Before(anchor) | TabPosition::After(anchor) => {
-                let Some((index, anchor)) =
-                    self.tabs.iter().enumerate().find(|(_, t)| t.id == anchor)
-                else {
+                let Some(index) = self.tabs.iter().position(|t| t.id == anchor) else {
                     return Err(Outcome::Missing);
                 };
-                let moving = &self.tabs[from];
-                if anchor.worktree != moving.worktree
-                    || anchor.worktree_repository != moving.worktree_repository
-                {
-                    return Err(Outcome::Invalid);
-                }
                 match position {
                     TabPosition::Before(_) => index - usize::from(from < index),
                     _ => index + usize::from(from > index),
@@ -288,27 +275,11 @@ impl Workspace {
         }
         Ok(())
     }
-
-    /// The Main Worktree of the repository this Workspace is in.
-    pub fn repository(&self) -> Option<&Path> {
-        self.placed_tab()?.worktree_repository.as_deref()
-    }
-
-    /// The Tab whose saved membership names this Workspace's repository: the Root Tab when it
-    /// has a Worktree, else the first Tab that does.
-    pub fn placed_tab(&self) -> Option<&Tab> {
-        let placed = |tab: &&Tab| tab.worktree.is_some() && tab.worktree_repository.is_some();
-        self.tabs
-            .iter()
-            .find(|tab| tab.id == self.root_tab)
-            .filter(placed)
-            .or_else(|| self.tabs.iter().find(placed))
-    }
 }
 
 impl Workspace {
-    /// Moves `pane` out of `tab`, with its Terminal Session, into a new last Tab `id` in the same
-    /// Worktree, where it is the Root Pane.
+    /// Moves `pane` out of `tab`, with its Terminal Session, into a new last Tab `id`, where it is
+    /// the Root Pane.
     ///
     /// A refusal changes nothing: `Outcome::Missing` when `tab` does not hold `pane`, and
     /// `Outcome::Invalid` when `pane` is the only Pane of `tab`.
@@ -316,8 +287,8 @@ impl Workspace {
         self.move_pane_to_new_tab_before(tab, pane, id, None)
     }
 
-    /// Creates the Tab before its surviving landing Tab in the same Worktree, or appends it
-    /// when there is no landing Tab. Checks placement before removing the Pane.
+    /// Creates the Tab before its surviving landing Tab, or appends it when there is no landing
+    /// Tab. Checks placement before removing the Pane.
     pub fn move_pane_to_new_tab_before(
         &mut self,
         tab: Id,
@@ -325,36 +296,21 @@ impl Workspace {
         id: Id,
         before: Option<Id>,
     ) -> Result<(), Outcome> {
-        let source = self
-            .tabs
-            .iter()
-            .find(|t| t.id == tab)
-            .ok_or(Outcome::Missing)?;
-        let index = if let Some(before) = before {
-            let (index, anchor) = self
+        if !self.tabs.iter().any(|t| t.id == tab) {
+            return Err(Outcome::Missing);
+        }
+        let index = match before {
+            Some(before) => self
                 .tabs
                 .iter()
-                .enumerate()
-                .find(|(_, tab)| tab.id == before)
-                .ok_or(Outcome::Missing)?;
-            if anchor.worktree != source.worktree
-                || anchor.worktree_repository != source.worktree_repository
-            {
-                return Err(Outcome::Invalid);
-            }
-            index
-        } else {
-            self.tabs.len()
+                .position(|t| t.id == before)
+                .ok_or(Outcome::Missing)?,
+            None => self.tabs.len(),
         };
-        let (worktree, worktree_repository) =
-            (source.worktree.clone(), source.worktree_repository.clone());
         let moved = self.take_pane(tab, pane)?;
         self.tabs.insert(
             index,
             Tab {
-                worktree_membership: WorktreeMembership::Following,
-                worktree,
-                worktree_repository,
                 id,
                 root_pane: pane,
                 panes: vec![moved],
@@ -461,7 +417,7 @@ impl Workspace {
         Ok(moved)
     }
 
-    /// Makes the first Tab the Root Tab once the Root Tab is gone. It stays in its Worktree.
+    /// Makes the first Tab the Root Tab once the Root Tab is gone.
     pub fn promote_root_tab(&mut self) {
         if let Some(t) = self.tabs.first_mut()
             && t.id != self.root_tab
@@ -470,27 +426,11 @@ impl Workspace {
         }
     }
 }
-/// Whether a Tab's shell may take the Tab, and its Workspace, to a different Worktree.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorktreeMembership {
-    /// The Tab follows its shell while it leads its Workspace: as the only Tab, or as the Root
-    /// Tab of a Workspace in no repository.
-    #[default]
-    Following,
-    /// The Tab stays in its Worktree. A `cd` as its Workspace's only Tab ends this.
-    Opened,
-    /// Directory repair kept the Tab's Worktree. Leaving every repository as its Workspace's
-    /// only Tab ends this. A change of Pinned Directory moves the Tab and keeps this.
-    Repaired,
-}
+/// A Tab belongs to its Workspace only, under
+/// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tab {
-    pub worktree_membership: WorktreeMembership,
-    /// Saved membership, retained even when Git no longer lists the directory.
-    pub worktree: Option<PathBuf>,
-    /// Main Worktree discovery locator for this membership, revalidated after each boot.
-    pub worktree_repository: Option<PathBuf>,
     pub id: Id,
     pub root_pane: Id,
     pub panes: Vec<Pane>,
@@ -541,7 +481,7 @@ pub struct Pane {
     pub presentation: Option<Box<crate::pane::metadata::Snapshot>>,
     /// Live observation presence, excluded from retained Organization.
     pub observers: PaneObservers,
-    /// Published in the work 1.6 inventory frame. Older peers and retained inventory omit it.
+    /// Published after the inventory in its frame. Retained inventory omits it.
     #[serde(skip)]
     pub activity: Option<PaneActivity>,
     pub confirmed_directory: Option<PathBuf>,
@@ -601,11 +541,11 @@ impl From<Axis> for Side {
 /// Where a moved Pane goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaneDestination {
-    /// A new last Tab in the source Tab's Worktree, where the Pane is the Root Pane.
+    /// A new last Tab, where the Pane is the Root Pane.
     NewTab,
     /// The `side` of Pane `pane` in another Tab `tab` of the same Workspace.
     Beside { tab: Id, pane: Id, side: Side },
-    /// A new Tab before this existing Tab in the source Tab's Worktree. Requires work 1.6.
+    /// A new Tab before this existing Tab.
     NewTabBefore(Id),
 }
 
@@ -666,6 +606,9 @@ pub enum Mutation {
         name: String,
         /// Pins the new Workspace here, and its first Pane starts here.
         directory: Option<PathBuf>,
+        /// Puts the new Workspace in this Group. A Group this Core's other Workspaces carry keeps
+        /// its newest name, as [`Mutation::SetWorkspaceGroup`] joins it.
+        group: Option<Group>,
         control: CreateControl,
     },
     CreateTab {
@@ -707,11 +650,29 @@ pub enum Mutation {
         version: u64,
         directory: Option<PathBuf>,
     },
-    /// Move a Tab within its Workspace. Requires work 1.6.
+    /// Move a Tab within its Workspace.
     ReorderTab {
         workspace: Id,
         tab: Id,
         position: TabPosition,
+    },
+    /// Put a Workspace in `group`, or in no Group. A Group whose `id` no Workspace carries yet
+    /// starts with this one. `version` is the Workspace's `group_version`.
+    SetWorkspaceGroup {
+        workspace: Id,
+        version: u64,
+        group: Option<Group>,
+    },
+    /// Name the Group on every Workspace of this Core that carries it, unless its name there was
+    /// set later, as [`Group::named_after`] orders names.
+    RenameGroup {
+        group: Id,
+        name: String,
+        named_at: u64,
+    },
+    /// Take every Workspace of this Core that carries the Group out of it.
+    Ungroup {
+        group: Id,
     },
 }
 
@@ -720,15 +681,15 @@ pub enum Mutation {
 pub enum TabPosition {
     /// A zero-based final position in the full Workspace order.
     Index(u16),
-    /// Immediately before another Tab in the same Worktree.
+    /// Immediately before another Tab.
     Before(Id),
-    /// Immediately after another Tab in the same Worktree.
+    /// Immediately after another Tab.
     After(Id),
 }
 
 impl Mutation {
     /// Requests a Pane or Tab close without confirmation, regardless of control ownership.
-    /// Core rechecks running work in the exact reviewed Sessions. Requires work 1.5.
+    /// Core rechecks running work in the exact reviewed Sessions.
     pub fn close_if_idle(target: CloseTarget, mut confirmation: CloseConfirmation) -> Self {
         confirmation.own_controls = Some(Vec::new());
         Self::Close {
@@ -741,30 +702,13 @@ impl Mutation {
         matches!(self, Self::Close { confirmation, .. } if confirmation.is_close_if_idle())
     }
 
-    /// The work capability a peer needs before accepting this edit.
-    pub fn required_capability(&self) -> Option<crate::protocol::capability::Capability> {
-        use crate::protocol::capability::Capability;
-        match self {
-            Self::ReorderTab { .. }
-            | Self::MovePane {
-                destination: PaneDestination::NewTabBefore(_),
-                ..
-            } => Some(Capability::ReorderTab),
-            _ if self.is_close_if_idle() => Some(Capability::CloseIfIdle),
-            _ => None,
-        }
-    }
-
     /// Who controls what this mutation creates, for those that create work.
     pub fn create_control(&self) -> Option<CreateControl> {
         match self {
             Self::CreateWorkspace { control, .. }
             | Self::CreateTab { control, .. }
             | Self::SplitPane { control, .. }
-            | Self::Worktree(
-                crate::worktree::Operation::OpenTab { control, .. }
-                | crate::worktree::Operation::Create { control, .. },
-            ) => Some(*control),
+            | Self::Worktree(crate::worktree::Operation::Create { control, .. }) => Some(*control),
             _ => None,
         }
     }
@@ -783,9 +727,20 @@ impl Mutation {
                         .is_none_or(|c| c.len() <= MAX_PANES)
             }
             Self::CreateWorkspace {
-                name, directory, ..
-            } => name.len() <= 256 && directory.as_deref().is_none_or(valid_path),
+                name,
+                directory,
+                group,
+                ..
+            } => {
+                name.len() <= 256
+                    && directory.as_deref().is_none_or(valid_path)
+                    && group.as_ref().is_none_or(|group| group.name.len() <= 256)
+            }
             Self::RenameWorkspace { name, .. } => name.len() <= 256,
+            Self::SetWorkspaceGroup {
+                group: Some(group), ..
+            } => group.name.len() <= 256,
+            Self::RenameGroup { name, .. } => name.len() <= 256,
             Self::PinWorkspace {
                 directory: Some(path),
                 ..

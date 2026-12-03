@@ -212,16 +212,6 @@ pub struct DirectoryFacts {
     pub repository: Option<Repository>,
     pub worktrees: Option<WorktreeInventory>,
     pub failure: Option<RepositoryReadError>,
-    /// The directory is inside a work tree repository's Git directory, such as `.git/hooks`.
-    /// Repository Status shows nothing there, but the directory is inside its repository.
-    pub inside_git_directory: bool,
-}
-impl DirectoryFacts {
-    /// Whether a successful read placed the directory outside any repository. Only then does a
-    /// Tab leave its Worktree (ADR 0020).
-    pub fn outside_repository(&self) -> bool {
-        self.failure.is_none() && self.repository.is_none() && !self.inside_git_directory
-    }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
@@ -254,6 +244,16 @@ pub struct WorktreeInventory {
     pub current: Option<usize>,
     pub worktrees: Vec<WorktreeRecord>,
 }
+/// The Worktree that holds a Workspace's Pinned Directory. See [`Snapshot::pinned_worktree`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PinnedWorktree<'a> {
+    /// The Main Worktree of its repository, as git reports it.
+    pub main_root: &'a Path,
+    pub worktree: &'a WorktreeRecord,
+    /// Whether it is the Main Worktree.
+    pub main: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Snapshot {
     /// Server boot that owns this revision sequence.
@@ -261,10 +261,6 @@ pub struct Snapshot {
     pub revision: u64,
     pub git: GitToolStatus,
     pub directories: Vec<DirectoryFacts>,
-    /// Listed Worktree roots that physically contain a Workspace's Pinned Directory.
-    /// The owning server resolves symbolic links; clients grant no local file authority.
-    pub pinned_worktrees: Vec<PathBuf>,
-    pub pin_check: PinCheckState,
 }
 
 impl Snapshot {
@@ -298,6 +294,30 @@ impl Snapshot {
             .or_else(|| self.current_worktrees(main_root))
     }
 
+    /// The listed Worktree that holds `workspace`'s Pinned Directory, as the owning server read
+    /// it. Git on that server reports physical roots and finds the Worktree containing the
+    /// directory itself, so the answer holds where the Pinned Directory spells its path through a
+    /// symbolic link. A Workspace without a Pinned Directory, or whose Pinned Directory the server
+    /// placed in no Worktree, has none.
+    ///
+    /// When the Pinned Directory's latest read failed, the Worktree it last named counts only
+    /// while a current listing of its repository still lists it.
+    pub fn pinned_worktree(
+        &self,
+        workspace: &crate::hierarchy::Workspace,
+    ) -> Option<PinnedWorktree<'_>> {
+        let pin = workspace.pinned_directory.as_deref()?;
+        let read = self.facts(pin)?.worktrees.as_ref()?;
+        let root = &read.worktrees.get(read.current?)?.root;
+        let listing = self.directory_worktrees(pin)?;
+        let worktree = listing.worktrees.iter().find(|tree| tree.root == *root)?;
+        Some(PinnedWorktree {
+            main_root: &listing.main_root,
+            worktree,
+            main: worktree.root == listing.main_root,
+        })
+    }
+
     /// The listing of the repository whose Main Worktree is `main_root` from a directory whose
     /// latest read succeeded. The first by path is chosen so every reading picks the same one.
     fn current_worktrees(&self, main_root: &Path) -> Option<&WorktreeInventory> {
@@ -311,11 +331,103 @@ impl Snapshot {
     }
 }
 
-/// Physical removal eligibility is resolved independently of Git and the terminal request lock.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum PinCheckState {
-    #[default]
-    Ready,
-    Checking,
-    Unavailable,
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::hierarchy::Workspace;
+
+    const MAIN: &str = "/private/tmp/api";
+    const FEATURE: &str = "/private/tmp/worktrees/feature";
+
+    fn tree(root: &str) -> WorktreeRecord {
+        WorktreeRecord {
+            root: root.into(),
+            head: WorktreeHead::Detached("abc1234".into()),
+            locked: false,
+            missing: false,
+        }
+    }
+
+    /// The facts of `directory`, which git placed in the listed Worktree `current`.
+    fn read(directory: &str, current: usize, roots: &[&str]) -> DirectoryFacts {
+        DirectoryFacts {
+            directory: directory.into(),
+            repository: None,
+            worktrees: Some(WorktreeInventory {
+                main_root: MAIN.into(),
+                current: Some(current),
+                worktrees: roots.iter().map(|root| tree(root)).collect(),
+            }),
+            failure: None,
+        }
+    }
+
+    fn snapshot(directories: Vec<DirectoryFacts>) -> Snapshot {
+        Snapshot {
+            boot: [1; 32],
+            revision: 1,
+            git: GitToolStatus::Unknown,
+            directories,
+        }
+    }
+
+    fn pinned(pin: Option<&str>) -> Workspace {
+        Workspace {
+            id: [2; 32],
+            name: "feature".into(),
+            name_version: 0,
+            pin_version: 0,
+            pinned_directory: pin.map(PathBuf::from),
+            root_tab: [3; 32],
+            tabs: Vec::new(),
+            group: None,
+            group_version: 0,
+            split_from: None,
+        }
+    }
+
+    /// `/tmp` is a symbolic link to `/private/tmp`, and git reports physical roots.
+    #[test]
+    fn a_pin_spelled_through_a_symbolic_link_names_the_worktree_git_placed_it_in() {
+        let snapshot = snapshot(vec![
+            read("/tmp/worktrees/feature/src", 1, &[MAIN, FEATURE]),
+            read("/tmp/api", 0, &[MAIN, FEATURE]),
+        ]);
+        let feature = snapshot
+            .pinned_worktree(&pinned(Some("/tmp/worktrees/feature/src")))
+            .unwrap();
+        assert_eq!(
+            (feature.main_root, &*feature.worktree.root, feature.main),
+            (Path::new(MAIN), Path::new(FEATURE), false)
+        );
+        let main = snapshot.pinned_worktree(&pinned(Some("/tmp/api"))).unwrap();
+        assert_eq!((&*main.worktree.root, main.main), (Path::new(MAIN), true));
+    }
+
+    #[test]
+    fn a_scratch_workspace_or_a_pin_outside_every_worktree_has_none() {
+        let mut outside = read("/tmp/notes", 0, &[]);
+        outside.worktrees = None;
+        let snapshot = snapshot(vec![outside]);
+        assert_eq!(snapshot.pinned_worktree(&pinned(None)), None);
+        assert_eq!(snapshot.pinned_worktree(&pinned(Some("/tmp/notes"))), None);
+        assert_eq!(snapshot.pinned_worktree(&pinned(Some("/tmp/unread"))), None);
+    }
+
+    /// A failed read keeps the Worktree the pin last named, which git has since removed.
+    #[test]
+    fn a_failed_read_names_its_last_worktree_only_while_git_still_lists_it() {
+        let mut stale = read("/tmp/worktrees/feature", 1, &[MAIN, FEATURE]);
+        stale.failure = Some(RepositoryReadError::Unavailable);
+        let pin = pinned(Some("/tmp/worktrees/feature"));
+        let listed = snapshot(vec![stale.clone(), read("/tmp/api", 0, &[MAIN, FEATURE])]);
+        assert_eq!(
+            listed
+                .pinned_worktree(&pin)
+                .map(|tree| &*tree.worktree.root),
+            Some(Path::new(FEATURE))
+        );
+        let removed = snapshot(vec![stale, read("/tmp/api", 0, &[MAIN])]);
+        assert_eq!(removed.pinned_worktree(&pin), None);
+    }
 }

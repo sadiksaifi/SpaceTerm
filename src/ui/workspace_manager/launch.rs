@@ -1775,14 +1775,13 @@ pub(crate) mod testing {
                         id: [51; 32],
                         name: "Default".to_owned(),
                         name_version: 0,
+                        group: None,
+                        group_version: 0,
+                        split_from: None,
                         pin_version: 0,
                         pinned_directory: None,
                         root_tab: [52; 32],
                         tabs: vec![Tab {
-                            worktree: None,
-                            worktree_membership:
-                                spaceterm_core::hierarchy::WorktreeMembership::Following,
-                            worktree_repository: None,
                             id: [52; 32],
                             root_pane: [53; 32],
                             panes: vec![Pane {

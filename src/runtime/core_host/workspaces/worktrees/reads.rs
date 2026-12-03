@@ -79,7 +79,7 @@ impl Reads {
         self.retiring.retain(|job| !job.worker.is_finished());
         let (connection, _) = key;
         let kind = match read {
-            Read::Context { .. } | Read::ContextWithDefault { .. } => ReadKind::Context,
+            Read::Context { .. } => ReadKind::Context,
             _ => ReadKind::Other(std::mem::discriminant(&read)),
         };
         if self.jobs.len() + self.retiring.len() >= READS
@@ -185,22 +185,14 @@ fn read_git(
     let (git, home) = git(None, token, WRITE_TIMEOUT)?;
     let mut approval = None;
     let reply = match read {
-        Read::Context { ref root } | Read::ContextWithDefault { ref root } => {
+        Read::Context { ref root } => {
             list(&git, root, token)?;
             let branches = git.branches(root, token).map_err(|_| Error::Unavailable)?;
-            if matches!(read, Read::ContextWithDefault { .. }) {
-                ReadReply::ContextWithDefault {
-                    settings,
-                    home,
-                    branches,
-                    default_branch: git.default_branch(root, token),
-                }
-            } else {
-                ReadReply::Context {
-                    settings,
-                    home,
-                    branches,
-                }
+            ReadReply::Context {
+                settings,
+                home,
+                branches,
+                default_branch: git.default_branch(root, token),
             }
         }
         Read::Location { root, location } => {
@@ -232,15 +224,6 @@ fn read_git(
             if record.locked {
                 return Err(Error::Locked);
             }
-            if pinned_in_worktree(
-                inventory
-                    .workspaces
-                    .iter()
-                    .filter_map(|w| w.pinned_directory.as_deref()),
-                &path,
-            )? {
-                return Err(Error::Pinned);
-            }
             let (expected, changes, submodules) = if matches!(
                 local_filesystem().validate_directory(&path),
                 Err(LocalFilesystemError::Missing)
@@ -262,7 +245,7 @@ fn read_git(
             let review = Removal {
                 boot: inventory.close.as_ref().ok_or(Error::Unavailable)?.boot,
                 confirmation: nonce().map_err(|_| Error::Unavailable)?,
-                tabs: affected_worktree_tabs(&inventory, &root, &path),
+                tabs: affected_worktree_tabs(&inventory, &path),
                 root,
                 path,
                 changes,

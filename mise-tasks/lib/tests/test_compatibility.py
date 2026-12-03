@@ -15,6 +15,7 @@ from spaceterm_tasks.compatibility import (
     restart_into,
     verdict,
 )
+from spaceterm_tasks.core_package import previous_majors
 
 
 class FloorCore:
@@ -207,22 +208,64 @@ class CompatibilityPlanTests(unittest.TestCase):
             return {"work": {"major": work, "minor": 0}, "service": {"major": service, "minor": 4}}
 
         current = protocols(3, 2)
+        previous = {"work": 2, "service": 1}
         works = {"list": "ok", "status": "ok"}
         for release in (protocols(3, 2), protocols(2, 2), protocols(3, 1), protocols(2, 1)):
             with self.subTest(release=release):
-                self.assertEqual(expected("client", release, current), works)
-        self.assertEqual(expected("core", protocols(3, 2), current), works)
+                self.assertEqual(expected("client", release, current, previous), works)
+        self.assertEqual(expected("core", protocols(3, 2), current, previous), works)
         self.assertEqual(
-            expected("core", protocols(2, 2), current), {"list": "cli_too_old", "status": "ok"}
+            expected("core", protocols(2, 2), current, previous),
+            {"list": "cli_too_old", "status": "ok"},
         )
         self.assertEqual(
-            expected("core", protocols(3, 1), current), {"list": "ok", "status": "cli_too_old"}
+            expected("core", protocols(3, 1), current, previous),
+            {"list": "ok", "status": "cli_too_old"},
         )
         for release in (protocols(1, 2), protocols(4, 2), protocols(3, 0), protocols(3, 3)):
             for candidate in ("client", "core"):
                 with self.subTest(candidate=candidate, release=release):
                     with self.assertRaises(TaskError):
-                        expected(candidate, release, current)
+                        expected(candidate, release, current, previous)
+
+    def test_a_client_that_keeps_no_previous_major_names_that_releases_core_as_older(self):
+        def protocols(work, service):
+            return {"work": {"major": work, "minor": 0}, "service": {"major": service, "minor": 4}}
+
+        # Work 2 keeps no work 1 code (ADR 0067), while the service lane keeps its window.
+        current = protocols(2, 2)
+        previous = {"work": None, "service": 1}
+        self.assertEqual(
+            expected("client", protocols(1, 1), current, previous),
+            {"list": "core_too_old", "status": "ok"},
+        )
+        self.assertEqual(
+            expected("core", protocols(1, 1), current, previous),
+            {"list": "cli_too_old", "status": "cli_too_old"},
+        )
+        self.assertEqual(
+            expected("client", protocols(2, 2), current, previous),
+            {"list": "ok", "status": "ok"},
+        )
+
+    def test_the_source_tree_declares_which_previous_majors_its_client_speaks(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            source = root / "crates/spaceterm-protocol/src/version.rs"
+            source.parent.mkdir(parents=True)
+            source.write_text(
+                "pub const PREVIOUS_WORK: Option<ProtocolVersion> = None;\n"
+                "pub const PREVIOUS_SERVICE: Option<ProtocolVersion> =\n"
+                "    Some(ProtocolVersion { major: 1, minor: 4 });\n"
+                "pub const PREVIOUS_DESKTOP_CHANNEL: Option<ProtocolVersion> = None;\n"
+            )
+            self.assertEqual(
+                previous_majors(root),
+                {"work": None, "service": 1, "desktop_channel": None},
+            )
+            source.write_text("pub const PREVIOUS_WORK: Option<ProtocolVersion> = None;\n")
+            with self.assertRaises(TaskError):
+                previous_majors(root)
 
     def test_planned_pairs_must_all_pass_and_skipped_pairs_pass_only_without_any(self):
         verdict("success", "true", "success")

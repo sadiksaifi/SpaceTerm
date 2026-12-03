@@ -116,6 +116,8 @@ fn command_scopes_match_their_dispatch_contexts() {
         Command::NewWorkspace,
         Command::NewRemoteWorkspace,
         Command::NewWorktree,
+        Command::NewWorkspaceInGroup,
+        Command::NewScratchWorkspaceInGroup,
         Command::KillWorkspace,
         Command::NewTab,
         Command::ClosePane,
