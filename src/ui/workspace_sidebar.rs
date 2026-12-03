@@ -249,8 +249,9 @@ pub(super) struct GroupRowViewModel {
     pub(super) expanded: bool,
     /// The members this client presents, in its order.
     pub(super) members: Vec<WorkspaceRowViewModel>,
-    /// Why Rename Group, Ungroup and Kill wait: the reason of a member's Machine that is not
-    /// connected, or `None` while every member's Machine takes edits.
+    /// Why Rename Group and Ungroup wait: the reason of a Machine holding the Group that is not
+    /// connected, detached members included, or `None` while every one takes edits. Kill waits
+    /// only for the members it closes.
     pub(super) edits_reason: Option<&'static str>,
     /// Whether this client can create a Workspace now.
     pub(super) creates: bool,

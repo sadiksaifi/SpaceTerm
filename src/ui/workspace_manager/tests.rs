@@ -13971,6 +13971,58 @@ mod workspace_repositories {
         (penguin, key)
     }
 
+    /// Kill closes the members this window presents, so only their Machines gate it. A detached
+    /// member on a disconnected Machine holds Rename Group and Ungroup, which change every
+    /// holder, but not Kill.
+    #[gpui::test]
+    fn a_detached_offline_member_should_leave_group_kill_available(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::{CloseInventory, ConfirmedPane};
+        use spaceterm_ui::a11y_testing::A11yTree;
+
+        let mut inventory = grouped(Some(group("app", 1)));
+        inventory.close = Some(CloseInventory {
+            boot: [1; 32],
+            controls: Vec::new(),
+            sessions: inventory
+                .workspaces
+                .iter()
+                .flat_map(|workspace| &workspace.tabs)
+                .flat_map(|tab| &tab.panes)
+                .map(|pane| ConfirmedPane {
+                    id: pane.id,
+                    session: None,
+                })
+                .collect(),
+        });
+        let (harness, cx) = grouped_harness(cx, inventory);
+        let (penguin, key) = with_detached_penguin_member(&harness, cx);
+        penguin.set_connected(false);
+        penguin.set_error(spaceterm_core::CoreError::NotRunning);
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(key, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&GROUP[..8]);
+        let number = u64::from_le_bytes(bytes) | (1 << 63);
+        right_click(&*format!("group-row-name-{number}").leak(), cx);
+        let tree = A11yTree::read(cx);
+        let disabled = |label: &str| {
+            tree.find(label)
+                .unwrap_or_else(|| panic!("the Group menu lists {label}"))["aria"]["disabled"]
+                == true
+        };
+        assert!(disabled("Rename Group\u{2026}"), "Rename waits for penguin");
+        assert!(
+            !disabled("Kill 2 Workspaces\u{2026}"),
+            "Kill closes only the presented members on This Mac"
+        );
+    }
+
     /// Whether any Core was sent a Rename Group or an Ungroup.
     fn sent_group_wide_edits(edits: &[&Rc<ScriptedEdits>]) -> bool {
         edits.iter().any(|edits| {

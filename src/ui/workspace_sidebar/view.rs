@@ -2179,12 +2179,12 @@ fn kill_blocker<'a>(
     })
 }
 
-/// "Detach N Workspaces" and "Kill N Workspaces…" for several Workspaces.
+/// "Detach N Workspaces" and "Kill N Workspaces…" for several Workspaces. Kill closes exactly
+/// these Workspaces, so only their own Machines and Terminal Session facts hold it.
 fn detach_and_kill_entries<A: Clone + 'static>(
     rows: &[&WorkspaceRowViewModel],
     detach: A,
     kill: A,
-    edits_reason: Option<&'static str>,
     selector: &'static str,
 ) -> [MenuEntry<A>; 3] {
     let count = rows.len();
@@ -2204,7 +2204,7 @@ fn detach_and_kill_entries<A: Clone + 'static>(
         detach = detach.detail(format!("{} is unavailable for Detach.", row.name));
     }
     let kill_blocked = kill_blocker(rows);
-    let blocked = kill_blocked.is_some() || edits_reason.is_some();
+    let blocked = kill_blocked.is_some();
     let mut kill = MenuEntry::action(format!("Kill {count} {noun}\u{2026}"), kill)
         .disabled(blocked)
         .destructive(!blocked)
@@ -2218,8 +2218,6 @@ fn detach_and_kill_entries<A: Clone + 'static>(
         kill = kill
             .detail(format!("{target} unavailable"))
             .description(format!("{target}: {reason}"));
-    } else if let Some(reason) = edits_reason {
-        kill = kill.description(reason);
     }
     [detach, MenuEntry::separator(), kill]
 }
@@ -2250,7 +2248,6 @@ fn workspace_batch_menu_entries(
         rows,
         WorkspaceBatchCommand::Detach,
         WorkspaceBatchCommand::Kill,
-        None,
         "workspace-menu-batch",
     ));
     entries
@@ -2331,7 +2328,6 @@ fn group_menu_entries(
         members,
         GroupRowCommand::Group(GroupMenuCommand::Detach),
         GroupRowCommand::Group(GroupMenuCommand::Kill),
-        edits_reason,
         "group-menu",
     );
     entries.extend([detach, separator, kill]);
