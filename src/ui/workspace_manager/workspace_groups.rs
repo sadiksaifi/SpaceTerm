@@ -38,7 +38,8 @@ const NOT_SENT_DISCONNECTED: &str = "The Machine disconnected before the change 
 #[derive(Default)]
 pub(in crate::ui::workspace_manager) struct GroupEdits {
     /// The name each Machine's Core answered a repair of its copy of a Group with, and the
-    /// Workspaces there that carried the Group when it answered, each at its Group version. A
+    /// Workspaces there that carried the Group when the repair was sent, each at its Group
+    /// version. A
     /// Core that took or refused a name is not asked for it again until the newest name or those
     /// Workspaces change. A Workspace that leaves and rejoins, carrying another client's older
     /// name, returns at a newer Group version, so it is repaired. One that answered that no
@@ -76,6 +77,10 @@ struct Repaired {
 /// One repair of a Core's copy of a Group's name, waiting for its answer.
 struct Repair {
     name: (u64, String),
+    /// The Workspaces there that carried the Group when the repair was sent, each at its Group
+    /// version: the ones its answer covers. A member that leaves and rejoins before the answer
+    /// is read returns at a newer Group version, so the answer does not cover it.
+    members: BTreeSet<(Id, u64)>,
     answer: OutcomeOwner,
     completion: async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
 }
@@ -812,6 +817,7 @@ impl WorkspaceManager {
                     (machine, group),
                     Repair {
                         name,
+                        members: current.members,
                         answer,
                         completion,
                     },
@@ -832,12 +838,11 @@ impl WorkspaceManager {
                     if answer.outcome == Outcome::Missing {
                         self.groups.repaired.remove(&(machine, group));
                     } else {
-                        let members = self.group_members_on(machine, group);
                         self.groups.repaired.insert(
                             (machine, group),
                             Repaired {
                                 name: repair.name,
-                                members,
+                                members: repair.members,
                             },
                         );
                     }

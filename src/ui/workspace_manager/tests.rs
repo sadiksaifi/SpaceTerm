@@ -13986,6 +13986,35 @@ mod workspace_repositories {
         );
     }
 
+    /// This Mac's Core took a repair, and before the window read its answer the members left
+    /// the Group and rejoined it with another client's older name. The answer covers the
+    /// members it was sent for, not the rejoined ones, so the window repairs them again.
+    #[gpui::test]
+    fn a_repair_answered_after_its_members_rejoined_should_repair_them_again(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        present_penguin_named_new(&harness, true, cx);
+        assert_eq!(local_repairs(&harness), 1);
+
+        let mut rejoined = grouped(Some(group("old", 1)));
+        rejoined.revision = 3;
+        for member in &mut rejoined.workspaces[1..] {
+            member.group_version = 2;
+        }
+        harness.edits.set_inventory(rejoined.clone());
+        harness.edits.answer(Outcome::Accepted { target: GROUP });
+        publish_local(&harness, rejoined, cx);
+
+        assert_eq!(
+            local_repairs(&harness),
+            2,
+            "the rejoined members' older name is repaired"
+        );
+    }
+
     /// A repair the window asked for while This Mac's Core was busy is refused, and the Machine
     /// disconnects. The next reading after it reconnects asks again.
     #[gpui::test]
