@@ -1446,7 +1446,7 @@ pub struct OtherController {
     pub client_name: String,
 }
 
-/// `effects` of `workspace.kill`, `tab.close`, `pane.close` and `worktree.remove`.
+/// `effects` of `workspace.kill`, `tab.close` and `pane.close`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CloseEffects {
     pub ends_sessions: u32,
@@ -1454,6 +1454,24 @@ pub struct CloseEffects {
     pub controlled_by_other_clients: Vec<OtherController>,
     pub removes_tab: bool,
     pub removes_workspace: bool,
+}
+
+/// `effects` of `worktree.remove`: everything the removal destroys, as SpaceTerm Core reviewed
+/// it.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct WorktreeRemoveEffects {
+    /// The Worktree directory Git removes.
+    pub worktree: String,
+    /// Git discards the Worktree's uncommitted changes and untracked files.
+    pub discards_changes: bool,
+    /// Git deletes the Worktree's submodule directories.
+    pub deletes_submodules: bool,
+    /// Every Workspace pinned at or inside the Worktree, which the removal kills for every
+    /// client, including those without a live Terminal Session.
+    pub kills_workspaces: Vec<Ref>,
+    pub ends_sessions: u32,
+    pub sessions: Vec<EndedSession>,
+    pub controlled_by_other_clients: Vec<OtherController>,
 }
 
 // Shared data types

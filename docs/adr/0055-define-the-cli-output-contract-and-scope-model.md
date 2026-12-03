@@ -31,7 +31,7 @@ The desktop and CLI share [organization plans](../../crates/spaceterm-core/src/o
 
 Every successful Workspace, Tab, Split and Worktree create result reports the Core-chosen Starting Directory in `data.directory`, as assembled by [the work executor](../../crates/spaceterm-cli/src/work/execute.rs). `worktree create` also reports the Workspace SpaceTerm Core opened and its Workspace Group. `list` reports each Workspace's Group, or null, and every Tab of the Workspace.
 
-`worktree remove` acts on the Worktree that the selected Workspace's Pinned Directory is in, as [the CLI Worktree planner](../../crates/spaceterm-cli/src/work/worktree.rs) finds it. The Workspace follows the destructive selector rule above. Its preview names the Panes of every Workspace pinned in that Worktree, which the removal ends. A Workspace pinned outside any Worktree is `not_found` at the Worktree level.
+`worktree remove` acts on the Worktree that the selected Workspace's Pinned Directory is in, as [the CLI Worktree planner](../../crates/spaceterm-cli/src/work/worktree.rs) finds it. The Workspace follows the destructive selector rule above. Its preview shows SpaceTerm Core's review of the removal: the Worktree, whether Git discards uncommitted changes and untracked files or deletes submodule directories, every Workspace pinned in that Worktree, which the removal kills, and the Terminal Sessions they end. A Workspace pinned outside any Worktree is `not_found` at the Worktree level.
 
 ## Run admission
 

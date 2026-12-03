@@ -711,7 +711,7 @@ fn execute(
                 )?;
                 let text = format!(
                     "{}Confirm with --confirm {}\n",
-                    output::preview(&effects),
+                    output::worktree_preview(&effects),
                     token
                 );
                 return Ok(Output::confirmation(
@@ -878,19 +878,36 @@ fn close_facts(snapshot: &Snapshot, actor: Id) -> Vec<list::PaneFacts> {
         })
         .collect()
 }
+/// Everything removing the Worktree destroys, from the Core's review of it: the Worktree, what
+/// Git discards, every Workspace pinned in it and the Terminal Sessions they end.
 fn removal_effects(
     snapshot: &Snapshot,
     removal: &Removal,
     actor: Id,
-) -> Result<CloseEffects, Error> {
-    let mut effects = CloseEffects {
+) -> Result<WorktreeRemoveEffects, Error> {
+    let mut effects = WorktreeRemoveEffects {
+        worktree: removal.path.to_string_lossy().into_owned(),
+        discards_changes: removal.changes,
+        deletes_submodules: removal.submodules,
+        kills_workspaces: Vec::new(),
         ends_sessions: 0,
         sessions: Vec::new(),
         controlled_by_other_clients: Vec::new(),
-        removes_tab: !removal.tabs.is_empty(),
-        removes_workspace: false,
     };
     for tab in &removal.tabs {
+        if !effects
+            .kills_workspaces
+            .iter()
+            .any(|killed| killed.id == hex(&tab.workspace))
+        {
+            let workspace = snapshot
+                .inventory
+                .workspaces
+                .iter()
+                .find(|w| w.id == tab.workspace)
+                .ok_or(Code::Changed)?;
+            effects.kills_workspaces.push(workspace_ref(workspace));
+        }
         let target = CloseTarget::Tab {
             workspace: tab.workspace,
             tab: tab.tab,
@@ -907,15 +924,6 @@ fn removal_effects(
             .extend(additional.controlled_by_other_clients);
         effects.ends_sessions += additional.ends_sessions;
     }
-    effects.removes_workspace = snapshot.inventory.workspaces.iter().any(|w| {
-        !w.tabs.is_empty()
-            && w.tabs.iter().all(|t| {
-                removal
-                    .tabs
-                    .iter()
-                    .any(|removed| removed.workspace == w.id && removed.tab == t.id)
-            })
-    });
     Ok(effects)
 }
 fn workspace_ref(workspace: &hierarchy::Workspace) -> Ref {

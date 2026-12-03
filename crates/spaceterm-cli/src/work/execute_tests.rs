@@ -658,8 +658,8 @@ fn worktree_removal_targets_the_worktree_its_workspace_is_pinned_in() {
             if root == Path::new("/repo") && path == Path::new("/trees/feature")
     ));
     assert_eq!(
-        output.envelope.data.body["confirmation"]["effects"]["removes_workspace"],
-        true
+        output.envelope.data.body["confirmation"]["effects"]["kills_workspaces"][0]["id"],
+        hex(&id(3))
     );
     assert_golden("work_worktree_remove_preview", &output.envelope);
     let token = output.envelope.data.body["confirmation"]["token"]
@@ -684,6 +684,96 @@ fn worktree_removal_targets_the_worktree_its_workspace_is_pinned_in() {
     assert!(
         matches!(&script.borrow().sent[0],Mutation::Worktree(Operation::Remove {confirmation,boot,..}) if *confirmation==id(70)&&*boot==id(9))
     );
+}
+
+/// Removing a dirty Worktree with submodules that two Workspaces are pinned in, one of them
+/// without a live shell, names everything the removal destroys before it is confirmed.
+#[test]
+fn worktree_removal_preview_names_every_workspace_and_what_git_discards() {
+    use spaceterm_core::worktree::AffectedTab;
+    let mut initial = worktree_workspace();
+    let mut idle = initial.workspaces[2].clone();
+    idle.id = id(4);
+    idle.name = "feature docs".into();
+    idle.pinned_directory = Some("/trees/feature/docs".into());
+    idle.root_tab = id(14);
+    idle.tabs[0].id = id(14);
+    idle.tabs[0].root_pane = id(24);
+    idle.tabs[0].panes[0].id = id(24);
+    initial.workspaces.push(idle);
+    initial
+        .close
+        .as_mut()
+        .unwrap()
+        .sessions
+        .push(ConfirmedPane {
+            id: id(24),
+            session: None,
+        });
+    let removal = Removal {
+        boot: id(9),
+        confirmation: id(70),
+        root: "/repo".into(),
+        path: "/trees/feature".into(),
+        changes: true,
+        submodules: true,
+        tabs: vec![
+            AffectedTab {
+                workspace: id(3),
+                tab: id(12),
+                panes: vec![ConfirmedPane {
+                    id: id(22),
+                    session: Some(id(22)),
+                }],
+            },
+            AffectedTab {
+                workspace: id(4),
+                tab: id(14),
+                panes: vec![ConfirmedPane {
+                    id: id(24),
+                    session: None,
+                }],
+            },
+        ],
+    };
+    let script = Rc::new(RefCell::new(Script {
+        inventories: VecDeque::from([initial]),
+        replies: VecDeque::from([ReadReply::Removal(removal)]),
+        ..Default::default()
+    }));
+    let output = run_script(
+        &["worktree", "remove", "--workspace", "feature"],
+        &env(),
+        &script,
+    );
+    assert_eq!(output.envelope.exit(), 3);
+    let effects = &output.envelope.data.body["confirmation"]["effects"];
+    assert_eq!(
+        effects["kills_workspaces"],
+        serde_json::json!([
+            {"id": hex(&id(3)), "label": "feature", "line": "feature"},
+            {"id": hex(&id(4)), "label": "feature docs", "line": "feature docs"},
+        ])
+    );
+    assert_eq!(effects["worktree"], "/trees/feature");
+    assert_eq!(effects["discards_changes"], true);
+    assert_eq!(effects["deletes_submodules"], true);
+    assert_eq!(effects["ends_sessions"], 1);
+    assert_eq!(effects["sessions"][0]["pane"], hex(&id(22)));
+    for expected in [
+        "uncommitted changes and untracked files",
+        "submodule directories",
+        "2 Workspaces",
+        &format!("feature --workspace id:{}", hex(&id(3))),
+        &format!("feature docs --workspace id:{}", hex(&id(4))),
+        &format!("--pane id:{}", hex(&id(22))),
+    ] {
+        assert!(
+            output.text.contains(expected),
+            "{expected:?} in {}",
+            output.text
+        );
+    }
 }
 
 #[test]
