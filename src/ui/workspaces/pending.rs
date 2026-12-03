@@ -28,11 +28,24 @@ struct Edit {
     projected: bool,
     reply: Option<Reply>,
     owner: Option<Owner>,
+    /// Whether this edit was admitted only to go to the server at once, never to wait out a
+    /// lost connection or a Core restart before the server admits it.
+    live: bool,
 }
 
 impl Edit {
     fn is_batch_close(&self) -> bool {
         self.owner.is_some() && matches!(self.mutation, Mutation::Close { .. })
+    }
+
+    /// Whether the surface that owns this edit presents its refusal itself.
+    fn owner_presents(&self) -> bool {
+        self.is_batch_close() || self.live
+    }
+
+    /// Whether this edit waits for a restarting Core to reconnect before the Core admits it.
+    fn waits_for_restart(&self) -> bool {
+        !self.owner_presents()
     }
 
     /// Returns whether the window still owes a disconnect notice for this edit.
@@ -41,7 +54,7 @@ impl Edit {
             .reply
             .as_ref()
             .is_some_and(|reply| reply.try_send(Err(WorkspaceRefusalReason::Offline)).is_ok());
-        !delivered || !self.is_batch_close()
+        !delivered || !self.owner_presents()
     }
 }
 
@@ -132,10 +145,50 @@ impl PendingEdits {
 
     pub fn push(
         &mut self,
+        mutation: Mutation,
+        reply: Option<Reply>,
+        owner: Option<Owner>,
+        close: Option<SubmittedClose>,
+    ) -> Result<(), WorkspaceRefusalReason> {
+        self.admit(mutation, reply, owner, close, false)
+    }
+
+    /// Admits an edit that goes to the server now or not at all: only while nothing waits ahead
+    /// of it. The caller dispatches it at once and withdraws it with [`Self::withdraw_live`] if
+    /// it could not. Once dispatched, a lost connection before the server admits it refuses it
+    /// rather than keeping it for a reconnect.
+    pub fn push_live(
+        &mut self,
+        mutation: Mutation,
+        reply: Reply,
+        owner: Owner,
+    ) -> Result<(), WorkspaceRefusalReason> {
+        if !self.edits.is_empty() {
+            return Err(WorkspaceRefusalReason::Pending);
+        }
+        self.admit(mutation, Some(reply), Some(owner), None, true)
+    }
+
+    /// Withdraws the live edit [`Self::push_live`] admitted when it could not be dispatched at
+    /// once. Returns whether one was withdrawn.
+    pub fn withdraw_live(&mut self) -> bool {
+        let undispatched = self
+            .edits
+            .back()
+            .is_some_and(|edit| edit.live && !edit.dispatched);
+        if undispatched {
+            self.edits.pop_back();
+        }
+        undispatched
+    }
+
+    fn admit(
+        &mut self,
         mut mutation: Mutation,
         reply: Option<Reply>,
         owner: Option<Owner>,
         close: Option<SubmittedClose>,
+        live: bool,
     ) -> Result<(), WorkspaceRefusalReason> {
         if self.full() {
             return Err(WorkspaceRefusalReason::Pending);
@@ -191,6 +244,7 @@ impl PendingEdits {
             projected: false,
             reply,
             owner,
+            live,
         });
         Ok(())
     }
@@ -444,12 +498,7 @@ impl PendingEdits {
                 .front()
                 .is_some_and(|edit| edit.dispatched && &edit.mutation == rejected)
         {
-            if self.waiting_for_restart
-                && self
-                    .edits
-                    .front()
-                    .is_some_and(|edit| !edit.is_batch_close())
-            {
+            if self.waiting_for_restart && self.edits.front().is_some_and(Edit::waits_for_restart) {
                 self.edits
                     .front_mut()
                     .expect("matched rejected operation")
@@ -572,7 +621,7 @@ impl PendingEdits {
         }
         let mut needs_notice = had_close_intents;
         self.edits.retain(|edit| {
-            if edit.dispatched || (self.waiting_for_restart && !edit.is_batch_close()) {
+            if edit.dispatched || (self.waiting_for_restart && edit.waits_for_restart()) {
                 return true;
             }
             needs_notice |= edit.reject_disconnected();

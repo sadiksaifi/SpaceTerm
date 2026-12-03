@@ -612,8 +612,11 @@ mod core_workspaces {
             }
         }
 
-        /// Like [`Self::submit_owned`], for an edit that may not wait in the restart queue: it
-        /// is refused unless the connection is live and no restart is announced.
+        /// Like [`Self::submit_owned`], for an edit that may not wait for its turn: it goes to
+        /// the server now or is refused. It is refused unless the connection is live, no
+        /// restart is announced, and no other edit waits or runs ahead of it. If its connection
+        /// is lost before the server admits it, it is refused rather than kept for the reconnect,
+        /// while one the server may have admitted still recovers under its original identity.
         fn submit_live(
             &self,
             mutation: Mutation,
@@ -626,8 +629,29 @@ mod core_workspaces {
             if let Some(reason) = self.live_blocker() {
                 return Err(reason);
             }
-            self.submit_owned(mutation, owner)
-                .map_err(WorkspaceRefusalReason::explanation)
+            if !mutation.is_bounded() {
+                return Err(WorkspaceRefusalReason::Value.explanation());
+            }
+            let busy = WorkspaceEditability::Pending.explanation();
+            if self.transport().availability().1 {
+                return Err(busy);
+            }
+            let (reply, receiver) = async_channel::bounded(1);
+            self.pending
+                .borrow_mut()
+                .push_live(mutation, reply, owner.0)
+                .map_err(|_| busy)?;
+            self.dispatch();
+            if self.pending.borrow_mut().withdraw_live() {
+                return Err(busy);
+            }
+            self.subscribers.borrow_mut().retain(|sender| {
+                !matches!(
+                    sender.try_send(()),
+                    Err(async_channel::TrySendError::Closed(()))
+                )
+            });
+            Ok(receiver)
         }
 
         pub(crate) fn submit(&self, mutation: Mutation) -> WorkspaceSubmission {
@@ -2919,8 +2943,9 @@ mod core_workspaces {
         }
 
         /// Submits one Workspace Group edit whose answer `owner` presents beside the other edits
-        /// it sent, as a batch Kill presents its closes. It is refused for
-        /// [`Self::group_edit_blocker`]'s reason.
+        /// it sent, as a batch Kill presents its closes. It goes to the Core now, or is refused
+        /// for [`Self::group_edit_blocker`]'s reason or while another edit runs: it never waits
+        /// for a turn another holder's copy of the edit did not wait for.
         pub(crate) fn submit_group_edit(
             &mut self,
             mutation: Mutation,
@@ -4988,6 +5013,16 @@ mod core_workspaces {
                 *sequence += 1;
             }
 
+            /// The connection drops before the writer claimed the submitted edit, so it never
+            /// reached the journal and the client publishes its refusal with the loss.
+            pub(crate) fn lose_unclaimed(&self) {
+                self.publish(|snapshot| {
+                    snapshot.rejected = snapshot.pending_operation.take();
+                    snapshot.pending = false;
+                    snapshot.connected = false;
+                });
+            }
+
             /// The same server's writer in a relaunched process, which reads this one's journal:
             /// the last answer and every answer nobody presented.
             pub(crate) fn relaunched(&self) -> Self {
@@ -5278,6 +5313,104 @@ mod restart_tests {
                 .is_ok()
         );
         assert_eq!(edits.submitted(), vec![rename]);
+    }
+
+    /// A window bound to one Core, with the handle that announces its restarts.
+    fn restartable() -> (
+        CoreLink,
+        Rc<testing::ScriptedEdits>,
+        WorkspaceEditSource,
+        Workspaces,
+    ) {
+        use super::tests::{inventory, pane, tab};
+        let core = MachineConnection::for_identity("spaceterm-development").unwrap();
+        let link = CoreLink::new(Arc::new(|_| {}), Arc::new(|| {}), Instant::now());
+        core.adopt(link.clone());
+        let sessions = WorkspacePaneSessions::with_opener(
+            Rc::new(Panes(core)),
+            &crate::ui::pane_lifecycle::PaneConstruction::testing(),
+        );
+        let edits = Rc::new(testing::ScriptedEdits::new(Some(inventory(
+            1,
+            vec![tab([2; 32], vec![pane([3; 32], None, Axis::Right)])],
+        ))));
+        let source = WorkspaceEditSource::new(edits.clone());
+        let mut binding = Workspaces::new(source.clone(), sessions);
+        binding.poll();
+        (link, edits, source, binding)
+    }
+
+    fn restarting() -> Option<Operation> {
+        Some(Operation::Restarting {
+            to: Version::parse("0.11.2").unwrap(),
+        })
+    }
+
+    /// A Group edit goes to its Core now or not at all, so it never waits behind another edit
+    /// and runs after a restart another holder's copy of the edit did not wait for.
+    #[test]
+    fn a_group_edit_behind_a_busy_connection_is_refused_rather_than_queued() {
+        let (link, edits, source, mut binding) = restartable();
+        let create = Mutation::CreateTab {
+            workspace: [1; 32],
+            source: Some([3; 32]),
+            control: spaceterm_core::hierarchy::CreateControl::Creator,
+        };
+        assert_eq!(
+            source.submit(create.clone()),
+            WorkspaceSubmission::Submitted
+        );
+        let owner = source.owner();
+        assert!(
+            binding
+                .submit_group_edit(Mutation::Ungroup { group: [9; 32] }, owner.ticket())
+                .is_err(),
+            "the connection is busy with the new Tab"
+        );
+        publish(&link, restarting());
+        edits.set_connected(false);
+        binding.poll();
+        publish(&link, None);
+        edits.reconnect();
+        edits.answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [7; 32] });
+        binding.poll();
+        assert_eq!(
+            edits.submitted(),
+            vec![create],
+            "the refused Ungroup never runs after the reconnect"
+        );
+    }
+
+    /// A Group edit whose connection drops before its Core admits it is refused, even while
+    /// ordinary edits wait out an announced restart.
+    #[test]
+    fn a_group_edit_lost_before_its_core_admits_it_does_not_wait_for_the_restart() {
+        let (link, edits, source, mut binding) = restartable();
+        let rename = Mutation::RenameGroup {
+            group: [9; 32],
+            name: "Group".to_owned(),
+            named_at: 1,
+        };
+        let owner = source.owner();
+        let completion = binding
+            .submit_group_edit(rename.clone(), owner.ticket())
+            .unwrap();
+        assert_eq!(edits.submitted(), vec![rename.clone()], "it went at once");
+        publish(&link, restarting());
+        edits.lose_unclaimed();
+        binding.poll();
+        assert_eq!(
+            completion.try_recv().unwrap().unwrap_err(),
+            WorkspaceRefusalReason::Offline
+        );
+        publish(&link, None);
+        edits.reconnect();
+        binding.poll();
+        assert_eq!(edits.submitted(), vec![rename], "it is not sent again");
+        assert!(
+            binding.next_refusal().is_none(),
+            "the Group edit's own surface presents its refusal"
+        );
     }
 
     #[test]
