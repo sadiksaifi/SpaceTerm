@@ -15,16 +15,7 @@ impl State {
         version: u64,
         group: Option<&Group>,
     ) -> Result<Id, Outcome> {
-        let group = match group {
-            Some(group) if group.id == [0; 32] || !valid_name(&group.name) => {
-                return Err(Outcome::Invalid);
-            }
-            Some(group) => Some(Group {
-                name: group.name.trim().to_owned(),
-                ..group.clone()
-            }),
-            None => None,
-        };
+        let group = group.map(usable).transpose()?;
         let target = self
             .inventory
             .workspaces
@@ -35,26 +26,35 @@ impl State {
             return Err(Outcome::Conflict);
         }
         target.group_version += 1;
-        target.group = None;
-        let Some(mut group) = group else {
-            return Ok(workspace);
-        };
-        if let Some(newer) = self
+        match group {
+            Some(group) => self.join(workspace, group),
+            None => target.group = None,
+        }
+        Ok(workspace)
+    }
+
+    /// Puts `workspace` in `group` under the newest name this Core holds for it, `workspace`'s
+    /// own included, and gives every member that name.
+    pub(super) fn join(&mut self, workspace: Id, group: Group) {
+        let id = group.id;
+        let group = self
             .inventory
             .workspaces
             .iter()
             .filter_map(|w| w.group.as_ref())
-            .filter(|member| member.id == group.id && member.named_after(&group))
-            .max_by(|a, b| (a.named_at, &a.name).cmp(&(b.named_at, &b.name)))
-        {
-            group = newer.clone();
-        }
+            .filter(|member| member.id == id)
+            .fold(group, |newest, member| {
+                if member.named_after(&newest) {
+                    member.clone()
+                } else {
+                    newest
+                }
+            });
         for w in &mut self.inventory.workspaces {
             if w.id == workspace || w.group.as_ref().is_some_and(|g| g.id == group.id) {
                 w.group = Some(group.clone());
             }
         }
-        Ok(workspace)
     }
 
     /// Gives `name` to every Workspace that carries `group`, unless its name there was set later.
@@ -104,6 +104,17 @@ impl State {
             Err(Outcome::Missing)
         }
     }
+}
+
+/// `group` with its name trimmed, or `Invalid` when it has no identity or no usable name.
+pub(super) fn usable(group: &Group) -> Result<Group, Outcome> {
+    if group.id == [0; 32] || !valid_name(&group.name) {
+        return Err(Outcome::Invalid);
+    }
+    Ok(Group {
+        name: group.name.trim().to_owned(),
+        ..group.clone()
+    })
 }
 
 #[cfg(test)]
@@ -200,6 +211,20 @@ mod tests {
 
         apply(&mut state, [1; 32], set(ids[2], 0, Some(group("new", 20))));
         assert_eq!(groups(&state), vec![Some(group("new", 20)); 3]);
+    }
+
+    /// The only member on this Core carries a name set after the one a reapplied membership
+    /// edit carries for the same Group.
+    #[test]
+    fn rejoining_the_same_group_keeps_its_newer_name() {
+        let (mut state, ids) = workspaces(1);
+        apply(&mut state, [1; 32], set(ids[0], 0, Some(group("new", 20))));
+        assert_eq!(
+            apply(&mut state, [2; 32], set(ids[0], 1, Some(group("old", 10)))),
+            Outcome::Accepted { target: ids[0] }
+        );
+        assert_eq!(groups(&state), [Some(group("new", 20))]);
+        assert_eq!(state.inventory.workspaces[0].group_version, 2);
     }
 
     fn rename(name: &str, named_at: u64) -> Mutation {
