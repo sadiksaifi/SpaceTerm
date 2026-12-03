@@ -11377,7 +11377,7 @@ mod workspace_repositories {
     };
 
     use super::*;
-    use crate::ui::workspace_sidebar::WorktreeRemoval;
+    use crate::ui::workspace_sidebar::{ItemKey, WorktreeRemoval};
     use crate::ui::workspaces::testing::{ScriptedEdits, ScriptedPanes};
     use crate::ui::workspaces::{WorkspaceEditSource, WorkspacePaneSessions};
 
@@ -13271,6 +13271,425 @@ mod workspace_repositories {
         assert_eq!(harness.edits.submitted(), Vec::new());
     }
 
+    const THIRD_WORKSPACE: [u8; 32] = [64; 32];
+    const THIRD_TAB: [u8; 32] = [65; 32];
+    const THIRD_PANE: [u8; 32] = [66; 32];
+    const PENGUIN_WORKSPACE: [u8; 32] = [67; 32];
+    const GROUP: [u8; 32] = [71; 32];
+
+    fn group(name: &str, named_at: u64) -> spaceterm_core::hierarchy::Group {
+        spaceterm_core::hierarchy::Group {
+            id: GROUP,
+            name: name.to_owned(),
+            named_at,
+        }
+    }
+
+    fn lone_workspace(id: [u8; 32], tab: [u8; 32], pane_id: [u8; 32], name: &str) -> Workspace {
+        Workspace {
+            id,
+            name: name.to_owned(),
+            name_version: 0,
+            group: None,
+            group_version: 0,
+            pin_version: 0,
+            pinned_directory: None,
+            root_tab: tab,
+            tabs: vec![Tab {
+                worktree: None,
+                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
+                worktree_repository: None,
+                id: tab,
+                root_pane: pane_id,
+                panes: vec![pane(pane_id, "/srv/third")],
+            }],
+        }
+    }
+
+    /// This Mac's Workspaces: Other alone, then Build and Third, both in `group`.
+    fn grouped(group: Option<spaceterm_core::hierarchy::Group>) -> Inventory {
+        let mut inventory = with_other(published(1, "main", true));
+        // A new organization revision, so the window reads it.
+        inventory.revision = 2;
+        inventory.workspaces[1].group = group.clone();
+        inventory.workspaces.push(Workspace {
+            group,
+            ..lone_workspace(THIRD_WORKSPACE, THIRD_TAB, THIRD_PANE, "Third")
+        });
+        inventory
+    }
+
+    /// Publishes `inventory` as This Mac's complete inventory, and reads it.
+    fn publish_local(harness: &Harness, inventory: Inventory, cx: &mut VisualTestContext) {
+        harness.edits.set_inventory(inventory);
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(MachineKey::LOCAL, window, cx);
+            });
+        });
+        cx.run_until_parked();
+    }
+
+    /// A window presenting `inventory`, which [`grouped`] built, with Third attached.
+    fn grouped_harness(
+        cx: &mut TestAppContext,
+        inventory: Inventory,
+    ) -> (Harness, &mut VisualTestContext) {
+        let (harness, cx) = harness(cx, published(1, "main", true));
+        publish_local(&harness, inventory, cx);
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.attach_detached_workspace(MachineKey::LOCAL, THIRD_WORKSPACE, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        (harness, cx)
+    }
+
+    /// The sidebar's items, as `Name` for a Workspace alone and `Group [Members]` for a Group.
+    fn layout(harness: &Harness, cx: &mut VisualTestContext) -> Vec<String> {
+        cx.update(|_, cx| {
+            harness
+                .manager
+                .read(cx)
+                .sidebar_items(cx)
+                .into_iter()
+                .map(|item| match item {
+                    crate::ui::workspace_sidebar::SidebarItem::Workspace(row) => {
+                        row.name.to_string()
+                    }
+                    crate::ui::workspace_sidebar::SidebarItem::Group(group) => format!(
+                        "{} [{}]{}",
+                        group.name,
+                        group
+                            .members
+                            .iter()
+                            .map(|member| member.name.to_string())
+                            .collect::<Vec<_>>()
+                            .join(", "),
+                        if group.expanded { "" } else { " collapsed" }
+                    ),
+                })
+                .collect()
+        })
+    }
+
+    /// The presented Workspace named `name`.
+    fn named(harness: &Harness, name: &str, cx: &mut VisualTestContext) -> WorkspaceId {
+        harness.manager.read_with(cx, |manager, _| {
+            manager
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.name() == name)
+                .map(|workspace| workspace.id())
+                .unwrap_or_else(|| panic!("{name} is presented"))
+        })
+    }
+
+    fn active_name(harness: &Harness, cx: &mut VisualTestContext) -> String {
+        harness.manager.read_with(cx, |manager, _| {
+            manager.workspaces.active().name().to_owned()
+        })
+    }
+
+    fn row_named(
+        harness: &Harness,
+        name: &str,
+        cx: &mut VisualTestContext,
+    ) -> WorkspaceRowViewModel {
+        let workspace_id = named(harness, name, cx);
+        cx.update(|_, cx| {
+            harness
+                .manager
+                .read(cx)
+                .sidebar_rows(cx)
+                .into_iter()
+                .find(|row| row.workspace_id == workspace_id)
+                .expect("the Workspace has a row")
+        })
+    }
+
+    /// A Group stands where its first member is in this client's order, and moving it moves
+    /// every member, so they stay together.
+    #[gpui::test]
+    fn a_group_should_stand_at_its_first_member_and_move_with_its_members(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        assert_eq!(layout(&harness, cx), ["Other", "app [Build, Third]"]);
+
+        cx.update(|_, cx| {
+            harness.manager.update(cx, |manager, _| {
+                manager.move_sidebar_item(ItemKey::Group(GROUP), 0);
+            });
+        });
+        let order: Vec<String> = harness.manager.read_with(cx, |manager, _| {
+            manager
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.name().to_owned())
+                .collect()
+        });
+
+        assert_eq!(layout(&harness, cx), ["app [Build, Third]", "Other"]);
+        assert_eq!(order, ["Build", "Third", "Other"]);
+    }
+
+    /// Position shortcuts count Workspace rows top to bottom, members of a collapsed Group
+    /// included, and activating a hidden member expands its Group.
+    #[gpui::test]
+    fn position_shortcuts_should_number_collapsed_members_and_expand_their_group(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        // Another device left Other between the members in this client's order.
+        let other = named(&harness, "Other", cx);
+        cx.update(|_, cx| {
+            harness.manager.update(cx, |manager, _| {
+                manager.workspaces.move_workspace(other, 1).unwrap();
+                manager.set_group_expanded(GROUP, false);
+            });
+        });
+        assert_eq!(layout(&harness, cx), ["app [Build, Third] collapsed", "Other"]);
+
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.activate_workspace_at(1, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(active_name(&harness, cx), "Third");
+        assert_eq!(layout(&harness, cx), ["app [Build, Third]", "Other"]);
+    }
+
+    /// Next and Previous Workspace in Group step through the Active Workspace's Group in sidebar
+    /// order and wrap. Outside a Group they do nothing.
+    #[gpui::test]
+    fn stepping_in_a_group_should_wrap_and_do_nothing_outside_one(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let step = |forward: bool, cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                harness.manager.update(cx, |manager, cx| {
+                    manager.step_in_group(forward, window, cx);
+                });
+            });
+            cx.run_until_parked();
+            active_name(&harness, cx)
+        };
+        let other = named(&harness, "Other", cx);
+        let third = named(&harness, "Third", cx);
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.activate_workspace(other, window, cx);
+            });
+        });
+        assert!(!harness.manager.read_with(cx, |manager, _| manager.steps_in_group()));
+        assert_eq!(step(true, cx), "Other");
+
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.activate_workspace(third, window, cx);
+            });
+        });
+        assert_eq!(
+            [step(true, cx), step(true, cx), step(false, cx)],
+            ["Build", "Third", "Build"]
+        );
+    }
+
+    /// A Group spans Machines. The newest name wins, and the client writes it to the reachable
+    /// Cores that hold an older one. A Machine the window stops presenting takes its members
+    /// along.
+    #[gpui::test]
+    fn a_group_across_machines_should_present_the_newest_name_and_repair_stale_cores(
+        cx: &mut TestAppContext,
+    ) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            name: "Penguin".to_owned(),
+            group: Some(group("new", 5)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(layout(&harness, cx), ["Other", "new [Build, Third, Penguin]"]);
+        assert!(
+            harness
+                .edits
+                .submitted()
+                .contains(&spaceterm_core::hierarchy::Mutation::RenameGroup {
+                    group: GROUP,
+                    name: "new".to_owned(),
+                    named_at: 5,
+                }),
+            "This Mac's Core takes the newest name"
+        );
+        assert!(
+            !penguin.submitted().iter().any(|mutation| matches!(
+                mutation,
+                spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
+            )),
+            "penguin already holds the newest name"
+        );
+
+        let key = harness.manager.read_with(cx, |manager, _| {
+            manager
+                .binding
+                .keys()
+                .into_iter()
+                .find(|key| *key != MachineKey::LOCAL)
+                .expect("penguin is presented")
+        });
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.withdraw_core_workspaces(key, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(layout(&harness, cx), ["Other", "old [Build, Third]"]);
+    }
+
+    /// Unpin Directory needs a pinned Workspace on This Mac whose Pinned Directory is not a
+    /// Worktree. Remove Worktree needs a Workspace pinned to a Worktree other than the Main
+    /// Worktree.
+    #[gpui::test]
+    fn pin_and_worktree_commands_should_follow_what_the_workspace_is_pinned_to(
+        cx: &mut TestAppContext,
+    ) {
+        let mut inventory = grouped(None);
+        inventory.workspaces[1].pinned_directory = Some(FEATURE_ROOT.into());
+        inventory.workspaces[2].pinned_directory = Some("/srv/third".into());
+        let (harness, cx) = grouped_harness(cx, inventory.clone());
+        let facts = |name: &str, cx: &mut VisualTestContext| {
+            let row = row_named(&harness, name, cx);
+            (row.unpins, row.worktree_removal.is_some())
+        };
+
+        assert_eq!(facts("Build", cx), (false, true));
+        assert_eq!(facts("Third", cx), (true, false));
+        assert_eq!(facts("Other", cx), (false, false), "a Scratch Workspace has no pin");
+
+        inventory.workspaces[1].pinned_directory = Some(MAIN_ROOT.into());
+        inventory.revision = 3;
+        publish_local(&harness, inventory, cx);
+
+        assert_eq!(
+            facts("Build", cx),
+            (false, false),
+            "the Main Worktree is a Worktree, and it is never removed"
+        );
+    }
+
+    /// A Group's Rename, Ungroup and Kill wait, with the Machine's reason, while a member's
+    /// Machine is not connected.
+    #[gpui::test]
+    fn group_edits_should_wait_while_a_members_machine_is_offline(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let reason = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                harness
+                    .manager
+                    .read(cx)
+                    .sidebar_items(cx)
+                    .into_iter()
+                    .find_map(|item| match item {
+                        crate::ui::workspace_sidebar::SidebarItem::Group(group) => {
+                            Some(group.edits_reason)
+                        }
+                        crate::ui::workspace_sidebar::SidebarItem::Workspace(_) => None,
+                    })
+                    .expect("the Group is presented")
+            })
+        };
+        assert_eq!(reason(cx), None);
+
+        harness.edits.set_connected(false);
+        harness.edits.set_error(spaceterm_core::CoreError::NotRunning);
+        let mut offline = grouped(Some(group("app", 1)));
+        offline.revision = 3;
+        publish_local(&harness, offline, cx);
+
+        assert!(reason(cx).is_some());
+    }
+
+    /// Group N Workspaces names a new Group and puts each selected Workspace in it, one edit at a
+    /// time on This Mac. A Workspace that was in another Group leaves it.
+    #[gpui::test]
+    fn grouping_a_selection_should_move_each_workspace_into_the_new_group(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Mutation;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let selection = vec![named(&harness, "Other", cx), named(&harness, "Build", cx)];
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_new_group(selection, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let disabled = spaceterm_ui::a11y_testing::A11yTree::read(cx)
+            .find("Create")
+            .is_some_and(|button| button["aria"]["disabled"] == true);
+        cx.simulate_input("  Team  ");
+        click("modal-action-group-name-confirm", cx);
+        let first = harness.edits.submitted();
+        harness
+            .edits
+            .answer(spaceterm_core::hierarchy::Outcome::Accepted { target: OTHER_WORKSPACE });
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(100));
+        cx.run_until_parked();
+        let groups: Vec<_> = harness
+            .edits
+            .submitted()
+            .into_iter()
+            .filter_map(|mutation| match mutation {
+                Mutation::SetWorkspaceGroup {
+                    workspace,
+                    group: Some(group),
+                    ..
+                } => Some((workspace, group)),
+                _ => None,
+            })
+            .collect();
+
+        assert!(disabled, "Create waits for a name");
+        assert_eq!(
+            first
+                .iter()
+                .filter(|mutation| matches!(mutation, Mutation::SetWorkspaceGroup { .. }))
+                .count(),
+            1,
+            "This Mac's second edit waits for the first answer"
+        );
+        assert_eq!(
+            groups
+                .iter()
+                .map(|(workspace, group)| (*workspace, group.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(OTHER_WORKSPACE, "Team"), (WORKSPACE, "Team")]
+        );
+        assert_ne!(groups[0].1.id, GROUP, "the selection forms a new Group");
+        assert_eq!(groups[0].1.id, groups[1].1.id);
+    }
 }
 
 #[path = "launch_tests.rs"]
