@@ -53,7 +53,7 @@ pub(crate) use direct_route::{
 };
 
 mod core_workspaces {
-    use std::collections::{BTreeMap, BTreeSet, VecDeque};
+    use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::sync::Arc;
@@ -2484,6 +2484,7 @@ mod core_workspaces {
                         .as_ref()
                         .and_then(|views| views.selection());
                     self.saved_views = Some(saved);
+                    self.redistribute_saved_views();
                     Ok(true)
                 }
                 Some(Err(error)) => Err(error),
@@ -2491,42 +2492,36 @@ mod core_workspaces {
             }
         }
 
-        /// This client's saved arrangement of `workspace`: its own saved Tab order and Pane
-        /// Layouts, then the saved Layout of each of its Tabs found under another Workspace. A Tab
-        /// keeps its identity when it moves, as when the upgrade to Workspace Groups split a
-        /// Workspace by Worktree, so its Layout and ratios follow it to its new Workspace.
+        /// This client's saved arrangement of `workspace`: its saved Tab order and Pane Layouts.
         pub(crate) fn saved_arrangement(
             &self,
             workspace: &spaceterm_core::hierarchy::Workspace,
         ) -> Option<spaceterm_core::client_view::WorkspaceView> {
-            let saved = self.saved_views.as_ref()?;
-            let own = saved
+            self.saved_views
+                .as_ref()?
                 .workspaces
                 .iter()
-                .find(|view| view.workspace == workspace.id);
-            let mut tabs = own.map(|view| view.tabs.clone()).unwrap_or_default();
-            for view in saved
-                .workspaces
-                .iter()
-                .filter(|view| view.workspace != workspace.id)
-            {
-                for tab in &view.tabs {
-                    if workspace
-                        .tabs
-                        .iter()
-                        .any(|candidate| candidate.id == tab.tab)
-                        && !tabs.iter().any(|kept| kept.tab == tab.tab)
-                    {
-                        tabs.push(tab.clone());
-                    }
-                }
+                .find(|view| view.workspace == workspace.id)
+                .cloned()
+        }
+
+        /// Moves each saved Tab view to the Workspace that holds its Tab in the server's live
+        /// inventory. A Tab keeps its identity when it moves, as when the upgrade to Workspace
+        /// Groups split a Workspace by Worktree, so its Layout and ratios follow it to its new
+        /// Workspace, detached or not, before saving its old Workspace's arrangement drops it.
+        fn redistribute_saved_views(&mut self) {
+            if self.standing_in {
+                return;
             }
-            (own.is_some() || !tabs.is_empty()).then_some(
-                spaceterm_core::client_view::WorkspaceView {
-                    workspace: workspace.id,
-                    tabs,
-                },
-            )
+            let Some(inventory) = self.latest.as_ref() else {
+                return;
+            };
+            for view in [self.saved_views.as_mut(), self.last_saved_view.as_mut()]
+                .into_iter()
+                .flatten()
+            {
+                redistribute_tab_views(view, inventory);
+            }
         }
 
         pub(crate) fn save_arrangements(
@@ -3305,6 +3300,7 @@ mod core_workspaces {
             // that read it.
             if snapshot.inventory.is_some() && self.latest != snapshot.inventory {
                 self.latest.clone_from(&snapshot.inventory);
+                self.redistribute_saved_views();
                 poll.changed = true;
             }
             if self.retains_copies
@@ -3760,6 +3756,45 @@ mod core_workspaces {
         Pane,
         Tab,
         Workspace,
+    }
+
+    /// Moves each Tab view in `view` to the Workspace whose Tabs include it in `inventory`. A
+    /// Tab no Workspace holds stays where it is.
+    fn redistribute_tab_views(
+        view: &mut spaceterm_core::client_view::ClientView,
+        inventory: &Inventory,
+    ) {
+        let holders: HashMap<Id, Id> = inventory
+            .workspaces
+            .iter()
+            .flat_map(|workspace| workspace.tabs.iter().map(|tab| (tab.id, workspace.id)))
+            .collect();
+        let mut moved = Vec::new();
+        for saved in &mut view.workspaces {
+            saved.tabs.retain(|tab| match holders.get(&tab.tab) {
+                Some(&holder) if holder != saved.workspace => {
+                    moved.push((holder, tab.clone()));
+                    false
+                }
+                _ => true,
+            });
+        }
+        for (holder, tab) in moved {
+            match view
+                .workspaces
+                .iter_mut()
+                .find(|saved| saved.workspace == holder)
+            {
+                Some(saved) if saved.tabs.iter().any(|kept| kept.tab == tab.tab) => {}
+                Some(saved) => saved.tabs.push(tab),
+                None => view
+                    .workspaces
+                    .push(spaceterm_core::client_view::WorkspaceView {
+                        workspace: holder,
+                        tabs: vec![tab],
+                    }),
+            }
+        }
     }
 
     impl WorkspaceCloseApproval {
