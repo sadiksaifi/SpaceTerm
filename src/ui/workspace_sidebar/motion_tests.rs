@@ -75,7 +75,7 @@ fn group(members: Vec<WorkspaceRowViewModel>) -> SidebarItem {
         name: "app".into(),
         expanded: true,
         members,
-        edits_reason: None,
+        edits_blocker: None,
         creates: true,
     })
 }
@@ -349,7 +349,7 @@ fn activating_a_member_as_its_group_discloses_should_move_the_selection_whole_in
         name: "app".into(),
         expanded: false,
         members: members(false),
-        edits_reason: None,
+        edits_blocker: None,
         creates: true,
     });
     items(
@@ -541,7 +541,7 @@ fn collapsing_a_group_should_close_its_members_in_one_motion(cx: &mut TestAppCon
             name: "app".into(),
             expanded: false,
             members: members(),
-            edits_reason: None,
+            edits_blocker: None,
             creates: true,
         })],
         cx,

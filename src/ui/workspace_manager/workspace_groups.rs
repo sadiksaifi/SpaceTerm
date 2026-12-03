@@ -20,7 +20,7 @@ use spaceterm_ui::{
 use super::*;
 use crate::ui::workspace_groups::{self, Entry, EntryKey, Placed};
 use crate::ui::workspace_sidebar::{
-    GroupId, GroupMenuCommand, GroupRowViewModel, ItemKey, SidebarItem,
+    GroupEditsBlocker, GroupId, GroupMenuCommand, GroupRowViewModel, ItemKey, SidebarItem,
 };
 use crate::ui::workspaces::{
     OutcomeOwner, WorkspaceEditNotifications, WorkspaceEditSource, WorkspaceRefusalReason,
@@ -136,13 +136,18 @@ impl WorkspaceManager {
                             row
                         })
                         .collect();
-                    let edits_reason = self.group_holders_blocker(entry.id);
+                    let edits_blocker =
+                        self.group_holder_blocking(entry.id)
+                            .map(|(machine, reason)| GroupEditsBlocker {
+                                machine: self.machine_name(machine, cx),
+                                reason,
+                            });
                     Some(SidebarItem::Group(GroupRowViewModel {
                         group: entry.id,
                         name,
                         expanded: !self.collapsed_groups().contains(&entry.id),
                         members,
-                        edits_reason,
+                        edits_blocker,
                         creates,
                     }))
                 }
@@ -669,12 +674,34 @@ impl WorkspaceManager {
     /// Machine's reason. Rename Group and Ungroup change every holder or none, so one holder
     /// that isn't connected holds them all.
     pub(super) fn group_holders_blocker(&self, group: Id) -> Option<&'static str> {
+        self.group_holder_blocking(group).map(|(_, reason)| reason)
+    }
+
+    /// The first Machine holding `group` whose Core can't take an edit now, with its reason.
+    fn group_holder_blocking(&self, group: Id) -> Option<(MachineKey, &'static str)> {
         self.holder_machines(group).into_iter().find_map(|machine| {
             let Some(binding) = self.binding.get(machine) else {
-                return Some("The Machine is no longer available.");
+                return Some((machine, "The Machine is no longer available."));
             };
-            binding.group_edit_blocker()
+            binding.group_edit_blocker().map(|reason| (machine, reason))
         })
+    }
+
+    /// The name this window presents for `machine`: a paired Machine's own, else this
+    /// computer's.
+    fn machine_name(&self, machine: MachineKey, cx: &App) -> SharedString {
+        self.binding
+            .origin(machine)
+            .and_then(super::MachineOrigin::remote_name)
+            .map_or_else(
+                || {
+                    crate::desktop_profile::DesktopPresentation::get(cx)
+                        .wording()
+                        .this_computer
+                        .into()
+                },
+                SharedString::from,
+            )
     }
 
     /// Sends `edit`'s change to every Core this window reaches that holds `group`, checking

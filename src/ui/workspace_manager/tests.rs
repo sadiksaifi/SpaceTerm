@@ -14196,7 +14196,7 @@ mod workspace_repositories {
                 .into_iter()
                 .find_map(|item| match item {
                     crate::ui::workspace_sidebar::SidebarItem::Group(group) => {
-                        Some(group.edits_reason)
+                        Some(group.edits_blocker)
                     }
                     crate::ui::workspace_sidebar::SidebarItem::Workspace(_) => None,
                 })
@@ -14463,7 +14463,7 @@ mod workspace_repositories {
                     .into_iter()
                     .find_map(|item| match item {
                         crate::ui::workspace_sidebar::SidebarItem::Group(group) => {
-                            Some(group.edits_reason)
+                            Some(group.edits_blocker)
                         }
                         crate::ui::workspace_sidebar::SidebarItem::Workspace(_) => None,
                     })
@@ -14481,6 +14481,53 @@ mod workspace_repositories {
         publish_local(&harness, offline, cx);
 
         assert!(reason(cx).is_some());
+    }
+
+    /// While This Mac isn't connected, the Group menu's Rename Group and Ungroup are disabled
+    /// and each names the Machine they wait for, with its reason as their description.
+    #[gpui::test]
+    fn group_wide_edits_should_name_the_machine_they_wait_for(cx: &mut TestAppContext) {
+        use spaceterm_ui::a11y_testing::A11yTree;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        harness.edits.set_connected(false);
+        harness
+            .edits
+            .set_error(spaceterm_core::CoreError::NotRunning);
+        let mut offline = grouped(Some(group("app", 1)));
+        offline.revision = 3;
+        publish_local(&harness, offline, cx);
+        let mut bytes = [0; 8];
+        bytes.copy_from_slice(&GROUP[..8]);
+        let number = u64::from_le_bytes(bytes) | (1 << 63);
+        let row = &*format!("group-row-name-{number}").leak();
+        cx.update(|window, _| window.activate_window());
+        right_click(row, cx);
+        cx.run_until_parked();
+
+        let machine = cx.update(|_, cx| {
+            crate::desktop_profile::DesktopPresentation::get(cx)
+                .wording()
+                .this_computer
+        });
+        let tree = A11yTree::read(cx);
+        for label in ["Rename Group\u{2026}", "Ungroup"] {
+            let item = tree.node(label);
+            assert_eq!(item["aria"]["disabled"], true, "{label} waits");
+            assert!(
+                item["aria"]["description"]
+                    .as_str()
+                    .is_some_and(|description| description.starts_with(&format!("{machine}: "))),
+                "{label} says why"
+            );
+        }
+        assert!(tree.find(&format!("{machine} unavailable")).is_some());
+        for selector in ["group-menu-rename-detail", "group-menu-ungroup-detail"] {
+            assert!(
+                cx.debug_bounds(selector).is_some(),
+                "{selector} names the Machine it waits for"
+            );
+        }
     }
 
     /// Group N Workspaces names a new Group and puts each selected Workspace in it, one edit at a

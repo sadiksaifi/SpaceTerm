@@ -249,12 +249,19 @@ pub(super) struct GroupRowViewModel {
     pub(super) expanded: bool,
     /// The members this client presents, in its order.
     pub(super) members: Vec<WorkspaceRowViewModel>,
-    /// Why Rename Group and Ungroup wait: the reason of a Machine holding the Group that is not
-    /// connected, detached members included, or `None` while every one takes edits. Kill waits
-    /// only for the members it closes.
-    pub(super) edits_reason: Option<&'static str>,
+    /// Why Rename Group and Ungroup wait: a Machine holding the Group that is not connected,
+    /// detached members included, or `None` while every one takes edits. Kill waits only for
+    /// the members it closes.
+    pub(super) edits_blocker: Option<GroupEditsBlocker>,
     /// Whether this client can create a Workspace now.
     pub(super) creates: bool,
+}
+
+/// A Machine holding a Group that takes no edits now, and why.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct GroupEditsBlocker {
+    pub(super) machine: SharedString,
+    pub(super) reason: &'static str,
 }
 
 /// One top-level item of the sidebar: a Workspace in no Group, or a Group with its members.

@@ -817,7 +817,7 @@ impl WorkspaceSidebar {
             name,
             expanded,
             members,
-            edits_reason,
+            edits_blocker,
             creates,
         } = group;
         let number = group_number(id);
@@ -962,7 +962,7 @@ impl WorkspaceSidebar {
                 });
             });
         let rows: Vec<&WorkspaceRowViewModel> = members.iter().collect();
-        let entries = group_menu_entries(expanded, edits_reason, creates, &rows);
+        let entries = group_menu_entries(expanded, edits_blocker, creates, &rows);
         let menu = self.row_menu(
             key,
             format!("group-menu-controls-{number}"),
@@ -2256,12 +2256,17 @@ fn workspace_batch_menu_entries(
 /// A Group row's menu.
 fn group_menu_entries(
     expanded: bool,
-    edits_reason: Option<&'static str>,
+    edits_blocker: Option<GroupEditsBlocker>,
     creates: bool,
     members: &[&WorkspaceRowViewModel],
 ) -> Vec<MenuEntry<GroupRowCommand>> {
-    let with_reason = |entry: MenuEntry<GroupRowCommand>| match edits_reason {
-        Some(reason) => entry.disabled(true).description(reason),
+    // As a batch Kill does, the entry names the Machine it waits for, and its description says
+    // why.
+    let with_reason = |entry: MenuEntry<GroupRowCommand>| match &edits_blocker {
+        Some(GroupEditsBlocker { machine, reason }) => entry
+            .disabled(true)
+            .detail(format!("{machine} unavailable"))
+            .description(format!("{machine}: {reason}")),
         None => entry,
     };
     let mut entries = vec![
