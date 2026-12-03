@@ -13,8 +13,6 @@ use super::message::{
     EffectDone, Fatal, Frame, FrameAck, Input, InventoryRevision, PaneMessage, Ping, Pong, Reply,
     Request, View,
 };
-use super::version::ProtocolVersion;
-use crate::update::facts::UpdateFacts;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 const MORE: u8 = 0x80;
@@ -37,21 +35,14 @@ pub enum Kind {
     BulkReply = 0x42,
     Frame = 0x43,
     Pane = 0x44,
-    Inventory = 0x45,
     CorePing = 0x46,
     CorePong = 0x47,
     Goodbye = 0x48,
     Accessibility = 0x49,
-    UpdateFacts = 0x4a,
-    /// The inventory with [`crate::repository::DirectoryFacts::inside_git_directory`]. Since
-    /// work [`super::inventory_1_0::MINOR_GIT_DIRECTORY_INVENTORY`], which sends it in place of
-    /// [`Kind::Inventory`].
-    GitDirectoryInventory = 0x4b,
-    /// The update facts with what only the Core's update engine knows. Since work
-    /// [`crate::update::facts::MINOR_DETAILED_FACTS`].
+    /// The update facts with what only the Core's update engine knows.
     DetailedUpdateFacts = 0x4c,
-    /// Work 1.6 inventory adds the latest foreground and close work for each Pane.
-    PaneActivityInventory = 0x4d,
+    /// The inventory, followed by the latest foreground and close work of each Pane.
+    Inventory = 0x4d,
 }
 
 impl Kind {
@@ -71,15 +62,12 @@ impl Kind {
             0x42 => Self::BulkReply,
             0x43 => Self::Frame,
             0x44 => Self::Pane,
-            0x45 => Self::Inventory,
             0x46 => Self::CorePing,
             0x47 => Self::CorePong,
             0x48 => Self::Goodbye,
             0x49 => Self::Accessibility,
-            0x4a => Self::UpdateFacts,
-            0x4b => Self::GitDirectoryInventory,
             0x4c => Self::DetailedUpdateFacts,
-            0x4d => Self::PaneActivityInventory,
+            0x4d => Self::Inventory,
             _ => return None,
         })
     }
@@ -109,10 +97,7 @@ impl Kind {
             Self::Frame => limits::MAX_UPDATE_BYTES,
             Self::Accessibility => limits::MAX_ACCESSIBILITY_BYTES,
             Self::Pane => limits::MAX_PANE_EVENT_BYTES,
-            Self::Inventory | Self::GitDirectoryInventory | Self::PaneActivityInventory => {
-                limits::MAX_INVENTORY_BYTES
-            }
-            Self::UpdateFacts => limits::MAX_UPDATE_FACTS_BYTES,
+            Self::Inventory => limits::MAX_INVENTORY_BYTES,
             Self::DetailedUpdateFacts => limits::MAX_DETAILED_UPDATE_FACTS_BYTES,
         }
     }
@@ -243,8 +228,7 @@ pub fn encode_core(message: &CoreMessage) -> Result<WireMessage, EncodeError> {
         CoreMessage::Frame(value) => encode(Kind::Frame, value),
         CoreMessage::Accessibility(value) => encode(Kind::Accessibility, value),
         CoreMessage::Pane(value) => encode(Kind::Pane, value),
-        CoreMessage::Inventory(value) => encode_pane_activity_inventory(value),
-        CoreMessage::UpdateFacts(value) => encode(Kind::UpdateFacts, value),
+        CoreMessage::Inventory(value) => encode_inventory(value),
         CoreMessage::DetailedUpdateFacts(value) => encode(Kind::DetailedUpdateFacts, value),
         CoreMessage::Ping(value) => encode(Kind::CorePing, value),
         CoreMessage::Pong(value) => encode(Kind::CorePong, value),
@@ -252,39 +236,15 @@ pub fn encode_core(message: &CoreMessage) -> Result<WireMessage, EncodeError> {
     }
 }
 
-/// `revision` as a connection whose admission selected the work version `work` reads it. A
-/// sender never sends anything the selected minor lacks (ADR 0035). [`encode_core`] encodes
-/// the current version.
-pub fn encode_inventory(
-    revision: InventoryRevision,
-    work: ProtocolVersion,
-) -> Result<WireMessage, EncodeError> {
-    let since = ProtocolVersion {
-        major: 1,
-        minor: super::inventory_1_0::MINOR_GIT_DIRECTORY_INVENTORY,
-    };
-    if work >= super::capability::Capability::PaneActivity.since().1 {
-        encode_pane_activity_inventory(&revision)
-    } else if work >= since {
-        encode(Kind::GitDirectoryInventory, &revision)
-    } else {
-        encode(
-            Kind::Inventory,
-            &super::inventory_1_0::InventoryRevision::from(revision),
-        )
-    }
-}
-
-/// The released inventory shape followed by one activity observation per Pane, in inventory order.
+/// The inventory followed by one activity observation per Pane, in inventory order. Retained
+/// organization never holds activity, so it stays outside [`crate::hierarchy::Pane`]'s encoding.
 #[derive(Serialize, Deserialize)]
 struct PaneActivityInventory<Revision> {
     revision: Revision,
     activity: Vec<Option<crate::hierarchy::PaneActivity>>,
 }
 
-fn encode_pane_activity_inventory(
-    revision: &InventoryRevision,
-) -> Result<WireMessage, EncodeError> {
+fn encode_inventory(revision: &InventoryRevision) -> Result<WireMessage, EncodeError> {
     let activity = revision
         .inventory
         .workspaces
@@ -294,12 +254,12 @@ fn encode_pane_activity_inventory(
         .map(|pane| pane.activity)
         .collect();
     encode(
-        Kind::PaneActivityInventory,
+        Kind::Inventory,
         &PaneActivityInventory { revision, activity },
     )
 }
 
-fn decode_pane_activity_inventory(body: &[u8]) -> Result<InventoryRevision, DecodeError> {
+fn decode_inventory(body: &[u8]) -> Result<InventoryRevision, DecodeError> {
     let PaneActivityInventory {
         mut revision,
         activity,
@@ -430,16 +390,7 @@ impl Assembler {
                 CoreMessage::Accessibility(Box::new(decode::<AccessibilityMessage>(&body)?))
             }
             Kind::Pane => CoreMessage::Pane(decode::<PaneMessage>(&body)?),
-            Kind::Inventory => CoreMessage::Inventory(Box::new(
-                decode::<super::inventory_1_0::InventoryRevision>(&body)?.into(),
-            )),
-            Kind::GitDirectoryInventory => {
-                CoreMessage::Inventory(Box::new(decode::<InventoryRevision>(&body)?))
-            }
-            Kind::PaneActivityInventory => {
-                CoreMessage::Inventory(Box::new(decode_pane_activity_inventory(&body)?))
-            }
-            Kind::UpdateFacts => CoreMessage::UpdateFacts(Box::new(decode::<UpdateFacts>(&body)?)),
+            Kind::Inventory => CoreMessage::Inventory(Box::new(decode_inventory(&body)?)),
             Kind::DetailedUpdateFacts => {
                 CoreMessage::DetailedUpdateFacts(Box::new(decode::<
                     crate::update::facts::DetailedUpdateFacts,

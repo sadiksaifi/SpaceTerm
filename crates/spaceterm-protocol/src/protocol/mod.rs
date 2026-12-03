@@ -7,7 +7,6 @@
 pub mod admission;
 pub mod capability;
 pub mod frame;
-pub mod inventory_1_0;
 pub mod limits;
 pub mod message;
 pub mod operation;

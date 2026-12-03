@@ -1,6 +1,6 @@
 use super::*;
 use crate::protocol::frame::Assembler;
-use crate::protocol::{Kind, RawFrame, ScreenUpdate};
+use crate::protocol::{RawFrame, ScreenUpdate};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 struct State(u64);
@@ -873,92 +873,4 @@ fn semantic_messages_are_encoded_one_per_turn() {
         assert_eq!(encoded.load(Ordering::Relaxed), turn);
     }
     assert!(take(&outbox).is_none());
-}
-
-#[test]
-fn inventory_goes_out_as_the_selected_work_version_has_it() {
-    let revision = || InventoryRevision {
-        inventory: crate::hierarchy::State::empty().inventory,
-        next_sequence: 1,
-    };
-    for (work, kind) in [
-        (ProtocolVersion { major: 1, minor: 0 }, Kind::Inventory),
-        (
-            ProtocolVersion { major: 1, minor: 5 },
-            Kind::GitDirectoryInventory,
-        ),
-        (crate::protocol::version::WORK, Kind::PaneActivityInventory),
-    ] {
-        let outbox = Outbox::new(Arc::new(|| {}), work);
-        outbox.inventory(revision()).unwrap();
-        let (frame, _) = outbox.next_frame().unwrap();
-        assert_eq!(frame[4], kind as u8);
-    }
-}
-
-#[test]
-fn replies_go_out_as_the_selected_work_version_has_them() {
-    use crate::worktree::Error;
-    for (work, read) in [
-        (ProtocolVersion { major: 1, minor: 0 }, Error::Changed),
-        (crate::protocol::version::WORK, Error::ChangedAfterClosing),
-    ] {
-        let outbox = Outbox::new(Arc::new(|| {}), work);
-        outbox.begin(RequestId(1)).unwrap();
-        outbox
-            .reply(
-                RequestId(1),
-                Ok(ReplyBody::Worktree(Err(Error::ChangedAfterClosing))),
-            )
-            .unwrap();
-        let (frame, _) = outbox.next_frame().unwrap();
-        let message = Assembler::default()
-            .core(RawFrame::parse(&frame).unwrap())
-            .unwrap();
-        let Some(CoreMessage::Reply(reply)) = message else {
-            panic!("not a reply");
-        };
-        assert!(matches!(reply.result, Ok(ReplyBody::Worktree(Err(error))) if error == read));
-    }
-}
-
-#[test]
-fn resolving_a_reorder_on_an_older_link_refuses_instead_of_sending_the_new_variant() {
-    use crate::hierarchy::{Mutation, Outcome, RetainedOutcome, TabPosition};
-
-    let receipt = RetainedOutcome {
-        sequence: 1,
-        mutation: Mutation::ReorderTab {
-            workspace: [1; 32],
-            tab: [2; 32],
-            position: TabPosition::Index(0),
-        },
-        outcome: Outcome::Accepted { target: [2; 32] },
-    };
-    for (work, expected) in [
-        (
-            ProtocolVersion { major: 1, minor: 5 },
-            Err(Refusal::Unsupported),
-        ),
-        (crate::protocol::version::WORK, Ok(receipt.clone())),
-    ] {
-        let outbox = Outbox::new(Arc::new(|| {}), work);
-        let id = RequestId(1);
-        outbox.begin(id).unwrap();
-        outbox
-            .reply(id, Ok(ReplyBody::Outcome(receipt.clone())))
-            .unwrap();
-        let (frame, _) = outbox.next_frame().unwrap();
-        let Some(CoreMessage::Reply(reply)) = Assembler::default()
-            .core(RawFrame::parse(&frame).unwrap())
-            .unwrap()
-        else {
-            panic!("expected a Resolve reply");
-        };
-        let actual = reply.result.map(|body| match body {
-            ReplyBody::Outcome(receipt) => receipt,
-            _ => panic!("expected a retained outcome"),
-        });
-        assert_eq!(actual, expected);
-    }
 }

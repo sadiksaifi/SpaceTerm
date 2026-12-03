@@ -397,18 +397,13 @@ impl PaneService for HostService {
             .is_some_and(|operation| operation.lease.granted())
         {
             if let Some(outbox) = idle.connections.get(&peer.connection) {
-                let event = if outbox.work().minor >= crate::idle_restart::MINOR {
+                let _ = outbox.pane(
+                    input.channel,
                     crate::protocol::PaneEvent::InputRestarting {
                         channel: input.channel,
                         serial: input.serial,
-                    }
-                } else {
-                    crate::protocol::PaneEvent::Input {
-                        serial: input.serial,
-                        outcome: crate::protocol::InputOutcome::Discarded(Refusal::ServiceBusy),
-                    }
-                };
-                let _ = outbox.pane(input.channel, event);
+                    },
+                );
             }
             return;
         }
@@ -566,15 +561,6 @@ impl crate::service::lane::LaneHost for HostLane {
         }
         let sessions = panes.sessions();
         let observations = if idle_restart {
-            // Older clients cannot retain a typed restarting refusal. Their live connection
-            // withholds idle admission; the zero-session rule still applies.
-            if idle
-                .connections
-                .values()
-                .any(|outbox| outbox.work().minor < crate::idle_restart::MINOR)
-            {
-                return Err(CoreError::Changed);
-            }
             panes.idle_sessions().ok_or(CoreError::Changed)?
         } else {
             if !sessions.is_empty() {
@@ -623,11 +609,6 @@ impl crate::service::lane::LaneHost for HostLane {
             || sessions != expected
             || self.requested.load(Ordering::Acquire)
             || self.stop.stopping()
-            || (operation.idle
-                && idle
-                    .connections
-                    .values()
-                    .any(|outbox| outbox.work().minor < crate::idle_restart::MINOR))
         {
             if operation.lease.granted() {
                 operation.lease.refuse();
@@ -660,18 +641,10 @@ impl crate::service::lane::LaneHost for HostLane {
             .is_some_and(|operation| operation.lease.granted())
     }
     fn working(&self) -> u32 {
-        let panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
-        if self
-            .idle
+        self.panes
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .connections
-            .values()
-            .any(|outbox| outbox.work().minor < crate::idle_restart::MINOR)
-        {
-            return u32::try_from(panes.sessions().len()).unwrap_or(u32::MAX);
-        }
-        panes.working()
+            .working()
     }
     fn thaw_idle_grant(&self) {
         let _panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
@@ -1342,11 +1315,7 @@ fn serve_local(
     let carrier = UnixCarrier::new(stream).map_err(|_| CoreError::Protocol)?;
     serve_admitted(
         Box::new(carrier),
-        Served {
-            peer,
-            name,
-            work: status.work,
-        },
+        Served { peer, name },
         Outbox::new(wake, status.work),
         waker,
         environment,
@@ -1401,7 +1370,6 @@ pub(crate) fn spawn_network(
 pub(crate) struct Served {
     pub(crate) peer: Peer,
     pub(crate) name: ClientName,
-    pub(crate) work: crate::protocol::version::ProtocolVersion,
 }
 
 /// How often a work connection's facts follower checks that its connection still runs.
@@ -1414,43 +1382,20 @@ struct FactsFollower {
     ended: Arc<AtomicBool>,
 }
 
-/// One message of the update facts a work connection reads.
-enum FollowedFacts {
-    Facts(crate::update::facts::UpdateFacts),
-    Detailed(crate::update::facts::DetailedUpdateFacts),
-}
 impl FactsFollower {
-    /// Follows `source` for a connection whose admission selected `work`, which reads the
-    /// facts as that version has them.
-    fn start(
-        source: Arc<dyn crate::update::source::FactsSource>,
-        outbox: Outbox,
-        work: crate::protocol::version::ProtocolVersion,
-    ) -> Self {
+    /// Follows `source` for one work connection, which reads the detailed update facts.
+    fn start(source: Arc<dyn crate::update::source::FactsSource>, outbox: Outbox) -> Self {
         let ended = Arc::new(AtomicBool::new(false));
-        // A connection that selected the detailed facts' minor gets them in place of the facts.
-        let detailed = work.minor >= crate::update::facts::MINOR_DETAILED_FACTS;
-        // The facts once their revision differs from `revision`, or now without one, as the
-        // message this connection reads. None once the server stops.
-        let next = move |revision: Option<u64>| -> Option<(u64, FollowedFacts)> {
-            if detailed {
-                let next = match revision {
-                    None => source.detailed(),
-                    Some(revision) => source.wait_detailed(revision, FOLLOW_RECHECK)?,
-                };
-                Some((next.facts.revision, FollowedFacts::Detailed(next)))
-            } else {
-                let next = match revision {
-                    None => source.facts(),
-                    Some(revision) => source.wait(revision, FOLLOW_RECHECK)?,
-                };
-                Some((next.revision, FollowedFacts::Facts(next.for_selected(work))))
-            }
+        // The facts once their revision differs from `revision`, or now without one. None once
+        // the server stops.
+        let next = move |revision: Option<u64>| {
+            let next = match revision {
+                None => source.detailed(),
+                Some(revision) => source.wait_detailed(revision, FOLLOW_RECHECK)?,
+            };
+            Some((next.facts.revision, next))
         };
-        let deliver = |outbox: &Outbox, message: FollowedFacts| match message {
-            FollowedFacts::Facts(facts) => outbox.update_facts(facts).is_ok(),
-            FollowedFacts::Detailed(detailed) => outbox.detailed_update_facts(detailed).is_ok(),
-        };
+        let deliver = |outbox: &Outbox, detailed| outbox.detailed_update_facts(detailed).is_ok();
         let mut sent = next(None).map(|(revision, message)| {
             let _ = deliver(&outbox, message);
             revision
@@ -1487,25 +1432,19 @@ impl Drop for FactsFollower {
     }
 }
 
-/// Serves one admitted connection on this thread until it ends. When its selected version has
-/// [`crate::protocol::capability::Capability::UpdateFacts`], its first message is the update
-/// facts, and it receives them again after every change.
+/// Serves one admitted connection on this thread until it ends. Its first message is the
+/// detailed update facts, and it receives them again after every change.
 pub(crate) fn serve_admitted(
     carrier: Box<dyn crate::connection::carrier::Carrier>,
-    Served { peer, name, work }: Served,
+    Served { peer, name }: Served,
     outbox: Outbox,
     waker: Waker,
     environment: &Environment,
 ) {
-    use crate::protocol::capability::{Capabilities, Capability, Unavailable};
-    let receives_facts = Capabilities::new(Ok(work), Err(Unavailable::NotConnected))
-        .check(Capability::UpdateFacts)
-        .is_ok();
     let _facts = environment
         .facts
         .as_ref()
-        .filter(|_| receives_facts)
-        .map(|source| FactsFollower::start(Arc::clone(source), outbox.clone(), work));
+        .map(|source| FactsFollower::start(Arc::clone(source), outbox.clone()));
     environment
         .panes
         .lock()
@@ -1599,7 +1538,6 @@ mod tests {
                             pairing: None,
                         },
                         name: "Test".into(),
-                        work: crate::protocol::version::WORK,
                     },
                     Outbox::new(wake, crate::protocol::version::WORK),
                     waker,
@@ -1695,7 +1633,6 @@ mod tests {
                             pairing: None,
                         },
                         name: "Test".into(),
-                        work: crate::protocol::version::WORK,
                     },
                     Outbox::new(wake, crate::protocol::version::WORK),
                     waker,
@@ -1834,7 +1771,6 @@ mod tests {
                                     pairing: None,
                                 },
                                 name: "Test".into(),
-                                work,
                             },
                             Outbox::new(wake, work),
                             waker,
@@ -1910,43 +1846,9 @@ mod tests {
             connection.close();
         }
 
-        /// A connection whose selected work minor predates a fact value reads the nearest one
-        /// its minor has, so an older desktop's link never fails on a value it can't decode.
+        /// A work connection reads the facts inside the detailed facts.
         #[test]
-        fn a_work_1_0_connection_reads_a_same_version_restart_as_the_restart_it_knows() {
-            use crate::update::facts::Operation;
-            let board = Board::new();
-            board.0.lock().unwrap().operation = Some(Operation::RestartingSameVersion);
-            let environment = environment(&board);
-            let older = ProtocolVersion { major: 1, minor: 0 };
-            let connection = Connection::open(&environment, older);
-            assert_eq!(connection.events(1).first(), Some(&Some((1, 0))));
-            assert_eq!(
-                connection
-                    .link
-                    .update_facts()
-                    .and_then(|facts| facts.operation.clone()),
-                Some(Operation::Restarting {
-                    to: Version::parse("1.4.0").unwrap()
-                })
-            );
-            connection.close();
-            let current = Connection::open(&environment, crate::protocol::version::WORK);
-            assert_eq!(current.events(1).first(), Some(&Some((1, 0))));
-            assert_eq!(
-                current
-                    .link
-                    .update_facts()
-                    .and_then(|facts| facts.operation.clone()),
-                Some(Operation::RestartingSameVersion)
-            );
-            current.close();
-        }
-
-        /// A work 1.2 connection reads the facts inside the detailed facts, and a work 1.1
-        /// connection never receives the detailed facts.
-        #[test]
-        fn only_a_work_1_2_connection_receives_the_detailed_update_facts() {
+        fn a_work_connection_receives_the_detailed_update_facts() {
             let board = Board::new();
             let environment = environment(&board);
             let current = Connection::open(&environment, crate::protocol::version::WORK);
@@ -1962,26 +1864,6 @@ mod tests {
                 "a source without an engine counts every one"
             );
             current.close();
-            let older = ProtocolVersion { major: 1, minor: 1 };
-            let connection = Connection::open(&environment, older);
-            assert_eq!(connection.events(1).first(), Some(&Some((2, 1))));
-            assert!(connection.link.detailed_update_facts().is_none());
-            connection.close();
-        }
-
-        /// A selected version without the facts frame never receives it. Every capability is
-        /// 1.0 today, so only a version below 1.0 lacks it.
-        #[test]
-        fn a_connection_whose_version_lacks_the_facts_frame_never_receives_it() {
-            let board = Board::new();
-            let environment = environment(&board);
-            let older = ProtocolVersion { major: 0, minor: 9 };
-            let connection = Connection::open(&environment, older);
-            board.change(2, 1);
-            std::thread::sleep(FOLLOW_RECHECK + std::time::Duration::from_millis(200));
-            assert_eq!(connection.events(1), [None], "the inventory alone");
-            assert!(connection.link.update_facts().is_none());
-            connection.close();
         }
 
         /// An idle connection that closes while the facts stay unchanged releases its follower
@@ -3549,13 +3431,13 @@ mod idle_restart_tests {
         live: Arc<AtomicBool>,
     }
     impl World {
-        fn new(minor: u16) -> Self {
-            Self::with_live_session(minor, true)
+        fn new() -> Self {
+            Self::with_live_session(true)
         }
-        fn with_live_session(minor: u16, live: bool) -> Self {
-            Self::with_native(minor, live, false, false)
+        fn with_live_session(live: bool) -> Self {
+            Self::with_native(live, false, false)
         }
-        fn with_native(minor: u16, live: bool, native: bool, shutdown_error: bool) -> Self {
+        fn with_native(live: bool, native: bool, shutdown_error: bool) -> Self {
             let idle = Arc::new(Mutex::new(IdleHost::default()));
             let fence = Arc::new(AtomicBool::new(false));
             let requested = Arc::new(AtomicBool::new(false));
@@ -3592,10 +3474,7 @@ mod idle_restart_tests {
                 connection: [2; 32],
                 pairing: None,
             };
-            let outbox = Outbox::new(
-                Arc::new(|| {}),
-                crate::protocol::version::ProtocolVersion { major: 1, minor },
-            );
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
             host.admitted(&peer, "fixture".into(), outbox.clone());
             let panes = Arc::new(Mutex::new(Box::new(host) as Box<dyn PaneService>));
             Self {
@@ -3652,7 +3531,7 @@ mod idle_restart_tests {
     }
     #[test]
     fn the_second_grant_rechecks_native_facts_and_thaws_on_refusal() {
-        let world = World::with_native(crate::idle_restart::MINOR, true, true, false);
+        let world = World::with_native(true, true, false);
         world.lease().unwrap();
         world.grant([5; 32], [6; 32]).unwrap();
         world.valid.store(false, Ordering::Release);
@@ -3669,8 +3548,8 @@ mod idle_restart_tests {
     }
     #[test]
     fn every_final_binding_or_policy_refusal_thaws_the_granted_population() {
-        for fault in 0..8 {
-            let world = World::with_native(crate::idle_restart::MINOR, true, true, false);
+        for fault in 0..7 {
+            let world = World::with_native(true, true, false);
             world.lease().unwrap();
             world.grant([5; 32], [6; 32]).unwrap();
             assert_eq!(world.frozen.load(Ordering::SeqCst), 1);
@@ -3684,25 +3563,13 @@ mod idle_restart_tests {
                 3 => {
                     world.lane.requested.store(true, Ordering::Release);
                 }
-                4 => {
-                    let mut peer = world.peer;
-                    peer.connection = [9; 32];
-                    world.lane.panes.lock().unwrap().admitted(
-                        &peer,
-                        "legacy".into(),
-                        Outbox::new(
-                            Arc::new(|| {}),
-                            crate::protocol::version::ProtocolVersion { major: 1, minor: 2 },
-                        ),
-                    );
-                }
-                5 => {}
-                6 => world.lane.stop.request(),
-                7 => world.live.store(false, Ordering::Release),
+                4 => {}
+                5 => world.lane.stop.request(),
+                6 => world.live.store(false, Ordering::Release),
                 _ => unreachable!(),
             }
             let result = world.lane.grant_stop(id, candidate, boot, &mut |_| {
-                if fault == 5 {
+                if fault == 4 {
                     Err(CoreError::Changed)
                 } else {
                     Ok(())
@@ -3722,7 +3589,7 @@ mod idle_restart_tests {
     #[test]
     fn shutdown_without_native_stop_thaws_even_when_pane_shutdown_fails() {
         for error in [false, true] {
-            let world = World::with_native(crate::idle_restart::MINOR, true, true, error);
+            let world = World::with_native(true, true, error);
             world.lease().unwrap();
             world.grant([5; 32], [6; 32]).unwrap();
             world.grant([5; 32], [6; 32]).unwrap();
@@ -3736,7 +3603,7 @@ mod idle_restart_tests {
     }
     #[test]
     fn input_after_the_lease_is_delivered_and_refuses_the_final_grant() {
-        let world = World::new(crate::idle_restart::MINOR);
+        let world = World::new();
         world.lease().unwrap();
         world.input();
         assert_eq!(world.delivered.load(Ordering::SeqCst), 1);
@@ -3747,7 +3614,7 @@ mod idle_restart_tests {
     fn an_idle_close_after_the_lease_refuses_the_final_stop_grant() {
         use crate::hierarchy::{CloseConfirmation, CloseTarget, ConfirmedPane};
 
-        let world = World::with_native(crate::protocol::version::WORK.minor, true, true, false);
+        let world = World::with_native(true, true, false);
         world.lease().unwrap();
         let pane = [9; 32];
         // This Pane has no Session, so closing it leaves the leased Session set intact.
@@ -3783,7 +3650,7 @@ mod idle_restart_tests {
     }
     #[test]
     fn input_after_the_grant_gets_a_typed_restarting_refusal_and_no_delivery() {
-        let world = World::with_live_session(crate::idle_restart::MINOR, false);
+        let world = World::with_live_session(false);
         world
             .lane
             .fence_automatic(false, OperationId([3; 16]), [5; 32], [6; 32], &mut |_| {
@@ -3808,46 +3675,16 @@ mod idle_restart_tests {
         ));
     }
     #[test]
-    fn an_idle_stop_is_bound_to_the_candidate_boot_and_supported_input_peer() {
-        let legacy = World::new(crate::idle_restart::MINOR - 1);
-        assert_eq!(legacy.lease(), Err(CoreError::Changed));
-        let world = World::new(crate::idle_restart::MINOR);
+    fn an_idle_stop_is_bound_to_the_candidate_boot() {
+        let world = World::new();
         world.lease().unwrap();
         assert_eq!(world.grant([7; 32], [6; 32]), Err(CoreError::Changed));
         assert_eq!(world.grant([5; 32], [7; 32]), Err(CoreError::Changed));
         assert_eq!(world.grant([5; 32], [6; 32]), Err(CoreError::Changed));
     }
     #[test]
-    fn a_work_1_2_peer_joining_after_the_lease_refuses_before_policy_or_stop() {
-        let world = World::new(crate::idle_restart::MINOR);
-        world.lease().unwrap();
-        let mut legacy = world.peer;
-        legacy.connection = [8; 32];
-        world.lane.panes.lock().unwrap().admitted(
-            &legacy,
-            "old peer".into(),
-            Outbox::new(
-                Arc::new(|| {}),
-                crate::protocol::version::ProtocolVersion { major: 1, minor: 2 },
-            ),
-        );
-        let mut checked = 0;
-        let result = world
-            .lane
-            .grant_stop(OperationId([3; 16]), [5; 32], [6; 32], &mut |_| {
-                checked += 1;
-                Ok(())
-            });
-        assert_eq!(result, Err(CoreError::Changed));
-        assert_eq!(
-            checked, 0,
-            "an unsupported peer must be refused before native Stop policy"
-        );
-        assert!(!world.lane.idle_granted());
-    }
-    #[test]
     fn a_native_refusal_never_grants_stop_and_input_still_reaches_the_session() {
-        let world = World::new(crate::idle_restart::MINOR);
+        let world = World::new();
         world.lease().unwrap();
         assert_eq!(world.grant([5; 32], [6; 32]), Err(CoreError::Changed));
         assert!(!world.lane.idle_granted());

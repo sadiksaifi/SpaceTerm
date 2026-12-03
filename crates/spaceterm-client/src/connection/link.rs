@@ -89,14 +89,6 @@ impl From<RequestError> for crate::CoreError {
     }
 }
 
-pub(crate) fn supports_work(
-    work: Option<crate::protocol::version::ProtocolVersion>,
-    capability: crate::protocol::capability::Capability,
-) -> bool {
-    let (_, since) = capability.since();
-    work.is_some_and(|work| work >= since)
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Health {
     Live,
@@ -213,8 +205,7 @@ struct State {
     inventory: Option<(u64, Arc<InventoryRevision>)>,
     /// The newest update facts this link received.
     update_facts: Option<Arc<UpdateFacts>>,
-    /// The newest detailed update facts, from a Core whose work admission selected
-    /// [`crate::update::facts::MINOR_DETAILED_FACTS`] or later.
+    /// The newest detailed update facts this link received.
     detailed_update_facts: Option<Arc<crate::update::facts::DetailedUpdateFacts>>,
     /// Bytes of every frame received, headers included.
     received_bytes: u64,
@@ -317,8 +308,7 @@ impl CoreLink {
         self.lock().update_facts.clone()
     }
 
-    /// The newest detailed update facts. None from a Core older than work
-    /// [`crate::update::facts::MINOR_DETAILED_FACTS`], and before the first.
+    /// The newest detailed update facts. None before the first.
     pub fn detailed_update_facts(&self) -> Option<Arc<crate::update::facts::DetailedUpdateFacts>> {
         self.lock().detailed_update_facts.clone()
     }
@@ -393,20 +383,12 @@ impl CoreLink {
         self.request(Operation::PanePreviews { panes })
     }
 
-    /// Reads [`ReplyBody::PanePreviews`] with palette indexes in run styles. When the connection
-    /// selects Work 1.6, requests the same previews with palette colors resolved to RGB.
+    /// Reads [`ReplyBody::PanePreviews`] with palette indexes in run styles.
     pub fn read_pane_previews_with_palette(
         &self,
         panes: Vec<crate::hierarchy::Id>,
     ) -> Result<PendingReply, LinkError> {
-        if supports_work(
-            self.work(),
-            crate::protocol::capability::Capability::PanePreviewPalette,
-        ) {
-            self.request(Operation::PanePreviewsWithPalette { panes })
-        } else {
-            self.read_pane_previews(panes)
-        }
+        self.request(Operation::PanePreviewsWithPalette { panes })
     }
 
     /// Sends a request whose reply `then` receives on the I/O thread. `then` must not block.
@@ -608,11 +590,6 @@ impl CoreLink {
                 let _ = self.send(&ClientMessage::Pong(Pong { nonce }), true);
             }
             CoreMessage::Pong(_) => {}
-            CoreMessage::UpdateFacts(facts) => {
-                let facts: Arc<UpdateFacts> = Arc::from(facts);
-                self.lock().update_facts = Some(Arc::clone(&facts));
-                self.shared.events.deliver(LinkEvent::UpdateFacts(facts));
-            }
             // Every reader of the facts reads them from the detailed facts too.
             CoreMessage::DetailedUpdateFacts(detailed) => {
                 let facts = Arc::new(detailed.facts.clone());
@@ -800,12 +777,6 @@ impl State {
             },
             operation => operation,
         };
-        if operation
-            .required_capability()
-            .is_some_and(|capability| !supports_work(self.work, capability))
-        {
-            return Err(LinkError::Unsupported);
-        }
         if self.requests.len() >= limits::MAX_REQUESTS_IN_FLIGHT {
             return Err(LinkError::Busy);
         }

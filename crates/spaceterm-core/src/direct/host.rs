@@ -1848,11 +1848,7 @@ pub(crate) fn serve(
     };
     crate::host::serve_admitted(
         Box::new(carrier),
-        crate::host::Served {
-            peer,
-            name,
-            work: status.work,
-        },
+        crate::host::Served { peer, name },
         outbox,
         waker,
         environment,

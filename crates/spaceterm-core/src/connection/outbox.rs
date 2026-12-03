@@ -18,14 +18,13 @@
 //! lock, and so are semantic updates, one message per L1 turn.
 use super::Wake;
 use super::carrier::Priority;
-use crate::protocol::frame::{EncodeError, encode_core, encode_inventory};
+use crate::protocol::frame::{EncodeError, encode_core};
 use crate::protocol::screen::ScreenUpdate;
 use crate::protocol::version::ProtocolVersion;
 use crate::protocol::{
     AccessibilityMessage, Channel, CoreMessage, Fatal, Frame, InventoryRevision, PaneEvent,
     PaneMessage, Ping, Pong, Refusal, Reply, ReplyBody, RequestId, limits,
 };
-use crate::update::facts::UpdateFacts;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -242,19 +241,6 @@ impl Outbox {
         preview: Option<&Arc<()>>,
     ) -> Result<(), OutboxError> {
         let bulk = matches!(&result, Ok(body) if body.bulk());
-        let result = result.and_then(|body| {
-            if let ReplyBody::Outcome(outcome) = &body
-                && outcome.mutation.required_capability()
-                    == Some(crate::protocol::capability::Capability::ReorderTab)
-                && self.shared.work
-                    < crate::protocol::capability::Capability::ReorderTab
-                        .since()
-                        .1
-            {
-                return Err(Refusal::Unsupported);
-            }
-            Ok(body.for_selected(self.shared.work))
-        });
         let frames = encode(&CoreMessage::Reply(Box::new(Reply { id, result })))?;
         self.with(|state| {
             state.open()?;
@@ -314,12 +300,6 @@ impl Outbox {
     /// Queues a Pane event that leaves the channel open. Use [`Outbox::end`] for `Ended`,
     /// `SessionEnded`, `Failed`, `DirectoryUnavailable` and `Takeover`.
     pub fn pane(&self, channel: Channel, event: PaneEvent) -> Result<(), OutboxError> {
-        if matches!(event, PaneEvent::InputRestarting { .. })
-            && self.shared.work.minor < crate::idle_restart::MINOR
-        {
-            return Err(OutboxError::Misuse);
-        }
-
         let frames = encode(&CoreMessage::Pane(PaneMessage { channel, event }))?;
         self.with(|state| state.push_l1(Entry::Message(frames, None)))
     }
@@ -327,9 +307,7 @@ impl Outbox {
     /// Replaces any inventory revision not yet written. A reply queued after this call is
     /// written after the revision, so a deferred outcome never precedes the revision holding it.
     pub fn inventory(&self, revision: InventoryRevision) -> Result<(), OutboxError> {
-        let frames = encode_inventory(revision, self.shared.work)
-            .map(|wire| wire.frames)
-            .map_err(OutboxError::Encode)?;
+        let frames = encode(&CoreMessage::Inventory(Box::new(revision)))?;
         self.with(|state| {
             state.open()?;
             if !state.inventory_queued {
@@ -341,23 +319,7 @@ impl Outbox {
         })
     }
 
-    /// Replaces any update facts not yet written, keeping their place in L1.
-    pub fn update_facts(&self, facts: UpdateFacts) -> Result<(), OutboxError> {
-        let frames = encode(&CoreMessage::UpdateFacts(Box::new(facts)))?;
-        self.with(|state| {
-            state.open()?;
-            if !state.update_facts_queued {
-                state.push_l1(Entry::UpdateFacts)?;
-                state.update_facts_queued = true;
-            }
-            state.update_facts = Some(frames);
-            Ok(())
-        })
-    }
-
     /// Replaces any update facts not yet written with `detailed`, keeping their place in L1.
-    /// Only for a connection whose admission selected work
-    /// [`crate::update::facts::MINOR_DETAILED_FACTS`] or later.
     pub fn detailed_update_facts(
         &self,
         detailed: crate::update::facts::DetailedUpdateFacts,

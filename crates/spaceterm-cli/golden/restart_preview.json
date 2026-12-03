@@ -41,8 +41,8 @@
     {
       "code": "client_major_differs",
       "details": {
-        "client_major": 1,
-        "core_major": 2
+        "client_major": 2,
+        "core_major": 3
       },
       "message": "After this update, work commands need a CLI with SpaceTerm Core's protocol major."
     }

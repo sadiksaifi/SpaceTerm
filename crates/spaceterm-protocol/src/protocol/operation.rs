@@ -267,21 +267,6 @@ pub struct Restored {
 }
 
 impl Operation {
-    /// The work capability this request needs after its transport representation is chosen.
-    pub fn required_capability(&self) -> Option<super::capability::Capability> {
-        use super::capability::Capability;
-        match self {
-            Self::CloseIfIdle { .. } => Some(Capability::CloseIfIdle),
-            Self::Mutate { mutation, .. } => mutation.required_capability(),
-            Self::PanePreviews { .. } => Some(Capability::PanePreview),
-            Self::PanePreviewsWithPalette { .. } => Some(Capability::PanePreviewPalette),
-            Self::WorktreeRead(crate::worktree::Read::ContextWithDefault { .. }) => {
-                Some(Capability::WorktreeDefaultBranch)
-            }
-            _ => None,
-        }
-    }
-
     /// Checks the semantic bounds postcard cannot express.
     pub fn validate(&self) -> Result<(), Fatal> {
         match self {
@@ -311,26 +296,6 @@ impl Operation {
 }
 
 impl ReplyBody {
-    /// This reply as a connection whose admission selected the work version `work` reads it.
-    /// A sender never sends anything the selected minor lacks (ADR 0035).
-    #[must_use]
-    pub fn for_selected(self, work: super::version::ProtocolVersion) -> Self {
-        use crate::hierarchy::{Outcome, RetainedOutcome};
-        match self {
-            Self::Worktree(Err(error)) => Self::Worktree(Err(error.for_selected(work))),
-            Self::Outcome(RetainedOutcome {
-                sequence,
-                mutation,
-                outcome: Outcome::WorktreeFailed(error),
-            }) => Self::Outcome(RetainedOutcome {
-                sequence,
-                mutation,
-                outcome: Outcome::WorktreeFailed(error.for_selected(work)),
-            }),
-            body => body,
-        }
-    }
-
     /// Bulk replies travel at L2 in chunks of at most [`limits::BULK_CHUNK_BYTES`].
     pub fn bulk(&self) -> bool {
         matches!(

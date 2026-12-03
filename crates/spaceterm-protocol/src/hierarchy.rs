@@ -534,7 +534,7 @@ pub struct Pane {
     pub presentation: Option<Box<crate::pane::metadata::Snapshot>>,
     /// Live observation presence, excluded from retained Organization.
     pub observers: PaneObservers,
-    /// Published in the work 1.6 inventory frame. Older peers and retained inventory omit it.
+    /// Published after the inventory in its frame. Retained inventory omits it.
     #[serde(skip)]
     pub activity: Option<PaneActivity>,
     pub confirmed_directory: Option<PathBuf>,
@@ -598,7 +598,7 @@ pub enum PaneDestination {
     NewTab,
     /// The `side` of Pane `pane` in another Tab `tab` of the same Workspace.
     Beside { tab: Id, pane: Id, side: Side },
-    /// A new Tab before this existing Tab. Requires work 1.6.
+    /// A new Tab before this existing Tab.
     NewTabBefore(Id),
 }
 
@@ -700,7 +700,7 @@ pub enum Mutation {
         version: u64,
         directory: Option<PathBuf>,
     },
-    /// Move a Tab within its Workspace. Requires work 1.6.
+    /// Move a Tab within its Workspace.
     ReorderTab {
         workspace: Id,
         tab: Id,
@@ -739,7 +739,7 @@ pub enum TabPosition {
 
 impl Mutation {
     /// Requests a Pane or Tab close without confirmation, regardless of control ownership.
-    /// Core rechecks running work in the exact reviewed Sessions. Requires work 1.5.
+    /// Core rechecks running work in the exact reviewed Sessions.
     pub fn close_if_idle(target: CloseTarget, mut confirmation: CloseConfirmation) -> Self {
         confirmation.own_controls = Some(Vec::new());
         Self::Close {
@@ -750,20 +750,6 @@ impl Mutation {
 
     pub fn is_close_if_idle(&self) -> bool {
         matches!(self, Self::Close { confirmation, .. } if confirmation.is_close_if_idle())
-    }
-
-    /// The work capability a peer needs before accepting this edit.
-    pub fn required_capability(&self) -> Option<crate::protocol::capability::Capability> {
-        use crate::protocol::capability::Capability;
-        match self {
-            Self::ReorderTab { .. }
-            | Self::MovePane {
-                destination: PaneDestination::NewTabBefore(_),
-                ..
-            } => Some(Capability::ReorderTab),
-            _ if self.is_close_if_idle() => Some(Capability::CloseIfIdle),
-            _ => None,
-        }
     }
 
     /// Who controls what this mutation creates, for those that create work.

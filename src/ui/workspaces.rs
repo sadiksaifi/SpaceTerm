@@ -5045,8 +5045,15 @@ mod restart_tests {
             skipped: None,
             last_failure: None,
         };
+        let detailed = spaceterm_core::update::facts::DetailedUpdateFacts {
+            facts,
+            continuation: None,
+            working: 0,
+            restart: None,
+        };
         let wire =
-            protocol::frame::encode_core(&CoreMessage::UpdateFacts(Box::new(facts))).unwrap();
+            protocol::frame::encode_core(&CoreMessage::DetailedUpdateFacts(Box::new(detailed)))
+                .unwrap();
         for frame in wire.frames {
             link.receive(RawFrame::parse(&frame).unwrap(), Instant::now())
                 .unwrap();

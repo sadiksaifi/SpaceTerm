@@ -137,7 +137,7 @@ impl LinkSink for Wakes {
 pub(crate) struct WorkspaceSnapshot {
     pub inventory: Option<Inventory>,
     pub connected: bool,
-    /// Shared order applies after the first admission that supports it, including while offline.
+    /// Shared order applies after the first admission, including while offline.
     pub shared_tab_order: bool,
     pub pending: bool,
     pub pending_operation: Option<Mutation>,
@@ -488,11 +488,6 @@ fn run(
             wakes.link.store(false, Ordering::Release);
             // Validate the transport before opening this client's retained writers.
             let link = core.link(&|| !alive.load(Ordering::Acquire))?;
-            let shared_tab_order = link.work().is_some_and(|work| {
-                work >= spaceterm_core::protocol::capability::Capability::ReorderTab
-                    .since()
-                    .1
-            });
             let attachments = core.attachments()?;
             if !watched {
                 attachments.watch(Arc::downgrade(&released));
@@ -531,7 +526,7 @@ fn run(
             journal.forgotten_presented(forgotten_presented)?;
             state.publish(|s| {
                 s.inventory = Some(initial.inventory.clone());
-                s.shared_tab_order = shared_tab_order;
+                s.shared_tab_order = true;
                 s.pending = journal.pending().is_some();
                 s.pending_operation = journal.pending().map(|p| p.mutation.clone());
                 if let Some((sequence, mutation)) = active.as_ref()
@@ -573,15 +568,6 @@ fn run(
                         else {
                             continue;
                         };
-                        if !shared_tab_order
-                            && mutation.required_capability()
-                                == Some(
-                                    spaceterm_core::protocol::capability::Capability::ReorderTab,
-                                )
-                        {
-                            reject(&state, mutation);
-                            continue;
-                        }
                         if !reconciled {
                             match reconcile_retired(&link, journal.last()) {
                                 Ok(true) => {

@@ -134,28 +134,8 @@ pub enum Error {
     Interrupted,
     Template(path_template::WorktreePathTemplateError),
     /// The Worktree changed after its reviewed Tabs closed and their Terminal Sessions ended, so
-    /// Git kept it. Since work [`MINOR_CHANGED_AFTER_CLOSING`].
+    /// Git kept it.
     ChangedAfterClosing,
-}
-
-/// The work minor of major 1 that first carries [`Error::ChangedAfterClosing`].
-pub const MINOR_CHANGED_AFTER_CLOSING: u16 = 1;
-
-impl Error {
-    /// This error as a connection whose admission selected the work version `work` reads it. A
-    /// sender never sends a variant the selected minor lacks (ADR 0035), so work 1.0 reads
-    /// [`Error::ChangedAfterClosing`] as [`Error::Changed`], the nearest error it has.
-    #[must_use]
-    pub fn for_selected(self, work: crate::protocol::version::ProtocolVersion) -> Self {
-        let since = crate::protocol::version::ProtocolVersion {
-            major: 1,
-            minor: MINOR_CHANGED_AFTER_CLOSING,
-        };
-        match self {
-            Self::ChangedAfterClosing if work < since => Self::Changed,
-            error => error,
-        }
-    }
 }
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Settings {
@@ -239,8 +219,7 @@ pub enum Read {
         root: PathBuf,
         location: String,
     },
-    /// The Worktree context with the owning Machine's default branch. Requires work 1.6.
-    /// Clients on older connections can use `Context`.
+    /// The Worktree context with the owning Machine's default branch.
     ContextWithDefault {
         root: PathBuf,
     },

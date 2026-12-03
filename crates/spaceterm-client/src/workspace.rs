@@ -5,9 +5,8 @@ pub use journal::{ClientJournal, ClientOperation, JournalStore};
 
 use crate::{
     CoreError, PairedMachine, WaitLimit,
-    connection::link::{CoreLink, LinkError, RequestError, WeakLink, supports_work},
+    connection::link::{CoreLink, LinkError, RequestError, WeakLink},
     hierarchy::{Mutation, Outcome, RetainedOutcome},
-    protocol::capability::Capability,
     protocol::{InventoryRevision, Operation, Refusal, ReplyBody},
 };
 use std::sync::Arc;
@@ -248,12 +247,6 @@ impl WorkspaceEditor {
         }
         let (link, inventory) = self.edit_link(&wait)?;
         check_wait(&wait, EditError::Deadline)?;
-        if mutation
-            .required_capability()
-            .is_some_and(|capability| !supports_work(link.work(), capability))
-        {
-            return Err(CoreError::Unsupported.into());
-        }
         self.journal.submit(inventory.next_sequence, mutation)?;
         let result = self.dispatch(&link, &wait);
         if matches!(result, Err(EditError::Deadline)) {
@@ -333,10 +326,6 @@ impl WorkspaceEditor {
                         && outcome.outcome != Outcome::Pending => {}
                 // Core can answer Missing before its acknowledgement write is durable.
                 Err(EditError::Request(RequestError::Refused(Refusal::Missing))) => {}
-                // Core sends this in place of the ordered outcome on older work minors.
-                Err(EditError::Request(RequestError::Refused(Refusal::Unsupported)))
-                    if last.mutation.required_capability() == Some(Capability::ReorderTab)
-                        && !supports_work(link.work(), Capability::ReorderTab) => {}
                 Err(EditError::Unconfirmed) => return Err(EditError::Deadline),
                 Err(error) => return Err(error),
                 Ok(_) => return Err(CoreError::Protocol.into()),
@@ -930,9 +919,8 @@ mod tests {
     }
 
     #[test]
-    fn idle_close_requires_work_1_5_before_journaling_and_retires_the_exact_outcome() {
+    fn idle_close_sends_its_own_request_and_retires_the_exact_outcome() {
         use crate::hierarchy::{CloseConfirmation, CloseTarget, ConfirmedPane};
-        use crate::protocol::version::ProtocolVersion;
 
         let pane = [3; 32];
         let target = CloseTarget::Pane {
@@ -953,24 +941,15 @@ mod tests {
                 own_controls: None,
             },
         );
-        for minor in [4, 5] {
+        {
             let machine = machine(NoConnector);
             let (link, wake) = link(&machine);
-            link.select_work(ProtocolVersion { major: 1, minor });
+            link.select_work(crate::protocol::version::WORK);
             inventory(&link);
             let mut editor = machine
                 .workspace_edits(Box::<JournalBytes>::default())
                 .unwrap();
             let deadline = Instant::now() + Duration::from_secs(2);
-            if minor == 4 {
-                assert_eq!(
-                    editor.submit(mutation.clone(), deadline),
-                    Err(EditError::Core(CoreError::Unsupported))
-                );
-                assert!(editor.journal().pending().is_none());
-                assert!(link.next_frame().is_none());
-                continue;
-            }
             let outcome = RetainedOutcome {
                 sequence: 1,
                 mutation: mutation.clone(),

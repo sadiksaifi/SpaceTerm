@@ -358,15 +358,6 @@ impl AttachmentPermit {
             Request::StartRestored {
                 core, size, style, ..
             } => (AttachmentClaim::Start { core: *core }, *size, style.clone()),
-            // A Core that selected an older work minor cannot read the claim, so nothing about
-            // the channel or its attachment changes before the refusal.
-            Request::PrepareRestored { .. }
-                if link
-                    .work()
-                    .is_none_or(|work| work.minor < crate::pane::MINOR_PREPARE) =>
-            {
-                return Err(CoreError::Unsupported);
-            }
             Request::PrepareRestored {
                 core, size, style, ..
             } => (
@@ -492,11 +483,10 @@ mod tests {
             }],
         }
     }
-    /// A background start is a work 1.4 claim. A link whose admission selected work 1.3 refuses
-    /// it before the claim releases or binds anything, and one that selected 1.4 makes it.
+    /// A background start of an attached Pane makes the Prepare claim.
     #[cfg(feature = "client")]
     #[test]
-    fn a_background_start_reaches_only_a_core_that_selected_work_1_4() {
+    fn a_background_start_makes_the_prepare_claim() {
         use crate::connection::link::CoreLink;
         use crate::pane::{AttachmentClaim, PaneSize, Request};
         let attachments = Attachments::memory();
@@ -518,18 +508,9 @@ mod tests {
             std::sync::Arc::new(|| {}),
             std::time::Instant::now(),
         );
-        assert!(matches!(
-            permit.claim(&link, &request),
-            Err(CoreError::Unsupported)
-        ));
-        link.select_work(crate::protocol::version::ProtocolVersion { major: 1, minor: 3 });
-        assert!(matches!(
-            permit.claim(&link, &request),
-            Err(CoreError::Unsupported)
-        ));
         link.select_work(crate::protocol::version::WORK);
         let Ok(Some(claim)) = permit.claim(&link, &request) else {
-            panic!("work 1.4 makes the background start");
+            panic!("the background start makes a claim");
         };
         assert!(matches!(claim.claim, AttachmentClaim::Prepare { core } if core == [9; 32]));
     }

@@ -64,8 +64,8 @@ mod tests {
         admissions.record(
             Lane::Work,
             &Ok(Negotiated {
-                selected: v(1, 0),
-                core: core(v(1, 0)),
+                selected: v(2, 0),
+                core: core(v(2, 0)),
             }),
         );
         assert_eq!(
@@ -85,6 +85,6 @@ mod tests {
             admissions.capabilities(true).check(Capability::Uninstall),
             Err(Unavailable::NotConnected)
         );
-        assert_eq!(admissions.core(), Some(&core(v(1, 0))));
+        assert_eq!(admissions.core(), Some(&core(v(2, 0))));
     }
 }

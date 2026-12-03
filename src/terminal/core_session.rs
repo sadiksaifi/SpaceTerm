@@ -537,24 +537,20 @@ impl CorePaneState {
     }
 
     /// Whether this Pane's Core starts a retained shell in the background without granting
-    /// control: one whose live work connection selected work 1.4 or later.
+    /// control: one whose live work connection selected a work version.
     pub(crate) fn prepares(&self) -> bool {
-        self.directory_core().is_some_and(|core| {
-            core.capabilities()
-                .work()
-                .is_ok_and(|work| work.minor >= spaceterm_core::pane::MINOR_PREPARE)
-        })
+        self.directory_core()
+            .is_some_and(|core| core.capabilities().work().is_ok())
     }
 
-    /// Whether this Pane's Core offered work 1.4 at its latest admission, so it starts a
-    /// retained shell in the background once its live work connection selects that version, or
+    /// Whether this Pane's Core offered this build's work major at its latest admission, so it
+    /// starts a retained shell in the background once its live work connection selects it, or
     /// whether no admission of the route said what it offers yet, as while a replaced Core
     /// returns.
     pub(crate) fn offers_prepare(&self) -> bool {
         self.directory_core().is_some_and(|core| {
             core.core_versions().is_none_or(|offered| {
                 offered.work.major == spaceterm_core::protocol::version::WORK.major
-                    && offered.work.minor >= spaceterm_core::pane::MINOR_PREPARE
             })
         })
     }

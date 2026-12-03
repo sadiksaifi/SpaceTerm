@@ -1428,7 +1428,6 @@ mod tests {
                                     pairing: None,
                                 },
                                 name,
-                                work: protocol::version::WORK,
                             },
                             crate::connection::outbox::Outbox::new(
                                 wake,

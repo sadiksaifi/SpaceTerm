@@ -40,11 +40,12 @@ pub struct UpdateFacts {
     pub last_failure: Option<UpdateFailure>,
 }
 
-/// The work and service minor of major 1 that first carries [`DetailedUpdateFacts`].
+/// The service minor of major 1 that first carries [`DetailedUpdateFacts`].
 pub const MINOR_DETAILED_FACTS: u16 = 2;
 
-/// One Machine's [`UpdateFacts`] with what only its update engine knows, as one snapshot. Since
-/// work and service minor [`MINOR_DETAILED_FACTS`]; an older peer never receives it.
+/// One Machine's [`UpdateFacts`] with what only its update engine knows, as one snapshot. Every
+/// work 2 connection receives it. Since service minor [`MINOR_DETAILED_FACTS`]; an older service
+/// peer never receives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DetailedUpdateFacts {
@@ -115,7 +116,7 @@ pub enum RestartCause {
     NothingRunning,
 }
 
-/// The work and service minor of major 1 that first carries [`Operation::RestartingSameVersion`],
+/// The service minor of major 1 that first carries [`Operation::RestartingSameVersion`],
 /// [`CheckFailure::ClockBehind`], [`CheckFailure::SteppingStoneSkipped`] and
 /// [`StartFailure::Interrupted`].
 pub const MINOR_RESTART_FACTS: u16 = 1;
@@ -127,10 +128,9 @@ pub const MINOR_RESTART_FACTS: u16 = 1;
 pub struct InvalidFacts;
 
 impl UpdateFacts {
-    /// These facts as a connection whose admission selected `selected` reads them. A sender
-    /// never sends a value the selected minor lacks (ADR 0035), so each value a later minor
-    /// added becomes the nearest one the selected minor has. The work and service lanes add
-    /// fact values at the same minors.
+    /// These facts as a service lane connection whose admission selected `selected` reads them.
+    /// A sender never sends a value the selected minor lacks (ADR 0035), so each value a later
+    /// minor added becomes the nearest one the selected minor has.
     #[must_use]
     pub fn for_selected(mut self, selected: ProtocolVersion) -> Self {
         if selected.minor >= MINOR_RESTART_FACTS {
