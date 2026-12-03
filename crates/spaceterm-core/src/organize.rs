@@ -38,16 +38,21 @@ pub fn workspace_worktrees<'a>(
 
 /// The Worktrees of the repository a Workspace is in, as git on the server lists them.
 ///
-/// The Workspace is in the repository its Tabs' saved memberships name
-/// ([`Workspace::repository`]), wherever its shells and its Pinned Directory are. The saved Main
-/// Worktree is only where to look: what the server reads there decides the listing, so a
-/// Worktree removed outside SpaceTerm leaves it, and a restarted server lists a repository again
-/// once it reads any directory in it.
+/// The Workspace is in the repository containing its Pinned Directory, else its Root Tab's Root
+/// Pane's Repository Source Directory, under
+/// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
 pub fn workspace_listing<'a>(
     workspace: &Workspace,
     repos: &'a repository::Snapshot,
 ) -> Option<&'a repository::WorktreeInventory> {
-    repos.repository_worktrees(workspace.repository()?)
+    let directory = workspace.pinned_directory.as_deref().or_else(|| {
+        let tab = workspace.tabs.iter().find(|t| t.id == workspace.root_tab)?;
+        tab.panes
+            .iter()
+            .find(|p| p.id == tab.root_pane)
+            .map(crate::hierarchy::Pane::repository_directory)
+    })?;
+    repos.directory_worktrees(directory)
 }
 
 pub fn new_tab(
@@ -483,10 +488,7 @@ mod tests {
     /// no longer lists it.
     #[test]
     fn a_failed_read_lists_the_repository_another_directory_still_reads() {
-        let mut state = state(None);
-        let workspace = &mut state.inventory.workspaces[0];
-        workspace.tabs[0].worktree = Some("/repo/source".into());
-        workspace.tabs[0].worktree_repository = Some("/repo".into());
+        let state = state(None);
         let mut repos = trees();
         repos.directories = vec![
             DirectoryFacts {
@@ -502,26 +504,33 @@ mod tests {
         );
     }
 
-    /// No Tab is in a Worktree, so the Workspace is in no repository, even while another
-    /// Tab's shell sits in one.
+    /// A Workspace is in the repository of its Pinned Directory, wherever its shells are.
     #[test]
-    fn a_workspace_in_no_repository_lists_nothing() {
-        let state = state(None);
+    fn a_workspace_lists_its_pinned_directory_else_its_root_panes_repository() {
         let mut repos = trees();
-        repos.directories = vec![listing("/repo/source", "/repo", &["/repo"])];
+        repos.directories = vec![
+            listing("/repo/source", "/repo", &["/repo"]),
+            DirectoryFacts {
+                inside_git_directory: false,
+                directory: "/outside".into(),
+                repository: None,
+                worktrees: None,
+                failure: None,
+            },
+        ];
 
-        assert_eq!(listed(&state.inventory, &repos), None);
+        assert_eq!(
+            listed(&state(None).inventory, &repos),
+            Some(vec![PathBuf::from("/repo")])
+        );
+        assert_eq!(listed(&state(Some("/outside")).inventory, &repos), None);
     }
 
-    /// The Root Pane ran `cd` into a directory the server has not read yet. The Root Tab is
-    /// still in a linked Worktree of a bare repository, whose directory the server reads outside
-    /// any work tree.
+    /// A Workspace pinned to a linked Worktree of a bare repository, whose Main Worktree the
+    /// server reads outside any work tree.
     #[test]
-    fn a_pending_read_lists_the_root_tab_repository_when_its_main_worktree_is_bare() {
-        let mut state = state(None);
-        let workspace = &mut state.inventory.workspaces[0];
-        workspace.tabs[0].worktree = Some("/wt".into());
-        workspace.tabs[0].worktree_repository = Some("/app.git".into());
+    fn a_workspace_in_a_linked_worktree_of_a_bare_repository_lists_it() {
+        let state = state(Some("/wt"));
         let mut repos = trees();
         let mut linked = listing("/wt", "/app.git", &["/app.git", "/wt"]);
         linked.worktrees.as_mut().unwrap().worktrees[0].head = WorktreeHead::Bare;

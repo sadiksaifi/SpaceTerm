@@ -223,13 +223,6 @@ impl CoreRepositories {
                 for pane in &tab.panes {
                     sources.insert(pane_directory(pane).to_owned());
                 }
-                // A missing Root Pane directory must not prevent listing from a surviving sibling Worktree.
-                if let Some(root) = &tab.worktree {
-                    sources.insert(root.clone());
-                }
-                if let Some(locator) = &tab.worktree_repository {
-                    sources.insert(locator.clone());
-                }
             }
             if let Some(directory) = workspace_directory(workspace) {
                 sources.insert(directory.to_owned());
@@ -342,7 +335,6 @@ impl CoreRepositories {
             !self.subscribers.is_empty(),
             &self.ring,
         );
-        state.reconcile_worktrees(&self.snapshot);
         if !self.subscribers.is_empty()
             && self.worker.is_none()
             && self.start.is_some_and(|start| Instant::now() >= start)

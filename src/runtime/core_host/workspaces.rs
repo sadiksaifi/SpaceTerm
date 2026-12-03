@@ -710,33 +710,13 @@ impl WorkspaceHost {
         } else {
             next.set_working(Default::default());
         }
-        let mut directory = Ok(self.prototype.directory.clone());
-        if let Mutation::SplitPane {
-            workspace,
-            tab,
-            source,
-            ..
-        } = &mutation
-            && let Some(workspace) = next
-                .inventory
-                .workspaces
-                .iter()
-                .find(|w| w.id == *workspace)
-            && let Some(root) = workspace
-                .tabs
-                .iter()
-                .find(|t| t.id == *tab)
-                .and_then(|t| t.worktree.as_deref())
-        {
-            directory = worktrees::starting_directory(workspace, Some(*source), root);
-        }
         // A directory refusal finishes this journaled edit, so retry cannot admit it later.
         next.apply(
             device,
             sequence,
             mutation,
-            directory.as_deref().unwrap_or(&self.prototype.directory),
-            |path| directory.is_ok() && local_filesystem().validate_directory(path).is_ok(),
+            &self.prototype.directory,
+            |path| local_filesystem().validate_directory(path).is_ok(),
         )?;
         let outcome = next
             .outcome(device, sequence)

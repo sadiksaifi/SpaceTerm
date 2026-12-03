@@ -6,7 +6,6 @@ use std::path::{Path, PathBuf};
 pub use spaceterm_protocol::hierarchy::*;
 
 mod groups;
-mod membership;
 
 const MAX_OUTCOMES: usize = 32;
 /// Editing devices the server keeps records for at once. See [`State::apply`].
@@ -65,6 +64,17 @@ impl State {
         }
     }
     pub fn begin_boot(&mut self, boot: Id) {
+        // A Tab belongs to its Workspace only, whatever an earlier Core retained.
+        for t in self
+            .inventory
+            .workspaces
+            .iter_mut()
+            .flat_map(|w| &mut w.tabs)
+        {
+            t.worktree_membership = WorktreeMembership::Following;
+            t.worktree = None;
+            t.worktree_repository = None;
+        }
         if self.creator_boot != Some(boot) {
             self.session_ends = None;
             for w in &mut self.inventory.workspaces {
@@ -251,13 +261,13 @@ impl State {
         record.outcome = outcome;
         Ok(())
     }
-    /// Opens a Tab in a Worktree whose Pane `creator` controls, or nobody until first selection.
+    /// Opens a Tab whose Pane `creator` controls, or nobody until first selection.
     pub fn add_worktree_tab(
         &mut self,
         creator: Option<Id>,
         workspace: Id,
-        root: PathBuf,
-        path: PathBuf,
+        _root: PathBuf,
+        _path: PathBuf,
         starting_directory: PathBuf,
     ) -> Result<Id, Refusal> {
         if self.tab_count() >= MAX_TABS || self.pane_count() >= MAX_PANES {
@@ -274,9 +284,9 @@ impl State {
         w.tabs.push(Tab {
             id,
             root_pane: pane,
-            worktree: Some(path.clone()),
-            worktree_repository: Some(root),
-            worktree_membership: WorktreeMembership::Opened,
+            worktree: None,
+            worktree_repository: None,
+            worktree_membership: WorktreeMembership::Following,
             panes: vec![Pane {
                 id: pane,
                 source: None,
@@ -413,6 +423,12 @@ impl State {
                 self.session_ends = Some(confirmation.clone());
                 confirmation.boot
             }
+            // A Tab belongs to its Workspace only, so no Tab opens in or closes with a Worktree.
+            Mutation::Worktree(crate::worktree::Operation::OpenTab { .. })
+            | Mutation::Close {
+                target: CloseTarget::Worktree { .. },
+                ..
+            } => return Ok(Outcome::Invalid),
             Mutation::Worktree(_) => return Ok(Outcome::Pending),
             Mutation::Close {
                 target,
@@ -429,7 +445,7 @@ impl State {
                     return Ok(Outcome::StaleConfirmation);
                 }
                 if let Some(reviewed) = &confirmation.own_controls {
-                    // The independent idle close cannot remove a Workspace or close a Worktree.
+                    // The independent idle close cannot remove a Workspace.
                     if reviewed.is_empty()
                         && (confirmation.removes_workspace
                             || !matches!(
@@ -467,11 +483,6 @@ impl State {
                     {
                         return Ok(Outcome::StaleConfirmation);
                     }
-                }
-                // Close Tabs keeps an existing Tab outside the Worktree; it never starts one.
-                if matches!(target, CloseTarget::Worktree { .. }) && confirmation.removes_workspace
-                {
-                    return Ok(Outcome::Invalid);
                 }
                 for id in ids {
                     self.remove_pane(id);
@@ -568,14 +579,6 @@ impl State {
                 let Some(source) = source else {
                     return Ok(Outcome::Missing);
                 };
-                // The new Tab opens in its source Tab's Worktree and stays there.
-                let (worktree, worktree_repository) = w
-                    .tabs
-                    .iter()
-                    .find(|t| t.panes.iter().any(|p| p.id == source.id))
-                    .filter(|t| t.worktree.is_some() && t.worktree_repository.is_some())
-                    .map(|t| (t.worktree.clone(), t.worktree_repository.clone()))
-                    .unwrap_or_default();
                 let start = w.pinned_directory.clone().unwrap_or_else(|| {
                     source
                         .confirmed_directory
@@ -589,13 +592,9 @@ impl State {
                 let id = new_id()?;
                 let pane = new_id()?;
                 w.tabs.push(Tab {
-                    worktree_membership: if worktree.is_some() {
-                        WorktreeMembership::Opened
-                    } else {
-                        WorktreeMembership::Following
-                    },
-                    worktree,
-                    worktree_repository,
+                    worktree_membership: WorktreeMembership::Following,
+                    worktree: None,
+                    worktree_repository: None,
                     id,
                     root_pane: pane,
                     panes: vec![Pane {
@@ -639,17 +638,12 @@ impl State {
                 let Some(p) = t.panes.iter().find(|p| p.id == *source) else {
                     return Ok(Outcome::Missing);
                 };
-                // Scoped launches have been physically selected and validated by the server.
-                let start = if t.worktree.is_some() {
-                    directory.to_owned()
-                } else {
-                    w.pinned_directory.clone().unwrap_or_else(|| {
-                        p.confirmed_directory
-                            .as_ref()
-                            .unwrap_or(&p.starting_directory)
-                            .clone()
-                    })
-                };
+                let start = w.pinned_directory.clone().unwrap_or_else(|| {
+                    p.confirmed_directory
+                        .as_ref()
+                        .unwrap_or(&p.starting_directory)
+                        .clone()
+                });
                 if !validate_pin(&start) {
                     return Ok(Outcome::Invalid);
                 }
@@ -877,7 +871,6 @@ impl State {
             for tab in &mut workspace.tabs {
                 if let Some(pane) = tab.panes.iter_mut().find(|p| p.id == id) {
                     pane.confirmed_directory = Some(path);
-                    tab.worktree_membership = WorktreeMembership::Repaired;
                     self.recalculate_names();
                     self.inventory.revision = self
                         .inventory
@@ -901,11 +894,7 @@ impl State {
                 continue;
             };
             if p.confirmed_directory.as_ref() != Some(&path) {
-                let before = p.repository_directory().to_owned();
                 p.confirmed_directory = Some(path);
-                if p.repository_directory() != before {
-                    membership::shell_moved(w, id);
-                }
                 self.recalculate_names();
                 self.inventory.revision += 1;
             }
@@ -945,21 +934,17 @@ impl State {
     /// Publish the Terminal Session's protected Repository Source Directory independently of
     /// live OSC 7 display and confirmed restoration authority.
     pub fn present_repository_directory(&mut self, id: Id, path: PathBuf) {
-        for workspace in &mut self.inventory.workspaces {
-            let Some(pane) = workspace
-                .tabs
-                .iter_mut()
-                .flat_map(|tab| &mut tab.panes)
-                .find(|pane| pane.id == id)
-            else {
-                continue;
-            };
-            if pane.repository_directory() != path {
-                pane.repository_directory = Some(path);
-                membership::shell_moved(workspace, id);
-                self.inventory.revision += 1;
-            }
-            return;
+        if let Some(pane) = self
+            .inventory
+            .workspaces
+            .iter_mut()
+            .flat_map(|workspace| &mut workspace.tabs)
+            .flat_map(|tab| &mut tab.panes)
+            .find(|pane| pane.id == id)
+            && pane.repository_directory() != path
+        {
+            pane.repository_directory = Some(path);
+            self.inventory.revision += 1;
         }
     }
     /// The allocation policy from domain/workspace_collection/naming.rs, at the local owner.
@@ -982,13 +967,11 @@ impl State {
                 .iter()
                 .find(|t| t.id == workspace.root_tab)
                 .and_then(|t| t.panes.iter().find(|p| p.id == t.root_pane));
-            // A Workspace in a repository is named for it, wherever its shells are.
-            let directory = membership::repository_name_directory(workspace).or_else(|| {
-                workspace
-                    .pinned_directory
-                    .as_deref()
-                    .or_else(|| root.map(Pane::presented_directory))
-            });
+            let directory = workspace
+                .pinned_directory
+                .as_deref()
+                .or_else(|| root.map(Pane::presented_directory))
+                .map(name_directory);
             let mut base = match directory {
                 Some(directory) if Some(directory) != self.home_directory.as_deref() => directory
                     .file_name()
@@ -1092,11 +1075,6 @@ impl State {
             }
             for t in &w.tabs {
                 if t.id == [0; 32]
-                    || t.worktree.as_ref().is_some_and(|p| !valid_path(p))
-                    || t.worktree_repository
-                        .as_ref()
-                        .is_some_and(|p| !valid_path(p))
-                    || (t.worktree_repository.is_some() && t.worktree.is_none())
                     || !ids.insert(t.id)
                     || !t.panes.iter().any(|p| p.id == t.root_pane)
                 {
@@ -1144,6 +1122,18 @@ impl State {
         Ok(())
     }
 }
+/// The directory whose name an automatic name takes for `directory`: its parent when it is named
+/// `.bare` or `.git`, as a bare Main Worktree is kept by `git clone --bare <url> project/.bare`.
+fn name_directory(directory: &Path) -> &Path {
+    let kept_inside = directory
+        .file_name()
+        .is_some_and(|name| name == ".bare" || name == ".git");
+    directory
+        .parent()
+        .filter(|parent| kept_inside && parent.file_name().is_some())
+        .unwrap_or(directory)
+}
+
 /// Whether `name` can name a Workspace or a Workspace Group.
 fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
@@ -1528,7 +1518,7 @@ mod tests {
     }
 
     #[test]
-    fn confirmed_worktree_close_is_exact_and_keeps_outside_tabs_and_workspaces() {
+    fn tabs_neither_open_in_nor_close_with_a_worktree() {
         let mut state = State::empty();
         state
             .apply(
@@ -1543,166 +1533,68 @@ mod tests {
                 |_| true,
             )
             .unwrap();
-        let workspace = state.inventory.workspaces[0].id;
-        let outside = state.inventory.workspaces[0].root_tab;
-        let outside_pane = state.inventory.workspaces[0].tabs[0].root_pane;
-        let mut anchor = [0; 32];
-        for _ in 0..2 {
-            anchor = state
-                .add_worktree_tab(
-                    Some([1; 32]),
-                    workspace,
-                    "/repo/main".into(),
-                    "/repo/feature".into(),
-                    "/repo/feature".into(),
-                )
-                .unwrap();
-        }
-        let Outcome::Accepted { target: other } = state
-            .apply(
-                [1; 32],
-                2,
-                Mutation::CreateWorkspace {
-                    name: "Other".into(),
-                    directory: None,
-                    control: CreateControl::Creator,
-                },
-                "/home/test".as_ref(),
-                |_| true,
-            )
-            .unwrap()
-        else {
-            panic!("other Workspace");
-        };
-        state
-            .add_worktree_tab(
-                Some([1; 32]),
-                other,
-                "/repo/main".into(),
-                "/repo/feature".into(),
-                "/repo/feature".into(),
-            )
-            .unwrap();
+        let workspace = &state.inventory.workspaces[0];
+        let (workspace, tab, pane) = (
+            workspace.id,
+            workspace.root_tab,
+            workspace.tabs[0].root_pane,
+        );
         state.inventory.close = Some(CloseInventory {
             controls: Vec::new(),
             boot: [9; 32],
-            sessions: state
-                .inventory
-                .workspaces
-                .iter()
-                .flat_map(|w| &w.tabs)
-                .flat_map(|t| &t.panes)
-                .map(|p| ConfirmedPane {
-                    id: p.id,
-                    session: Some(p.id),
-                })
-                .collect(),
-        });
-        let target = CloseTarget::Worktree {
-            workspace,
-            tab: anchor,
-        };
-        let confirmation = state.inventory.close_confirmation(target).unwrap();
-        assert_eq!(confirmation.panes.len(), 2);
-        let changed = confirmation.panes[0].id;
-        state
-            .inventory
-            .close
-            .as_mut()
-            .unwrap()
-            .sessions
-            .iter_mut()
-            .find(|p| p.id == changed)
-            .unwrap()
-            .session = Some([8; 32]);
-        assert_eq!(
-            state
-                .apply(
-                    [1; 32],
-                    3,
-                    Mutation::Close {
-                        target,
-                        confirmation
-                    },
-                    "/home/test".as_ref(),
-                    |_| true
-                )
-                .unwrap(),
-            Outcome::StaleConfirmation
-        );
-        assert_eq!(state.inventory.workspaces[0].tabs.len(), 3);
-        let confirmation = state.inventory.close_confirmation(target).unwrap();
-        state
-            .apply(
-                [1; 32],
-                4,
-                Mutation::Close {
-                    target,
-                    confirmation,
-                },
-                "/home/test".as_ref(),
-                |_| true,
-            )
-            .unwrap();
-        assert_eq!(
-            state.inventory.workspaces[0]
-                .tabs
-                .iter()
-                .map(|t| t.id)
-                .collect::<Vec<_>>(),
-            [outside]
-        );
-        assert_eq!(
-            state.inventory.workspaces[1].tabs.len(),
-            2,
-            "another Workspace's matching Worktree stays untouched"
-        );
-        let tab = state
-            .add_worktree_tab(
-                Some([1; 32]),
-                workspace,
-                "/repo/main".into(),
-                "/repo/feature".into(),
-                "/repo/feature".into(),
-            )
-            .unwrap();
-        state.remove_pane(outside_pane);
-        state.inventory.close = Some(CloseInventory {
-            controls: Vec::new(),
-            boot: [9; 32],
-            sessions: state
-                .inventory
-                .workspaces
-                .iter()
-                .flat_map(|w| &w.tabs)
-                .flat_map(|t| &t.panes)
-                .map(|p| ConfirmedPane {
-                    id: p.id,
-                    session: None,
-                })
-                .collect(),
+            sessions: vec![ConfirmedPane {
+                id: pane,
+                session: None,
+            }],
         });
         let target = CloseTarget::Worktree { workspace, tab };
-        let confirmation = state.inventory.close_confirmation(target).unwrap();
+        assert_eq!(state.inventory.close_confirmation(target), None);
+        let confirmation = state
+            .inventory
+            .close_confirmation(CloseTarget::Tab { workspace, tab })
+            .unwrap();
+        let open = Mutation::Worktree(crate::worktree::Operation::OpenTab {
+            workspace,
+            source: None,
+            root: "/repo".into(),
+            path: "/repo".into(),
+            control: CreateControl::Creator,
+        });
+        let close = Mutation::Close {
+            target,
+            confirmation,
+        };
+        for (sequence, mutation) in [(2, open), (3, close)] {
+            assert_eq!(
+                state
+                    .apply([1; 32], sequence, mutation, "/home/test".as_ref(), |_| true)
+                    .unwrap(),
+                Outcome::Invalid
+            );
+        }
+        assert_eq!(state.inventory.workspaces[0].tabs.len(), 1);
+    }
+
+    /// A Core before ADR 0067 retained each Tab's Worktree. A Tab now belongs to its Workspace
+    /// only.
+    #[test]
+    fn a_tab_retained_in_a_worktree_belongs_to_its_workspace_only_after_boot() {
+        let mut state = State::first("/home/test".as_ref()).unwrap();
+        let tab = &mut state.inventory.workspaces[0].tabs[0];
+        tab.worktree = Some("/repo/feature".into());
+        tab.worktree_repository = Some("/repo".into());
+        tab.worktree_membership = WorktreeMembership::Repaired;
+
+        state.begin_boot([3; 32]);
+
+        let tab = &state.inventory.workspaces[0].tabs[0];
         assert_eq!(
-            state
-                .apply(
-                    [1; 32],
-                    5,
-                    Mutation::Close {
-                        target,
-                        confirmation
-                    },
-                    "/home/test".as_ref(),
-                    |_| true
-                )
-                .unwrap(),
-            Outcome::Invalid
-        );
-        assert_eq!(
-            state.inventory.workspaces[0].tabs.len(),
-            1,
-            "no replacement Tab or shell"
+            (
+                &tab.worktree,
+                &tab.worktree_repository,
+                tab.worktree_membership
+            ),
+            (&None, &None, WorktreeMembership::Following)
         );
     }
 
@@ -1788,6 +1680,115 @@ mod tests {
             .unwrap();
         state.confirm_directory(split, "/home/test".into());
         assert_eq!(state.inventory.workspaces[0].name, "Build");
+    }
+
+    /// `git clone --bare <url> /proj/.bare` keeps the bare Main Worktree inside the project.
+    #[test]
+    fn an_automatic_name_takes_the_parent_of_a_bare_or_git_directory() {
+        let mut state = State::empty();
+        for (sequence, pin) in [
+            (1, "/proj/.bare"),
+            (2, "/work/app/.git"),
+            (3, "/home/.dotfiles"),
+        ] {
+            state
+                .apply(
+                    [1; 32],
+                    sequence,
+                    Mutation::CreateWorkspace {
+                        name: String::new(),
+                        directory: Some(pin.into()),
+                        control: CreateControl::Creator,
+                    },
+                    "/home/test".as_ref(),
+                    |_| true,
+                )
+                .unwrap();
+        }
+        let names: Vec<_> = state
+            .inventory
+            .workspaces
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect();
+        assert_eq!(names, ["proj", "app", ".dotfiles"]);
+    }
+
+    /// Before ADR 0067 a shell's `cd` could carry its Tab, and its Workspace, into another
+    /// Worktree or repository.
+    #[test]
+    fn a_shell_changing_directory_moves_no_tab_or_workspace() {
+        let mut state = State::empty();
+        for (sequence, pin) in [(1, Some("/repo/main")), (2, None)] {
+            state
+                .apply(
+                    [1; 32],
+                    sequence,
+                    Mutation::CreateWorkspace {
+                        name: String::new(),
+                        directory: pin.map(Into::into),
+                        control: CreateControl::Creator,
+                    },
+                    "/home/test".as_ref(),
+                    |_| true,
+                )
+                .unwrap();
+        }
+        let pinned = state.inventory.workspaces[0].id;
+        state
+            .apply(
+                [1; 32],
+                3,
+                Mutation::CreateTab {
+                    workspace: pinned,
+                    source: None,
+                    control: CreateControl::Creator,
+                },
+                "/home/test".as_ref(),
+                |_| true,
+            )
+            .unwrap();
+        let before: Vec<Vec<Id>> = state
+            .inventory
+            .workspaces
+            .iter()
+            .map(|w| w.tabs.iter().map(|t| t.id).collect())
+            .collect();
+        let panes: Vec<Id> = state
+            .inventory
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .map(|t| t.root_pane)
+            .collect();
+
+        for (pane, directory) in panes.iter().zip(["/repo/feature", "/other", "/repo/main"]) {
+            state.confirm_directory(*pane, directory.into());
+            state.present_repository_directory(*pane, directory.into());
+        }
+
+        let after: Vec<Vec<Id>> = state
+            .inventory
+            .workspaces
+            .iter()
+            .map(|w| w.tabs.iter().map(|t| t.id).collect())
+            .collect();
+        assert_eq!(after, before);
+        let names: Vec<_> = state
+            .inventory
+            .workspaces
+            .iter()
+            .map(|w| w.name.as_str())
+            .collect();
+        assert_eq!(names, ["main", "main (2)"]);
+        assert!(
+            state
+                .inventory
+                .workspaces
+                .iter()
+                .flat_map(|w| &w.tabs)
+                .all(|t| t.worktree.is_none() && t.worktree_repository.is_none())
+        );
     }
 
     #[test]
@@ -2041,8 +2042,6 @@ mod tests {
             )
             .unwrap();
         let survivor = state.inventory.workspaces[0].tabs[1].id;
-        // As when the Tab opened in a Worktree.
-        state.inventory.workspaces[0].tabs[1].worktree_membership = WorktreeMembership::Opened;
         let pane = state.inventory.workspaces[0].tabs[0].root_pane;
         state.inventory.close = Some(CloseInventory {
             controls: Vec::new(),
@@ -2073,11 +2072,6 @@ mod tests {
         );
         assert_eq!(state.inventory.workspaces[0].root_tab, survivor);
         assert_eq!(state.inventory.workspaces[0].tabs.len(), 1);
-        // Promotion to Root Tab moves no Tab out of its Worktree.
-        assert_eq!(
-            state.inventory.workspaces[0].tabs[0].worktree_membership,
-            WorktreeMembership::Opened
-        );
         assert_eq!(
             state
                 .apply([2; 32], 1, close, "/tmp".as_ref(), |_| true)
@@ -2611,7 +2605,7 @@ mod tests {
     }
 
     #[test]
-    fn moving_a_pane_to_a_new_tab_keeps_the_pane_and_its_worktree_and_repairs_the_source_tab() {
+    fn moving_a_pane_to_a_new_tab_keeps_the_pane_and_repairs_the_source_tab() {
         let mut state = State::empty();
         let Outcome::Accepted { target: workspace } = state
             .apply(
@@ -2631,8 +2625,6 @@ mod tests {
         };
         let tab = state.inventory.workspaces[0].root_tab;
         let root = state.inventory.workspaces[0].tabs[0].root_pane;
-        state.inventory.workspaces[0].tabs[0].worktree = Some("/repo/feature".into());
-        state.inventory.workspaces[0].tabs[0].worktree_repository = Some("/repo/main".into());
         let split = |state: &mut State, sequence, source| {
             let Outcome::Accepted { target } = state
                 .apply(
@@ -2701,8 +2693,8 @@ mod tests {
             w.tabs[1],
             Tab {
                 worktree_membership: WorktreeMembership::Following,
-                worktree: Some("/repo/feature".into()),
-                worktree_repository: Some("/repo/main".into()),
+                worktree: None,
+                worktree_repository: None,
                 id: new_tab,
                 root_pane: moved,
                 panes: vec![Pane {

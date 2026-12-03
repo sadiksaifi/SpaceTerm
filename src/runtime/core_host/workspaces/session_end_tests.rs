@@ -276,7 +276,6 @@ fn ended_directory_recovery(confirmed: bool, choose: bool) {
     let before = git_facts(&mut host, source, |facts| facts.worktrees.is_some());
     let workspace = &before.workspaces[0];
     let tab = &workspace.tabs[0];
-    assert_eq!(tab.worktree.as_ref(), Some(&git.0));
     assert_eq!(&repositories::pane_directory(&tab.panes[0]), source);
     assert_eq!(tab.panes[0].presented_directory(), live);
     assert_eq!(
@@ -390,11 +389,6 @@ fn ended_directory_recovery(confirmed: bool, choose: bool) {
     assert_eq!(recovered.tabs[0].id, tab.id);
     assert_eq!(recovered.tabs[0].root_pane, pane);
     assert_eq!(recovered.tabs[0].panes.len(), 1);
-    assert_eq!(recovered.tabs[0].worktree, tab.worktree);
-    assert_eq!(
-        recovered.tabs[0].worktree_repository,
-        tab.worktree_repository
-    );
     assert_eq!(
         recovered.tabs[0].panes[0].confirmed_directory.as_ref(),
         if choose {

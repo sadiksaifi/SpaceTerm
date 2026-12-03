@@ -32,7 +32,8 @@ pub enum CloseTarget {
     KillWorkspace {
         workspace: Id,
     },
-    /// One surviving Tab identifies the server-owned Worktree membership to close.
+    /// Retired: SpaceTerm Core answers it with `Outcome::Invalid`, because a Tab belongs to its
+    /// Workspace only.
     Worktree {
         workspace: Id,
         tab: Id,
@@ -205,21 +206,7 @@ impl Inventory {
         };
         let w = self.workspaces.iter().find(|w| w.id == workspace)?;
         match target {
-            CloseTarget::Worktree { tab, .. } => {
-                let anchor = w.tabs.iter().find(|t| t.id == tab)?;
-                anchor.worktree.as_ref()?;
-                Some(
-                    w.tabs
-                        .iter()
-                        .filter(|t| {
-                            t.worktree == anchor.worktree
-                                && t.worktree_repository == anchor.worktree_repository
-                        })
-                        .flat_map(|t| &t.panes)
-                        .map(|p| p.id)
-                        .collect(),
-                )
-            }
+            CloseTarget::Worktree { .. } => None,
             CloseTarget::KillWorkspace { .. } => {
                 Some(w.tabs.iter().flat_map(|t| &t.panes).map(|p| p.id).collect())
             }
@@ -280,7 +267,7 @@ impl Group {
     }
 }
 impl Workspace {
-    /// Moves a Tab in this Workspace, keeping its identity, Panes, and Worktree membership.
+    /// Moves a Tab in this Workspace, keeping its identity and Panes.
     pub fn reorder_tab(&mut self, tab: Id, position: TabPosition) -> Result<(), Outcome> {
         let Some(from) = self.tabs.iter().position(|candidate| candidate.id == tab) else {
             return Err(Outcome::Missing);
@@ -288,17 +275,9 @@ impl Workspace {
         let to = match position {
             TabPosition::Index(index) => usize::from(index),
             TabPosition::Before(anchor) | TabPosition::After(anchor) => {
-                let Some((index, anchor)) =
-                    self.tabs.iter().enumerate().find(|(_, t)| t.id == anchor)
-                else {
+                let Some(index) = self.tabs.iter().position(|t| t.id == anchor) else {
                     return Err(Outcome::Missing);
                 };
-                let moving = &self.tabs[from];
-                if anchor.worktree != moving.worktree
-                    || anchor.worktree_repository != moving.worktree_repository
-                {
-                    return Err(Outcome::Invalid);
-                }
                 match position {
                     TabPosition::Before(_) => index - usize::from(from < index),
                     _ => index + usize::from(from > index),
@@ -333,8 +312,8 @@ impl Workspace {
 }
 
 impl Workspace {
-    /// Moves `pane` out of `tab`, with its Terminal Session, into a new last Tab `id` in the same
-    /// Worktree, where it is the Root Pane.
+    /// Moves `pane` out of `tab`, with its Terminal Session, into a new last Tab `id`, where it is
+    /// the Root Pane.
     ///
     /// A refusal changes nothing: `Outcome::Missing` when `tab` does not hold `pane`, and
     /// `Outcome::Invalid` when `pane` is the only Pane of `tab`.
@@ -342,8 +321,8 @@ impl Workspace {
         self.move_pane_to_new_tab_before(tab, pane, id, None)
     }
 
-    /// Creates the Tab before its surviving landing Tab in the same Worktree, or appends it
-    /// when there is no landing Tab. Checks placement before removing the Pane.
+    /// Creates the Tab before its surviving landing Tab, or appends it when there is no landing
+    /// Tab. Checks placement before removing the Pane.
     pub fn move_pane_to_new_tab_before(
         &mut self,
         tab: Id,
@@ -351,36 +330,24 @@ impl Workspace {
         id: Id,
         before: Option<Id>,
     ) -> Result<(), Outcome> {
-        let source = self
-            .tabs
-            .iter()
-            .find(|t| t.id == tab)
-            .ok_or(Outcome::Missing)?;
-        let index = if let Some(before) = before {
-            let (index, anchor) = self
+        if !self.tabs.iter().any(|t| t.id == tab) {
+            return Err(Outcome::Missing);
+        }
+        let index = match before {
+            Some(before) => self
                 .tabs
                 .iter()
-                .enumerate()
-                .find(|(_, tab)| tab.id == before)
-                .ok_or(Outcome::Missing)?;
-            if anchor.worktree != source.worktree
-                || anchor.worktree_repository != source.worktree_repository
-            {
-                return Err(Outcome::Invalid);
-            }
-            index
-        } else {
-            self.tabs.len()
+                .position(|t| t.id == before)
+                .ok_or(Outcome::Missing)?,
+            None => self.tabs.len(),
         };
-        let (worktree, worktree_repository) =
-            (source.worktree.clone(), source.worktree_repository.clone());
         let moved = self.take_pane(tab, pane)?;
         self.tabs.insert(
             index,
             Tab {
                 worktree_membership: WorktreeMembership::Following,
-                worktree,
-                worktree_repository,
+                worktree: None,
+                worktree_repository: None,
                 id,
                 root_pane: pane,
                 panes: vec![moved],
@@ -487,7 +454,7 @@ impl Workspace {
         Ok(moved)
     }
 
-    /// Makes the first Tab the Root Tab once the Root Tab is gone. It stays in its Worktree.
+    /// Makes the first Tab the Root Tab once the Root Tab is gone.
     pub fn promote_root_tab(&mut self) {
         if let Some(t) = self.tabs.first_mut()
             && t.id != self.root_tab
@@ -627,11 +594,11 @@ impl From<Axis> for Side {
 /// Where a moved Pane goes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PaneDestination {
-    /// A new last Tab in the source Tab's Worktree, where the Pane is the Root Pane.
+    /// A new last Tab, where the Pane is the Root Pane.
     NewTab,
     /// The `side` of Pane `pane` in another Tab `tab` of the same Workspace.
     Beside { tab: Id, pane: Id, side: Side },
-    /// A new Tab before this existing Tab in the source Tab's Worktree. Requires work 1.6.
+    /// A new Tab before this existing Tab. Requires work 1.6.
     NewTabBefore(Id),
 }
 
@@ -764,9 +731,9 @@ pub enum Mutation {
 pub enum TabPosition {
     /// A zero-based final position in the full Workspace order.
     Index(u16),
-    /// Immediately before another Tab in the same Worktree.
+    /// Immediately before another Tab.
     Before(Id),
-    /// Immediately after another Tab in the same Worktree.
+    /// Immediately after another Tab.
     After(Id),
 }
 

@@ -81,6 +81,8 @@ pub enum Operation {
         version: u64,
         template: String,
     },
+    /// Retired: SpaceTerm Core answers it with `Outcome::Invalid`, because a Tab belongs to its
+    /// Workspace only.
     OpenTab {
         workspace: Id,
         source: Option<Id>,

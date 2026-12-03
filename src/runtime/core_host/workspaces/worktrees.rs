@@ -20,44 +20,6 @@ mod reads;
 
 const WRITE_TIMEOUT: Duration = Duration::from_secs(120);
 
-/// The old local factory's scoped launch rule, validated on the owning server.
-pub(super) fn starting_directory(
-    workspace: &spaceterm_core::hierarchy::Workspace,
-    source: Option<Id>,
-    root: &Path,
-) -> Result<PathBuf, Refusal> {
-    let source = source
-        .map(|id| {
-            workspace
-                .tabs
-                .iter()
-                .flat_map(|t| &t.panes)
-                .find(|p| p.id == id)
-                .ok_or(Refusal::Missing)
-        })
-        .transpose()?;
-    let filesystem = local_filesystem();
-    if let Some(pin) = &workspace.pinned_directory {
-        filesystem
-            .validate_directory(pin)
-            .map_err(|_| Refusal::DirectoryUnavailable)?;
-    }
-    let start = workspace
-        .pinned_directory
-        .as_deref()
-        .filter(|pin| filesystem.physically_contains(root, pin))
-        .or_else(|| {
-            source
-                .map(crate::runtime::core_host::repositories::pane_directory)
-                .filter(|cwd| filesystem.physically_contains(root, cwd))
-        })
-        .unwrap_or(root);
-    filesystem
-        .validate_directory(start)
-        .map(|directory| directory.path().to_owned())
-        .map_err(|_| Refusal::DirectoryUnavailable)
-}
-
 enum JobResult {
     Prepared(Result<preparing::Prepared, Error>),
     Finished(Result<Option<PathBuf>, Error>),
@@ -174,164 +136,6 @@ impl Drop for Writes {
         }
     }
 }
-/// Whether an `OpenTab` from `source` joins the Worktree its source Tab already belongs to, while
-/// the source shell is still inside it, `inventory`'s latest Git read lists it with a work tree,
-/// and Git's own files still link it to the repository. Such a Tab joins no Worktree its source
-/// Tab has not, as a Split does, so it needs no Git read of its own.
-fn opens_in_source_worktree(
-    inventory: &spaceterm_core::hierarchy::Inventory,
-    workspace: Id,
-    source: Option<Id>,
-    root: &Path,
-    path: &Path,
-) -> bool {
-    let Some(source) = source else {
-        return false;
-    };
-    let Some(tab) = inventory
-        .workspaces
-        .iter()
-        .find(|w| w.id == workspace)
-        .and_then(|w| {
-            w.tabs
-                .iter()
-                .find(|t| t.panes.iter().any(|p| p.id == source))
-        })
-    else {
-        return false;
-    };
-    // A shell that left the Worktree can move its Workspace at the next synchronization, which
-    // the Git preflight runs first, so only a shell still inside it skips that.
-    let member = tab.worktree.as_deref() == Some(path)
-        && tab.worktree_repository.as_deref() == Some(root)
-        && tab
-            .panes
-            .iter()
-            .find(|p| p.id == source)
-            .is_some_and(|pane| {
-                local_filesystem().physically_contains(
-                    path,
-                    crate::runtime::core_host::repositories::pane_directory(pane),
-                )
-            });
-    let listed = inventory
-        .repositories
-        .as_ref()
-        .and_then(|snapshot| snapshot.repository_worktrees(root))
-        .is_some_and(|listing| {
-            listing.worktrees.iter().any(|record| {
-                record.root == path
-                    && !record.missing
-                    && record.head != spaceterm_core::repository::WorktreeHead::Bare
-            })
-        });
-    member
-        && listed
-        && local_filesystem().validate_directory(path).is_ok()
-        && linked_by_git(root, path)
-}
-
-/// Whether Git's own files still tie Worktree `path` to the repository whose Main Worktree is
-/// `root`. Both must be physical, as Git records them. The Main Worktree needs its `.git`
-/// directory and a configuration that certainly leaves it non-bare. A linked Worktree needs its
-/// `.git` file to name an entry in the repository's `worktrees` directory whose `gitdir` file
-/// names `path` back, spelled exactly as Git writes it. A Worktree moved or pruned since the last
-/// Git read, a link or an ordinary directory in its place, and any file that is missing,
-/// unreadable, a symbolic link or unexpectedly large fail, so Git decides instead.
-fn linked_by_git(root: &Path, path: &Path) -> bool {
-    let canonical = |file: &Path| std::fs::canonicalize(file).ok();
-    if canonical(path).as_deref() != Some(path) || canonical(root).as_deref() != Some(root) {
-        return false;
-    }
-    let dot_git = root.join(".git");
-    let main_has_work_tree = std::fs::symlink_metadata(&dot_git).is_ok_and(|m| m.is_dir());
-    if path == root {
-        return main_has_work_tree
-            && read_git_file(&dot_git.join("config")).is_some_and(|config| {
-                !std::fs::exists(dot_git.join("config.worktree")).unwrap_or(true)
-                    && never_bare(&config)
-            });
-    }
-    // A bare Main Worktree is the repository's administrative directory itself.
-    let common = if main_has_work_tree {
-        dot_git
-    } else {
-        root.to_owned()
-    };
-    let Some(entry) = read_git_file(&path.join(".git"))
-        .as_deref()
-        .and_then(|link| link.strip_prefix("gitdir: "))
-        .and_then(|entry| canonical(&path.join(entry.trim_end())))
-    else {
-        return false;
-    };
-    if entry.parent() != canonical(&common.join("worktrees")).as_deref() {
-        return false;
-    }
-    // Git writes the absolute path followed by one newline. Any other spelling, including a
-    // relative path, goes to Git, which decides whether it still names this Worktree.
-    read_git_file(&entry.join("gitdir")).is_some_and(|back| {
-        back.strip_suffix('\n')
-            .is_some_and(|back| Path::new(back) == path.join(".git") && back.ends_with("/.git"))
-    })
-}
-
-/// Reads one small Git administrative file without following a symbolic link or waiting on a
-/// special file. The size limit applies to the open handle, so a replaced file cannot evade it.
-fn read_git_file(file: &Path) -> Option<String> {
-    use std::io::Read as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-    const LIMIT: u64 = 64 * 1024;
-    let handle = std::fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
-        .open(file)
-        .ok()?;
-    if !handle.metadata().ok()?.is_file() {
-        return None;
-    }
-    let mut bytes = Vec::new();
-    handle.take(LIMIT + 1).read_to_end(&mut bytes).ok()?;
-    if bytes.len() as u64 > LIMIT {
-        return None;
-    }
-    String::from_utf8(bytes).ok()
-}
-
-/// Whether a repository configuration certainly leaves `core.bare` false. Only plain lines are
-/// understood: blank lines and comments, a section header alone on its line, and `key = value`
-/// entries. Any other line, an include, or a `bare` entry whose value is not false counts as
-/// possibly bare, so Git decides.
-fn never_bare(config: &str) -> bool {
-    let plain_key =
-        |key: &str| !key.is_empty() && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
-    config.lines().all(|line| {
-        let line = line.trim();
-        if line.is_empty() || line.starts_with(['#', ';']) {
-            return true;
-        }
-        if let Some(header) = line.strip_prefix('[') {
-            // `[section]` or `[section "subsection"]` with nothing after it.
-            return header.find(']') == Some(header.len() - 1)
-                && !header.to_ascii_lowercase().starts_with("include");
-        }
-        let Some((key, value)) = line.split_once('=') else {
-            // A key alone is true.
-            return plain_key(line) && !line.eq_ignore_ascii_case("bare");
-        };
-        let key = key.trim();
-        // A trailing backslash continues the value on the next line, which is not read alone.
-        if !plain_key(key) || value.ends_with('\\') {
-            return false;
-        }
-        !key.eq_ignore_ascii_case("bare")
-            || matches!(
-                value.trim().to_ascii_lowercase().as_str(),
-                "false" | "no" | "off" | "0"
-            )
-    })
-}
-
 fn list(
     git: &LocalWorktreeGit,
     root: &Path,
@@ -466,55 +270,6 @@ impl WorkspaceHost {
             return Ok(Answer::Pending);
         }
         let lock = self.worktree_lock()?;
-        if let Operation::OpenTab {
-            workspace,
-            source,
-            root,
-            path,
-            control,
-        } = operation.clone()
-        {
-            // As a Split does, read the source Pane from the runtime inventory, with the
-            // directory its shell reported most recently, which the next tick would synchronize.
-            let mut next = self.state.clone();
-            next.inventory = self.inventory();
-            if let Some(source) = source
-                && let Some(metadata) = self
-                    .panes
-                    .get(&source)
-                    .and_then(|host| host.pane.as_ref())
-                    .and_then(|pane| pane.runtime.metadata_snapshot())
-            {
-                next.present_repository_directory(
-                    source,
-                    metadata.repository_directory.as_ref().into(),
-                );
-            }
-            if opens_in_source_worktree(&next.inventory, workspace, source, &root, &path) {
-                next.apply(
-                    device,
-                    sequence,
-                    Mutation::Worktree(operation),
-                    &self.prototype.directory,
-                    |_| false,
-                )?;
-                self.open_worktree_tab(
-                    &mut next, device, sequence, workspace, source, root, path, control,
-                )?;
-                let revision = self.commit(next)?;
-                let record = self
-                    .state
-                    .outcome(device, sequence)
-                    .ok_or(Refusal::Missing)?
-                    .clone();
-                // Reveal follows the commit, as it does for a created Tab or Split.
-                self.reveal(&record);
-                return Ok(Answer::Outcome {
-                    outcome: Box::new(record),
-                    revision,
-                });
-            }
-        }
         let mut next = self.state.clone();
         next.apply(
             device,
@@ -523,6 +278,12 @@ impl WorkspaceHost {
             &self.prototype.directory,
             |_| false,
         )?;
+        let record = next.outcome(device, sequence).ok_or(Refusal::Failed)?;
+        if record.outcome != Outcome::Pending {
+            let outcome = Box::new(record.clone());
+            let revision = self.commit(next)?;
+            return Ok(Answer::Outcome { outcome, revision });
+        }
         if let Operation::SetLocation { version, template } = operation {
             let checked = (|| {
                 let current = next.worktree_settings.clone();
@@ -588,37 +349,6 @@ impl WorkspaceHost {
         );
         Ok(Answer::Pending)
     }
-    /// Adds the Tab of a confirmed `OpenTab` to `next` and settles its outcome there.
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "the fields of one OpenTab operation"
-    )]
-    fn open_worktree_tab(
-        &self,
-        next: &mut State,
-        device: Id,
-        sequence: u64,
-        workspace: Id,
-        source: Option<Id>,
-        root: PathBuf,
-        path: PathBuf,
-        control: spaceterm_core::hierarchy::CreateControl,
-    ) -> Result<(), Refusal> {
-        let creator = control.creator(device, &self.inventory());
-        let selected = next
-            .inventory
-            .workspaces
-            .iter()
-            .find(|w| w.id == workspace)
-            .ok_or(Refusal::Missing)
-            .and_then(|w| starting_directory(w, source, &path))
-            .and_then(|start| next.add_worktree_tab(creator, workspace, root, path, start));
-        let outcome = match selected {
-            Ok(target) => Outcome::Accepted { target },
-            Err(_) => Outcome::WorktreeFailed(Error::Unavailable),
-        };
-        next.finish_worktree(device, sequence, outcome)
-    }
     fn start_prepared(
         &mut self,
         device: Id,
@@ -628,22 +358,6 @@ impl WorkspaceHost {
         self.synchronize()?;
         let mut next = self.state.clone();
         match prepared {
-            preparing::Prepared::Open {
-                workspace,
-                source,
-                root,
-                path,
-                control,
-            } => {
-                self.open_worktree_tab(
-                    &mut next, device, sequence, workspace, source, root, path, control,
-                )?;
-                self.commit_retained(next)?;
-                self.writes.operation = None;
-                if let Some(record) = self.state.outcome(device, sequence).cloned() {
-                    self.reveal(&record);
-                }
-            }
             preparing::Prepared::Write(write) => {
                 let checked = (|| {
                     if let Some(removal) = &write.removal {
@@ -788,66 +502,9 @@ fn removal_error(error: WorktreeRemoveError) -> Error {
 mod tests {
     use super::*;
     use crate::runtime::core_host::{
-        repository_tests::{GitFixture, finish_write, git_facts, read_worktree, review_removal},
+        repository_tests::{GitFixture, finish_write, read_worktree, review_removal},
         tests::{create_workspace, host, screen, size, workspace_inventory},
     };
-
-    mod close_fallback {
-        include!("worktrees/close_fallback_tests.rs");
-    }
-
-    /// A new Tab from a shell that left its Tab's Worktree goes through the Git preflight, which
-    /// synchronizes first, because that shell can move its Workspace to another repository.
-    #[test]
-    fn a_new_tab_from_a_shell_outside_its_worktree_waits_for_git() {
-        use spaceterm_core::hierarchy::CreateControl;
-        let git = GitFixture::new();
-        let elsewhere = GitFixture::new();
-        let tree = git.0.join("linked");
-        git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
-        let mut prototype = host();
-        prototype.directory = git.0.clone();
-        let mut host = WorkspaceHost::new(prototype);
-        let workspace = create_workspace(&mut host, 1);
-        git_facts(&mut host, &git.0, |facts| {
-            facts
-                .worktrees
-                .as_ref()
-                .is_some_and(|listing| listing.worktrees.iter().any(|w| w.root == tree))
-        });
-        let open = |source| Operation::OpenTab {
-            workspace,
-            source,
-            root: git.0.clone(),
-            path: tree.clone(),
-            control: CreateControl::Creator,
-        };
-        let Outcome::Accepted { target: first } = finish_write(&mut host, 2, open(None)) else {
-            panic!("open a Tab in the linked Worktree")
-        };
-        let source = workspace_inventory(&mut host).workspaces[0]
-            .tabs
-            .iter()
-            .find(|tab| tab.id == first)
-            .unwrap()
-            .root_pane;
-        host.state
-            .present_repository_directory(source, elsewhere.0.clone());
-        let reply = host.request(
-            [1; 32],
-            [1; 32],
-            Request::Mutate {
-                sequence: 3,
-                mutation: Mutation::Worktree(open(Some(source))),
-            },
-        );
-        assert!(
-            matches!(reply, Reply::MutationPending),
-            "a shell outside the Worktree waits for synchronization: {reply:?}"
-        );
-        host.finish_worktrees(true).unwrap();
-        host.shutdown().unwrap();
-    }
 
     #[test]
     fn created_worktree_tabs_apply_creation_control_and_reveal_to_the_origin() {
@@ -990,295 +647,6 @@ mod tests {
                 base: BranchName::Local("main".into()),
             },
         });
-    }
-
-    #[test]
-    fn a_device_revoked_while_opening_a_worktree_tab_is_forgotten_once_it_opens() {
-        let git = GitFixture::new();
-        let tree = git.0.join("linked");
-        git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
-        revoke_during(&git, |workspace| Operation::OpenTab {
-            workspace,
-            source: None,
-            root: git.0.clone(),
-            path: tree.clone(),
-            control: spaceterm_core::hierarchy::CreateControl::Creator,
-        });
-    }
-
-    #[test]
-    fn splitting_a_worktree_pane_keeps_its_scope_when_the_pin_or_cwd_is_outside() {
-        use spaceterm_core::hierarchy::Axis;
-        let git = GitFixture::new();
-        let tree = git.0.join("linked");
-        git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
-        let mut prototype = host();
-        prototype.directory = git.0.clone();
-        let mut host = WorkspaceHost::new(prototype);
-        let workspace = create_workspace(&mut host, 1);
-        assert!(
-            matches!(host.request([1; 32], [1; 32], Request::Mutate { sequence: 2, mutation: Mutation::PinWorkspace { workspace, version: 0, directory: Some(git.0.clone()) } }), Reply::Outcome(record) if matches!(record.outcome, Outcome::Accepted { .. }))
-        );
-        let Outcome::Accepted { target: tab } = finish_write(
-            &mut host,
-            3,
-            Operation::OpenTab {
-                workspace,
-                root: git.0.clone(),
-                path: tree.clone(),
-                source: None,
-                control: spaceterm_core::hierarchy::CreateControl::Creator,
-            },
-        ) else {
-            panic!("Worktree Tab");
-        };
-        let source = host.state.inventory.workspaces[0]
-            .tabs
-            .iter()
-            .find(|t| t.id == tab)
-            .unwrap()
-            .root_pane;
-        host.state.confirm_directory(source, git.0.clone());
-        let Reply::Outcome(record) = host.request(
-            [1; 32],
-            [1; 32],
-            Request::Mutate {
-                sequence: 4,
-                mutation: Mutation::SplitPane {
-                    workspace,
-                    tab,
-                    source,
-                    axis: Axis::Right,
-                    control: spaceterm_core::hierarchy::CreateControl::Creator,
-                },
-            },
-        ) else {
-            panic!("split");
-        };
-        let Outcome::Accepted { target: pane } = record.outcome else {
-            panic!("accepted split");
-        };
-        assert_eq!(host.state.pane(pane).unwrap().2.starting_directory, tree);
-        assert!(
-            host.panes.is_empty(),
-            "membership creates no implicit shell"
-        );
-        let Reply::Attached { lease } = host.request(
-            [1; 32],
-            [2; 32],
-            Request::SelectPane {
-                pane,
-                explicit: true,
-                size: PaneSize {
-                    columns: 240,
-                    ..size()
-                },
-                style: None,
-            },
-        ) else {
-            panic!("explicit split shell");
-        };
-        crate::runtime::core_host::tests::command(
-            &mut host,
-            2,
-            lease,
-            "printf '\\nSPLIT-CWD:%s\\n' \"$PWD\"\n",
-        );
-        crate::runtime::core_host::tests::await_text(
-            &mut host,
-            lease,
-            &format!("SPLIT-CWD:{}", tree.display()),
-        );
-        let pin = git.0.join("lost-pin");
-        std::fs::create_dir(&pin).unwrap();
-        assert!(matches!(host.request([1; 32], [1; 32], Request::Mutate {
-            sequence: 5, mutation: Mutation::PinWorkspace { workspace, version: 1, directory: Some(pin.clone()) },
-        }), Reply::Outcome(record) if matches!(record.outcome, Outcome::Accepted { .. })));
-        std::fs::remove_dir(&pin).unwrap();
-        let mutation = Mutation::SplitPane {
-            workspace,
-            tab,
-            source,
-            axis: Axis::Down,
-            control: spaceterm_core::hierarchy::CreateControl::Creator,
-        };
-        assert!(
-            matches!(host.request([1; 32], [1; 32], Request::Mutate { sequence: 6, mutation: mutation.clone() }), Reply::Outcome(record) if record.outcome == Outcome::Invalid)
-        );
-        std::fs::create_dir(&pin).unwrap();
-        assert!(
-            matches!(host.request([1; 32], [1; 32], Request::Mutate { sequence: 6, mutation: mutation.clone() }), Reply::Outcome(record) if record.outcome == Outcome::Invalid),
-            "repair cannot change the original outcome"
-        );
-        assert!(
-            matches!(host.request([1; 32], [1; 32], Request::Mutate { sequence: 7, mutation }), Reply::Outcome(record) if matches!(record.outcome, Outcome::Accepted { .. })),
-            "a fresh edit can proceed"
-        );
-        host.shutdown().unwrap();
-    }
-
-    #[test]
-    fn confirmed_worktree_close_ends_its_shell_and_preserves_git_and_the_outside_tab() {
-        use crate::runtime::core_host::tests::{await_text, command};
-        use spaceterm_core::hierarchy::CloseTarget;
-        let git = GitFixture::new();
-        let tree = git.0.join("linked");
-        git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
-        std::fs::write(tree.join("kept"), b"kept").unwrap();
-        let mut prototype = host();
-        prototype.directory = git.0.clone();
-        let mut host = WorkspaceHost::new(prototype);
-        let workspace = create_workspace(&mut host, 1);
-        let outside = host.state.inventory.workspaces[0].root_tab;
-        let Outcome::Accepted { target: tab } = finish_write(
-            &mut host,
-            2,
-            Operation::OpenTab {
-                workspace,
-                root: git.0.clone(),
-                path: tree.clone(),
-                source: None,
-                control: spaceterm_core::hierarchy::CreateControl::Creator,
-            },
-        ) else {
-            panic!("open Worktree");
-        };
-        assert!(host.panes.is_empty(), "creating membership starts no shell");
-        let pane = host.state.inventory.workspaces[0]
-            .tabs
-            .iter()
-            .find(|t| t.id == tab)
-            .unwrap()
-            .root_pane;
-        let Reply::Attached { lease } = host.request(
-            [1; 32],
-            [2; 32],
-            Request::SelectPane {
-                pane,
-                explicit: true,
-                size: PaneSize {
-                    columns: 240,
-                    ..size()
-                },
-                style: None,
-            },
-        ) else {
-            panic!("explicit shell");
-        };
-        command(
-            &mut host,
-            2,
-            lease,
-            "printf '\\nSOURCE-CWD:%s\\n' \"$PWD\"\n",
-        );
-        await_text(&mut host, lease, &format!("SOURCE-CWD:{}", tree.display()));
-        let target = CloseTarget::Worktree { workspace, tab };
-        let confirmation = workspace_inventory(&mut host)
-            .close_confirmation(target)
-            .unwrap();
-        assert!(confirmation.panes.iter().any(|pane| pane.session.is_some()));
-        assert!(
-            matches!(host.request([3; 32], [3; 32], Request::Mutate { sequence: 1, mutation: Mutation::Close { target, confirmation } }), Reply::Outcome(record) if record.outcome == Outcome::Accepted { target: workspace })
-        );
-        host.tick(Instant::now());
-        assert_eq!(
-            host.state.inventory.workspaces[0]
-                .tabs
-                .iter()
-                .map(|tab| tab.id)
-                .collect::<Vec<_>>(),
-            [outside]
-        );
-        assert_eq!(std::fs::read(tree.join("kept")).unwrap(), b"kept");
-        git.git(&["show-ref", "--verify", "refs/heads/feature"]);
-        git.git(&["worktree", "list", "--porcelain"]);
-        assert!(
-            host.panes
-                .get(&pane)
-                .is_none_or(|host| host.pane.as_ref().is_none_or(|pane| pane.ended))
-        );
-        host.shutdown().unwrap();
-    }
-
-    #[test]
-    fn worktree_tabs_use_the_source_directory_and_contained_pin_before_the_root() {
-        let git = GitFixture::new();
-        let tree = git.0.join("linked");
-        git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
-        let cwd = tree.join("src");
-        let pin = tree.join("pinned");
-        std::fs::create_dir(&cwd).unwrap();
-        std::fs::create_dir(&pin).unwrap();
-        let mut prototype = host();
-        prototype.directory = git.0.clone();
-        let mut host = WorkspaceHost::new(prototype);
-        let workspace = create_workspace(&mut host, 1);
-        let source = host.state.inventory.workspaces[0].tabs[0].root_pane;
-        host.state.confirm_directory(source, cwd.clone());
-        for (index, (pinned, expected)) in [
-            (None, cwd.clone()),
-            (Some(pin.clone()), pin),
-            (Some(git.0.clone()), cwd),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            let pin_sequence = 2 + index as u64 * 2;
-            assert!(matches!(host.request([1; 32], [1; 32], Request::Mutate {
-                sequence: pin_sequence,
-                mutation: Mutation::PinWorkspace { workspace, version: index as u64, directory: pinned },
-            }), Reply::Outcome(record) if matches!(record.outcome, Outcome::Accepted { .. })));
-            let Outcome::Accepted { target } = finish_write(
-                &mut host,
-                pin_sequence + 1,
-                Operation::OpenTab {
-                    workspace,
-                    root: git.0.clone(),
-                    path: tree.clone(),
-                    source: Some(source),
-                    control: spaceterm_core::hierarchy::CreateControl::Creator,
-                },
-            ) else {
-                panic!("open Worktree Tab");
-            };
-            let workspace = &host.state.inventory.workspaces[0];
-            let tab = workspace.tabs.iter().find(|tab| tab.id == target).unwrap();
-            assert_eq!(
-                (tab.worktree.as_ref(), &tab.panes[0].starting_directory),
-                (Some(&tree), &expected)
-            );
-            if index == 0 {
-                let pane = tab.root_pane;
-                assert!(host.panes.is_empty(), "New Tab starts no implicit shell");
-                let Reply::Attached { lease } = host.request(
-                    [1; 32],
-                    [2; 32],
-                    Request::SelectPane {
-                        pane,
-                        explicit: true,
-                        size: PaneSize {
-                            columns: 240,
-                            ..size()
-                        },
-                        style: None,
-                    },
-                ) else {
-                    panic!("explicit new Tab shell");
-                };
-                crate::runtime::core_host::tests::command(
-                    &mut host,
-                    2,
-                    lease,
-                    "printf '\\nTAB-CWD:%s\\n' \"$PWD\"\n",
-                );
-                crate::runtime::core_host::tests::await_text(
-                    &mut host,
-                    lease,
-                    &format!("TAB-CWD:{}", expected.display()),
-                );
-            }
-        }
-        host.shutdown().unwrap();
     }
 
     struct FilterGate(PathBuf);
@@ -1603,44 +971,6 @@ mod tests {
     }
 
     #[test]
-    fn a_worktree_write_never_publishes_main_membership_for_a_nested_worktree() {
-        use spaceterm_core::worktree::{Branch, BranchName, Operation};
-        let git = GitFixture::new();
-        let nested = git.0.join("nested");
-        git.git(&["worktree", "add", "-b", "nested", nested.to_str().unwrap()]);
-        let mut prototype = host();
-        prototype.directory = nested.clone();
-        let mut host = WorkspaceHost::new(prototype);
-        let workspace = create_workspace(&mut host, 1);
-        let initial = git_facts(&mut host, &nested, |facts| facts.worktrees.is_some());
-        let root_tab = initial.workspaces[0].root_tab;
-        assert!(matches!(
-            finish_write(
-                &mut host,
-                2,
-                Operation::Create {
-                    control: spaceterm_core::hierarchy::CreateControl::Creator,
-                    workspace,
-                    root: git.0.clone(),
-                    path: git.0.join("other"),
-                    branch: Branch::New {
-                        name: "other".into(),
-                        base: BranchName::Local("main".into())
-                    },
-                }
-            ),
-            spaceterm_core::hierarchy::Outcome::Accepted { .. }
-        ));
-        let tab = host.state.inventory.workspaces[0]
-            .tabs
-            .iter()
-            .find(|t| t.id == root_tab)
-            .unwrap();
-        assert_eq!(tab.worktree.as_ref(), Some(&nested));
-        host.shutdown().unwrap();
-    }
-
-    #[test]
     fn interrupted_worktree_recovery_keeps_the_core_usable_when_the_repository_is_gone() {
         let git = GitFixture::new();
         let mut prototype = host();
@@ -1959,28 +1289,10 @@ mod tests {
         let tree = git.0.join("linked");
         git.git(&["worktree", "add", "-b", "feature", tree.to_str().unwrap()]);
         let mut prototype = host();
-        prototype.directory = git.0.clone();
+        prototype.directory = tree.clone();
         let mut host = WorkspaceHost::new(prototype);
-        let workspace = create_workspace(&mut host, 1);
-        let Outcome::Accepted { target: tab } = finish_write(
-            &mut host,
-            2,
-            Operation::OpenTab {
-                workspace,
-                root: git.0.clone(),
-                path: tree.clone(),
-                source: None,
-                control: spaceterm_core::hierarchy::CreateControl::Creator,
-            },
-        ) else {
-            panic!("open Worktree");
-        };
-        let pane = host.state.inventory.workspaces[0]
-            .tabs
-            .iter()
-            .find(|t| t.id == tab)
-            .unwrap()
-            .root_pane;
+        create_workspace(&mut host, 1);
+        let pane = host.state.inventory.workspaces[0].tabs[0].root_pane;
         let Reply::Attached { lease } = host.request(
             [1; 32],
             [2; 32],
@@ -2006,7 +1318,7 @@ mod tests {
 
         let outcome = finish_write(
             &mut host,
-            3,
+            2,
             Operation::Remove {
                 root: git.0.clone(),
                 path: tree.clone(),

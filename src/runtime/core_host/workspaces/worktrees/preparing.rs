@@ -2,13 +2,6 @@
 use super::*;
 
 pub(super) enum Prepared {
-    Open {
-        workspace: Id,
-        source: Option<Id>,
-        root: PathBuf,
-        path: PathBuf,
-        control: CreateControl,
-    },
     Write(Box<Write>),
 }
 pub(super) struct Write {
@@ -114,32 +107,6 @@ pub(super) fn prepare(
     let token = CancellationToken::default();
     let (git, _) = git(lock, &token, write_timeout)?;
     match operation {
-        Operation::OpenTab {
-            workspace,
-            source,
-            root,
-            path,
-            control,
-        } => {
-            let list = list(&git, &root, &token)?;
-            if !list.worktrees.iter().any(|r| {
-                r.root == path
-                    && !r.missing
-                    && r.head != crate::worktrees::listing::WorktreeHead::Bare
-            }) {
-                return Err(Error::Missing);
-            }
-            local_filesystem()
-                .validate_directory(&path)
-                .map_err(|_| Error::Location)?;
-            Ok(Prepared::Open {
-                workspace,
-                source,
-                root,
-                path,
-                control,
-            })
-        }
         Operation::Create {
             workspace,
             root,
@@ -309,7 +276,7 @@ pub(super) fn prepare(
                 }),
             })))
         }
-        Operation::SetLocation { .. } => Err(Error::Unavailable),
+        Operation::SetLocation { .. } | Operation::OpenTab { .. } => Err(Error::Unavailable),
     }
 }
 
