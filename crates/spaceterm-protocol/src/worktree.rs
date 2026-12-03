@@ -187,6 +187,7 @@ impl MachineFacts {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Read {
+    /// The Worktree context with the owning Machine's default branch.
     Context {
         root: PathBuf,
     },
@@ -207,10 +208,6 @@ pub enum Read {
         root: PathBuf,
         location: String,
     },
-    /// The Worktree context with the owning Machine's default branch.
-    ContextWithDefault {
-        root: PathBuf,
-    },
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum ReadReply {
@@ -218,6 +215,8 @@ pub enum ReadReply {
         settings: Settings,
         home: PathBuf,
         branches: Branches,
+        /// The default local branch, if the Machine resolved it and its local ref still exists.
+        default_branch: Option<String>,
     },
     Settings(Settings),
     Git(crate::repository::GitToolStatus),
@@ -225,13 +224,6 @@ pub enum ReadReply {
     LocationTemplate,
     Location(PathBuf),
     Removal(Removal),
-    ContextWithDefault {
-        settings: Settings,
-        home: PathBuf,
-        branches: Branches,
-        /// The default local branch, if the Machine resolved it and its local ref still exists.
-        default_branch: Option<String>,
-    },
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]

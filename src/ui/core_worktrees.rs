@@ -502,6 +502,7 @@ pub(crate) mod testing {
                         local: vec!["main".into()],
                         remote: Vec::new(),
                     },
+                    default_branch: None,
                 }),
                 Read::Location { location, .. } => Ok(ReadReply::Location(location.into())),
                 Read::CheckRemoval { .. } => self

@@ -546,6 +546,7 @@ fn worktree_creation_returns_the_new_workspace_pinned_to_the_worktree() {
                         local: vec!["main".into()],
                         remote: Vec::new(),
                     },
+                    default_branch: None,
                 }]),
                 outcomes: VecDeque::from([Ok(Outcome::Accepted { target: id(44) })]),
                 ..Default::default()
@@ -792,6 +793,7 @@ fn unconfirmed_worktree_creation_never_retries_or_creates_another_workspace() {
                 local: vec!["main".into()],
                 remote: Vec::new(),
             },
+            default_branch: None,
         }]),
         outcomes: VecDeque::from([Err(Failure::new(Code::OutcomeUnconfirmed))]),
         ..Default::default()

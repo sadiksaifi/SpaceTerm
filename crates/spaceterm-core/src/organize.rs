@@ -133,7 +133,6 @@ mod tests {
             revision: 1,
             git: GitToolStatus::Unknown,
             directories: vec![DirectoryFacts {
-                inside_git_directory: false,
                 directory: "/repo/source".into(),
                 repository: None,
                 failure: None,
@@ -238,7 +237,6 @@ mod tests {
 
     fn listing(directory: &str, main_root: &str, roots: &[&str]) -> DirectoryFacts {
         DirectoryFacts {
-            inside_git_directory: false,
             directory: directory.into(),
             repository: None,
             failure: None,
@@ -291,7 +289,6 @@ mod tests {
         repos.directories = vec![
             listing("/repo/source", "/repo", &["/repo"]),
             DirectoryFacts {
-                inside_git_directory: false,
                 directory: "/outside".into(),
                 repository: None,
                 worktrees: None,
@@ -316,7 +313,6 @@ mod tests {
         linked.worktrees.as_mut().unwrap().worktrees[0].head = WorktreeHead::Bare;
         repos.directories = vec![
             DirectoryFacts {
-                inside_git_directory: false,
                 directory: "/app.git".into(),
                 repository: None,
                 worktrees: None,

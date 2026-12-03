@@ -1246,20 +1246,20 @@ mod tests {
         prototype.directory = git.0.clone();
         let mut host = WorkspaceHost::new(prototype);
         create_workspace(&mut host, 1);
-        let context = Read::ContextWithDefault {
+        let context = Read::Context {
             root: git.0.clone(),
         };
 
         assert!(matches!(
             read_worktree(&mut host, context.clone()),
-            Ok(ReadReply::ContextWithDefault { default_branch: Some(branch), .. })
+            Ok(ReadReply::Context { default_branch: Some(branch), .. })
                 if branch == "trunk"
         ));
 
         git.git(&["branch", "-D", "trunk"]);
         assert!(matches!(
             read_worktree(&mut host, context.clone()),
-            Ok(ReadReply::ContextWithDefault {
+            Ok(ReadReply::Context {
                 default_branch: None,
                 ..
             })
@@ -1268,7 +1268,7 @@ mod tests {
         git.git(&["symbolic-ref", "--delete", "refs/remotes/origin/HEAD"]);
         assert!(matches!(
             read_worktree(&mut host, context),
-            Ok(ReadReply::ContextWithDefault { default_branch: Some(branch), .. })
+            Ok(ReadReply::Context { default_branch: Some(branch), .. })
                 if branch == "main"
         ));
         host.shutdown().unwrap();

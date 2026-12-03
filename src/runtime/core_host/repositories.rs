@@ -621,7 +621,6 @@ fn read_sources(sources: Sources, readers: Option<Readers>, status: GitToolStatu
                 (
                     status,
                     DirectoryFacts {
-                        inside_git_directory: false,
                         directory,
                         repository: None,
                         worktrees: None,
@@ -1217,7 +1216,6 @@ fn discover(
 ) {
     let mut git = None;
     let mut facts = DirectoryFacts {
-        inside_git_directory: false,
         directory,
         repository: None,
         worktrees: None,
@@ -1236,7 +1234,6 @@ fn discover(
             return Err(RepositoryReadError::Unavailable);
         }
         let probe = repository.probe(directory, cancellation)?;
-        facts.inside_git_directory = matches!(probe, ProbeOutcome::GitDirectory);
         if let ProbeOutcome::Repository(probe) = probe {
             let RepositoryRoot::Local(root) = &probe.root else {
                 return Err(RepositoryReadError::InvalidResponse);
@@ -1327,7 +1324,6 @@ fn discover(
     // A failed read reports no repository. The host keeps the last one it published.
     if let Err(failure) = result {
         facts.failure = Some(failure);
-        facts.inside_git_directory = false;
         facts.repository = None;
         facts.worktrees = None;
         git = None;

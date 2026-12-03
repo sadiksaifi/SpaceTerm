@@ -251,7 +251,6 @@ mod tests {
         failure: Option<RepositoryReadError>,
     ) -> DirectoryFacts {
         DirectoryFacts {
-            inside_git_directory: false,
             directory: "/srv/app/src".into(),
             repository,
             worktrees: None,

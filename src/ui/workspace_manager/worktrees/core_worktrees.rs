@@ -53,6 +53,7 @@ impl WorkspaceManager {
                 settings,
                 home,
                 branches,
+                ..
             }) = result
             else {
                 if let Some(handle) = handle {

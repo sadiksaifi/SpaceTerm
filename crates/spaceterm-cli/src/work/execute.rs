@@ -593,6 +593,7 @@ fn execute(
                 settings,
                 home: core_home,
                 branches,
+                ..
             } = reader.worktree(WorktreeRead::Context { root })?
             else {
                 return Err(Code::ProtocolError.into());

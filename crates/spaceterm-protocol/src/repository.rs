@@ -212,9 +212,6 @@ pub struct DirectoryFacts {
     pub repository: Option<Repository>,
     pub worktrees: Option<WorktreeInventory>,
     pub failure: Option<RepositoryReadError>,
-    /// The directory is inside a work tree repository's Git directory, such as `.git/hooks`.
-    /// Repository Status shows nothing there, but the directory is inside its repository.
-    pub inside_git_directory: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
@@ -362,7 +359,6 @@ mod tests {
                 worktrees: roots.iter().map(|root| tree(root)).collect(),
             }),
             failure: None,
-            inside_git_directory: false,
         }
     }
 

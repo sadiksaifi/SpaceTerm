@@ -25,7 +25,6 @@ pub(crate) fn fixture() -> Snapshot {
         revision: 4,
         git: repository::GitToolStatus::Unknown,
         directories: vec![repository::DirectoryFacts {
-            inside_git_directory: false,
             directory: "/repo".into(),
             repository: None,
             failure: None,

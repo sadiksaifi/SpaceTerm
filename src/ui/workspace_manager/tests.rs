@@ -128,7 +128,6 @@ fn a_pull_request_should_end_its_row_and_open_in_the_browser(cx: &mut TestAppCon
             patch: 0,
         }),
         directories: vec![DirectoryFacts {
-            inside_git_directory: false,
             directory: directory.clone(),
             repository: Some(Repository {
                 root: directory,
@@ -11393,7 +11392,6 @@ mod workspace_repositories {
 
     fn facts(directory: &str, branch: &str, listed: &[WorktreeRecord]) -> DirectoryFacts {
         DirectoryFacts {
-            inside_git_directory: false,
             directory: directory.into(),
             repository: Some(Repository {
                 root: directory.into(),
