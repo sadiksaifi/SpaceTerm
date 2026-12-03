@@ -1967,7 +1967,7 @@ mod edits {
         let path = std::path::PathBuf::from("/fixture/linked");
         edits.submit_for_recovery(Mutation::Worktree(Operation::Remove {
             root: "/fixture".into(),
-            path: path.clone(),
+            path,
             boot: BOOT,
             confirmation: [9; 32],
         }));
@@ -1981,7 +1981,6 @@ mod edits {
             None,
             "an unrelated Workspace's row says nothing about another row's edit"
         );
-        assert!(binding.removing_worktree(&path));
         edits.set_connected(false);
         edits.set_error(spaceterm_core::CoreError::NotRunning);
         binding.poll();
@@ -1991,10 +1990,6 @@ mod edits {
                 .map(|status| (status.text, status.warning)),
             Some(("Not connected", true)),
             "the Workspace row must show its offline status"
-        );
-        assert!(
-            binding.removing_worktree(&path),
-            "the Worktree row still names its unresolved original"
         );
     }
 
@@ -2612,38 +2607,6 @@ mod close {
         );
     }
 
-    /// The Tab outside the Worktree holds no Pane, so closing the Worktree's Tabs empties the
-    /// Workspace and the server removes it.
-    #[test]
-    fn closing_a_worktrees_tabs_that_empty_the_workspace_should_say_it_is_removed() {
-        let mut worktree_tab = tab(ROOT_TAB, vec![pane(ROOT_PANE, None, Axis::Right)]);
-        worktree_tab.worktree = Some(PathBuf::from("/server/work-feature"));
-        let empty_tab = Tab {
-            root_pane: SECOND_TAB_PANE,
-            panes: Vec::new(),
-            ..tab(SECOND_TAB, vec![pane(SECOND_TAB_PANE, None, Axis::Right)])
-        };
-        let (binding, _) = binding(inventory(1, vec![worktree_tab, empty_tab]));
-        let close = binding
-            .close_approval(CloseTarget::Worktree {
-                workspace: WORKSPACE,
-                tab: ROOT_TAB,
-            })
-            .expect("the published Worktree can be reviewed");
-
-        assert_eq!(close.title(), "Kill Workspace \u{201C}Build\u{201D}?");
-        assert_eq!(
-            close.message(),
-            "This is the only Tab in \u{201C}Build\u{201D}, so the Workspace is removed for every \
-             client.",
-            "no shell runs, so no Session ends"
-        );
-        assert_eq!(
-            close.detail(),
-            Some("Repository files and Worktrees stay on disk. This can\u{2019}t be undone.")
-        );
-    }
-
     #[test]
     fn closing_a_workspaces_only_pane_should_say_the_workspace_is_removed() {
         let (binding, _) = binding(with_session(root_only(), ROOT_PANE, [42; 32]));
@@ -2678,7 +2641,7 @@ mod draft {
 
     use super::*;
     use crate::ui::workspace_sidebar::{
-        SidebarEvent, WorkspaceRow, WorkspaceRowViewModel, WorkspaceSidebar,
+        SidebarEvent, SidebarItem, WorkspaceRow, WorkspaceRowViewModel, WorkspaceSidebar,
     };
 
     /// One Workspace row at `name_version`, as the Workspace Window publishes it.
@@ -2692,8 +2655,10 @@ mod draft {
             pinned: false,
             remote_connection_phase: None,
             repository: None,
-            worktrees: None,
             creates_worktrees: false,
+            worktree_removal: None,
+            unpins: false,
+            group: None,
             active: true,
             binding: Some(WorkspaceRow {
                 detaches: true,
@@ -2735,7 +2700,9 @@ mod draft {
         cx: &mut VisualTestContext,
     ) {
         cx.update(|_, cx| {
-            sidebar.update(cx, |sidebar, cx| sidebar.set_rows(vec![row], cx));
+            sidebar.update(cx, |sidebar, cx| {
+                sidebar.set_items(vec![SidebarItem::Workspace(row)], cx)
+            });
         });
         cx.run_until_parked();
     }
@@ -2764,7 +2731,11 @@ mod draft {
             .detach();
         });
         let set = |row: WorkspaceRowViewModel, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| sidebar.update(cx, |sidebar, cx| sidebar.set_rows(vec![row], cx)))
+            cx.update(|_, cx| {
+                sidebar.update(cx, |sidebar, cx| {
+                    sidebar.set_items(vec![SidebarItem::Workspace(row)], cx)
+                })
+            })
         };
 
         assert!(!set(row("Build", 0), cx));

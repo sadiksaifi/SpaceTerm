@@ -24,8 +24,6 @@ pub(super) fn leading_clearance(fullscreen: bool, frame_space: Pixels, cx: &App)
 }
 const SWITCHER_HORIZONTAL_PADDING: f32 = 10.0;
 const SWITCHER_IDENTITY_GAP: f32 = 8.0;
-const PIN_NAME_GAP: f32 = 5.0;
-const WORKTREE_SEPARATOR_GAP: f32 = 4.0;
 /// Diameter of the collapsed identity's status dot.
 const STATUS_DOT_SIZE: f32 = 6.0;
 
@@ -181,32 +179,7 @@ impl WorkspaceChromeLayout {
             appearance
                 .typography
                 .measure(TextRole::BodyEmphasis, &identity.name, window);
-        let pin_size = appearance.icons.metrics(IconRole::Caption).glyph_size;
-        // The Active Worktree follows the name after a chevron, as a path does.
-        let worktree_width = identity.worktree.as_ref().map_or(px(0.0), |worktree| {
-            let worktree_width = appearance
-                .typography
-                .measure(TextRole::Body, worktree, window);
-            spaceterm_ui::reserve_measured_width(
-                worktree_width,
-                [
-                    appearance.spacing(PIN_NAME_GAP),
-                    pin_size,
-                    appearance.spacing(WORKTREE_SEPARATOR_GAP),
-                ],
-                window,
-            )
-        });
         let identity_size = appearance.icons.metrics(IconRole::Chrome).glyph_size;
-        let pin_width = if identity.pinned {
-            spaceterm_ui::reserve_measured_width(
-                px(0.0),
-                [pin_size, appearance.spacing(PIN_NAME_GAP)],
-                window,
-            )
-        } else {
-            px(0.0)
-        };
         // The status mark never gives up its room: a long name truncates before it.
         let status_width = if identity.status.is_some() {
             spaceterm_ui::reserve_measured_width(
@@ -239,7 +212,7 @@ impl WorkspaceChromeLayout {
         let content_maximum =
             switcher_maximum - chrome_theme.custom_trigger_width(px(0.0), window) - content_fixed;
         let identity_width =
-            spaceterm_ui::reserve_measured_width(name_width, [pin_width, worktree_width], window)
+            spaceterm_ui::reserve_measured_width(name_width, [], window)
                 .min(content_maximum.max(px(0.0)));
         (identity_width, status_width, content_fixed)
     }
@@ -501,17 +474,12 @@ impl WorkspaceChromeStatus {
 /// The identity whose collapsed width the chrome takes while the window presents no Workspace.
 static EMPTY_IDENTITY: WorkspaceChromeIdentity = WorkspaceChromeIdentity {
     name: String::new(),
-    worktree: None,
-    pinned: false,
     status: None,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct WorkspaceChromeIdentity {
     pub(super) name: String,
-    /// The Active Worktree's folder name, in a Workspace that lists Worktrees.
-    pub(super) worktree: Option<String>,
-    pub(super) pinned: bool,
     pub(super) status: Option<WorkspaceChromeStatus>,
 }
 
@@ -535,22 +503,9 @@ impl WorkspaceChromeIdentity {
             .flex()
             .flex_row()
             .items_center()
-            .gap(appearance.spacing(PIN_NAME_GAP))
             .chrome_text(appearance.typography.style(TextRole::BodyEmphasis))
             .flex_1()
             .min_w_0()
-            .when(self.pinned, |chip| {
-                chip.child(
-                    div()
-                        .debug_selector(|| "workspace-chip-pin".to_owned())
-                        .flex_shrink_0()
-                        .child(Icon::new(
-                            IconName::Pin,
-                            appearance.icons.metrics(IconRole::Caption).glyph_size,
-                            switcher_color,
-                        )),
-                )
-            })
             .child(
                 div()
                     .debug_selector(|| "workspace-chip-label".to_owned())
@@ -558,31 +513,7 @@ impl WorkspaceChromeIdentity {
                     .truncate()
                     .text_color(switcher_color)
                     .child(self.name),
-            )
-            .when_some(self.worktree, |chip, worktree| {
-                chip.child(
-                    div()
-                        .debug_selector(|| "workspace-chip-worktree".to_owned())
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .min_w_0()
-                        .gap(appearance.spacing(WORKTREE_SEPARATOR_GAP))
-                        .chrome_text(appearance.typography.style(TextRole::Body))
-                        .child(div().flex_shrink_0().child(Icon::new(
-                            IconName::ChevronRight,
-                            appearance.icons.metrics(IconRole::Caption).glyph_size,
-                            switcher_color,
-                        )))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(switcher_color)
-                                .child(worktree),
-                        ),
-                )
-            });
+            );
         let gap = appearance.spacing(SWITCHER_IDENTITY_GAP);
         let identity = div()
             .relative()
@@ -638,9 +569,6 @@ impl WorkspaceChromeIdentity {
 
     pub(super) fn accessibility_name(&self) -> String {
         let mut name = format!("Choose Workspace, {}", self.name);
-        if let Some(worktree) = &self.worktree {
-            name.push_str(&format!(", Worktree {worktree}"));
-        }
         if let Some(status) = self.status {
             name.push_str(&format!(", {}", status.label()));
         }
@@ -813,8 +741,6 @@ mod tests {
 
         let identity = |status| WorkspaceChromeIdentity {
             name: "Workspace".to_owned(),
-            worktree: None,
-            pinned: false,
             status,
         };
         assert_eq!(

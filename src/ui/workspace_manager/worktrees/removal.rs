@@ -1,47 +1,22 @@
-//! Copying, closing, and removing one Worktree from its sidebar row. The owning server removes a
-//! Worktree.
+//! Remove Worktree from the row of a Workspace pinned to the Worktree. The owning server removes
+//! the Worktree with every Workspace pinned in it.
 
-use gpui::{App, Context, Window};
+use gpui::{Context, Window};
 
 use super::super::WorkspaceManager;
-use crate::domain::{WorkspaceId, WorktreeId};
-use crate::terminal::native_services::clipboard::TextClipboardTarget;
+use crate::domain::WorkspaceId;
 
 impl WorkspaceManager {
-    /// Copies a Worktree's root as text.
-    pub(in crate::ui::workspace_manager) fn copy_worktree_path(
-        &self,
-        workspace_id: WorkspaceId,
-        worktree_id: WorktreeId,
-        cx: &mut App,
-    ) {
-        // A Worktree's root is the server's path, copied as text and nothing more.
-        let Some(root) = self
-            .worktree_root(workspace_id, worktree_id)
-            .map(|root| root.display().to_string())
-        else {
-            return;
-        };
-        if let Err(error) =
-            self.pane_construction
-                .text_clipboard()
-                .write(TextClipboardTarget::Clipboard, &root, cx)
-        {
-            eprintln!("failed to copy the Worktree path: {error:?}");
-        }
-    }
-
-    /// Asks the owning server to remove a Worktree, after it checks for changes removing it would
-    /// discard.
+    /// Asks the owning server to remove the Worktree a Workspace is pinned to, after it checks
+    /// for changes removing it would discard.
     pub(in crate::ui::workspace_manager) fn request_worktree_removal(
         &mut self,
         workspace_id: WorkspaceId,
-        worktree_id: WorktreeId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         if self.has_workspace(workspace_id) {
-            self.request_machine_worktree_removal(workspace_id, worktree_id, window, cx);
+            self.request_machine_worktree_removal(workspace_id, window, cx);
         }
     }
 }

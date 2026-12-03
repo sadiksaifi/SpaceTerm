@@ -5,9 +5,8 @@ use super::workspace_chrome::{
     WorkspaceChromeStatusHosts,
 };
 use super::workspace_sidebar::{
-    CORE_WORKSPACE_BADGE, OUTSIDE_PANE_LABEL, SidebarEvent, WorkspaceBatchCommand,
-    WorkspaceMenuCommand, WorkspaceRowViewModel, WorkspaceSidebar, WorktreeMenuCommand,
-    remote_connection_status,
+    CORE_WORKSPACE_BADGE, SidebarEvent, WorkspaceBatchCommand, WorkspaceMenuCommand,
+    WorkspaceRowViewModel, WorkspaceSidebar, remote_connection_status,
 };
 #[cfg(test)]
 use super::workspace_sidebar::{SIDEBAR_MAXIMUM_WIDTH, TERMINAL_CONTENT_MINIMUM_WIDTH};
@@ -66,7 +65,7 @@ use spaceterm_ui::{
     Alert, AlertIntent, AlertOutcome, AnchoredAlignment, AnchoredPlacement,
     AnchoredPlacementConfig, ButtonVariant, ComboBox, ComboBoxCommand, ComboBoxCopy,
     ComboBoxHandle, ComboBoxItem, CommandPaletteReplacementFocus, CustomIconName, Icon, IconButton,
-    IconName, ModalAction, ModalActionEmphasis, ModalActionIntent, ModalActionRole, ModalId,
+    ModalAction, ModalActionEmphasis, ModalActionIntent, ModalActionRole, ModalId,
     ModalLayer, Tooltip, WindowDragRegion, WindowDragRegionEvent, WindowDragRegionResponse,
     WindowDragRegionStatus, window_combo_box_is_open, window_modal_is_open,
 };
@@ -322,6 +321,11 @@ pub(crate) struct WorkspaceManager {
     modal_reread: Option<gpui::Subscription>,
     sidebar_worktrees: worktrees::SidebarWorktrees,
     workspace_repositories: workspace_repositories::WorkspaceRepositories,
+    /// The Workspace Groups the person collapsed in the sidebar, which every other Group is not.
+    collapsed_groups: BTreeSet<spaceterm_core::hierarchy::Id>,
+    /// Group edits waiting for their Cores, the Group a new Workspace joins once its Core
+    /// accepts it, and the names this window already repaired.
+    groups: workspace_groups::GroupEdits,
     /// Each presented SpaceTerm Server's Workspaces, their edit state, and the answers still to
     /// present. Adopting a server adds its Workspaces beside the others and changes none of them.
     binding: CoreBindings,
@@ -480,6 +484,8 @@ impl WorkspaceManager {
             modal_reread: None,
             sidebar_worktrees: worktrees::SidebarWorktrees::default(),
             workspace_repositories: workspace_repositories::WorkspaceRepositories::default(),
+            collapsed_groups: BTreeSet::new(),
+            groups: workspace_groups::GroupEdits::default(),
             binding: CoreBindings::default(),
             _direct_machines: None,
             direct_routes: direct_machines::DirectRoutes::default(),
@@ -756,21 +762,22 @@ impl WorkspaceManager {
     /// The presented Workspaces in sidebar order, then the detached ones the server offers.
     fn workspace_switcher_items(&self, cx: &App) -> Vec<ComboBoxItem<SwitcherChoice>> {
         let presentation = crate::desktop_profile::DesktopPresentation::get(cx);
+        // The Workspaces take the numbers their sidebar rows have, top to bottom.
         let mut items: Vec<_> = self
-            .workspaces
-            .iter()
+            .numbered_workspaces()
+            .into_iter()
+            .filter_map(|workspace_id| self.workspaces.workspace(workspace_id))
             .enumerate()
             .map(|(index, workspace)| {
-                // Another computer's Workspace carries the globe its sidebar row shows.
-                let remote = self
-                    .binding
-                    .owner(workspace.id())
-                    .and_then(|key| self.binding.origin(key))
-                    .is_some_and(|origin| matches!(origin, MachineOrigin::Direct(_)));
-                let icon = if remote {
-                    IconName::Globe
+                // The icon says whether the Workspace has a Pinned Directory, as its sidebar row's
+                // does.
+                let icon = if self
+                    .workspace_row_facts(workspace.id())
+                    .is_some_and(|facts| facts.pinned)
+                {
+                    CustomIconName::LayersWorkspace
                 } else {
-                    IconName::Terminal
+                    CustomIconName::LayersScratch
                 };
                 let item = ComboBoxItem::new(
                     SwitcherChoice::Presented(workspace.id()),
@@ -778,7 +785,7 @@ impl WorkspaceManager {
                 )
                 .leading_icon(move |foreground, size| {
                     div()
-                        .child(Icon::new(icon, size, foreground))
+                        .child(Icon::custom(icon, size, foreground))
                         .into_any_element()
                 })
                 .debug_selector(format!(
@@ -1879,14 +1886,14 @@ impl WorkspaceManager {
         true
     }
 
+    /// Activates the Workspace at `index` among the sidebar's Workspace rows, top to bottom,
+    /// members of collapsed Groups included. A hidden member's Group expands to show it.
     fn activate_workspace_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let workspace_id = self
-            .workspaces
-            .iter()
-            .nth(index)
-            .map(|workspace| workspace.id());
-        if let Some(workspace_id) = workspace_id {
-            self.activate_workspace(workspace_id, window, cx);
+        let Some(workspace_id) = self.numbered_workspaces().get(index).copied() else {
+            return;
+        };
+        if self.activate_workspace(workspace_id, window, cx) {
+            self.expand_group_of(workspace_id);
         }
     }
 
@@ -2060,17 +2067,10 @@ impl WorkspaceManager {
                 workspace_id,
                 focus_pane,
             } => {
-                if self.activate_workspace_focusing(workspace_id, focus_pane, window, cx) {
-                    // An expanded row stands for the Tabs outside its Worktrees.
-                    if self
-                        .worktree_section(workspace_id, cx)
-                        .is_some_and(|section| section.expanded)
-                    {
-                        self.show_unscoped_tabs(workspace_id, focus_pane, window, cx);
-                    }
-                    if focus_pane {
-                        self.focus(window, cx);
-                    }
+                if self.activate_workspace_focusing(workspace_id, focus_pane, window, cx)
+                    && focus_pane
+                {
+                    self.focus(window, cx);
                 }
             }
             SidebarEvent::Command {
@@ -2081,9 +2081,16 @@ impl WorkspaceManager {
                 workspaces,
                 command,
             } => match command {
+                WorkspaceBatchCommand::Group => self.request_new_group(workspaces, window, cx),
                 WorkspaceBatchCommand::Detach => self.detach_workspaces(workspaces, window, cx),
                 WorkspaceBatchCommand::Kill => self.request_batch_kill(workspaces, window, cx),
             },
+            SidebarEvent::GroupCommand { group, command } => {
+                self.perform_group_command(group, command, window, cx);
+            }
+            SidebarEvent::SetGroupExpanded { group, expanded } => {
+                self.set_group_expanded(group, expanded);
+            }
             SidebarEvent::Rename {
                 workspace_id,
                 name,
@@ -2094,64 +2101,17 @@ impl WorkspaceManager {
                 // the version it was started from.
                 self.rename_workspace(workspace_id, &name, version, window, cx);
             }
-            SidebarEvent::Move {
+            SidebarEvent::MoveItem { item, position } => self.move_sidebar_item(item, position),
+            SidebarEvent::MoveMember {
                 workspace_id,
                 position,
-            } => {
-                if let Err(error) = self.workspaces.move_workspace(workspace_id, position) {
-                    Self::report_workspace_error("move", error);
-                }
-                self.record_display_order();
-            }
+            } => self.move_group_member(workspace_id, position),
             SidebarEvent::Create(creation) => {
                 // The Create Workspace menu returns focus to its trigger on close, so return it to
                 // the terminal before a chooser captures its cancel-restore target.
                 self.focus(window, cx);
                 self.start_workspace_creation(creation, String::new(), window, cx)
             }
-            SidebarEvent::ActivateWorktree {
-                workspace_id,
-                worktree_id,
-                focus_pane,
-            } => {
-                if self.activate_workspace(workspace_id, window, cx)
-                    && self.open_worktree(workspace_id, worktree_id, focus_pane, window, cx)
-                    && focus_pane
-                {
-                    self.focus(window, cx);
-                }
-            }
-            SidebarEvent::SetWorktreesExpanded {
-                workspace_id,
-                expanded,
-            } => self.set_worktrees_expanded(workspace_id, expanded),
-            SidebarEvent::WorktreeCommand {
-                workspace_id,
-                worktree_id,
-                command,
-            } => match command {
-                WorktreeMenuCommand::NewTab => {
-                    if self.activate_workspace(workspace_id, window, cx)
-                        && self.new_worktree_tab(workspace_id, worktree_id, window, cx)
-                    {
-                        self.focus(window, cx);
-                    }
-                }
-                WorktreeMenuCommand::CopyPath => {
-                    self.copy_worktree_path(workspace_id, worktree_id, cx)
-                }
-                WorktreeMenuCommand::CloseTabs => self.request_close(
-                    CloseTarget::Worktree {
-                        workspace_id,
-                        worktree_id,
-                    },
-                    window,
-                    cx,
-                ),
-                WorktreeMenuCommand::Remove => {
-                    self.request_worktree_removal(workspace_id, worktree_id, window, cx);
-                }
-            },
             SidebarEvent::LayoutChanged => self.synchronize_tab_manager_layouts(window, cx),
             SidebarEvent::FocusPane => {
                 if let Some(manager) = self.active_tab_manager() {
@@ -2201,6 +2161,13 @@ impl WorkspaceManager {
             }
             WorkspaceMenuCommand::NewWorktree => {
                 self.new_worktree(workspace_id, window, cx);
+            }
+            WorkspaceMenuCommand::RemoveWorktree => {
+                self.request_worktree_removal(workspace_id, window, cx);
+            }
+            WorkspaceMenuCommand::MoveToGroup => self.request_move_to_group(workspace_id, window, cx),
+            WorkspaceMenuCommand::RemoveFromGroup => {
+                self.remove_from_group(workspace_id, window, cx);
             }
             WorkspaceMenuCommand::StartCore => {
                 self.run_launch_action(launch::LaunchAction::Start, window, cx);
@@ -2254,7 +2221,7 @@ impl WorkspaceManager {
     }
 
     fn on_next_worktree(&mut self, _: &NextWorktree, window: &mut Window, cx: &mut Context<Self>) {
-        self.step_worktree(true, window, cx);
+        self.step_in_group(true, window, cx);
     }
 
     fn on_previous_worktree(
@@ -2263,7 +2230,7 @@ impl WorkspaceManager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.step_worktree(false, window, cx);
+        self.step_in_group(false, window, cx);
     }
 
     fn on_new_workspace(&mut self, _: &NewWorkspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -2308,6 +2275,8 @@ impl WorkspaceManager {
     ) {
         // The person's own creation replaces whatever their launch still owed them.
         self.launch.finish_landing();
+        // Only New Workspace in Group places a Workspace in a Group, after this starts it.
+        self.forget_group_placement();
         match creation {
             // The account server owns local work, so a new local Workspace is the server's.
             WorkspaceCreation::Scratch => {
@@ -2447,28 +2416,15 @@ impl WorkspaceManager {
         window.dispatch_action(action.boxed_clone(), cx);
     }
 
-    /// A Workspace's collapsed title-bar identity, naming its Active Worktree when its row
-    /// discloses Worktrees.
+    /// A Workspace's collapsed title-bar identity.
     fn chrome_identity(&self, workspace_id: WorkspaceId, cx: &App) -> WorkspaceChromeIdentity {
         let Some(workspace) = self.workspaces.workspace(workspace_id) else {
             return WorkspaceChromeIdentity {
                 name: String::new(),
-                worktree: None,
-                pinned: false,
                 status: None,
             };
         };
-        // A Workspace's Worktrees and pin live on the owning server, which lists the
-        // Worktrees and publishes the pin.
-        let binding = self.workspace_row_facts(workspace_id);
         WorkspaceChromeIdentity {
-            worktree: self.worktree_section(workspace_id, cx).and_then(|section| {
-                section
-                    .rows()
-                    .find(|row| row.active)
-                    .map(|row| row.name.to_string())
-            }),
-            pinned: binding.as_ref().is_some_and(|binding| binding.pinned),
             status: WorkspaceChromeStatus::resolve(self.machine_connection_phase(workspace_id, cx)),
             ..chrome_identity(workspace)
         }
@@ -2837,6 +2793,7 @@ impl WorkspaceManager {
             .into_any_element()
     }
 
+    /// Each presented Workspace's sidebar row, in this client's order.
     fn sidebar_rows(&self, cx: &App) -> Vec<WorkspaceRowViewModel> {
         let active_workspace_id = self.workspaces.active_workspace_id();
         self.workspaces
@@ -2848,7 +2805,7 @@ impl WorkspaceManager {
                 // on the owning server. The row shows what the server read and published; this
                 // client reads none of it.
                 let binding = self.workspace_row_facts(workspace.id());
-                let mut repository = match &binding {
+                let repository = match &binding {
                     // Another computer's directory is shown as that computer reports it: this
                     // computer's home directory says nothing about it.
                     Some(binding) if binding.machine.is_some() => {
@@ -2870,74 +2827,14 @@ impl WorkspaceManager {
                     }
                     None => None,
                 };
-                let worktrees = self.worktree_section(workspace.id(), cx);
-                // A Workspace in a repository with one Worktree describes that Worktree, wherever
-                // its shells are, as a collapsed row describes its Active Worktree. A pinned one
-                // keeps its Pinned Directory, which its pin marks.
-                if worktrees.is_none()
-                    && let Some(binding) = binding.as_ref().filter(|binding| !binding.pinned)
-                    && let Some(worktree) = self.core_only_worktree(workspace.id(), cx)
-                {
-                    // Another computer's directory is shown as that computer reports it.
-                    (path, tooltip) = match &binding.machine {
-                        Some(machine) => (
-                            worktree.directory_tooltip.clone(),
-                            format!(
-                                "{CORE_WORKSPACE_BADGE} on {machine}: {}",
-                                worktree.directory_tooltip
-                            ),
-                        ),
-                        None => (
-                            worktree.directory.clone(),
-                            format!("{CORE_WORKSPACE_BADGE}: {}", worktree.directory_tooltip),
-                        ),
-                    };
-                    repository = worktree.repository.clone();
-                    if let Some(pane) = &worktree.outside_pane_directory {
-                        tooltip.push_str(&format!("\n{OUTSIDE_PANE_LABEL}: {pane}"));
-                    }
+                let worktree = self.pinned_worktree(workspace.id());
+                if binding.as_ref().is_some_and(|binding| binding.pinned) {
+                    tooltip.push_str(match worktree {
+                        Some(_) => "\nPinned to a Worktree",
+                        None => "\nPinned Directory",
+                    });
                 }
-                // A disclosing row describes the Workspace. Its directory and branch belong to
-                // its Worktrees, and a collapsed row shows its Active Worktree's.
-                if let Some(section) = worktrees.as_ref() {
-                    let pinned = binding
-                        .as_ref()
-                        .and_then(|binding| binding.pinned.then(|| binding.directory.clone()));
-                    let active = section
-                        .rows()
-                        .find(|worktree| worktree.active)
-                        .filter(|_| !section.expanded);
-                    tooltip = match active {
-                        Some(worktree) => {
-                            path = worktree.directory.clone();
-                            repository = worktree.repository.clone();
-                            let mut tooltip = format!(
-                                "Worktree {}: {}",
-                                worktree.name, worktree.directory_tooltip
-                            );
-                            if let Some(pane) = &worktree.outside_pane_directory {
-                                tooltip.push_str(&format!("\n{OUTSIDE_PANE_LABEL}: {pane}"));
-                            }
-                            tooltip
-                        }
-                        None => section
-                            .repository
-                            .as_ref()
-                            .map_or_else(String::new, |root| format!("Repository: {root}")),
-                    };
-                    if let Some(pinned) = pinned {
-                        tooltip.push_str(&format!("\nPinned Directory: {}", pinned.display()));
-                    }
-                    match binding.as_ref().map(|binding| binding.machine.as_ref()) {
-                        Some(Some(machine)) => {
-                            tooltip = format!("{CORE_WORKSPACE_BADGE} on {machine}\n{tooltip}");
-                        }
-                        Some(None) => {
-                            tooltip = format!("{CORE_WORKSPACE_BADGE}\n{tooltip}");
-                        }
-                        None => {}
-                    }
-                }
+                let pinned = binding.as_ref().is_some_and(|binding| binding.pinned);
                 WorkspaceRowViewModel {
                     workspace_id: workspace.id(),
                     name: workspace.name().to_owned().into(),
@@ -2948,11 +2845,20 @@ impl WorkspaceManager {
                         .and_then(|binding| binding.machine.clone())
                         .map(Into::into),
                     tooltip: tooltip.into(),
-                    pinned: binding.as_ref().is_some_and(|binding| binding.pinned),
+                    pinned,
                     remote_connection_phase: self.machine_connection_phase(workspace.id(), cx),
                     repository,
-                    worktrees,
                     creates_worktrees: self.creates_worktrees(workspace.id(), cx),
+                    worktree_removal: worktree
+                        .filter(|worktree| !worktree.main)
+                        .map(|worktree| self.worktree_removal(workspace.id(), worktree, cx)),
+                    // Unpinning starts the Workspace's shells in its Root Pane's directory, which
+                    // only this client's own Machine shows it. A Worktree's Workspace stays
+                    // pinned to it.
+                    unpins: pinned
+                        && worktree.is_none()
+                        && self.binding.owner(workspace.id()) == Some(MachineKey::LOCAL),
+                    group: None,
                     active: Some(workspace.id()) == active_workspace_id,
                     binding: binding.map(|binding| binding.row),
                 }
@@ -3170,6 +3076,8 @@ impl WorkspaceManager {
             self.open_accepted(key, &accepted, window, cx);
         }
         self.present_reveal(window, cx);
+        // Members on different Machines that carry different names take the newest.
+        self.repair_group_names();
         // Each answer below stays with this reading until its alert is admitted, and counts as
         // presented once the person answers that alert.
         if !spaceterm_ui::window_modal_is_open(window, cx)
@@ -3256,9 +3164,7 @@ impl WorkspaceManager {
                 cx,
             );
         }
-        // Each server's reading may present the Worktree it created or change the one under
-        // review; both look up their own Workspace's server.
-        self.open_created_core_worktree(window, cx);
+        // Each server's reading may change the Worktree under review.
         self.revalidate_machine_removal(window, cx);
         // A Remote Workspace New Remote Workspace is opening may be asked for now.
         self.continue_core_directory(window, cx);
@@ -3878,8 +3784,8 @@ impl WorkspaceManager {
     }
 
     /// Asks to close `target` as `request` says. Every path that waits keeps the request whole:
-    /// a Core restart or a pending creation, a starting shell, a Worktree's fallback Tab and an
-    /// open confirmation each resume it later. A Review never closes directly; it opens a fresh
+    /// a Core restart or a pending creation, a starting shell and an open confirmation each
+    /// resume it later. A Review never closes directly; it opens a fresh
     /// confirmation of what the close ends when it resumes, or reports why it cannot.
     fn request_core_close_as(
         &mut self,
@@ -3918,9 +3824,6 @@ impl WorkspaceManager {
                 self.resume_close(target, joined, window, cx);
                 return true;
             }
-        }
-        if self.request_worktree_close_fallback(target, machine_target, request, window, cx) {
-            return true;
         }
         // A Review hands over what the person's first request held; any other request reads it
         // now, before a confirmation takes the keyboard.
@@ -4203,7 +4106,7 @@ impl WorkspaceManager {
             CloseTarget::Pane {
                 tab_id, pane_id, ..
             } => (tab_id, Some(pane_id)),
-            CloseTarget::KillWorkspace(_) | CloseTarget::Worktree { .. } => return false,
+            CloseTarget::KillWorkspace(_) => return false,
         };
         self.workspaces
             .workspace(close_target_workspace(target))
@@ -4220,7 +4123,6 @@ impl WorkspaceManager {
         match target {
             CloseTarget::Pane { .. } => "close the Pane",
             CloseTarget::Tab { .. } => "close the Tab",
-            CloseTarget::Worktree { .. } => "close the Worktree\u{2019}s Tabs",
             _ => "kill the Workspace",
         }
     }
@@ -4261,21 +4163,6 @@ impl WorkspaceManager {
                     workspace: binding.facts(workspace_id)?.core,
                     tab: manager.core_tab(tab_id)?,
                     pane: manager.core_pane(tab_id, pane_id, cx)?,
-                })
-            }
-            CloseTarget::Worktree {
-                workspace_id,
-                worktree_id,
-            } => {
-                let workspace = binding.core_workspace(workspace_id)?;
-                let path = self.worktree_root(workspace_id, worktree_id)?;
-                let anchor = workspace
-                    .tabs
-                    .iter()
-                    .find(|tab| tab.worktree.as_ref() == Some(&path))?;
-                Some(MachineCloseTarget::Worktree {
-                    workspace: workspace.id,
-                    tab: anchor.id,
                 })
             }
         }
@@ -4901,12 +4788,10 @@ impl WorkspaceManager {
     ) {
         use spaceterm_core::hierarchy::Mutation;
 
-        if self.is_worktree_close_fallback(&accepted.mutation) {
-            return;
-        }
-
         match &accepted.mutation {
-            Mutation::CreateWorkspace { .. } => {
+            // New Worktree's Workspace opens as a new Workspace does.
+            Mutation::CreateWorkspace { .. }
+            | Mutation::Worktree(spaceterm_core::worktree::Operation::Create { .. }) => {
                 let Some(workspace_id) = self
                     .binding
                     .get(key)
@@ -4914,6 +4799,9 @@ impl WorkspaceManager {
                 else {
                     return;
                 };
+                if matches!(accepted.mutation, Mutation::CreateWorkspace { .. }) {
+                    self.place_created_workspace(key, workspace_id, window, cx);
+                }
                 if self.quiet_creation != Some(key)
                     && self.activate_workspace(workspace_id, window, cx)
                 {
@@ -4924,10 +4812,7 @@ impl WorkspaceManager {
             Mutation::CreateTab { workspace, .. }
             | Mutation::SplitPane { workspace, .. }
             | Mutation::MovePane { workspace, .. }
-            | Mutation::MergeTab { workspace, .. }
-            | Mutation::Worktree(spaceterm_core::worktree::Operation::OpenTab {
-                workspace, ..
-            }) => {
+            | Mutation::MergeTab { workspace, .. } => {
                 let Some(manager) = self
                     .binding
                     .get(key)
@@ -5252,6 +5137,11 @@ impl WorkspaceManager {
                 let keywords: Vec<String> = std::iter::once("Detached".to_owned())
                     .chain(destination.clone())
                     .collect();
+                let icon = if available.pinned {
+                    CustomIconName::LayersWorkspace
+                } else {
+                    CustomIconName::LayersScratch
+                };
                 ComboBoxItem::new(
                     SwitcherChoice::Detached((key, available.core)),
                     available.name,
@@ -5259,9 +5149,9 @@ impl WorkspaceManager {
                 .description(description)
                 .keywords(keywords)
                 .disabled(!changeable)
-                .leading_icon(|foreground, size| {
+                .leading_icon(move |foreground, size| {
                     div()
-                        .child(Icon::new(IconName::Terminal, size, foreground))
+                        .child(Icon::custom(icon, size, foreground))
                         .into_any_element()
                 })
                 .debug_selector(detached_switcher_selector(available.core))
@@ -5577,13 +5467,13 @@ impl WorkspaceManager {
                 cx,
             ),
         };
-        let rows = self.sidebar_rows(cx);
+        let items = self.sidebar_items(cx);
         // A Machine's connection can change while the chooser lists it.
         self.refresh_machine_chooser(cx);
 
         let rows_changed = self
             .sidebar
-            .update(cx, |sidebar, cx| sidebar.set_rows(rows, cx));
+            .update(cx, |sidebar, cx| sidebar.set_items(items, cx));
         // The New Worktree Command is available only where it can act, so its menu item disables
         // elsewhere.
         let actions = WorkspaceActions {
@@ -5591,7 +5481,7 @@ impl WorkspaceManager {
                 .workspaces
                 .active_workspace_id()
                 .is_some_and(|workspace_id| self.creates_worktrees(workspace_id, cx)),
-            step_worktrees: self.steps_worktrees(cx),
+            step_worktrees: self.steps_in_group(),
             workspaces: !recovery,
         };
         let content = Self::workspace_action_scope(actions, cx)
@@ -5827,12 +5717,10 @@ fn workspace_activation_shortcut(
     }
 }
 
-/// The collapsed title-bar identity a Workspace presents, before its Active Worktree.
+/// The collapsed title-bar identity a Workspace presents.
 fn chrome_identity<T>(workspace: &WorkspaceEntry<T>) -> WorkspaceChromeIdentity {
     WorkspaceChromeIdentity {
         name: workspace.name().to_owned(),
-        worktree: None,
-        pinned: false,
         status: None,
     }
 }
@@ -6162,13 +6050,13 @@ const fn close_target_workspace(target: CloseTarget) -> WorkspaceId {
     match target {
         CloseTarget::KillWorkspace(workspace_id)
         | CloseTarget::Tab { workspace_id, .. }
-        | CloseTarget::Pane { workspace_id, .. }
-        | CloseTarget::Worktree { workspace_id, .. } => workspace_id,
+        | CloseTarget::Pane { workspace_id, .. } => workspace_id,
     }
 }
 
 mod empty;
 mod launch;
+mod workspace_groups;
 #[cfg(test)]
 pub(crate) use launch::testing as launch_testing;
 pub(crate) use launch::{

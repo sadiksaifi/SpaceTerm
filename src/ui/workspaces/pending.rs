@@ -9,7 +9,6 @@ use spaceterm_core::hierarchy::{
     CloseConfirmation, CloseTarget, Id, Inventory, Mutation, Outcome, Pane, PaneDestination,
     RetainedOutcome, Side, Tab, TabPosition, Workspace,
 };
-use spaceterm_core::worktree::Operation;
 use std::collections::{BTreeMap, VecDeque};
 use std::time::Instant;
 
@@ -155,13 +154,11 @@ impl PendingEdits {
                 tab: Some(new_id()?),
                 pane: Some(new_id()?),
             }),
-            Mutation::CreateTab { .. } | Mutation::Worktree(Operation::OpenTab { .. }) => {
-                Some(Creation {
-                    workspace: None,
-                    tab: Some(new_id()?),
-                    pane: Some(new_id()?),
-                })
-            }
+            Mutation::CreateTab { .. } => Some(Creation {
+                workspace: None,
+                tab: Some(new_id()?),
+                pane: Some(new_id()?),
+            }),
             Mutation::SplitPane { .. } => Some(Creation {
                 workspace: None,
                 tab: None,
@@ -690,12 +687,9 @@ fn references(mutation: &Mutation) -> Vec<Id> {
             beside,
             ..
         } => vec![*workspace, *tab, *into, *beside],
-        Mutation::RenameWorkspace { workspace, .. } | Mutation::PinWorkspace { workspace, .. } => {
-            vec![*workspace]
-        }
-        Mutation::Worktree(Operation::OpenTab {
-            workspace, source, ..
-        }) => std::iter::once(*workspace).chain(*source).collect(),
+        Mutation::RenameWorkspace { workspace, .. }
+        | Mutation::PinWorkspace { workspace, .. }
+        | Mutation::SetWorkspaceGroup { workspace, .. } => vec![*workspace],
         // Close approvals and operations with external effects are never retargeted.
         _ => vec![],
     }
@@ -705,10 +699,7 @@ fn remap(mutation: &mut Mutation, id: impl Fn(Id) -> Id) {
     match mutation {
         Mutation::CreateTab {
             workspace, source, ..
-        }
-        | Mutation::Worktree(Operation::OpenTab {
-            workspace, source, ..
-        }) => {
+        } => {
             *workspace = id(*workspace);
             if let Some(source) = source {
                 *source = id(*source);
@@ -765,7 +756,9 @@ fn remap(mutation: &mut Mutation, id: impl Fn(Id) -> Id) {
             *into = id(*into);
             *beside = id(*beside);
         }
-        Mutation::RenameWorkspace { workspace, .. } | Mutation::PinWorkspace { workspace, .. } => {
+        Mutation::RenameWorkspace { workspace, .. }
+        | Mutation::PinWorkspace { workspace, .. }
+        | Mutation::SetWorkspaceGroup { workspace, .. } => {
             *workspace = id(*workspace)
         }
         _ => {}
@@ -791,35 +784,20 @@ fn new_pane(id: Id, source: Option<Id>, side: Side, directory: std::path::PathBu
 /// Where SpaceTerm Core starts a Pane created from `source`, as far as this client can tell before
 /// Core answers: the Pinned Directory, otherwise the directory Core confirmed for the source
 /// Pane, otherwise its Starting Directory. A directory the source Pane's shell only reported
-/// starts nothing. In a Worktree, Core keeps the Pane inside it, which this client judges by the
-/// paths as written, and Core's answer corrects.
-fn launch_directory(
-    workspace: &Workspace,
-    source: Option<&Pane>,
-    worktree: Option<&std::path::Path>,
-) -> std::path::PathBuf {
-    let pinned = workspace.pinned_directory.as_deref();
-    let Some(root) = worktree else {
-        return pinned
-            .or_else(|| {
-                source.map(|pane| {
-                    pane.confirmed_directory
-                        .as_deref()
-                        .unwrap_or(&pane.starting_directory)
-                })
-            })
-            .map(std::path::Path::to_owned)
-            .unwrap_or_default();
-    };
-    pinned
-        .filter(|pin| pin.starts_with(root))
+/// starts nothing.
+fn launch_directory(workspace: &Workspace, source: Option<&Pane>) -> std::path::PathBuf {
+    workspace
+        .pinned_directory
+        .as_deref()
         .or_else(|| {
-            source
-                .map(Pane::repository_directory)
-                .filter(|directory| directory.starts_with(root))
+            source.map(|pane| {
+                pane.confirmed_directory
+                    .as_deref()
+                    .unwrap_or(&pane.starting_directory)
+            })
         })
-        .unwrap_or(root)
-        .to_owned()
+        .map(std::path::Path::to_owned)
+        .unwrap_or_default()
 }
 
 /// The home of the Machine that published `inventory`, which any of its Panes' Terminal Metadata
@@ -903,15 +881,52 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
             .retain(|workspace| !workspace.tabs.is_empty());
         return;
     }
+    match mutation {
+        // A Group edit reaches every Workspace of this Core that carries the Group.
+        Mutation::RenameGroup {
+            group,
+            name,
+            named_at,
+        } => {
+            let named = spaceterm_core::hierarchy::Group {
+                id: *group,
+                name: name.clone(),
+                named_at: *named_at,
+            };
+            for carried in inventory
+                .workspaces
+                .iter_mut()
+                .filter_map(|workspace| workspace.group.as_mut())
+                .filter(|carried| carried.id == *group && named.named_after(carried))
+            {
+                carried.clone_from(&named);
+            }
+            return;
+        }
+        Mutation::Ungroup { group } => {
+            for workspace in &mut inventory.workspaces {
+                if workspace
+                    .group
+                    .as_ref()
+                    .is_some_and(|carried| carried.id == *group)
+                {
+                    workspace.group = None;
+                    workspace.group_version += 1;
+                }
+            }
+            return;
+        }
+        _ => {}
+    }
     let workspace = match mutation {
         Mutation::RenameWorkspace { workspace, .. }
         | Mutation::PinWorkspace { workspace, .. }
+        | Mutation::SetWorkspaceGroup { workspace, .. }
         | Mutation::CreateTab { workspace, .. }
         | Mutation::SplitPane { workspace, .. }
         | Mutation::MovePane { workspace, .. }
         | Mutation::MergeTab { workspace, .. }
-        | Mutation::ReorderTab { workspace, .. }
-        | Mutation::Worktree(Operation::OpenTab { workspace, .. }) => *workspace,
+        | Mutation::ReorderTab { workspace, .. } => *workspace,
         _ => return,
     };
     let Some(workspace) = inventory.workspaces.iter_mut().find(|w| w.id == workspace) else {
@@ -931,8 +946,11 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
             workspace.pinned_directory.clone_from(directory);
             workspace.pin_version = *version;
         }
-        Mutation::CreateTab { source, .. }
-        | Mutation::Worktree(Operation::OpenTab { source, .. }) => {
+        Mutation::SetWorkspaceGroup { group, version, .. } => {
+            workspace.group.clone_from(group);
+            workspace.group_version = *version + 1;
+        }
+        Mutation::CreateTab { source, .. } => {
             let Some(ids) = creation else {
                 return;
             };
@@ -944,29 +962,14 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
             });
             let source_pane =
                 source_tab.and_then(|t| t.panes.iter().find(|p| Some(p.id) == *source));
-            // A Tab opened in a Worktree belongs to it at once, so an edit that depends on the
-            // pending Tab, such as a Split, starts inside it too.
-            let (directory, membership, worktree, worktree_repository) = match mutation {
-                Mutation::Worktree(Operation::OpenTab { root, path, .. }) => (
-                    launch_directory(workspace, source_pane, Some(path)),
-                    spaceterm_core::hierarchy::WorktreeMembership::Opened,
-                    Some(path.clone()),
-                    Some(root.clone()),
-                ),
-                _ => (
-                    launch_directory(workspace, source_pane, None),
-                    spaceterm_core::hierarchy::WorktreeMembership::Following,
-                    source_tab.and_then(|t| t.worktree.clone()),
-                    source_tab.and_then(|t| t.worktree_repository.clone()),
-                ),
-            };
+            let directory = launch_directory(workspace, source_pane);
             let pane = ids.pane.expect("a Tab projection has a Pane");
             workspace.tabs.push(Tab {
                 id: ids.tab.expect("a Tab projection has an identity"),
                 root_pane: pane,
-                worktree_membership: membership,
-                worktree,
-                worktree_repository,
+                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
+                worktree: None,
+                worktree_repository: None,
                 panes: vec![new_pane(pane, None, Side::Right, directory)],
             });
         }
@@ -1013,11 +1016,9 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
             let Some(index) = workspace.tabs.iter().position(|t| t.id == *tab) else {
                 return;
             };
-            let scoped = &workspace.tabs[index];
             let directory = launch_directory(
                 workspace,
-                scoped.panes.iter().find(|p| p.id == *source),
-                scoped.worktree.as_deref(),
+                workspace.tabs[index].panes.iter().find(|p| p.id == *source),
             );
             workspace.tabs[index].panes.push(new_pane(
                 pane,

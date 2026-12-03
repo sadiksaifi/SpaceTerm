@@ -369,21 +369,11 @@ impl crate::ui::worktree_form::WorktreeFormBackend for FormBackend {
                 .await;
             let outcome = completed.map_err(create_error)?;
             result(outcome.clone()).map_err(create_error)?;
-            let Outcome::Accepted { target } = outcome.outcome else {
+            // The accepted Workspace is pinned to the Worktree, which its creator opens.
+            let Outcome::Accepted { .. } = outcome.outcome else {
                 return Err(crate::worktrees::git::WorktreeCreateError::Failed);
             };
-            Ok(client
-                .source
-                .snapshot()
-                .inventory
-                .and_then(|i| {
-                    i.workspaces
-                        .into_iter()
-                        .flat_map(|w| w.tabs)
-                        .find(|t| t.id == target)
-                        .and_then(|t| t.worktree)
-                })
-                .unwrap_or(path))
+            Ok(path)
         })
     }
     fn cancel(&self) -> bool {

@@ -1956,6 +1956,8 @@ mod core_workspaces {
     pub(crate) struct AvailableWorkspace {
         pub(crate) core: Id,
         pub(crate) name: String,
+        /// Whether the Workspace has a Pinned Directory.
+        pub(crate) pinned: bool,
         pub(crate) local: Option<WorkspaceId>,
     }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2268,6 +2270,7 @@ mod core_workspaces {
                     (self.connected || local.is_some()).then(|| AvailableWorkspace {
                         core: workspace.id,
                         name: workspace.name.clone(),
+                        pinned: workspace.pinned_directory.is_some(),
                         local,
                     })
                 })
@@ -2622,10 +2625,6 @@ mod core_workspaces {
                 _ => None,
             }
         }
-        pub(crate) fn removing_worktree(&self, path: &Path) -> bool {
-            self.pending
-                && matches!(self.pending_operation.as_ref(),Some(Mutation::Worktree(spaceterm_core::worktree::Operation::Remove {path:target,..})) if target==path)
-        }
         pub(crate) const fn sessions(&self) -> &WorkspacePaneSessions {
             &self.sessions
         }
@@ -2858,6 +2857,21 @@ mod core_workspaces {
                 },
                 owner,
             )?;
+            self.record_submission();
+            Ok(completion)
+        }
+
+        /// Submits one Workspace Group edit whose answer `owner` presents beside the other edits
+        /// it sent, as a batch Kill presents its closes.
+        pub(crate) fn submit_group_edit(
+            &mut self,
+            mutation: Mutation,
+            owner: OutcomeTicket,
+        ) -> Result<
+            async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
+            WorkspaceRefusalReason,
+        > {
+            let completion = self.edits.submit_owned(mutation, owner)?;
             self.record_submission();
             Ok(completion)
         }
@@ -3153,8 +3167,11 @@ mod core_workspaces {
                     continue;
                 }
                 // Attachment authority records only server identities, never provisional ones.
+                // New Worktree creates a Workspace too, which its creator presents.
                 if let RetainedOutcome {
-                    mutation: Mutation::CreateWorkspace { .. },
+                    mutation:
+                        Mutation::CreateWorkspace { .. }
+                        | Mutation::Worktree(spaceterm_core::worktree::Operation::Create { .. }),
                     outcome: Outcome::Accepted { target },
                     ..
                 } = &completion.outcome
@@ -3488,7 +3505,7 @@ mod core_workspaces {
                 Mutation::Close { .. } | Mutation::Worktree(_) => None,
                 // Ending Sessions edits no field, and its refusals reach Settings directly.
                 Mutation::EndAllSessions { .. } => None,
-                // The desktop sends no Group edit yet.
+                // A Group edit presents its own answer beside the others it sent.
                 Mutation::SetWorkspaceGroup { .. }
                 | Mutation::RenameGroup { .. }
                 | Mutation::Ungroup { .. } => None,

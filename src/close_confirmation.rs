@@ -1,4 +1,4 @@
-use crate::domain::{PaneId, TabId, WorkspaceId, WorktreeId};
+use crate::domain::{PaneId, TabId, WorkspaceId};
 use crate::terminal::PaneTerminalState;
 use crate::terminal::metadata::TerminalMetadataSnapshot;
 
@@ -14,10 +14,6 @@ pub(crate) enum CloseTarget {
     Tab {
         workspace_id: WorkspaceId,
         tab_id: TabId,
-    },
-    Worktree {
-        workspace_id: WorkspaceId,
-        worktree_id: WorktreeId,
     },
     KillWorkspace(WorkspaceId),
 }

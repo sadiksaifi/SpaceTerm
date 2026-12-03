@@ -1,25 +1,18 @@
-//! Each Workspace's Worktrees in the sidebar. The owning server lists a Workspace's Worktrees.
-
-use std::path::PathBuf;
+//! New Worktree and Remove Worktree from the sidebar. Each Worktree is a Workspace pinned to its
+//! directory, and the owning server lists a Workspace's repository and runs Git for it.
 
 use gpui::{App, Context, Entity, SharedString, Window};
 
 use super::WorkspaceManager;
-use crate::domain::{WorkspaceId, WorktreeId};
-use crate::ui::workspace_sidebar::WorktreeSection;
+use crate::domain::WorkspaceId;
 use crate::ui::worktree_form::WorktreeForm;
 
 mod core_worktrees;
-mod cycle;
-pub(super) mod fallback;
 mod removal;
 
 #[derive(Default)]
 pub(super) struct SidebarWorktrees {
     form: Option<Entity<WorktreeForm>>,
-    /// Each Workspace's fallback Tab creation, and the close request it resumes.
-    close_fallbacks: std::collections::HashMap<WorkspaceId, fallback::PendingFallback>,
-    created: Option<(WorkspaceId, PathBuf, u64)>,
     /// The removal being checked, confirmed, or run. One runs at a time.
     removal: Option<u64>,
     removal_generation: u64,
@@ -34,54 +27,6 @@ impl SidebarWorktrees {
 }
 
 impl WorkspaceManager {
-    /// Shows the Tabs outside every Worktree, which an expanded Workspace row stands for once its
-    /// Workspace has left a repository. Returns whether the Active Tab changed.
-    pub(super) fn show_unscoped_tabs(
-        &mut self,
-        workspace_id: WorkspaceId,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        let Some(manager) = self
-            .workspaces
-            .workspace(workspace_id)
-            .map(|workspace| workspace.payload().clone())
-        else {
-            return false;
-        };
-        manager.update(cx, |manager, cx| {
-            manager.show_unscoped_tabs(focus, window, cx)
-        })
-    }
-
-    /// Shows a Worktree's Tabs, opening its first Tab when it has none. A Missing Worktree has no
-    /// directory to open.
-    pub(super) fn open_worktree(
-        &mut self,
-        workspace_id: WorkspaceId,
-        worktree_id: WorktreeId,
-        focus: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        self.open_core_worktree(workspace_id, worktree_id, focus, window, cx)
-            .unwrap_or(false)
-    }
-
-    /// Opens another Tab in a Worktree, or its first Tab when it has none.
-    pub(super) fn new_worktree_tab(
-        &mut self,
-        workspace_id: WorkspaceId,
-        worktree_id: WorktreeId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        // The owning server opens the first Tab.
-        self.has_workspace(workspace_id)
-            && self.open_core_worktree_tab(workspace_id, worktree_id, window, cx)
-    }
-
     /// Whether a Workspace's owning server can create Worktrees in it. That server runs Git on its
     /// own computer, whichever route reaches it.
     pub(super) fn creates_worktrees(&self, workspace_id: WorkspaceId, cx: &App) -> bool {
@@ -143,19 +88,6 @@ impl WorkspaceManager {
             return false;
         }
         self.has_workspace(workspace_id) && self.new_core_worktree(workspace_id, window, cx)
-    }
-
-    pub(super) fn set_worktrees_expanded(&mut self, workspace_id: WorkspaceId, expanded: bool) {
-        self.set_core_worktrees_expanded(workspace_id, expanded);
-    }
-
-    /// The Worktrees a Workspace row discloses, or `None` for a Workspace outside a repository.
-    pub(super) fn worktree_section(
-        &self,
-        workspace_id: WorkspaceId,
-        cx: &App,
-    ) -> Option<WorktreeSection> {
-        self.core_worktree_section(workspace_id, cx)
     }
 }
 
