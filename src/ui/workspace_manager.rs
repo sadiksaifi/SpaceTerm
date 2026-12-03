@@ -33,12 +33,11 @@ use super::{
     ActivateWorkspace7, ActivateWorkspace8, ActivateWorkspace9, ChooseWorkspace, ClosePane,
     CloseTab, CloseTerminalFind, CopySelection, FindNext, FindPrevious, FocusNextPane,
     FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPreviousPane, KillWorkspace,
-    MoveTabLeft, MoveTabRight, NewRemoteWorkspace, NewScratchWorkspace, NewTab, NewWorkspace,
-    NewScratchWorkspaceInGroup, NewWorkspaceInGroup, NewWorktree, NextTab, NextWorkspaceInGroup,
-    OpenTerminalFind, PreviousTab, PreviousWorkspaceInGroup,
-    ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, ShowRepositoryStatus, SplitDown,
-    SplitRight, TERMINAL_KEY_CONTEXT, TabManager, TabManagerEvent, TogglePaneZoom, ToggleSidebar,
-    ToggleSidebarFocus,
+    MoveTabLeft, MoveTabRight, NewRemoteWorkspace, NewScratchWorkspace, NewScratchWorkspaceInGroup,
+    NewTab, NewWorkspace, NewWorkspaceInGroup, NewWorktree, NextTab, NextWorkspaceInGroup,
+    OpenTerminalFind, PreviousTab, PreviousWorkspaceInGroup, ScrollPageDown, ScrollPageUp,
+    ScrollToBottom, ScrollToTop, ShowRepositoryStatus, SplitDown, SplitRight, TERMINAL_KEY_CONTEXT,
+    TabManager, TabManagerEvent, TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
 };
 use crate::appearance::Color;
 use crate::close_confirmation::{CloseConfirmation, CloseTarget};
@@ -66,8 +65,8 @@ use spaceterm_ui::{
     Alert, AlertIntent, AlertOutcome, AnchoredAlignment, AnchoredPlacement,
     AnchoredPlacementConfig, ButtonVariant, ComboBox, ComboBoxCommand, ComboBoxCopy,
     ComboBoxHandle, ComboBoxItem, CommandPaletteReplacementFocus, CustomIconName, Icon, IconButton,
-    ModalAction, ModalActionEmphasis, ModalActionIntent, ModalActionRole, ModalId,
-    ModalLayer, Tooltip, WindowDragRegion, WindowDragRegionEvent, WindowDragRegionResponse,
+    ModalAction, ModalActionEmphasis, ModalActionIntent, ModalActionRole, ModalId, ModalLayer,
+    Tooltip, WindowDragRegion, WindowDragRegionEvent, WindowDragRegionResponse,
     WindowDragRegionStatus, window_combo_box_is_open, window_modal_is_open,
 };
 
@@ -2166,7 +2165,9 @@ impl WorkspaceManager {
             WorkspaceMenuCommand::RemoveWorktree => {
                 self.request_worktree_removal(workspace_id, window, cx);
             }
-            WorkspaceMenuCommand::MoveToGroup => self.request_move_to_group(workspace_id, window, cx),
+            WorkspaceMenuCommand::MoveToGroup => {
+                self.request_move_to_group(workspace_id, window, cx)
+            }
             WorkspaceMenuCommand::RemoveFromGroup => {
                 self.remove_from_group(workspace_id, window, cx);
             }
@@ -2601,9 +2602,7 @@ impl WorkspaceManager {
                     .map(|(creation, shortcut)| {
                         let creation = *creation;
                         let command = ComboBoxCommand::new(creation, creation.label())
-                            .leading_icon(move |foreground, size| {
-                                creation.icon(size, foreground)
-                            })
+                            .leading_icon(move |foreground, size| creation.icon(size, foreground))
                             .debug_selector(format!("workspace-switcher-{}", creation.selector()));
                         match shortcut.clone() {
                             Some(shortcut) => command.shortcut(shortcut),

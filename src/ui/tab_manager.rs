@@ -1575,7 +1575,6 @@ impl TabManager {
         self.request_tab(window, cx);
     }
 
-
     /// Opens `tab_id` for a person. Choosing a Tab, even the Active Tab, is an explicit
     /// selection, which a refused close's return of the selection no longer overrides.
     fn activate_tab(&mut self, tab_id: TabId, window: &mut Window, cx: &mut Context<Self>) -> bool {

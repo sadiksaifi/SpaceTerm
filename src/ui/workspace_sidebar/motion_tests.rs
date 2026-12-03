@@ -105,9 +105,7 @@ fn present(
 /// A member row that draws while its place closes, or `None`.
 fn closing(id: u64, cx: &mut VisualTestContext) -> Option<gpui::Bounds<Pixels>> {
     ["active", "inactive"].into_iter().find_map(|state| {
-        cx.debug_bounds(
-            format!("workspace-row-leaving-{}-{state}", member_id(id).get()).leak(),
-        )
+        cx.debug_bounds(format!("workspace-row-leaving-{}-{state}", member_id(id).get()).leak())
     })
 }
 
@@ -309,11 +307,18 @@ fn a_group_leaving_with_a_selected_member_should_fade_as_it_drew(cx: &mut TestAp
         "the selection must fade on the member row the list drew it on"
     );
     assert!(
-        painted_quad(format!("group-row-leaving-selection-{}", number()).leak(), cx)
-            .is_none_or(|(_, _, opacity)| opacity == 0.0),
+        painted_quad(
+            format!("group-row-leaving-selection-{}", number()).leak(),
+            cx
+        )
+        .is_none_or(|(_, _, opacity)| opacity == 0.0),
         "the leaving Group row must not paint a selection of its own"
     );
-    assert_eq!(links(cx), 0, "a leaving Group must not offer its Pull Request");
+    assert_eq!(
+        links(cx),
+        0,
+        "a leaving Group must not offer its Pull Request"
+    );
 }
 
 /// A Group expanded as its last member becomes active moves the selection to that member's row

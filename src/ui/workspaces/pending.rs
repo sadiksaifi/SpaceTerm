@@ -758,9 +758,7 @@ fn remap(mutation: &mut Mutation, id: impl Fn(Id) -> Id) {
         }
         Mutation::RenameWorkspace { workspace, .. }
         | Mutation::PinWorkspace { workspace, .. }
-        | Mutation::SetWorkspaceGroup { workspace, .. } => {
-            *workspace = id(*workspace)
-        }
+        | Mutation::SetWorkspaceGroup { workspace, .. } => *workspace = id(*workspace),
         _ => {}
     }
 }

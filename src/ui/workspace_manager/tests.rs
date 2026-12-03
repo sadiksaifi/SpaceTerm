@@ -11372,8 +11372,7 @@ mod workspace_repositories {
     use spaceterm_core::hierarchy::{Inventory, Pane, Side, Tab, Workspace};
     use spaceterm_core::repository::{
         ChangeSummary, ChangeTotal, DirectoryFacts, GitToolStatus, Repository, RepositoryHead,
-        Snapshot, ToolVersion, WorktreeHead, WorktreeInventory,
-        WorktreeRecord,
+        Snapshot, ToolVersion, WorktreeHead, WorktreeInventory, WorktreeRecord,
     };
 
     use super::*;
@@ -12538,8 +12537,7 @@ mod workspace_repositories {
     fn a_paired_machine_workspace_should_offer_worktree_writes_through_its_machine(
         cx: &mut TestAppContext,
     ) {
-        let (harness, _, _, cx) =
-            paired_harness(cx, pinned_to_feature(published(1, "main", true)));
+        let (harness, _, _, cx) = paired_harness(cx, pinned_to_feature(published(1, "main", true)));
         let row = harness.row(cx);
 
         assert!(
@@ -12793,7 +12791,8 @@ mod workspace_repositories {
     ) {
         use spaceterm_core::worktree::Read;
 
-        let (harness, edits, reads, cx) = paired_harness(cx, pinned_to_feature(published(1, "main", true)));
+        let (harness, edits, reads, cx) =
+            paired_harness(cx, pinned_to_feature(published(1, "main", true)));
 
         cx.update(|window, cx| {
             harness.manager.update(cx, |manager, cx| {
@@ -13412,9 +13411,7 @@ mod workspace_repositories {
     /// A Group stands where its first member is in this client's order, and moving it moves
     /// every member, so they stay together.
     #[gpui::test]
-    fn a_group_should_stand_at_its_first_member_and_move_with_its_members(
-        cx: &mut TestAppContext,
-    ) {
+    fn a_group_should_stand_at_its_first_member_and_move_with_its_members(cx: &mut TestAppContext) {
         let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
         assert_eq!(layout(&harness, cx), ["Other", "app [Build, Third]"]);
 
@@ -13450,7 +13447,10 @@ mod workspace_repositories {
                 manager.set_group_expanded(GROUP, false);
             });
         });
-        assert_eq!(layout(&harness, cx), ["app [Build, Third] collapsed", "Other"]);
+        assert_eq!(
+            layout(&harness, cx),
+            ["app [Build, Third] collapsed", "Other"]
+        );
 
         cx.update(|window, cx| {
             harness.manager.update(cx, |manager, cx| {
@@ -13484,7 +13484,11 @@ mod workspace_repositories {
                 manager.activate_workspace(other, window, cx);
             });
         });
-        assert!(!harness.manager.read_with(cx, |manager, _| manager.steps_in_group()));
+        assert!(
+            !harness
+                .manager
+                .read_with(cx, |manager, _| manager.steps_in_group())
+        );
         assert_eq!(step(true, cx), "Other");
 
         cx.update(|window, cx| {
@@ -13527,7 +13531,10 @@ mod workspace_repositories {
         });
         cx.run_until_parked();
 
-        assert_eq!(layout(&harness, cx), ["Other", "new [Build, Third, Penguin]"]);
+        assert_eq!(
+            layout(&harness, cx),
+            ["Other", "new [Build, Third, Penguin]"]
+        );
         assert!(
             harness
                 .edits
@@ -13583,7 +13590,11 @@ mod workspace_repositories {
 
         assert_eq!(facts("Build", cx), (false, true));
         assert_eq!(facts("Third", cx), (true, false));
-        assert_eq!(facts("Other", cx), (false, false), "a Scratch Workspace has no pin");
+        assert_eq!(
+            facts("Other", cx),
+            (false, false),
+            "a Scratch Workspace has no pin"
+        );
 
         inventory.workspaces[1].pinned_directory = Some(MAIN_ROOT.into());
         inventory.revision = 3;
@@ -13620,7 +13631,9 @@ mod workspace_repositories {
         assert_eq!(reason(cx), None);
 
         harness.edits.set_connected(false);
-        harness.edits.set_error(spaceterm_core::CoreError::NotRunning);
+        harness
+            .edits
+            .set_error(spaceterm_core::CoreError::NotRunning);
         let mut offline = grouped(Some(group("app", 1)));
         offline.revision = 3;
         publish_local(&harness, offline, cx);
@@ -13631,9 +13644,7 @@ mod workspace_repositories {
     /// Group N Workspaces names a new Group and puts each selected Workspace in it, one edit at a
     /// time on This Mac. A Workspace that was in another Group leaves it.
     #[gpui::test]
-    fn grouping_a_selection_should_move_each_workspace_into_the_new_group(
-        cx: &mut TestAppContext,
-    ) {
+    fn grouping_a_selection_should_move_each_workspace_into_the_new_group(cx: &mut TestAppContext) {
         use spaceterm_core::hierarchy::Mutation;
 
         let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
@@ -13653,7 +13664,9 @@ mod workspace_repositories {
         let first = harness.edits.submitted();
         harness
             .edits
-            .answer(spaceterm_core::hierarchy::Outcome::Accepted { target: OTHER_WORKSPACE });
+            .answer(spaceterm_core::hierarchy::Outcome::Accepted {
+                target: OTHER_WORKSPACE,
+            });
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(100));
         cx.run_until_parked();

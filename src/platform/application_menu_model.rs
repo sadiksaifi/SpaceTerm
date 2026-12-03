@@ -255,7 +255,11 @@ mod tests {
             "Previous Workspace in Group",
             Command::PreviousWorkspaceInGroup,
         ),
-        ("Window", "Next Workspace in Group", Command::NextWorkspaceInGroup),
+        (
+            "Window",
+            "Next Workspace in Group",
+            Command::NextWorkspaceInGroup,
+        ),
     ];
 
     fn menu_action<'a>(menus: &'a [Menu], menu: &str, title: &str) -> &'a dyn Action {

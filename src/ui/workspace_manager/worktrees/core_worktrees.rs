@@ -204,13 +204,9 @@ impl WorkspaceManager {
                     return;
                 }
                 match result {
-                    Ok(ReadReply::Removal(review)) => manager.present_machine_removal(
-                        workspace_id,
-                        review,
-                        client,
-                        window,
-                        cx,
-                    ),
+                    Ok(ReadReply::Removal(review)) => {
+                        manager.present_machine_removal(workspace_id, review, client, window, cx)
+                    }
                     _ => {
                         manager.sidebar_worktrees.removal = None;
                         cx.notify();
@@ -526,13 +522,17 @@ impl WorkspaceManager {
         let name = sanitize_for_display(&directory_name(path), MAXIMUM_NAME_CHARS);
         if matches!(operation, Operation::Remove { .. }) {
             // The Workspace pinned to the Worktree offers its removal again.
-            let review = self.workspaces.iter().map(|workspace| workspace.id()).find(|id| {
-                self.binding
-                    .owning(*id)
-                    .and_then(|binding| binding.core_workspace(*id))
-                    .and_then(|workspace| workspace.pinned_directory.as_ref())
-                    == Some(path)
-            });
+            let review = self
+                .workspaces
+                .iter()
+                .map(|workspace| workspace.id())
+                .find(|id| {
+                    self.binding
+                        .owning(*id)
+                        .and_then(|binding| binding.core_workspace(*id))
+                        .and_then(|workspace| workspace.pinned_directory.as_ref())
+                        == Some(path)
+                });
             return self.core_worktree_failure(
                 &format!("Couldn\u{2019}t Remove \u{201c}{name}\u{201d}"),
                 error,

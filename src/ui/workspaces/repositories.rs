@@ -705,7 +705,11 @@ mod tests {
 
     #[test]
     fn a_pinned_workspace_should_list_the_repository_of_its_pinned_directory() {
-        let extra = listing("/srv/app-extra", "/srv/app", &["/srv/app", "/srv/app-extra"]);
+        let extra = listing(
+            "/srv/app-extra",
+            "/srv/app",
+            &["/srv/app", "/srv/app-extra"],
+        );
         let gone = listing("/srv/app-gone", "/srv/gone", &["/srv/gone"]);
         let mut repositories = CoreRepositories::default();
         repositories.accept(Some(&snapshot(1, vec![extra, gone])), Instant::now());

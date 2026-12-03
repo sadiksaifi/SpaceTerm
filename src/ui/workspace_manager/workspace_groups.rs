@@ -13,7 +13,7 @@ use gpui::{SharedString, accesskit, px};
 use spaceterm_core::hierarchy::{Group, Id, Mutation, Outcome, RetainedOutcome};
 use spaceterm_ui::{
     Dialog, DialogCloseDecision, DialogCompletion, DialogInitialFocus, DialogOutcome,
-    ModalActionEmphasis, TextInput, TextInputEvent, TextInputEscapeBehavior,
+    ModalActionEmphasis, TextInput, TextInputEscapeBehavior, TextInputEvent,
     TextInputReturnBehavior, TextInputVariant,
 };
 
@@ -101,7 +101,9 @@ impl WorkspaceManager {
         self.group_entries()
             .into_iter()
             .filter_map(|entry| match entry {
-                Entry::Workspace(workspace_id) => rows.remove(&workspace_id).map(SidebarItem::Workspace),
+                Entry::Workspace(workspace_id) => {
+                    rows.remove(&workspace_id).map(SidebarItem::Workspace)
+                }
                 Entry::Group(entry) => {
                     let name = SharedString::from(entry.name.name.clone());
                     let members: Vec<WorkspaceRowViewModel> = entry
@@ -186,7 +188,12 @@ impl WorkspaceManager {
     /// Next Workspace in Group and Previous Workspace in Group: activates the Active
     /// Workspace's neighbor in its Group in sidebar order, wrapping at either end. Outside a
     /// Group nothing happens.
-    pub(super) fn step_in_group(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn step_in_group(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(active) = self.workspaces.active_workspace_id() else {
             return;
         };
@@ -258,7 +265,10 @@ impl WorkspaceManager {
     /// The edit that puts a Workspace in `group`, or in none, fenced to the Group version its
     /// Core published.
     fn group_mutation(&self, workspace_id: WorkspaceId, group: Option<Group>) -> Option<Mutation> {
-        let core = self.binding.owning(workspace_id)?.core_workspace(workspace_id)?;
+        let core = self
+            .binding
+            .owning(workspace_id)?
+            .core_workspace(workspace_id)?;
         Some(Mutation::SetWorkspaceGroup {
             workspace: core.id,
             version: core.group_version,
@@ -302,7 +312,12 @@ impl WorkspaceManager {
         cx: &mut Context<Self>,
     ) {
         if let Some(reason) = self.group_edit_blocker(&workspaces) {
-            Self::show_unavailable_with_title("Couldn\u{2019}t Group Workspaces", reason, window, cx);
+            Self::show_unavailable_with_title(
+                "Couldn\u{2019}t Group Workspaces",
+                reason,
+                window,
+                cx,
+            );
             return;
         }
         let order = self.numbered_workspaces();
@@ -357,7 +372,12 @@ impl WorkspaceManager {
         cx: &mut Context<Self>,
     ) {
         if let Some(reason) = self.group_edit_blocker(&[workspace_id]) {
-            Self::show_unavailable_with_title("Couldn\u{2019}t Remove from Group", reason, window, cx);
+            Self::show_unavailable_with_title(
+                "Couldn\u{2019}t Remove from Group",
+                reason,
+                window,
+                cx,
+            );
             return;
         }
         let Some(machine) = self.binding.owner(workspace_id) else {
@@ -589,7 +609,12 @@ impl WorkspaceManager {
             }
             GroupMenuCommand::Rename => {
                 if let Some(reason) = self.group_edit_blocker(&entry.members) {
-                    Self::show_unavailable_with_title("Couldn\u{2019}t Rename Group", reason, window, cx);
+                    Self::show_unavailable_with_title(
+                        "Couldn\u{2019}t Rename Group",
+                        reason,
+                        window,
+                        cx,
+                    );
                     return;
                 }
                 self.present_group_name(
@@ -605,7 +630,12 @@ impl WorkspaceManager {
             }
             GroupMenuCommand::Ungroup => {
                 if let Some(reason) = self.group_edit_blocker(&entry.members) {
-                    Self::show_unavailable_with_title("Couldn\u{2019}t Ungroup", reason, window, cx);
+                    Self::show_unavailable_with_title(
+                        "Couldn\u{2019}t Ungroup",
+                        reason,
+                        window,
+                        cx,
+                    );
                     return;
                 }
                 let name = entry.name.name.clone();
@@ -734,7 +764,10 @@ impl WorkspaceManager {
         self.groups.running = true;
         let mut machines = BTreeMap::<MachineKey, Vec<_>>::new();
         for (order, edit) in edits.into_iter().enumerate() {
-            machines.entry(edit.machine).or_default().push((order, edit));
+            machines
+                .entry(edit.machine)
+                .or_default()
+                .push((order, edit));
         }
         let tasks: Vec<_> = machines
             .into_values()
@@ -922,10 +955,12 @@ fn edit_result(answer: Result<RetainedOutcome, WorkspaceRefusalReason>) -> EditR
     match answer {
         Ok(answer) => match answer.outcome {
             Outcome::Accepted { .. } => EditResult::Done,
-            Outcome::Missing => EditResult::Refused("The Workspace or Group is no longer available."),
-            Outcome::Conflict => {
-                EditResult::Refused("Another device changed its Group first. Review the sidebar and try again.")
+            Outcome::Missing => {
+                EditResult::Refused("The Workspace or Group is no longer available.")
             }
+            Outcome::Conflict => EditResult::Refused(
+                "Another device changed its Group first. Review the sidebar and try again.",
+            ),
             _ => EditResult::Refused("SpaceTerm Core refused the change."),
         },
         Err(WorkspaceRefusalReason::Value) => {
@@ -973,14 +1008,23 @@ impl GroupNameBody {
                 .escape_behavior(TextInputEscapeBehavior::Propagate)
                 .debug_selector("group-name-input")
         });
-        cx.subscribe_in(&input, window, |body, _, event: &TextInputEvent, window, cx| {
-            if matches!(event, TextInputEvent::ValueChanged(_)) {
-                let enabled = body.name(cx).is_some();
-                if let Some(completion) = &body.completion {
-                    let _ = completion.set_action_enabled(&NameAction::Confirm, enabled, window, cx);
+        cx.subscribe_in(
+            &input,
+            window,
+            |body, _, event: &TextInputEvent, window, cx| {
+                if matches!(event, TextInputEvent::ValueChanged(_)) {
+                    let enabled = body.name(cx).is_some();
+                    if let Some(completion) = &body.completion {
+                        let _ = completion.set_action_enabled(
+                            &NameAction::Confirm,
+                            enabled,
+                            window,
+                            cx,
+                        );
+                    }
                 }
-            }
-        })
+            },
+        )
         .detach();
         input.update(cx, |input, cx| input.select_all(cx));
         Self {
@@ -1085,10 +1129,7 @@ impl Render for MoveToGroupBody {
                 let shown = choice.members.len().min(LISTED_MEMBERS);
                 let mut members = choice.members[..shown].join(", ");
                 if choice.members.len() > shown {
-                    members.push_str(&format!(
-                        ", and {} more",
-                        choice.members.len() - shown
-                    ));
+                    members.push_str(&format!(", and {} more", choice.members.len() - shown));
                 }
                 let name = choice.group.name.clone();
                 div()
@@ -1132,7 +1173,8 @@ impl Render for MoveToGroupBody {
                     .on_click(cx.listener(move |body, _, window, cx| {
                         body.selected = Some(index);
                         if let Some(completion) = &body.completion {
-                            let _ = completion.set_action_enabled(&MoveAction::Move, true, window, cx);
+                            let _ =
+                                completion.set_action_enabled(&MoveAction::Move, true, window, cx);
                         }
                         cx.notify();
                     }))

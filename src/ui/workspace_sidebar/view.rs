@@ -664,10 +664,12 @@ impl WorkspaceSidebar {
                     .child(text::title(
                         name,
                         first_line,
-                        machine.filter(|_| !renaming).map(|name| text::TitleMachine {
-                            name,
-                            alert: alert_color,
-                        }),
+                        machine
+                            .filter(|_| !renaming)
+                            .map(|name| text::TitleMachine {
+                                name,
+                                alert: alert_color,
+                            }),
                         workspace_id.get(),
                         row_text_appearance.clone(),
                     ))
@@ -932,7 +934,11 @@ impl WorkspaceSidebar {
         let target = ContextMenuTarget::new(accesskit::Role::TreeItem, name.clone())
             .description(format!(
                 "Workspace Group, {count} {}",
-                if count == 1 { "Workspace" } else { "Workspaces" }
+                if count == 1 {
+                    "Workspace"
+                } else {
+                    "Workspaces"
+                }
             ))
             .selected(animated_selection)
             .level(1)
@@ -1487,7 +1493,8 @@ impl WorkspaceSidebar {
                 selected_hover = fade.level;
             }
             let group = self.groups.get(&key);
-            let frame = group.map_or_else(|| GroupFrame::at_rest(item.section()), |group| group.frame);
+            let frame =
+                group.map_or_else(|| GroupFrame::at_rest(item.section()), |group| group.frame);
             // Member rows that are closing still draw, from the Group the item last presented,
             // but take no input and are not announced.
             let open = item.section().filter(|section| section.expanded);
@@ -1516,11 +1523,7 @@ impl WorkspaceSidebar {
                     GroupRow::Header => header_key,
                 }))
                 .collect();
-            let mut fades = open
-                .is_some()
-                .then_some(fade.members)
-                .into_iter()
-                .flatten();
+            let mut fades = open.is_some().then_some(fade.members).into_iter().flatten();
             let mut elements = vec![(GroupRow::Header, header)];
             for (row, (member, _)) in members {
                 let fade = match open {
@@ -1627,10 +1630,9 @@ impl WorkspaceSidebar {
                         },
                     )
                     // Member rows fade as they disclose and close.
-                    .when(
-                        row != GroupRow::Header && frame.disclosed.moving,
-                        |slot| slot.opacity(frame.disclosed.reveal),
-                    )
+                    .when(row != GroupRow::Header && frame.disclosed.moving, |slot| {
+                        slot.opacity(frame.disclosed.reveal)
+                    })
             });
             // While the member rows disclose or close, the item shows as much of them as the
             // motion has reached, from the height they are drawn at, and the items below follow.
@@ -2143,14 +2145,11 @@ fn create_workspace_menu_entries(
                 None => entry,
             };
             entry
-                .icon(move |foreground, size| {
-                    creation.icon(size, foreground)
-                })
+                .icon(move |foreground, size| creation.icon(size, foreground))
                 .debug_selector(format!("create-workspace-menu-{}", creation.selector()))
         })
         .collect()
 }
-
 
 /// The first selected Workspace a batch Kill can't capture yet, with why.
 fn kill_blocker<'a>(
@@ -2176,7 +2175,11 @@ fn detach_and_kill_entries<A: Clone + 'static>(
     selector: &'static str,
 ) -> [MenuEntry<A>; 3] {
     let count = rows.len();
-    let noun = if count == 1 { "Workspace" } else { "Workspaces" };
+    let noun = if count == 1 {
+        "Workspace"
+    } else {
+        "Workspaces"
+    };
     let detach_blocked = rows
         .iter()
         .find(|row| !row.binding.as_ref().is_some_and(|binding| binding.detaches));
@@ -2538,4 +2541,3 @@ impl WorkspaceSidebar {
         .into_any_element()
     }
 }
-

@@ -561,7 +561,12 @@ fn member_rows(section: &GroupRowViewModel) -> Vec<(GroupRow, MemberRowContent<'
         .members
         .iter()
         .enumerate()
-        .map(|(index, row)| (GroupRow::Member(row.workspace_id), (row, (index + 1, count))))
+        .map(|(index, row)| {
+            (
+                GroupRow::Member(row.workspace_id),
+                (row, (index + 1, count)),
+            )
+        })
         .collect()
 }
 
@@ -894,15 +899,9 @@ impl WorkspaceSidebar {
                     .as_ref()
                     .map(|binding| binding.name_version);
                 let input = cx.new(|cx| {
-                    TextInput::new(
-                        "workspace-rename-input",
-                        "Workspace name",
-                        name,
-                        window,
-                        cx,
-                    )
-                    .variant(TextInputVariant::Bare)
-                    .debug_selector("workspace-rename-input")
+                    TextInput::new("workspace-rename-input", "Workspace name", name, window, cx)
+                        .variant(TextInputVariant::Bare)
+                        .debug_selector("workspace-rename-input")
                 });
                 let input_id = input.entity_id();
                 cx.subscribe_in(
@@ -1382,7 +1381,12 @@ impl WorkspaceSidebar {
             .into_any_element()
     }
 
-    fn drag_to(&mut self, target: DragTarget, pointer: gpui::Point<Pixels>, cx: &mut Context<Self>) {
+    fn drag_to(
+        &mut self,
+        target: DragTarget,
+        pointer: gpui::Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
         match target {
             DragTarget::Item(item) => {
                 if self.workspace_reorder.dragged() != Some(item) {
@@ -1419,9 +1423,7 @@ impl WorkspaceSidebar {
         if let Some(item) = self.workspace_reorder.dragged() {
             self.drag_to(DragTarget::Item(item), pointer, cx);
             let ids = self.item_ids();
-            let landing = self
-                .workspace_reorder
-                .finish(&self.scroll_handle, &ids, cx);
+            let landing = self.workspace_reorder.finish(&self.scroll_handle, &ids, cx);
             if let Some((item, position)) = landing
                 && let Some(current) = self.item_position(item)
             {
@@ -1479,7 +1481,9 @@ impl WorkspaceSidebar {
     }
 
     fn item_position(&self, item: ItemKey) -> Option<usize> {
-        self.items.iter().position(|candidate| candidate.key() == item)
+        self.items
+            .iter()
+            .position(|candidate| candidate.key() == item)
     }
 }
 
@@ -1489,8 +1493,7 @@ impl Render for WorkspaceSidebar {
         self.workspace_reorder
             .refresh(&self.scroll_handle, &ids, window, cx);
         let leaving = self.workspace_reorder.leaving().collect::<Vec<_>>();
-        self.departed_items
-            .retain(|item, _| leaving.contains(item));
+        self.departed_items.retain(|item, _| leaving.contains(item));
         if let Some(active) = self
             .all_rows()
             .find(|row| row.active)
@@ -1561,7 +1564,6 @@ impl WorkspaceSidebar {
             window.request_animation_frame();
         }
     }
-
 
     pub(super) fn set_layout(
         &mut self,
@@ -1678,7 +1680,6 @@ impl WorkspaceSidebar {
         resize_request.then(|| f32::from(self.layout.width))
     }
 }
-
 
 impl WorkspaceSidebar {
     fn activate_workspace_row(&mut self, workspace_id: WorkspaceId, cx: &mut Context<Self>) {
@@ -1797,8 +1798,7 @@ impl WorkspaceSidebar {
         let extend = modifiers == Modifiers::shift();
         if direction != 0 && (extend || toggle) {
             let shown = self.shown_rows();
-            let Some(position) = shown.iter().position(|row| row.workspace_id == workspace)
-            else {
+            let Some(position) = shown.iter().position(|row| row.workspace_id == workspace) else {
                 return false;
             };
             if let Some(row) = position
@@ -1949,7 +1949,9 @@ impl WorkspaceSidebar {
         let mut keys = Vec::new();
         for item in &self.items {
             match item {
-                SidebarItem::Workspace(row) => keys.push(SidebarRowKey::Workspace(row.workspace_id)),
+                SidebarItem::Workspace(row) => {
+                    keys.push(SidebarRowKey::Workspace(row.workspace_id))
+                }
                 SidebarItem::Group(group) => {
                     keys.push(SidebarRowKey::Group(group.group));
                     if group.expanded {
@@ -2091,14 +2093,11 @@ impl WorkspaceSidebar {
     /// Records where an item painted its rows, as its scroll handle tracked them. `keys` names
     /// each child of the item in order.
     fn record_row_spans(&mut self, item: ItemKey, keys: &[SidebarRowKey]) {
-        let children = self
-            .groups
-            .get(&item)
-            .map_or_else(Vec::new, |group| {
-                (0..group.items.children_count())
-                    .filter_map(|position| group.items.bounds_for_item(position))
-                    .collect::<Vec<_>>()
-            });
+        let children = self.groups.get(&item).map_or_else(Vec::new, |group| {
+            (0..group.items.children_count())
+                .filter_map(|position| group.items.bounds_for_item(position))
+                .collect::<Vec<_>>()
+        });
         self.row_spans.retain(|key, _| !keys.contains(key));
         let Some(origin) = children.first().map(|bounds| bounds.top()) else {
             return;

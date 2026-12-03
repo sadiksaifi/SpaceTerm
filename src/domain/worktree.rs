@@ -35,10 +35,7 @@ mod tests {
 
     #[test]
     fn repository_identities_should_redact_paths_in_debug_output() {
-        let debug = format!(
-            "{:?}",
-            RepositoryIdentity::new("/home/someone/app".into())
-        );
+        let debug = format!("{:?}", RepositoryIdentity::new("/home/someone/app".into()));
 
         assert!(!debug.contains("someone"), "{debug}");
     }

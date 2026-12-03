@@ -120,7 +120,10 @@ impl<T> TabCollection<T> {
     ) -> Result<TabId, TabError> {
         let (tab_id, next_tab_id) = self.next_tab_id()?;
         let payload = create_payload(tab_id);
-        self.tabs.push(TabEntry { id: tab_id, payload });
+        self.tabs.push(TabEntry {
+            id: tab_id,
+            payload,
+        });
         self.next_tab_id = next_tab_id;
         self.set_active(tab_id);
         Ok(tab_id)

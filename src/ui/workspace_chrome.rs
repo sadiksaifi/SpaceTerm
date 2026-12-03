@@ -211,9 +211,8 @@ impl WorkspaceChromeLayout {
         );
         let content_maximum =
             switcher_maximum - chrome_theme.custom_trigger_width(px(0.0), window) - content_fixed;
-        let identity_width =
-            spaceterm_ui::reserve_measured_width(name_width, [], window)
-                .min(content_maximum.max(px(0.0)));
+        let identity_width = spaceterm_ui::reserve_measured_width(name_width, [], window)
+            .min(content_maximum.max(px(0.0)));
         (identity_width, status_width, content_fixed)
     }
 
