@@ -161,11 +161,14 @@ pub(crate) fn move_member<K: Copy + PartialEq>(
 }
 
 /// The newest of the names `holders` carry for one Group, and each holder that carries an older
-/// one and can take a rename now. A holder is a Machine with whether its Core takes edits now.
+/// one. A holder is a Machine with whether its Core takes edits now. While any holder can't, no
+/// holder is stale: the newest name may be one that holder carries but this client hasn't read,
+/// so a repair waits until every holder takes edits.
 pub(crate) fn stale_names<'a, M: Copy + PartialEq>(
     holders: impl IntoIterator<Item = (M, bool, &'a Group)>,
 ) -> Option<(Group, Vec<M>)> {
     let holders: Vec<_> = holders.into_iter().collect();
+    let every_holder_takes_edits = holders.iter().all(|(_, reachable, _)| *reachable);
     let newest = holders
         .iter()
         .map(|(_, _, group)| *group)
@@ -178,9 +181,8 @@ pub(crate) fn stale_names<'a, M: Copy + PartialEq>(
         })?
         .clone();
     let mut stale = Vec::new();
-    for (machine, reachable, group) in &holders {
-        if *reachable
-            && (group.name != newest.name || group.named_at != newest.named_at)
+    for (machine, _, group) in holders.iter().filter(|_| every_holder_takes_edits) {
+        if (group.name != newest.name || group.named_at != newest.named_at)
             && !stale.contains(machine)
         {
             stale.push(*machine);
@@ -300,14 +302,13 @@ mod tests {
     }
 
     #[test]
-    fn name_repair_should_choose_the_newest_and_target_only_stale_reachable_machines() {
+    fn name_repair_should_choose_the_newest_and_target_each_stale_machine_once() {
         let newest = group(1, "new", 5);
         let older = group(1, "old", 3);
         let tie_loser = group(1, "abc", 5);
         let holders = [
             ('a', true, &older),
             ('b', true, &newest),
-            ('c', false, &older),
             ('d', true, &tie_loser),
             ('a', true, &older),
         ];
@@ -317,5 +318,18 @@ mod tests {
         assert_eq!(name, newest);
         assert_eq!(stale, vec!['a', 'd']);
         assert_eq!(stale_names::<char>([]), None);
+    }
+
+    /// A holder that takes no edits now may carry a newer name than this client read, so no
+    /// holder is repaired until every holder takes edits.
+    #[test]
+    fn name_repair_should_wait_while_any_holder_takes_no_edits() {
+        let newest = group(1, "new", 5);
+        let older = group(1, "old", 3);
+        let holders = [('a', true, &older), ('b', false, &newest)];
+
+        let (_, stale) = stale_names(holders).expect("a Group has holders");
+
+        assert!(stale.is_empty(), "'a' waits for 'b'");
     }
 }

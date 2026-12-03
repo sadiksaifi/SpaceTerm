@@ -722,7 +722,9 @@ impl WorkspaceManager {
     /// Copies each Group's newest name to every Core this window reaches that holds an older
     /// one, so every client presents the same name. Every client and Core orders names by
     /// [`Group::named_after`] and a repair carries the newest name's own time, so a repair never
-    /// makes a name newer and two clients repairing at once write the same name.
+    /// makes a name newer and two clients repairing at once write the same name. A Group whose
+    /// holders don't all take edits now is not repaired: one that isn't connected or is
+    /// restarting may hold a newer name than this window read.
     pub(super) fn repair_group_names(&mut self) {
         self.settle_repairs();
         let groups: BTreeSet<Id> = self

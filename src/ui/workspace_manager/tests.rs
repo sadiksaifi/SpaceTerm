@@ -13864,14 +13864,85 @@ mod workspace_repositories {
         );
     }
 
-    /// A repair the window queued for This Mac while its Core was busy is dropped when the
-    /// Machine disconnects before sending it. The next reading after it reconnects asks again.
+    /// Penguin's Core, holding a member of [`GROUP`] named "new" at 5, presented in this window.
+    fn present_penguin_named_new(
+        harness: &Harness,
+        connected: bool,
+        cx: &mut VisualTestContext,
+    ) -> Rc<ScriptedEdits> {
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            group: Some(group("new", 5)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        penguin.set_connected(connected);
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        penguin
+    }
+
+    /// How many Group name repairs This Mac's Core was sent.
+    fn local_repairs(harness: &Harness) -> usize {
+        harness
+            .edits
+            .submitted()
+            .iter()
+            .filter(|mutation| {
+                matches!(
+                    mutation,
+                    spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
+                )
+            })
+            .count()
+    }
+
+    /// Penguin isn't connected, and the name it holds may be newer than the one this window
+    /// read, so This Mac's older name is not repaired until penguin connects.
+    #[gpui::test]
+    fn name_repair_should_wait_while_another_holder_is_not_connected(cx: &mut TestAppContext) {
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        let penguin = present_penguin_named_new(&harness, false, cx);
+        assert_eq!(local_repairs(&harness), 0, "This Mac waits for penguin");
+
+        penguin.reconnect();
+        let key = harness.manager.read_with(cx, |manager, _| {
+            manager
+                .binding
+                .keys()
+                .into_iter()
+                .find(|key| *key != MachineKey::LOCAL)
+                .expect("penguin is presented")
+        });
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.sync_workspaces(key, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert_eq!(local_repairs(&harness), 1, "penguin connected");
+    }
+
+    /// A repair the window asked for while This Mac's Core was busy is refused, and the Machine
+    /// disconnects. The next reading after it reconnects asks again.
     #[gpui::test]
     fn a_repair_dropped_before_it_was_sent_should_be_asked_again(cx: &mut TestAppContext) {
         use spaceterm_core::hierarchy::Mutation;
 
         let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
-        // An edit from an earlier run keeps This Mac's Core busy, so the repair waits in turn.
+        // An edit from an earlier run keeps This Mac's Core busy, so the repair is refused.
         harness
             .edits
             .submit_for_recovery(Mutation::RenameWorkspace {
@@ -13906,7 +13977,7 @@ mod workspace_repositories {
                 .filter(|mutation| matches!(mutation, Mutation::RenameGroup { .. }))
                 .count()
         };
-        assert_eq!(repairs(&harness), 0, "the repair waits for the busy Core");
+        assert_eq!(repairs(&harness), 0, "the busy Core refuses the repair");
 
         harness.edits.set_connected(false);
         harness
