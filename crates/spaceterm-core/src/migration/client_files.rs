@@ -75,7 +75,28 @@ pub const WORKSPACE_GROUPS: &[super::Step] = &[
         name: "operations.json",
         apply: drop_work_1_edits,
     },
+    super::Step::File {
+        name: "attachments.json",
+        apply: owe_group_adoption,
+    },
 ];
+
+/// A client that chose its attachments before Workspace Groups adopts the Group members of its
+/// attached Workspaces once, at its next inventory from that Machine. A client that never chose
+/// owes nothing.
+#[cfg(feature = "client")]
+fn owe_group_adoption(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
+    let choices = record
+        .get_mut("choices")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or(super::Unmigratable)?;
+    let initialized = choices
+        .get("initialized")
+        .and_then(serde_json::Value::as_bool)
+        .ok_or(super::Unmigratable)?;
+    choices.insert("adopt_group_members".into(), initialized.into());
+    Ok(())
+}
 
 /// A retained copy now keeps each Workspace's Group. A copy written before Groups shows none.
 #[cfg(feature = "client")]
@@ -243,6 +264,29 @@ mod tests {
             })
         );
         assert!(crate::hierarchy::readable_journal(&migrated));
+    }
+
+    #[test]
+    fn a_client_that_chose_its_attachments_owes_one_group_adoption() {
+        for (initialized, attached, generation) in [
+            (true, json!([{ "workspace": id(1), "generation": 1 }]), 1),
+            (false, json!([]), 0),
+        ] {
+            let record = json!({
+                "version": 1,
+                "core": id(7),
+                "client": id(8),
+                "choices": {
+                    "initialized": initialized,
+                    "next_generation": generation,
+                    "attached": attached,
+                    "pending": [],
+                },
+            });
+            let migrated = apply("attachments.json", record);
+            assert_eq!(migrated["choices"]["adopt_group_members"], initialized);
+            assert!(crate::attachments::readable(&migrated));
+        }
     }
 
     #[test]

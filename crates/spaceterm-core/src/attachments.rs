@@ -14,6 +14,11 @@ struct Choices {
     next_generation: u64,
     attached: Vec<Attachment>,
     pending: Vec<Attachment>,
+    /// Owed once by a client whose choices predate Workspace Groups: its next reconciled
+    /// inventory attaches each Workspace that shares a Group with an attached one, so the
+    /// Workspaces Core data generation 3 split from an attached Workspace stay presented
+    /// (ADR 0067). A new client owes nothing.
+    adopt_group_members: bool,
 }
 /// Whether `value` is a `attachments.json` this build reads.
 #[cfg(feature = "client")]
@@ -186,12 +191,31 @@ impl Attachments {
         self.reconcile(inventory)?;
         Ok(true)
     }
-    /// Forget attachments to Workspaces the server no longer has. Never attaches anything.
+    /// Forget attachments to Workspaces the server no longer has. It attaches nothing, except
+    /// the Group members a client that predates Workspace Groups adopts once.
     pub fn reconcile(&self, inventory: &Inventory) -> Result<(), CoreError> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = state.choices.clone();
         next.attached
             .retain(|a| inventory.workspaces.iter().any(|w| w.id == a.workspace));
+        if next.adopt_group_members {
+            let groups: std::collections::BTreeSet<Id> = inventory
+                .workspaces
+                .iter()
+                .filter(|w| next.attached.iter().any(|a| a.workspace == w.id))
+                .filter_map(|w| w.group.as_ref().map(|group| group.id))
+                .collect();
+            for workspace in &inventory.workspaces {
+                if workspace
+                    .group
+                    .as_ref()
+                    .is_some_and(|group| groups.contains(&group.id))
+                {
+                    next.attach(workspace.id)?;
+                }
+            }
+            next.adopt_group_members = false;
+        }
         state.save(next)?;
         state.catalog = inventory
             .workspaces
@@ -480,6 +504,98 @@ mod tests {
             }],
         }
     }
+    /// An inventory of `workspaces`, each a one-Tab Workspace `(id, group)` whose Tab and Pane
+    /// ids follow its own.
+    fn grouped(workspaces: &[(u8, Option<u8>)]) -> Inventory {
+        let template = inventory().workspaces.remove(0);
+        Inventory {
+            workspaces: workspaces
+                .iter()
+                .map(|&(id, group)| {
+                    let mut workspace = template.clone();
+                    workspace.id = [id; 32];
+                    workspace.root_tab = [id + 100; 32];
+                    workspace.tabs[0].id = [id + 100; 32];
+                    workspace.tabs[0].root_pane = [id + 150; 32];
+                    workspace.tabs[0].panes[0].id = [id + 150; 32];
+                    workspace.group = group.map(|group| crate::hierarchy::Group {
+                        id: [group; 32],
+                        name: "api".into(),
+                        named_at: 1,
+                    });
+                    workspace
+                })
+                .collect(),
+            ..inventory()
+        }
+    }
+
+    /// A client that relaunched after the upgrade, with `attached` attached and adoption owed.
+    fn upgraded(attached: &[u8]) -> Attachments {
+        let attachments = Attachments::memory();
+        {
+            let mut state = attachments.0.lock().unwrap();
+            for workspace in attached {
+                state.choices.attach([*workspace; 32]).unwrap();
+            }
+            state.choices.adopt_group_members = true;
+        }
+        attachments
+    }
+
+    /// Core data generation 3 split attached Workspace 1 into 1, 2 and 3 in Group 7, and
+    /// detached Workspace 4 into 4 and 5 in Group 8. Workspace 6 stands alone.
+    const SPLIT: [(u8, Option<u8>); 6] = [
+        (1, Some(7)),
+        (2, Some(7)),
+        (3, Some(7)),
+        (4, Some(8)),
+        (5, Some(8)),
+        (6, None),
+    ];
+
+    #[test]
+    fn the_first_inventory_after_the_upgrade_attaches_the_parts_of_an_attached_workspace() {
+        let attachments = upgraded(&[1]);
+        attachments.initialize(&grouped(&SPLIT), None).unwrap();
+        let attached: Vec<_> = (1..=6)
+            .filter(|id| attachments.is_attached([*id; 32]))
+            .collect();
+        assert_eq!(
+            attached,
+            [1, 2, 3],
+            "a detached Workspace's parts stay detached"
+        );
+    }
+
+    #[test]
+    fn only_the_first_inventory_after_the_upgrade_adopts_group_members() {
+        let attachments = upgraded(&[1]);
+        attachments.initialize(&grouped(&SPLIT), None).unwrap();
+        attachments.detach([2; 32]).unwrap();
+        let mut later = SPLIT.to_vec();
+        later.push((9, Some(7)));
+        attachments.reconcile(&grouped(&later)).unwrap();
+        assert!(
+            !attachments.is_attached([2; 32]),
+            "a detached part stays detached"
+        );
+        assert!(
+            !attachments.is_attached([9; 32]),
+            "a later member another client made is not attached"
+        );
+    }
+
+    #[test]
+    fn a_fresh_client_adopts_no_group_members() {
+        let attachments = Attachments::memory();
+        attachments
+            .initialize(&grouped(&SPLIT), Some([1; 32]))
+            .unwrap();
+        assert!(attachments.is_attached([1; 32]));
+        assert!(!attachments.is_attached([2; 32]));
+    }
+
     /// A background start of an attached Pane makes the Prepare claim.
     #[cfg(feature = "client")]
     #[test]
