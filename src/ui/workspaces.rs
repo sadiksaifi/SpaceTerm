@@ -1687,17 +1687,12 @@ mod core_workspaces {
             let Some(inventory) = snapshot.inventory else {
                 return false;
             };
-            let Some(tab) = inventory
+            // A Worktree's Workspace is pinned to the Worktree's root.
+            let Some(root) = inventory
                 .workspaces
                 .iter()
                 .find(|w| w.id == self.workspace)
-                .and_then(|w| w.tabs.iter().find(|tab| tab.id == self.tab))
-            else {
-                return false;
-            };
-            let Some(root) = tab
-                .worktree
-                .as_ref()
+                .and_then(|w| w.pinned_directory.as_ref())
                 .filter(|root| directory.starts_with(root))
             else {
                 return false;
@@ -3665,13 +3660,8 @@ mod core_workspaces {
             match target {
                 MachineCloseTarget::KillWorkspace { .. } => true,
                 MachineCloseTarget::Tab { tab: id, .. } => tab(id).is_some(),
-                MachineCloseTarget::Worktree { tab: id, .. } => tab(id).is_some_and(|anchor| {
-                    anchor.worktree.is_some()
-                        && workspace.tabs.iter().any(|tab| {
-                            tab.worktree != anchor.worktree
-                                || tab.worktree_repository != anchor.worktree_repository
-                        })
-                }),
+                // SpaceTerm Core answers this retired target as Invalid.
+                MachineCloseTarget::Worktree { .. } => false,
                 MachineCloseTarget::Pane { tab: id, pane, .. } => {
                     tab(id).is_some_and(|tab| tab.panes.iter().any(|p| p.id == pane))
                 }
