@@ -22,13 +22,14 @@
 pub(crate) use core_workspaces::ArrangementUnavailable;
 pub(crate) use core_workspaces::{CloseConsent, CloseKeyboard};
 pub(crate) use core_workspaces::{
-    DirectMachine, DrawnAnswer, OutcomeNotice, OutcomeOwner, OutcomeTicket, WorkspaceAcceptance,
-    WorkspaceAttachmentFailure, WorkspaceCloseApproval, WorkspaceCloseIntent, WorkspaceCloseReview,
-    WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditNotifications,
-    WorkspaceEditSource, WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost,
-    WorkspacePaneOpener, WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes,
-    WorkspacePlan, WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
-    WorkspaceSubmission, WorkspaceTabs, Workspaces, close_changed_title, presenting_window,
+    DirectMachine, DrawnAnswer, EditReservation, OutcomeNotice, OutcomeOwner, OutcomeTicket,
+    WorkspaceAcceptance, WorkspaceAttachmentFailure, WorkspaceCloseApproval, WorkspaceCloseIntent,
+    WorkspaceCloseReview, WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict,
+    WorkspaceEditNotifications, WorkspaceEditSource, WorkspaceEditability, WorkspaceEdits,
+    WorkspaceFacts, WorkspaceHost, WorkspacePaneOpener, WorkspacePaneSessions,
+    WorkspacePaneSubscription, WorkspacePanes, WorkspacePlan, WorkspaceRefusal,
+    WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus, WorkspaceSubmission,
+    WorkspaceTabs, Workspaces, close_changed_title, presenting_window,
 };
 #[cfg(test)]
 pub(crate) use core_workspaces::{WorkspaceOwner, testing};
@@ -234,6 +235,9 @@ mod core_workspaces {
         /// own inventory, even on a connected transport.
         standing_in: Rc<std::cell::Cell<bool>>,
         pending: Rc<std::cell::RefCell<super::pending::PendingEdits>>,
+        /// Whether an [`EditReservation`] holds this source for one Workspace Group edit, so no
+        /// other edit goes to the server until it ends.
+        reserved: Rc<std::cell::Cell<bool>>,
         subscribers: Rc<std::cell::RefCell<Vec<async_channel::Sender<()>>>>,
         /// Unseen outcomes a surface holds to present, so no other surface presents them too.
         held: Rc<std::cell::RefCell<BTreeSet<u64>>>,
@@ -241,6 +245,21 @@ mod core_workspaces {
         /// went unseen. A replacement transport records them too.
         acknowledged: Rc<std::cell::RefCell<VecDeque<u64>>>,
         forgotten_acknowledged: Rc<std::cell::Cell<u64>>,
+    }
+
+    /// Holds one server's edits for a Workspace Group edit that changes several servers or
+    /// several Workspaces. It is taken only while the connection is live, no restart is
+    /// announced and no edit waits or runs, and while it lives no other edit is admitted, so
+    /// each of the Group edit's own edits finds the server free. Dropping it frees the server.
+    pub(crate) struct EditReservation {
+        source: WorkspaceEditSource,
+    }
+
+    impl Drop for EditReservation {
+        fn drop(&mut self) {
+            self.source.reserved.set(false);
+            self.source.hint();
+        }
     }
 
     /// A surface that presents the answer to its own edit, as the New Worktree form presents
@@ -423,6 +442,7 @@ mod core_workspaces {
                 pending: Rc::new(std::cell::RefCell::new(
                     super::pending::PendingEdits::default(),
                 )),
+                reserved: Rc::default(),
                 subscribers: Rc::default(),
                 held: Rc::default(),
                 acknowledged: Rc::default(),
@@ -581,6 +601,12 @@ mod core_workspaces {
         }
 
         fn editability(&self) -> WorkspaceEditability {
+            self.editability_holding(false)
+        }
+
+        /// Whether an edit can be asked for now, for an asker that holds the source's
+        /// [`EditReservation`] when `holding`. Every other asker waits while one is held.
+        fn editability_holding(&self, holding: bool) -> WorkspaceEditability {
             let restart = self.restart_progress();
             if (!self.transport().availability().0
                 || self.standing_in.get()
@@ -588,7 +614,7 @@ mod core_workspaces {
                 && restart.is_none()
             {
                 WorkspaceEditability::Offline
-            } else if self.pending.borrow().full() {
+            } else if self.pending.borrow().full() || (self.reserved.get() && !holding) {
                 WorkspaceEditability::Pending
             } else {
                 WorkspaceEditability::Available
@@ -599,6 +625,10 @@ mod core_workspaces {
         /// now. Unlike [`Self::editability`], an announced restart blocks it, so it is sent over
         /// a live connection or not at all.
         fn live_blocker(&self) -> Option<&'static str> {
+            self.live_blocker_holding(false)
+        }
+
+        fn live_blocker_holding(&self, holding: bool) -> Option<&'static str> {
             if self.restart_progress().is_some() {
                 Some(RESTARTING_EXPLANATION)
             } else if !self.transport().availability().0
@@ -607,32 +637,55 @@ mod core_workspaces {
             {
                 Some(WorkspaceEditability::Offline.explanation())
             } else {
-                let editability = self.editability();
+                let editability = self.editability_holding(holding);
                 (!editability.available()).then(|| editability.explanation())
             }
         }
 
+        /// Holds this source for one Workspace Group edit, or says why it can't be held now:
+        /// the connection isn't live, a restart is announced, another reservation holds it, or
+        /// an edit waits or runs.
+        pub(crate) fn reserve(&self) -> Result<EditReservation, &'static str> {
+            self.snapshot();
+            if let Some(reason) = self.live_blocker() {
+                return Err(reason);
+            }
+            if self.transport().availability().1 || self.has_pending() {
+                return Err(WorkspaceEditability::Pending.explanation());
+            }
+            self.reserved.set(true);
+            self.hint();
+            Ok(EditReservation {
+                source: self.clone(),
+            })
+        }
+
         /// Like [`Self::submit_owned`], for an edit that may not wait for its turn: it goes to
-        /// the server now or is refused. It is refused unless the connection is live, no
-        /// restart is announced, and no other edit waits or runs ahead of it. If its connection
+        /// the server now or is refused. It is refused unless `reservation` holds this source,
+        /// the connection is live, no restart is announced, and no other edit waits or runs
+        /// ahead of it. If its connection
         /// is lost before the server admits it, it is refused rather than kept for the reconnect,
         /// while one the server may have admitted still recovers under its original identity.
         fn submit_live(
             &self,
             mutation: Mutation,
             owner: OutcomeTicket,
+            reservation: &EditReservation,
         ) -> Result<
             async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
             &'static str,
         > {
+            let busy = WorkspaceEditability::Pending.explanation();
+            if !Rc::ptr_eq(&reservation.source.reserved, &self.reserved) {
+                return Err(busy);
+            }
             self.snapshot();
-            if let Some(reason) = self.live_blocker() {
+            if let Some(reason) = self.live_blocker_holding(true) {
                 return Err(reason);
             }
             if !mutation.is_bounded() {
                 return Err(WorkspaceRefusalReason::Value.explanation());
             }
-            let busy = WorkspaceEditability::Pending.explanation();
             if self.transport().availability().1 {
                 return Err(busy);
             }
@@ -2972,19 +3025,27 @@ mod core_workspaces {
             self.edits.live_blocker()
         }
 
+        /// Holds this Core's edits for one Workspace Group edit, or says why it can't now. A
+        /// Group edit holds every Core it changes before it sends anything, so a Core that is
+        /// busy finishing another edit holds the whole change rather than refusing its part.
+        pub(crate) fn reserve_group_edits(&self) -> Result<EditReservation, &'static str> {
+            self.edits.reserve()
+        }
+
         /// Submits one Workspace Group edit whose answer `owner` presents beside the other edits
-        /// it sent, as a batch Kill presents its closes. It goes to the Core now, or is refused
-        /// for [`Self::group_edit_blocker`]'s reason or while another edit runs: it never waits
+        /// it sent, as a batch Kill presents its closes. It goes to the Core now under
+        /// `reservation`, or is refused for [`Self::group_edit_blocker`]'s reason: it never waits
         /// for a turn another holder's copy of the edit did not wait for.
         pub(crate) fn submit_group_edit(
             &mut self,
             mutation: Mutation,
             owner: OutcomeTicket,
+            reservation: &EditReservation,
         ) -> Result<
             async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
             &'static str,
         > {
-            let completion = self.edits.submit_live(mutation, owner)?;
+            let completion = self.edits.submit_live(mutation, owner, reservation)?;
             self.record_submission();
             Ok(completion)
         }
@@ -5337,12 +5398,7 @@ mod restart_tests {
                 binding.group_edit_blocker().is_some(),
                 "an announced restart blocks Group edits, connected or not"
             );
-            let owner = source.owner();
-            assert!(
-                binding
-                    .submit_group_edit(rename.clone(), owner.ticket())
-                    .is_err()
-            );
+            assert!(binding.reserve_group_edits().is_err());
         }
         publish(&link, None);
         edits.reconnect();
@@ -5353,9 +5409,10 @@ mod restart_tests {
         );
         assert_eq!(binding.group_edit_blocker(), None);
         let owner = source.owner();
+        let reservation = binding.reserve_group_edits().unwrap();
         assert!(
             binding
-                .submit_group_edit(rename.clone(), owner.ticket())
+                .submit_group_edit(rename.clone(), owner.ticket(), &reservation)
                 .is_ok()
         );
         assert_eq!(edits.submitted(), vec![rename]);
@@ -5406,11 +5463,8 @@ mod restart_tests {
             source.submit(create.clone()),
             WorkspaceSubmission::Submitted
         );
-        let owner = source.owner();
         assert!(
-            binding
-                .submit_group_edit(Mutation::Ungroup { group: [9; 32] }, owner.ticket())
-                .is_err(),
+            binding.reserve_group_edits().is_err(),
             "the connection is busy with the new Tab"
         );
         publish(&link, restarting());
@@ -5427,6 +5481,43 @@ mod restart_tests {
         );
     }
 
+    /// A Group edit holds its Core from before its first edit until its last answer, so no
+    /// other edit takes the Core between them. Dropping the hold frees the Core.
+    #[test]
+    fn a_held_core_admits_only_the_group_edit_that_holds_it() {
+        let (_link, edits, source, mut binding) = restartable();
+        let reservation = binding.reserve_group_edits().unwrap();
+        assert!(
+            binding.reserve_group_edits().is_err(),
+            "one Group edit holds the Core at a time"
+        );
+        let create = Mutation::CreateTab {
+            workspace: [1; 32],
+            source: Some([3; 32]),
+            control: spaceterm_core::hierarchy::CreateControl::Creator,
+        };
+        assert_eq!(
+            source.submit(create.clone()),
+            WorkspaceSubmission::Refused(WorkspaceRefusalReason::Pending),
+            "another edit waits for the Group edit"
+        );
+        let ungroup = Mutation::Ungroup { group: [9; 32] };
+        let owner = source.owner();
+        assert!(
+            binding
+                .submit_group_edit(ungroup.clone(), owner.ticket(), &reservation)
+                .is_ok()
+        );
+        edits.answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [9; 32] });
+        binding.poll();
+        drop(reservation);
+        assert_eq!(
+            source.submit(create.clone()),
+            WorkspaceSubmission::Submitted
+        );
+        assert_eq!(edits.submitted(), vec![ungroup, create]);
+    }
+
     /// A Group edit whose connection drops before its Core admits it is refused, even while
     /// ordinary edits wait out an announced restart.
     #[test]
@@ -5438,8 +5529,9 @@ mod restart_tests {
             named_at: 1,
         };
         let owner = source.owner();
+        let reservation = binding.reserve_group_edits().unwrap();
         let completion = binding
-            .submit_group_edit(rename.clone(), owner.ticket())
+            .submit_group_edit(rename.clone(), owner.ticket(), &reservation)
             .unwrap();
         assert_eq!(edits.submitted(), vec![rename.clone()], "it went at once");
         publish(&link, restarting());

@@ -14592,6 +14592,40 @@ mod workspace_repositories {
         assert_ne!(groups[0].1.id, GROUP, "the selection forms a new Group");
         assert_eq!(groups[0].1.id, groups[1].1.id);
     }
+
+    /// Ungroup changes every holder or none. This Mac's Core is still finishing another edit
+    /// while penguin's is free, so nothing is sent to either and the reason is presented.
+    #[gpui::test]
+    fn a_group_wide_edit_should_send_nothing_while_one_holder_is_busy(cx: &mut TestAppContext) {
+        use crate::ui::workspace_sidebar::GroupMenuCommand;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        let (penguin, _) = with_detached_penguin_member(&harness, cx);
+        harness
+            .edits
+            .submit_for_recovery(spaceterm_core::hierarchy::Mutation::RenameWorkspace {
+                workspace: WORKSPACE,
+                version: 0,
+                name: "Build".to_owned(),
+            });
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(
+            !sent_group_wide_edits(&[&harness.edits, &penguin]),
+            "Ungroup waits for This Mac's Core"
+        );
+        assert!(
+            cx.debug_bounds("modal-action-workspace-unavailable-ok")
+                .is_some(),
+            "the reason is presented"
+        );
+    }
 }
 
 #[path = "launch_tests.rs"]

@@ -23,7 +23,8 @@ use crate::ui::workspace_sidebar::{
     GroupEditsBlocker, GroupId, GroupMenuCommand, GroupRowViewModel, ItemKey, SidebarItem,
 };
 use crate::ui::workspaces::{
-    OutcomeOwner, WorkspaceEditNotifications, WorkspaceEditSource, WorkspaceRefusalReason,
+    EditReservation, OutcomeOwner, WorkspaceEditNotifications, WorkspaceEditSource,
+    WorkspaceRefusalReason,
 };
 
 /// The most a Group's name holds, as a Workspace's name does.
@@ -788,6 +789,10 @@ impl WorkspaceManager {
                 let Some(binding) = self.binding.get_mut(machine) else {
                     continue;
                 };
+                // A Core busy with another edit is repaired at a later reading.
+                let Ok(reservation) = binding.reserve_group_edits() else {
+                    continue;
+                };
                 let answer = binding.edits().owner();
                 // A repair presents nothing: the next reading shows whether it took.
                 let Ok(completion) = binding.submit_group_edit(
@@ -797,6 +802,7 @@ impl WorkspaceManager {
                         named_at: newest.named_at,
                     },
                     answer.ticket(),
+                    &reservation,
                 ) else {
                     continue;
                 };
@@ -849,7 +855,10 @@ impl WorkspaceManager {
     }
 
     /// Sends `edits`, one Machine's in turn and Machines independently, and presents any that
-    /// did not take under `title`.
+    /// did not take under `title`. Every Machine's Core is held for these edits before the first
+    /// is sent: while any one isn't live and free, nothing is sent and its reason is presented,
+    /// so a Core busy finishing another edit never refuses its part after another Core applied
+    /// its own.
     fn submit_group_edits(
         &mut self,
         title: &'static str,
@@ -872,7 +881,6 @@ impl WorkspaceManager {
         let Some(handle) = window.window_handle().downcast::<Self>() else {
             return;
         };
-        self.groups.running = true;
         let mut machines = BTreeMap::<MachineKey, Vec<_>>::new();
         for (order, edit) in edits.into_iter().enumerate() {
             machines
@@ -880,9 +888,28 @@ impl WorkspaceManager {
                 .or_default()
                 .push((order, edit));
         }
-        let tasks: Vec<_> = machines
-            .into_values()
-            .map(|edits| {
+        let mut held = Vec::with_capacity(machines.len());
+        for (machine, edits) in machines {
+            let reservation = self
+                .binding
+                .get(machine)
+                .ok_or("The Machine is no longer available.")
+                .and_then(crate::ui::workspaces::Workspaces::reserve_group_edits);
+            match reservation {
+                Ok(reservation) => held.push((reservation, edits)),
+                Err(reason) => {
+                    // Every reservation taken so far drops here, before anything was sent.
+                    drop(held);
+                    let detail = format!("{}: {reason}", self.machine_name(machine, cx));
+                    Self::show_unavailable_with_title(title, &detail, window, cx);
+                    return;
+                }
+            }
+        }
+        self.groups.running = true;
+        let tasks: Vec<_> = held
+            .into_iter()
+            .map(|(reservation, edits)| {
                 cx.spawn(async move |_, cx| {
                     let mut results = Vec::with_capacity(edits.len());
                     let mut interrupted = false;
@@ -897,7 +924,7 @@ impl WorkspaceManager {
                             )
                         } else {
                             let pending = handle.update(cx, |manager, window, cx| {
-                                manager.submit_group_edit(edit, window, cx)
+                                manager.submit_group_edit(edit, &reservation, window, cx)
                             });
                             match pending {
                                 Ok(Ok(pending)) => pending.wait().await,
@@ -908,6 +935,8 @@ impl WorkspaceManager {
                         interrupted |= matches!(result, EditResult::Unconfirmed);
                         results.push((order, label, result, answer));
                     }
+                    // The Core takes other edits again once this Machine's are answered.
+                    drop(reservation);
                     results
                 })
             })
@@ -928,6 +957,7 @@ impl WorkspaceManager {
     fn submit_group_edit(
         &mut self,
         edit: GroupEdit,
+        reservation: &EditReservation,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Result<PendingEdit, &'static str> {
@@ -938,7 +968,7 @@ impl WorkspaceManager {
         let edits = binding.edits();
         let updates = binding.subscribe();
         let answer = edits.owner();
-        let completion = binding.submit_group_edit(edit.mutation, answer.ticket())?;
+        let completion = binding.submit_group_edit(edit.mutation, answer.ticket(), reservation)?;
         self.sync_workspaces(edit.machine, window, cx);
         Ok(PendingEdit {
             edits,
