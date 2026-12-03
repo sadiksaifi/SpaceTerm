@@ -2197,7 +2197,74 @@ mod edits {
         binding.forget(local());
         binding.save_arrangements(ClientView::default());
         binding.attach(WORKSPACE).unwrap();
-        assert_eq!(binding.saved_arrangement(WORKSPACE), Some(&personal));
+        assert_eq!(
+            binding.saved_arrangement(&root_only().workspaces[0]),
+            Some(personal)
+        );
+    }
+
+    /// The upgrade to Workspace Groups moved the second Tab to a new Workspace. This client
+    /// saved its split under the old Workspace, and the new Workspace's first reading finds it by
+    /// the Tab's identity, ratio and all.
+    #[test]
+    fn a_tab_moved_to_another_workspace_keeps_its_saved_layout() {
+        use spaceterm_core::client_view::{ClientView, Layout, LayoutNode, TabView, WorkspaceView};
+        let (mut binding, _) = binding(Some(root_only()));
+        binding.poll();
+        bind(&mut binding, &root_only());
+        let split = Layout {
+            nodes: vec![
+                LayoutNode::Split {
+                    axis: Axis::Right,
+                    ratio: 0.3,
+                    first: 1,
+                    second: 2,
+                },
+                LayoutNode::Pane(SPLIT_PANE),
+                LayoutNode::Pane(SECOND_TAB_PANE),
+            ],
+        };
+        binding.save_arrangements(ClientView {
+            workspaces: vec![WorkspaceView {
+                workspace: WORKSPACE,
+                tabs: vec![
+                    TabView {
+                        tab: ROOT_TAB,
+                        layout: Layout {
+                            nodes: vec![LayoutNode::Pane(ROOT_PANE)],
+                        },
+                    },
+                    TabView {
+                        tab: SECOND_TAB,
+                        layout: split.clone(),
+                    },
+                ],
+            }],
+        });
+        let moved = Workspace {
+            id: [30; 32],
+            root_tab: SECOND_TAB,
+            tabs: vec![tab(
+                SECOND_TAB,
+                vec![
+                    pane(SECOND_TAB_PANE, None, Axis::Right),
+                    pane(SPLIT_PANE, Some(SECOND_TAB_PANE), Axis::Right),
+                ],
+            )],
+            ..root_only().workspaces[0].clone()
+        };
+
+        let saved = binding
+            .saved_arrangement(&moved)
+            .expect("the moved Tab's layout is found by its identity");
+
+        assert_eq!(
+            saved.reconcile(&moved).tabs,
+            [TabView {
+                tab: SECOND_TAB,
+                layout: split,
+            }]
+        );
     }
 
     #[test]

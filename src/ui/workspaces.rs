@@ -2452,15 +2452,42 @@ mod core_workspaces {
             }
         }
 
+        /// This client's saved arrangement of `workspace`: its own saved Tab order and Pane
+        /// Layouts, then the saved Layout of each of its Tabs found under another Workspace. A Tab
+        /// keeps its identity when it moves, as when the upgrade to Workspace Groups split a
+        /// Workspace by Worktree, so its Layout and ratios follow it to its new Workspace.
         pub(crate) fn saved_arrangement(
             &self,
-            workspace: Id,
-        ) -> Option<&spaceterm_core::client_view::WorkspaceView> {
-            self.saved_views
-                .as_ref()?
+            workspace: &spaceterm_core::hierarchy::Workspace,
+        ) -> Option<spaceterm_core::client_view::WorkspaceView> {
+            let saved = self.saved_views.as_ref()?;
+            let own = saved
                 .workspaces
                 .iter()
-                .find(|view| view.workspace == workspace)
+                .find(|view| view.workspace == workspace.id);
+            let mut tabs = own.map(|view| view.tabs.clone()).unwrap_or_default();
+            for view in saved
+                .workspaces
+                .iter()
+                .filter(|view| view.workspace != workspace.id)
+            {
+                for tab in &view.tabs {
+                    if workspace
+                        .tabs
+                        .iter()
+                        .any(|candidate| candidate.id == tab.tab)
+                        && !tabs.iter().any(|kept| kept.tab == tab.tab)
+                    {
+                        tabs.push(tab.clone());
+                    }
+                }
+            }
+            (own.is_some() || !tabs.is_empty()).then_some(
+                spaceterm_core::client_view::WorkspaceView {
+                    workspace: workspace.id,
+                    tabs,
+                },
+            )
         }
 
         pub(crate) fn save_arrangements(

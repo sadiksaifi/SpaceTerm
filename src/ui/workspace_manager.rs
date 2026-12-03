@@ -3613,8 +3613,7 @@ impl WorkspaceManager {
         if let Some(saved) = self
             .binding
             .get(key)
-            .and_then(|binding| binding.saved_arrangement(workspace.id))
-            .cloned()
+            .and_then(|binding| binding.saved_arrangement(workspace))
         {
             manager.update(cx, |manager, cx| {
                 manager.restore_arrangement(&saved, workspace, cx)
