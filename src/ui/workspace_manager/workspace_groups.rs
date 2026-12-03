@@ -23,14 +23,16 @@ use crate::ui::workspace_sidebar::{
     GroupEditsBlocker, GroupId, GroupMenuCommand, GroupRowViewModel, ItemKey, SidebarItem,
 };
 use crate::ui::workspaces::{
-    EditReservation, OutcomeOwner, WorkspaceEditNotifications, WorkspaceEditSource,
-    WorkspaceRefusalReason,
+    EditReservation, OutcomeOwner, ReservationInterrupted, WorkspaceEditNotifications,
+    WorkspaceEditSource, WorkspaceRefusalReason,
 };
 
 /// The most a Group's name holds, as a Workspace's name does.
 const MAXIMUM_NAME_BYTES: usize = 256;
 /// How many member names the Move to Group dialog lists for each Group.
 const LISTED_MEMBERS: usize = 3;
+/// Why a Group edit after one its Machine could not confirm was not sent.
+const NOT_SENT_DISCONNECTED: &str = "The Machine disconnected before the change was sent.";
 
 /// What this window keeps about Group edits between frames.
 #[derive(Default)]
@@ -912,16 +914,25 @@ impl WorkspaceManager {
             .map(|(reservation, edits)| {
                 cx.spawn(async move |_, cx| {
                     let mut results = Vec::with_capacity(edits.len());
-                    let mut interrupted = false;
-                    for (order, edit) in edits {
+                    // Why this Machine's remaining edits are not sent, once one is.
+                    let mut stopped: Option<&'static str> = None;
+                    for (index, (order, edit)) in edits.into_iter().enumerate() {
                         let label = edit.label.clone();
-                        let (result, answer) = if interrupted {
-                            (
-                                EditResult::Refused(
-                                    "The Machine disconnected before the change was sent.",
-                                ),
-                                None,
-                            )
+                        // Each edit after the first goes once the Core has finished the one
+                        // before, which it answers before it is free again.
+                        if index > 0
+                            && stopped.is_none()
+                            && let Err(interruption) = reservation.idle().await
+                        {
+                            stopped = Some(match interruption {
+                                ReservationInterrupted::Disconnected => NOT_SENT_DISCONNECTED,
+                                ReservationInterrupted::Restarting => {
+                                    "SpaceTerm Core began restarting before the change was sent."
+                                }
+                            });
+                        }
+                        let (result, answer) = if let Some(reason) = stopped {
+                            (EditResult::Refused(reason), None)
                         } else {
                             let pending = handle.update(cx, |manager, window, cx| {
                                 manager.submit_group_edit(edit, &reservation, window, cx)
@@ -932,7 +943,9 @@ impl WorkspaceManager {
                                 Err(_) => break,
                             }
                         };
-                        interrupted |= matches!(result, EditResult::Unconfirmed);
+                        if matches!(result, EditResult::Unconfirmed) {
+                            stopped.get_or_insert(NOT_SENT_DISCONNECTED);
+                        }
                         results.push((order, label, result, answer));
                     }
                     // The Core takes other edits again once this Machine's are answered.
@@ -995,15 +1008,16 @@ impl WorkspaceManager {
         }
         let lines: Vec<SharedString> = results
             .iter()
-            .filter_map(|(_, label, result, _)| {
+            .map(|(_, label, result, _)| {
                 let status = match result {
-                    EditResult::Done => return None,
+                    // Beside a change that did not take, each that did says so.
+                    EditResult::Done => "Changed.",
                     EditResult::Refused(reason) => *reason,
                     EditResult::Unconfirmed => {
                         "SpaceTerm couldn\u{2019}t confirm the change. Check the sidebar when the Machine reconnects."
                     }
                 };
-                Some(SharedString::from(format!("{label}: {status}")))
+                SharedString::from(format!("{label}: {status}"))
             })
             .collect();
         let owners: Vec<_> = results

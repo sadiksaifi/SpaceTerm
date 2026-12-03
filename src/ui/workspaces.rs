@@ -23,13 +23,13 @@ pub(crate) use core_workspaces::ArrangementUnavailable;
 pub(crate) use core_workspaces::{CloseConsent, CloseKeyboard};
 pub(crate) use core_workspaces::{
     DirectMachine, DrawnAnswer, EditReservation, OutcomeNotice, OutcomeOwner, OutcomeTicket,
-    WorkspaceAcceptance, WorkspaceAttachmentFailure, WorkspaceCloseApproval, WorkspaceCloseIntent,
-    WorkspaceCloseReview, WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict,
-    WorkspaceEditNotifications, WorkspaceEditSource, WorkspaceEditability, WorkspaceEdits,
-    WorkspaceFacts, WorkspaceHost, WorkspacePaneOpener, WorkspacePaneSessions,
-    WorkspacePaneSubscription, WorkspacePanes, WorkspacePlan, WorkspaceRefusal,
-    WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus, WorkspaceSubmission,
-    WorkspaceTabs, Workspaces, close_changed_title, presenting_window,
+    ReservationInterrupted, WorkspaceAcceptance, WorkspaceAttachmentFailure,
+    WorkspaceCloseApproval, WorkspaceCloseIntent, WorkspaceCloseReview, WorkspaceCloseState,
+    WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditNotifications, WorkspaceEditSource,
+    WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost, WorkspacePaneOpener,
+    WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes, WorkspacePlan,
+    WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
+    WorkspaceSubmission, WorkspaceTabs, Workspaces, close_changed_title, presenting_window,
 };
 #[cfg(test)]
 pub(crate) use core_workspaces::{WorkspaceOwner, testing};
@@ -253,6 +253,39 @@ mod core_workspaces {
     /// each of the Group edit's own edits finds the server free. Dropping it frees the server.
     pub(crate) struct EditReservation {
         source: WorkspaceEditSource,
+    }
+
+    /// Why a held server stopped before the next edit of a Workspace Group edit could go.
+    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+    pub(crate) enum ReservationInterrupted {
+        Disconnected,
+        Restarting,
+    }
+
+    impl EditReservation {
+        /// Waits until the held server has finished the last edit sent under this reservation,
+        /// so the next one finds it free. The transport publishes an answer before it clears
+        /// the edit it answers, so the answer alone does not free the server. Stops when the
+        /// connection drops or a restart begins first.
+        pub(crate) async fn idle(&self) -> Result<(), ReservationInterrupted> {
+            let source = &self.source;
+            let updates = source.notifications();
+            loop {
+                let snapshot = source.snapshot();
+                if source.restart_progress().is_some() {
+                    return Err(ReservationInterrupted::Restarting);
+                }
+                if !snapshot.connected || source.standing_in.get() || source.restart_expired() {
+                    return Err(ReservationInterrupted::Disconnected);
+                }
+                if !snapshot.pending && !source.has_pending() {
+                    return Ok(());
+                }
+                if updates.recv().await.is_err() {
+                    return Err(ReservationInterrupted::Disconnected);
+                }
+            }
+        }
     }
 
     impl Drop for EditReservation {
@@ -492,6 +525,21 @@ mod core_workspaces {
             OutcomeOwner {
                 source: self.clone(),
                 answer: Rc::default(),
+            }
+        }
+
+        /// Wakes now, after each change the transport publishes, and after each edit this source
+        /// queues.
+        pub(crate) fn notifications(&self) -> WorkspaceEditNotifications {
+            let (sender, local) = async_channel::bounded(1);
+            self.subscribers.borrow_mut().push(sender);
+            WorkspaceEditNotifications {
+                source: self.clone(),
+                local,
+                remote: std::cell::RefCell::new((
+                    self.generation.get(),
+                    self.transport().subscribe(),
+                )),
             }
         }
 
@@ -3232,16 +3280,7 @@ mod core_workspaces {
         /// Wakes now, after each change the server connection publishes, and after each edit
         /// this window queues.
         pub(crate) fn subscribe(&self) -> WorkspaceEditNotifications {
-            let (sender, local) = async_channel::bounded(1);
-            self.edits.subscribers.borrow_mut().push(sender);
-            WorkspaceEditNotifications {
-                source: self.edits.clone(),
-                local,
-                remote: std::cell::RefCell::new((
-                    self.edits.generation.get(),
-                    self.edits.transport().subscribe(),
-                )),
-            }
+            self.edits.notifications()
         }
 
         /// Reads the server's answer and its inventory together, and reports both.
@@ -5091,8 +5130,32 @@ mod core_workspaces {
                 self.answer_publishing(outcome, None);
             }
 
+            /// Answers the last submitted edit with `outcome` while the edit still runs, as the
+            /// real transport publishes an answer before it clears the edit it answers.
+            /// [`Self::finish_edit`] clears it.
+            pub(crate) fn answer_still_running(&self, outcome: Outcome) {
+                self.answer_settling(outcome, None, false);
+            }
+
+            /// Clears the answered edit, so the server takes the next one.
+            pub(crate) fn finish_edit(&self) {
+                self.publish(|snapshot| {
+                    snapshot.pending = false;
+                    snapshot.pending_operation = None;
+                });
+            }
+
             /// Answers the last submitted edit with `outcome`, publishing `inventory` with it.
             fn answer_publishing(&self, outcome: Outcome, inventory: Option<Inventory>) {
+                self.answer_settling(outcome, inventory, true);
+            }
+
+            fn answer_settling(
+                &self,
+                outcome: Outcome,
+                inventory: Option<Inventory>,
+                finished: bool,
+            ) {
                 let mutation = self
                     .submitted
                     .lock()
@@ -5110,8 +5173,10 @@ mod core_workspaces {
                     if let Some(inventory) = inventory {
                         snapshot.inventory = Some(inventory);
                     }
-                    snapshot.pending = false;
-                    snapshot.pending_operation = None;
+                    if finished {
+                        snapshot.pending = false;
+                        snapshot.pending_operation = None;
+                    }
                     if answer.outcome.needs_presentation() {
                         snapshot.unseen.push(answer.clone());
                     }

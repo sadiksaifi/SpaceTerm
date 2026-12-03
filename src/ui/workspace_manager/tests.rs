@@ -14593,6 +14593,107 @@ mod workspace_repositories {
         assert_eq!(groups[0].1.id, groups[1].1.id);
     }
 
+    /// Groups Other and Build on This Mac into a new Group named "Team".
+    fn group_other_and_build(harness: &Harness, cx: &mut VisualTestContext) {
+        let selection = vec![named(harness, "Other", cx), named(harness, "Build", cx)];
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_new_group(selection, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_input("Team");
+        click("modal-action-group-name-confirm", cx);
+        cx.run_until_parked();
+    }
+
+    /// How many Workspaces This Mac's Core was asked to put in a Group.
+    fn grouped_edits(harness: &Harness) -> usize {
+        harness
+            .edits
+            .submitted()
+            .iter()
+            .filter(|mutation| {
+                matches!(
+                    mutation,
+                    spaceterm_core::hierarchy::Mutation::SetWorkspaceGroup { group: Some(_), .. }
+                )
+            })
+            .count()
+    }
+
+    /// This Mac's Core answers the first edit of a grouping before it is free for the next. The
+    /// next edit goes once it is free, rather than finding it busy and being refused.
+    #[gpui::test]
+    fn grouping_a_selection_should_send_each_edit_once_its_core_is_free(cx: &mut TestAppContext) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        group_other_and_build(&harness, cx);
+        assert_eq!(grouped_edits(&harness), 1);
+
+        harness.edits.answer_still_running(Outcome::Accepted {
+            target: OTHER_WORKSPACE,
+        });
+        cx.run_until_parked();
+        assert_eq!(grouped_edits(&harness), 1, "the Core is still busy");
+
+        harness.edits.finish_edit();
+        cx.run_until_parked();
+        assert_eq!(
+            grouped_edits(&harness),
+            2,
+            "the next edit goes once it is free"
+        );
+        harness
+            .edits
+            .answer(Outcome::Accepted { target: WORKSPACE });
+        cx.run_until_parked();
+        assert!(
+            cx.debug_bounds("modal-action-group-edit-result-ok")
+                .is_none(),
+            "every edit took"
+        );
+    }
+
+    /// This Mac disconnects after answering the first edit of a grouping and before it is free
+    /// again. The rest is not sent, and the result says what changed and what wasn't sent.
+    #[gpui::test]
+    fn grouping_a_selection_should_stop_when_its_core_disconnects_between_edits(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
+        group_other_and_build(&harness, cx);
+        harness.edits.answer_still_running(Outcome::Accepted {
+            target: OTHER_WORKSPACE,
+        });
+        cx.run_until_parked();
+        harness.edits.set_connected(false);
+        cx.run_until_parked();
+
+        assert_eq!(grouped_edits(&harness), 1, "the rest is not sent");
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        let lines: Vec<String> = tree
+            .with_role("Label")
+            .into_iter()
+            .filter_map(|node| node["aria"]["value"].as_str().map(str::to_owned))
+            .filter(|line| line.contains(": "))
+            .collect();
+        assert!(
+            lines.iter().any(|line| line.ends_with(": Changed.")),
+            "the result says what changed: {lines:?}"
+        );
+        assert!(
+            lines.iter().any(
+                |line| line.ends_with(": The Machine disconnected before the change was sent.")
+            ),
+            "the result says what wasn't sent: {lines:?}"
+        );
+    }
+
     /// Ungroup changes every holder or none. This Mac's Core is still finishing another edit
     /// while penguin's is free, so nothing is sent to either and the reason is presented.
     #[gpui::test]
