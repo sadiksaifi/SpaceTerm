@@ -13935,6 +13935,46 @@ mod workspace_repositories {
         assert_eq!(local_repairs(&harness), 1, "penguin connected");
     }
 
+    /// This Mac's Core took a repair, then its members left the Group and rejoined it with
+    /// another client's older name. They return at newer Group versions, so the window repairs
+    /// them again.
+    #[gpui::test]
+    fn a_repaired_core_should_be_repaired_again_when_its_members_rejoin_with_an_older_name(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::Outcome;
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        present_penguin_named_new(&harness, true, cx);
+        assert_eq!(local_repairs(&harness), 1);
+
+        let mut renamed = grouped(Some(group("new", 5)));
+        renamed.revision = 3;
+        harness.edits.set_inventory(renamed.clone());
+        harness.edits.answer(Outcome::Accepted { target: GROUP });
+        publish_local(&harness, renamed, cx);
+        assert_eq!(local_repairs(&harness), 1, "This Mac holds the newest name");
+
+        let mut left = grouped(None);
+        left.revision = 4;
+        for member in &mut left.workspaces[1..] {
+            member.group_version = 1;
+        }
+        publish_local(&harness, left, cx);
+        let mut rejoined = grouped(Some(group("old", 1)));
+        rejoined.revision = 5;
+        for member in &mut rejoined.workspaces[1..] {
+            member.group_version = 2;
+        }
+        publish_local(&harness, rejoined, cx);
+
+        assert_eq!(
+            local_repairs(&harness),
+            2,
+            "the rejoined members' older name is repaired"
+        );
+    }
+
     /// A repair the window asked for while This Mac's Core was busy is refused, and the Machine
     /// disconnects. The next reading after it reconnects asks again.
     #[gpui::test]

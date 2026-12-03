@@ -35,10 +35,11 @@ const LISTED_MEMBERS: usize = 3;
 #[derive(Default)]
 pub(in crate::ui::workspace_manager) struct GroupEdits {
     /// The name each Machine's Core answered a repair of its copy of a Group with, and the
-    /// Workspaces there that carried the Group when it answered. A Core that took or refused a
-    /// name is not asked for it again until the newest name or those Workspaces change. One that
-    /// answered that no Workspace carries the Group is not recorded, so a member that returns
-    /// there is repaired.
+    /// Workspaces there that carried the Group when it answered, each at its Group version. A
+    /// Core that took or refused a name is not asked for it again until the newest name or those
+    /// Workspaces change. A Workspace that leaves and rejoins, carrying another client's older
+    /// name, returns at a newer Group version, so it is repaired. One that answered that no
+    /// Workspace carries the Group is not recorded, so a member that returns there is repaired.
     repaired: BTreeMap<(MachineKey, Id), Repaired>,
     /// The repairs sent to each Machine's Core for each Group, until their answers arrive. One
     /// that is dropped before it is sent, or whose Machine disconnects before it is answered,
@@ -65,7 +66,8 @@ enum EditResult {
 #[derive(PartialEq, Eq)]
 struct Repaired {
     name: (u64, String),
-    members: BTreeSet<Id>,
+    /// Each member's identity and Group version.
+    members: BTreeSet<(Id, u64)>,
 }
 
 /// One repair of a Core's copy of a Group's name, waiting for its answer.
@@ -634,8 +636,9 @@ impl WorkspaceManager {
         }
     }
 
-    /// The Workspaces of `machine`'s Core that carry `group`, as it published them last.
-    fn group_members_on(&self, machine: MachineKey, group: Id) -> BTreeSet<Id> {
+    /// The Workspaces of `machine`'s Core that carry `group`, each with its Group version, as
+    /// it published them last.
+    fn group_members_on(&self, machine: MachineKey, group: Id) -> BTreeSet<(Id, u64)> {
         self.binding
             .get(machine)
             .and_then(|binding| binding.latest_inventory())
@@ -647,7 +650,7 @@ impl WorkspaceManager {
                     .as_ref()
                     .is_some_and(|held| held.id == group)
             })
-            .map(|workspace| workspace.id)
+            .map(|workspace| (workspace.id, workspace.group_version))
             .collect()
     }
 
