@@ -2423,7 +2423,7 @@ fn create_workspace_menu_entries(
             };
             entry
                 .icon(move |foreground, size| {
-                    Icon::custom(creation.icon(), size, foreground).into_any_element()
+                    creation.icon(size, foreground)
                 })
                 .debug_selector(format!("create-workspace-menu-{}", creation.selector()))
         })

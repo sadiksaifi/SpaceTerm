@@ -57,16 +57,12 @@ pub enum CustomIconName {
     Plus,
     /// Stacked rectangular surfaces, using the supplied rectangle.stack artwork.
     RectangleStack,
-    /// Globe with an add badge, using the supplied globe.plus artwork.
-    GlobePlus,
-    /// Stacked surfaces with an add badge, using rectangle.stack.badge.plus artwork.
-    RectangleStackBadgePlus,
     /// Decreasing horizontal lines in a circle, using supplied filter artwork.
     FilterCircle,
-    /// A folder with an add badge, using the supplied folder.badge.plus artwork.
-    FolderBadgePlus,
-    /// A folder with a globe badge, drawn on the supplied folder.badge.plus folder.
-    FolderBadgeGlobe,
+    /// Three stacked layers, for a Workspace.
+    LayersWorkspace,
+    /// Three stacked layers with a dotted top layer, for a Scratch Workspace.
+    LayersScratch,
 }
 
 impl CustomIconName {
@@ -81,10 +77,8 @@ impl CustomIconName {
             Self::Plus => "spaceterm-ui/icons/plus.svg",
             Self::RectangleStack => "spaceterm-ui/icons/rectangle-stack.svg",
             Self::FilterCircle => "spaceterm-ui/icons/filter-circle.svg",
-            Self::GlobePlus => "spaceterm-ui/icons/globe-plus.svg",
-            Self::RectangleStackBadgePlus => "spaceterm-ui/icons/rectangle-stack-badge-plus.svg",
-            Self::FolderBadgePlus => "spaceterm-ui/icons/folder-badge-plus.svg",
-            Self::FolderBadgeGlobe => "spaceterm-ui/icons/folder-badge-globe.svg",
+            Self::LayersWorkspace => "spaceterm-ui/icons/layers-workspace.svg",
+            Self::LayersScratch => "spaceterm-ui/icons/layers-scratch.svg",
         }
     }
 }
@@ -127,20 +121,12 @@ const EMBEDDED_ICONS: &[(&str, &[u8])] = &[
         include_bytes!("../assets/icons/rectangle-stack.svg"),
     ),
     (
-        "spaceterm-ui/icons/globe-plus.svg",
-        include_bytes!("../assets/icons/globe-plus.svg"),
+        "spaceterm-ui/icons/layers-workspace.svg",
+        include_bytes!("../assets/icons/layers-workspace.svg"),
     ),
     (
-        "spaceterm-ui/icons/rectangle-stack-badge-plus.svg",
-        include_bytes!("../assets/icons/rectangle-stack-badge-plus.svg"),
-    ),
-    (
-        "spaceterm-ui/icons/folder-badge-plus.svg",
-        include_bytes!("../assets/icons/folder-badge-plus.svg"),
-    ),
-    (
-        "spaceterm-ui/icons/folder-badge-globe.svg",
-        include_bytes!("../assets/icons/folder-badge-globe.svg"),
+        "spaceterm-ui/icons/layers-scratch.svg",
+        include_bytes!("../assets/icons/layers-scratch.svg"),
     ),
 ];
 
@@ -200,6 +186,7 @@ lucide_sources! {
     Maximize2 => "maximize-2",
     Minimize2 => "minimize-2",
     Minus => "minus",
+    Monitor => "monitor",
     Package => "package",
     Palette => "palette",
     Pause => "pause",
@@ -883,10 +870,8 @@ mod tests {
             "plus.svg",
             "filter-circle.svg",
             "rectangle-stack.svg",
-            "globe-plus.svg",
-            "rectangle-stack-badge-plus.svg",
-            "folder-badge-plus.svg",
-            "folder-badge-globe.svg",
+            "layers-workspace.svg",
+            "layers-scratch.svg",
         ]
         .map(|name| format!("spaceterm-ui/icons/{name}"));
         let listed = EmbeddedAssets
@@ -937,10 +922,8 @@ mod tests {
             (CustomIconName::Plus, 24),
             (CustomIconName::RectangleStack, 24),
             (CustomIconName::FilterCircle, 22),
-            (CustomIconName::GlobePlus, 33),
-            (CustomIconName::RectangleStackBadgePlus, 28),
-            (CustomIconName::FolderBadgePlus, 33),
-            (CustomIconName::FolderBadgeGlobe, 33),
+            (CustomIconName::LayersWorkspace, 24),
+            (CustomIconName::LayersScratch, 24),
         ] {
             let bytes = EmbeddedAssets
                 .load(icon.path())

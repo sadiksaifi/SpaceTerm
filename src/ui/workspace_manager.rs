@@ -2618,7 +2618,7 @@ impl WorkspaceManager {
                         let creation = *creation;
                         let command = ComboBoxCommand::new(creation, creation.label())
                             .leading_icon(move |foreground, size| {
-                                Icon::custom(creation.icon(), size, foreground).into_any_element()
+                                creation.icon(size, foreground)
                             })
                             .debug_selector(format!("workspace-switcher-{}", creation.selector()));
                         match shortcut.clone() {

@@ -5,8 +5,8 @@
 //! Workspace open a chooser first, so their rows end in an ellipsis: the Directory Picker on This
 //! Mac or This Computer, or the Machine chooser and then the Directory Picker on that Machine.
 
-use gpui::{Action, SharedString};
-use spaceterm_ui::CustomIconName;
+use gpui::{Action, AnyElement, IntoElement as _, Pixels, Rgba, SharedString};
+use spaceterm_ui::{CustomIconName, Icon, IconName};
 
 use crate::desktop_profile::DesktopPresentation;
 use crate::keybindings::Command;
@@ -43,12 +43,14 @@ impl WorkspaceCreation {
         }
     }
 
-    pub(crate) const fn icon(self) -> CustomIconName {
+    /// The row's icon: the Workspace kind it creates, or the Machine it asks for first.
+    pub(crate) fn icon(self, size: Pixels, foreground: Rgba) -> AnyElement {
         match self {
-            Self::Scratch => CustomIconName::RectangleStackBadgePlus,
-            Self::Local => CustomIconName::FolderBadgePlus,
-            Self::Remote => CustomIconName::FolderBadgeGlobe,
+            Self::Scratch => Icon::custom(CustomIconName::LayersScratch, size, foreground),
+            Self::Local => Icon::custom(CustomIconName::LayersWorkspace, size, foreground),
+            Self::Remote => Icon::new(IconName::Monitor, size, foreground),
         }
+        .into_any_element()
     }
 
     /// The row's stable selector suffix, shared by every surface.

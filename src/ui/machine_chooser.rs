@@ -242,7 +242,7 @@ impl MachineChooser {
 fn machine_item((position, machine): (usize, &MachineChoice)) -> CommandPaletteItem<DirectRouteId> {
     let item = CommandPaletteItem::new(machine.route, machine.display_name())
         .leading_icon(|foreground, size| {
-            Icon::new(IconName::Globe, size, foreground).into_any_element()
+            Icon::new(IconName::Monitor, size, foreground).into_any_element()
         })
         .debug_selector(format!("machine-chooser-machine-{position}"));
     if machine.connected {
@@ -259,7 +259,7 @@ fn empty_state(machines: &[MachineChoice]) -> CommandPaletteEmpty {
         CommandPaletteEmpty::new(NO_MACHINES)
             .description(NO_MACHINES_DESCRIPTION)
             .icon(|foreground, size| {
-                Icon::new(IconName::Globe, size, foreground).into_any_element()
+                Icon::new(IconName::Monitor, size, foreground).into_any_element()
             })
     } else {
         CommandPaletteEmpty::no_match(NO_MACHINES_MATCH)
