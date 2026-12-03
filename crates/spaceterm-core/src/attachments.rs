@@ -461,9 +461,6 @@ mod tests {
                 pinned_directory: None,
                 root_tab: [2; 32],
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: crate::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: [2; 32],
                     root_pane: [3; 32],
                     panes: vec![Pane {

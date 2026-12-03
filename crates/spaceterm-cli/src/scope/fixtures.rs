@@ -83,9 +83,6 @@ fn tab(byte: u8, pane: u8, path: &str, activity: &str) -> Tab {
     Tab {
         id: id(byte),
         root_pane: id(pane),
-        worktree_membership: Default::default(),
-        worktree: None,
-        worktree_repository: None,
         panes: vec![Pane {
             id: id(pane),
             source: None,

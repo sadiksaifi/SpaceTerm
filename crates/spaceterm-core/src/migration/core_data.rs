@@ -12,6 +12,8 @@ use super::{
 use crate::{CoreError, host::Paths, storage::Directory};
 use std::path::Path;
 
+mod worktree_workspaces;
+
 const RULES: &[FileRule] = &[
     FileRule {
         name: "identity.json",
@@ -49,8 +51,15 @@ const RULES: &[FileRule] = &[
 pub const REGISTRY: Registry = Registry {
     admission: crate::migration::Admission::GenerationOne,
     generations: generations::CORE_DATA,
-    // Generation 2 admits ReorderTab outcomes. Prior organization needs no rewrite.
-    steps: &[&[]],
+    steps: &[
+        // Generation 2 admits ReorderTab outcomes. Prior organization needs no rewrite.
+        &[],
+        // Generation 3 gives each Worktree its own Workspace (ADR 0067).
+        &[super::Step::File {
+            name: crate::organization::FILE,
+            apply: worktree_workspaces::step,
+        }],
+    ],
     files: &[RULES],
 };
 
@@ -139,6 +148,29 @@ mod tests {
         fixtures::check(&REGISTRY, &fixtures::directory("core-data"), &[], |root| {
             Box::new(store(root))
         });
+    }
+
+    /// The generation 2 fixture holds a Workspace whose Tabs name two Worktrees.
+    #[test]
+    fn the_generation_2_fixture_splits_its_workspace_of_two_worktrees() {
+        let fixture = fixtures::directory("core-data").join("gen-2/organization.json");
+        let mut organization: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
+        worktree_workspaces::step(&mut organization).unwrap();
+        assert!(crate::organization::readable(&organization));
+        let workspaces = organization["shared"]["inventory"]["workspaces"]
+            .as_array()
+            .unwrap();
+        let pinned: Vec<_> = workspaces
+            .iter()
+            .map(|workspace| workspace["pinned_directory"].as_str())
+            .collect();
+        assert_eq!(
+            pinned,
+            [None, Some("/src/api"), Some("/worktrees/api/feature")]
+        );
+        assert_eq!(workspaces[1]["group"], workspaces[2]["group"]);
+        assert_eq!(workspaces[1]["group"]["name"], "api");
     }
 
     #[test]

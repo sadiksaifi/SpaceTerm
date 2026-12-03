@@ -62,9 +62,6 @@ pub(crate) fn pane(id: Id, source: Option<Id>, axis: Axis) -> Pane {
 
 pub(crate) fn tab(id: Id, panes: Vec<Pane>) -> Tab {
     Tab {
-        worktree: None,
-        worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-        worktree_repository: None,
         id,
         root_pane: panes[0].id,
         panes,

@@ -64,17 +64,6 @@ impl State {
         }
     }
     pub fn begin_boot(&mut self, boot: Id) {
-        // A Tab belongs to its Workspace only, whatever an earlier Core retained.
-        for t in self
-            .inventory
-            .workspaces
-            .iter_mut()
-            .flat_map(|w| &mut w.tabs)
-        {
-            t.worktree_membership = WorktreeMembership::Following;
-            t.worktree = None;
-            t.worktree_repository = None;
-        }
         if self.creator_boot != Some(boot) {
             self.session_ends = None;
             for w in &mut self.inventory.workspaces {
@@ -140,9 +129,6 @@ impl State {
                     pinned_directory: None,
                     root_tab: tab,
                     tabs: vec![Tab {
-                        worktree: None,
-                        worktree_membership: WorktreeMembership::Following,
-                        worktree_repository: None,
                         id: tab,
                         root_pane: pane,
                         panes: vec![Pane {
@@ -314,9 +300,6 @@ impl State {
             group,
             group_version: 0,
             tabs: vec![Tab {
-                worktree_membership: WorktreeMembership::Following,
-                worktree: None,
-                worktree_repository: None,
                 id: tab,
                 root_pane: pane,
                 panes: vec![Pane {
@@ -562,9 +545,6 @@ impl State {
                     pinned_directory: pin.clone(),
                     root_tab: tab,
                     tabs: vec![Tab {
-                        worktree: None,
-                        worktree_membership: WorktreeMembership::Following,
-                        worktree_repository: None,
                         id: tab,
                         root_pane: pane,
                         panes: vec![Pane {
@@ -625,9 +605,6 @@ impl State {
                 let id = new_id()?;
                 let pane = new_id()?;
                 w.tabs.push(Tab {
-                    worktree_membership: WorktreeMembership::Following,
-                    worktree: None,
-                    worktree_repository: None,
                     id,
                     root_pane: pane,
                     panes: vec![Pane {
@@ -1903,14 +1880,6 @@ mod tests {
             .map(|w| w.name.as_str())
             .collect();
         assert_eq!(names, ["main", "main (2)"]);
-        assert!(
-            state
-                .inventory
-                .workspaces
-                .iter()
-                .flat_map(|w| &w.tabs)
-                .all(|t| t.worktree.is_none() && t.worktree_repository.is_none())
-        );
     }
 
     #[test]
@@ -2814,9 +2783,6 @@ mod tests {
         assert_eq!(
             w.tabs[1],
             Tab {
-                worktree_membership: WorktreeMembership::Following,
-                worktree: None,
-                worktree_repository: None,
                 id: new_tab,
                 root_pane: moved,
                 panes: vec![Pane {

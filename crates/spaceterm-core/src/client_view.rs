@@ -2,7 +2,6 @@
 use crate::CoreError;
 use crate::hierarchy::{
     Axis, Id, Inventory, MAX_PANES, MAX_TABS, MAX_WORKSPACES, Side, Tab, Workspace,
-    WorktreeMembership,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -419,9 +418,6 @@ impl RetainedInventory {
                         .tabs
                         .iter()
                         .map(|tab| Tab {
-                            worktree_membership: WorktreeMembership::Following,
-                            worktree: None,
-                            worktree_repository: None,
                             id: tab.id,
                             root_pane: tab.root_pane,
                             panes: tab
@@ -946,9 +942,6 @@ mod tests {
     }
     fn tab(id: u8, panes: Vec<Pane>) -> Tab {
         Tab {
-            worktree: None,
-            worktree_membership: WorktreeMembership::Following,
-            worktree_repository: None,
             id: [id; 32],
             root_pane: panes[0].id,
             panes,
@@ -1055,9 +1048,6 @@ mod reconciliation_tests {
             ],
         };
         let tab = Tab {
-            worktree: None,
-            worktree_membership: WorktreeMembership::Following,
-            worktree_repository: None,
             id: [3; 32],
             root_pane: [2; 32],
             panes: vec![
@@ -1213,9 +1203,6 @@ mod retained_inventory_tests {
                 pinned_directory: Some("/home/tester/project".into()),
                 root_tab: [2; 32],
                 tabs: vec![Tab {
-                    worktree_membership: WorktreeMembership::Opened,
-                    worktree: Some("/home/tester/project".into()),
-                    worktree_repository: Some("/home/tester/project".into()),
                     id: [2; 32],
                     root_pane: panes[0].id,
                     panes,
@@ -1271,10 +1258,9 @@ mod retained_inventory_tests {
             (
                 workspace.name.as_str(),
                 workspace.pinned_directory.as_ref(),
-                workspace.tabs[0].worktree.as_ref(),
                 presented.revision,
             ),
-            ("Work", None, None, 7)
+            ("Work", None, 7)
         );
         assert!(workspace.tabs[0].panes.iter().all(|pane| {
             pane.starting_directory.as_os_str().is_empty()

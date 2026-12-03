@@ -36,9 +36,6 @@ fn inventory() -> Inventory {
             pinned_directory: None,
             root_tab: TAB,
             tabs: vec![Tab {
-                worktree: None,
-                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                worktree_repository: None,
                 id: TAB,
                 root_pane: PANE,
                 panes: vec![Pane {
@@ -2461,9 +2458,6 @@ fn with_hidden_tab(
     let mut inventory = inventory();
     inventory.revision = revision;
     inventory.workspaces[0].tabs.push(Tab {
-        worktree: None,
-        worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-        worktree_repository: None,
         id: HIDDEN_TAB,
         root_pane: HIDDEN_PANE,
         panes: vec![Pane {
@@ -2617,9 +2611,6 @@ fn with_detached_workspace() -> Inventory {
         creator: None,
     };
     let tab = |id, root_pane, pane| Tab {
-        worktree: None,
-        worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-        worktree_repository: None,
         id,
         root_pane,
         panes: vec![pane],
@@ -2866,9 +2857,6 @@ fn server_pane(id: [u8; 32], source: Option<[u8; 32]>) -> Pane {
 
 fn server_tab(id: [u8; 32], panes: Vec<Pane>) -> Tab {
     Tab {
-        worktree: None,
-        worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-        worktree_repository: None,
         id,
         root_pane: panes[0].id,
         panes,

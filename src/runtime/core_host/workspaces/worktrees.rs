@@ -771,12 +771,6 @@ mod tests {
         let inventory = workspace_inventory(&mut host);
         assert_eq!(inventory.workspaces.len(), 1);
         assert_eq!(inventory.workspaces[0].name, "Renamed");
-        assert!(
-            inventory.workspaces[0]
-                .tabs
-                .iter()
-                .all(|tab| tab.worktree.as_deref() != Some(path.as_path()))
-        );
     }
 
     fn blocked_removal_fixture() -> (GitFixture, PathBuf, FilterGate) {

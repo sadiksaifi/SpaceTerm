@@ -617,9 +617,6 @@ mod tests {
     /// A Workspace whose Root Pane starts in `/srv/app-gone`, beside a Tab in another repository.
     fn workspace_in(pinned: Option<&str>) -> Workspace {
         let tab = |id: u8, directory: &str| Tab {
-            worktree: None,
-            worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-            worktree_repository: None,
             id: [id; 32],
             root_pane: [id; 32],
             panes: vec![Pane {

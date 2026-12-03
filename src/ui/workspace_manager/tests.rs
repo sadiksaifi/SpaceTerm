@@ -7457,9 +7457,6 @@ fn a_pin_chosen_while_another_client_pins_should_submit_the_version_it_opened_at
             pinned_directory: pinned,
             root_tab: CORE_TAB,
             tabs: vec![Tab {
-                worktree: None,
-                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                worktree_repository: None,
                 id: CORE_TAB,
                 root_pane: CORE_PANE,
                 panes: vec![Pane {
@@ -7577,9 +7574,6 @@ fn each_machines_workspaces_should_take_edits_and_withdrawal_only_from_their_own
             pinned_directory: None,
             root_tab: [2; 32],
             tabs: vec![Tab {
-                worktree: None,
-                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                worktree_repository: None,
                 id: [2; 32],
                 root_pane: [3; 32],
                 panes: vec![Pane {
@@ -7725,9 +7719,6 @@ fn core_inventory(
                 pinned_directory: None,
                 root_tab: [number + 50; 32],
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: [number + 50; 32],
                     root_pane: [number + 100; 32],
                     panes: vec![Pane {
@@ -8528,9 +8519,6 @@ fn pane_harness(cx: &mut TestAppContext) -> (WorkspacePaneHarness, &mut VisualTe
                 pinned_directory: None,
                 root_tab: FOCUS_TAB,
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: FOCUS_TAB,
                     root_pane: FOCUS_PANE,
                     panes: vec![Pane {
@@ -8901,9 +8889,6 @@ fn close_other() -> spaceterm_core::hierarchy::Workspace {
         pinned_directory: None,
         root_tab: CLOSE_OTHER_TAB,
         tabs: vec![Tab {
-            worktree: None,
-            worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-            worktree_repository: None,
             id: CLOSE_OTHER_TAB,
             root_pane: CLOSE_OTHER_PANE,
             panes: vec![Pane {
@@ -8968,9 +8953,6 @@ fn close_inventory(
     let workspace_tabs = tabs
         .iter()
         .map(|(tab, panes)| Tab {
-            worktree: None,
-            worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-            worktree_repository: None,
             id: *tab,
             root_pane: panes[0].0,
             panes: panes
@@ -10310,9 +10292,6 @@ fn attachment_inventory() -> spaceterm_core::hierarchy::Inventory {
         pinned_directory: None,
         root_tab: tab,
         tabs: vec![Tab {
-            worktree: None,
-            worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-            worktree_repository: None,
             id: tab,
             root_pane: pane,
             panes: vec![Pane {
@@ -11473,19 +11452,11 @@ mod workspace_repositories {
                 root_tab: ROOT_TAB,
                 tabs: vec![
                     Tab {
-                        worktree: None,
-                        worktree_membership:
-                            spaceterm_core::hierarchy::WorktreeMembership::Following,
-                        worktree_repository: None,
                         id: ROOT_TAB,
                         root_pane: ROOT_PANE,
                         panes: vec![pane(ROOT_PANE, MAIN_ROOT)],
                     },
                     Tab {
-                        worktree: None,
-                        worktree_membership:
-                            spaceterm_core::hierarchy::WorktreeMembership::Following,
-                        worktree_repository: None,
                         id: FEATURE_TAB,
                         root_pane: FEATURE_PANE,
                         panes: vec![pane(FEATURE_PANE, FEATURE_ROOT)],
@@ -11505,7 +11476,7 @@ mod workspace_repositories {
     /// selected.
     mod reveal {
         use super::*;
-        use spaceterm_core::hierarchy::{Placement, WorktreeMembership};
+        use spaceterm_core::hierarchy::Placement;
 
         const NEW_TAB: [u8; 32] = [26; 32];
         const NEW_PANE: [u8; 32] = [27; 32];
@@ -11519,9 +11490,6 @@ mod workspace_repositories {
             let mut inventory = published(1, "main", false);
             inventory.revision = 2;
             inventory.workspaces[0].tabs.push(Tab {
-                worktree: Some(MAIN_ROOT.into()),
-                worktree_membership: WorktreeMembership::Following,
-                worktree_repository: Some(MAIN_ROOT.into()),
                 id: NEW_TAB,
                 root_pane: NEW_PANE,
                 panes: vec![pane(NEW_PANE, MAIN_ROOT)],
@@ -12274,9 +12242,6 @@ mod workspace_repositories {
                 pinned_directory: None,
                 root_tab: OTHER_TAB,
                 tabs: vec![Tab {
-                    worktree: None,
-                    worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                    worktree_repository: None,
                     id: OTHER_TAB,
                     root_pane: OTHER_PANE,
                     panes: vec![pane(OTHER_PANE, "/srv/elsewhere")],
@@ -13291,9 +13256,6 @@ mod workspace_repositories {
             pinned_directory: None,
             root_tab: tab,
             tabs: vec![Tab {
-                worktree: None,
-                worktree_membership: spaceterm_core::hierarchy::WorktreeMembership::Following,
-                worktree_repository: None,
                 id: tab,
                 root_pane: pane_id,
                 panes: vec![pane(pane_id, "/srv/third")],

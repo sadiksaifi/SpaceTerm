@@ -221,11 +221,8 @@ pub struct Workspace {
     pub tabs: Vec<Tab>,
     /// The Workspace Group this Workspace is in, under
     /// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
-    // Organization retained before Workspace Groups lacks both fields.
-    #[serde(default)]
     pub group: Option<Group>,
     /// Counts changes of `group`. A Group's name converges by its naming time instead.
-    #[serde(default)]
     pub group_version: u64,
 }
 
@@ -273,22 +270,6 @@ impl Workspace {
         }
         Ok(())
     }
-
-    /// The Main Worktree of the repository this Workspace is in.
-    pub fn repository(&self) -> Option<&Path> {
-        self.placed_tab()?.worktree_repository.as_deref()
-    }
-
-    /// The Tab whose saved membership names this Workspace's repository: the Root Tab when it
-    /// has a Worktree, else the first Tab that does.
-    pub fn placed_tab(&self) -> Option<&Tab> {
-        let placed = |tab: &&Tab| tab.worktree.is_some() && tab.worktree_repository.is_some();
-        self.tabs
-            .iter()
-            .find(|tab| tab.id == self.root_tab)
-            .filter(placed)
-            .or_else(|| self.tabs.iter().find(placed))
-    }
 }
 
 impl Workspace {
@@ -325,9 +306,6 @@ impl Workspace {
         self.tabs.insert(
             index,
             Tab {
-                worktree_membership: WorktreeMembership::Following,
-                worktree: None,
-                worktree_repository: None,
                 id,
                 root_pane: pane,
                 panes: vec![moved],
@@ -443,27 +421,11 @@ impl Workspace {
         }
     }
 }
-/// Whether a Tab's shell may take the Tab, and its Workspace, to a different Worktree.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub enum WorktreeMembership {
-    /// The Tab follows its shell while it leads its Workspace: as the only Tab, or as the Root
-    /// Tab of a Workspace in no repository.
-    #[default]
-    Following,
-    /// The Tab stays in its Worktree. A `cd` as its Workspace's only Tab ends this.
-    Opened,
-    /// Directory repair kept the Tab's Worktree. Leaving every repository as its Workspace's
-    /// only Tab ends this. A change of Pinned Directory moves the Tab and keeps this.
-    Repaired,
-}
+/// A Tab belongs to its Workspace only, under
+/// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tab {
-    pub worktree_membership: WorktreeMembership,
-    /// Saved membership, retained even when Git no longer lists the directory.
-    pub worktree: Option<PathBuf>,
-    /// Main Worktree discovery locator for this membership, revalidated after each boot.
-    pub worktree_repository: Option<PathBuf>,
     pub id: Id,
     pub root_pane: Id,
     pub panes: Vec<Pane>,
