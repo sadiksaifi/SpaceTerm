@@ -152,7 +152,8 @@ const RULES: &[FileRule] = &[
 pub const REGISTRY: Registry = Registry {
     admission: spaceterm_core::migration::Admission::GenerationOne,
     generations: migration::generations::CLI_STATE,
-    steps: &[],
+    // Generation 2 keeps each Workspace's Group in retained copies (ADR 0067).
+    steps: &[migration::client_files::WORKSPACE_GROUPS],
     files: &[RULES, migration::client_files::RULES],
 };
 
@@ -810,18 +811,18 @@ mod tests {
         let marker = state.root.join("generation.json");
         assert_eq!(
             std::fs::read(&marker).unwrap(),
-            br#"{"generation":1}"#,
+            br#"{"generation":2}"#,
             "an empty root starts at the current generation"
         );
         let runs = state.root.join("routes/local/base");
         std::fs::create_dir_all(&runs).unwrap();
         std::fs::write(runs.join("runs.json"), br#"{"runs":[]}"#).unwrap();
-        std::fs::write(&marker, br#"{"generation":2}"#).unwrap();
+        std::fs::write(&marker, br#"{"generation":3}"#).unwrap();
         assert_eq!(
             prepare_at(state.root.clone(), &mut none, &never).err(),
             Some(from_core_error(CoreError::IncompatibleState))
         );
-        assert_eq!(std::fs::read(&marker).unwrap(), br#"{"generation":2}"#);
+        assert_eq!(std::fs::read(&marker).unwrap(), br#"{"generation":3}"#);
         assert_eq!(
             std::fs::read(runs.join("runs.json")).unwrap(),
             br#"{"runs":[]}"#
@@ -859,10 +860,10 @@ mod tests {
         );
         let store = store_at(state.root.clone());
         store
-            .write(Area::Backup, "generation.json", br#"{"generation":1}"#)
+            .write(Area::Backup, "generation.json", br#"{"generation":2}"#)
             .unwrap();
         store
-            .write(Area::Root, "generation.json", br#"{"generation":2}"#)
+            .write(Area::Root, "generation.json", br#"{"generation":3}"#)
             .unwrap();
         assert_eq!(
             prepare_at(state.root.clone(), &mut migration::NoCredentials, &|| Ok(
@@ -879,18 +880,18 @@ mod tests {
         );
         assert_eq!(
             store.read(Area::Root, "generation.json").unwrap(),
-            Some(br#"{"generation":1}"#.to_vec())
+            Some(br#"{"generation":2}"#.to_vec())
         );
         std::fs::remove_dir_all(&state.root).unwrap();
     }
 
-    /// Release 1.1.0 carries the CLI's state from generation 1 to 2. Release 1.2.0 retires
-    /// generation 1, so its floor is 1.1.0.
+    /// Release 1.1.0 carries the CLI's state from generation 2, this build's, to 3. Release
+    /// 1.2.0 retires generation 2, so its floor is 1.1.0.
     const STEPPING_STONE: Registry = Registry {
         admission: spaceterm_core::migration::Admission::GenerationOne,
         generations: migration::Generations {
-            oldest: 1,
-            current: 2,
+            oldest: 2,
+            current: 3,
         },
         steps: &[&[]],
         files: REGISTRY.files,
@@ -898,8 +899,8 @@ mod tests {
     const AFTER_STONE: Registry = Registry {
         admission: spaceterm_core::migration::Admission::GenerationOne,
         generations: migration::Generations {
-            oldest: 2,
-            current: 3,
+            oldest: 3,
+            current: 4,
         },
         steps: &[&[]],
         files: REGISTRY.files,
@@ -940,7 +941,7 @@ mod tests {
         assert!(migration::is_current(&AFTER_STONE, &store).unwrap());
         assert_eq!(
             store.read(Area::Root, "generation.json").unwrap(),
-            Some(br#"{"generation":3}"#.to_vec())
+            Some(br#"{"generation":4}"#.to_vec())
         );
         assert_eq!(std::fs::read(&runs).unwrap(), br#"{"runs":[]}"#);
         std::fs::remove_dir_all(&state.root).unwrap();
@@ -978,7 +979,7 @@ mod tests {
         let store = store_at(state.root.clone());
         assert_eq!(
             store.read(Area::Root, "generation.json").unwrap(),
-            Some(br#"{"generation":1}"#.to_vec())
+            Some(br#"{"generation":2}"#.to_vec())
         );
         drop(command);
         prepare_for_core_at(
@@ -1112,7 +1113,7 @@ mod tests {
         let store = store_at(state.root.clone());
         assert_eq!(
             store.read(Area::Root, "generation.json").unwrap(),
-            Some(br#"{"generation":1}"#.to_vec())
+            Some(br#"{"generation":2}"#.to_vec())
         );
         // The candidate's CLI no longer reads the state.
         assert!(context.require_state().is_err());
@@ -1217,7 +1218,7 @@ mod tests {
             store_at(state.root.clone())
                 .read(Area::Root, "generation.json")
                 .unwrap(),
-            Some(br#"{"generation":1}"#.to_vec())
+            Some(br#"{"generation":2}"#.to_vec())
         );
         drop(stalled);
         std::fs::remove_dir_all(&state.root).unwrap();

@@ -158,8 +158,12 @@ pub(crate) const STATE: Registry = Registry {
         ],
     },
     generations: generations::DESKTOP_STATE,
-    // Generation 2 admits ReorderTab in the client journal. Prior records need no rewrite.
-    steps: &[&[]],
+    steps: &[
+        // Generation 2 admits ReorderTab in the client journal. Prior records need no rewrite.
+        &[],
+        // Generation 3 keeps each Workspace's Group in retained copies (ADR 0067).
+        migration::client_files::WORKSPACE_GROUPS,
+    ],
     files: &[STATE_RULES, migration::client_files::RULES],
 };
 

@@ -799,6 +799,7 @@ mod tests {
                     shell: Some("zsh".into()),
                 }],
             }],
+            group: None,
         };
         let retained = RetainedInventory {
             revision: 4,
