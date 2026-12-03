@@ -472,8 +472,6 @@ pub enum TabCommand {
     Create {
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
         workspace: Option<Selector>,
-        #[arg(long, value_name = "WORKTREE", value_parser = selector)]
-        worktree: Option<Selector>,
         /// The source Pane.
         #[arg(long, value_name = "PANE", value_parser = selector)]
         pane: Option<Selector>,
@@ -954,7 +952,7 @@ mod tests {
             ],
             &["workspace", "rename", "api-v2", "--workspace", "api"],
             &["workspace", "kill", "--workspace", "id:0be4f3"],
-            &["tab", "create", "--worktree", "main-worktree"],
+            &["tab", "create", "--workspace", "api"],
             &["tab", "close", "--tab", "id:0be4f3"],
             &["pane", "split", "--down"],
             &["pane", "close", "--pane", "current"],
@@ -1060,6 +1058,7 @@ mod tests {
             &["--server", "local", "list"],
             &["machine", "add", "--join"],
             &["worktree", "create", "feature-y", "--open"],
+            &["tab", "create", "--worktree", "main-worktree"],
             &["tab", "close", "--all"],
             &[
                 "tab",

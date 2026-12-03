@@ -484,10 +484,7 @@ fn execute(
                 _ => unreachable!(),
             };
             let source = match &plan.mutation {
-                Mutation::CreateTab { source, .. }
-                | Mutation::Worktree(spaceterm_core::worktree::Operation::OpenTab {
-                    source, ..
-                }) => *source,
+                Mutation::CreateTab { source, .. } => *source,
                 Mutation::SplitPane { source, .. } => Some(*source),
                 _ => None,
             };
@@ -968,15 +965,10 @@ fn command_scope(command: &Command) -> ScopeArgs {
             workspace: workspace.clone(),
             ..Default::default()
         },
-        Command::Tab(TabCommand::Create {
-            workspace,
-            worktree,
-            pane,
-        }) => ScopeArgs {
+        Command::Tab(TabCommand::Create { workspace, pane }) => ScopeArgs {
             workspace: workspace.clone(),
-            worktree: worktree.clone(),
             pane: pane.clone(),
-            tab: None,
+            ..Default::default()
         },
         Command::Tab(TabCommand::Close { workspace, tab, .. }) => ScopeArgs {
             workspace: workspace.clone(),

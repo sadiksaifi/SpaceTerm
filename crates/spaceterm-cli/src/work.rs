@@ -73,21 +73,16 @@ pub(crate) fn root_source(snapshot: &Snapshot, target: &mut Resolved, pane: Id) 
         target.pane = Some(pane);
         target.sources.pane = Some(Source::Root);
     }
-    if let Some(tab) = snapshot
-        .inventory
-        .workspaces
-        .iter()
-        .flat_map(|w| &w.tabs)
-        .find(|t| t.panes.iter().any(|p| p.id == pane))
+    if target.tab.is_none()
+        && let Some(tab) = snapshot
+            .inventory
+            .workspaces
+            .iter()
+            .flat_map(|w| &w.tabs)
+            .find(|t| t.panes.iter().any(|p| p.id == pane))
     {
-        if target.tab.is_none() {
-            target.tab = Some(tab.id);
-            target.sources.tab = Some(Source::Root);
-        }
-        if target.worktree.is_none() && tab.worktree.is_some() {
-            target.worktree.clone_from(&tab.worktree);
-            target.sources.worktree = Some(Source::Root);
-        }
+        target.tab = Some(tab.id);
+        target.sources.tab = Some(Source::Root);
     }
 }
 
@@ -98,7 +93,7 @@ mod tests {
         ScopeArgs, Selector,
         fixtures::{fixture, id},
     };
-    use spaceterm_core::{hierarchy::Axis, worktree::Operation};
+    use spaceterm_core::hierarchy::Axis;
 
     fn args(workspace: Option<&str>, worktree: Option<&str>, tab: Option<&str>) -> ScopeArgs {
         ScopeArgs {
@@ -110,8 +105,12 @@ mod tests {
     }
 
     #[test]
-    fn tab_creation_in_the_current_workspace_keeps_its_worktree() {
-        let snapshot = fixture();
+    fn tab_creation_in_the_current_workspace_opens_from_the_current_pane() {
+        let mut snapshot = fixture();
+        for tab in &mut snapshot.inventory.workspaces[0].tabs {
+            tab.worktree = None;
+            tab.worktree_repository = None;
+        }
         let current = Current {
             core: id(9),
             pane: id(22),
@@ -123,8 +122,13 @@ mod tests {
             CreateControl::Creator,
         )
         .unwrap();
-        assert!(
-            matches!(plan.mutation, Mutation::Worktree(Operation::OpenTab { path, source, .. }) if path == std::path::Path::new("/trees/feature") && source == Some(id(22)))
+        assert_eq!(
+            plan.mutation,
+            Mutation::CreateTab {
+                workspace: id(1),
+                source: Some(id(22)),
+                control: CreateControl::Creator,
+            }
         );
         let split = pane::split(
             &snapshot,
