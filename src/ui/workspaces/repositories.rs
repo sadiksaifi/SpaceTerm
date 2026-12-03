@@ -106,14 +106,19 @@ impl CoreRepositories {
         self.snapshot.as_ref()?.pinned_worktree(workspace)
     }
 
-    /// Whether the server has read a Workspace's Pinned Directory, so [`Self::pinned_worktree`]
-    /// answers for it. A pin read since it changed has facts, a failed read included, and until
-    /// then nothing says whether it is in a Worktree.
-    pub(crate) fn pin_read(&self, workspace: &Workspace) -> bool {
+    /// Whether the server's git has placed a Workspace's Pinned Directory, so
+    /// [`Self::pinned_worktree`] answers for it: its latest read succeeded and either found it
+    /// outside every repository or listed its repository's Worktrees. The server publishes a
+    /// directory's repository before git lists its Worktrees, and until that listing completes
+    /// nothing says whether the pin is in a Worktree. A failed read says nothing either.
+    pub(crate) fn pin_classified(&self, workspace: &Workspace) -> bool {
         workspace
             .pinned_directory
             .as_deref()
-            .is_some_and(|pin| self.facts(pin).is_some())
+            .and_then(|pin| self.facts(pin))
+            .is_some_and(|facts| {
+                facts.failure.is_none() && (facts.repository.is_none() || facts.worktrees.is_some())
+            })
     }
 
     /// The Pull Request lookups the presented repositories need, one per branch and upstream.

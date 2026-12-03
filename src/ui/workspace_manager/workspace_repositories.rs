@@ -214,8 +214,9 @@ mod core_repositories {
 
         /// Whether Unpin Directory may act on a Workspace now. Unpinning starts its shells in
         /// its Root Pane's directory, which only this client's own Machine shows it, and a
-        /// Worktree's Workspace stays pinned to it. A pin its server has not read yet may be a
-        /// Worktree, so it waits for that reading.
+        /// Worktree's Workspace stays pinned to it. A pin its server's git has not placed yet may
+        /// be a Worktree, so it waits until git lists its repository's Worktrees or finds it in
+        /// none.
         pub(in crate::ui::workspace_manager) fn unpins(&self, workspace_id: WorkspaceId) -> bool {
             if self.binding.owner(workspace_id) != Some(MachineKey::LOCAL) {
                 return false;
@@ -225,7 +226,7 @@ mod core_repositories {
             };
             binding
                 .core_workspace(workspace_id)
-                .is_some_and(|workspace| binding.repositories().pin_read(workspace))
+                .is_some_and(|workspace| binding.repositories().pin_classified(workspace))
                 && self.pinned_worktree(workspace_id).is_none()
         }
 

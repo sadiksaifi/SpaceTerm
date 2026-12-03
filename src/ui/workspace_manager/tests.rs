@@ -14197,6 +14197,81 @@ mod workspace_repositories {
         assert!(row_named(&harness, "Third", cx).unpins);
     }
 
+    /// A newly pinned linked Worktree: its server publishes the repository before git lists
+    /// its Worktrees, so until that listing completes nothing says it is a Worktree. Unpin
+    /// Directory waits for the listing, and a failed read places it nowhere either.
+    #[gpui::test]
+    fn unpin_directory_should_wait_for_git_to_list_the_pins_worktrees(cx: &mut TestAppContext) {
+        use crate::ui::workspace_sidebar::WorkspaceMenuCommand;
+
+        const NEW_ROOT: &str = "/srv/app-new";
+        let mut inventory = grouped(None);
+        inventory.workspaces[2].pinned_directory = Some(NEW_ROOT.into());
+        let listed = [
+            record(MAIN_ROOT, "main", false),
+            record(FEATURE_ROOT, "feature", false),
+            record(NEW_ROOT, "new", false),
+        ];
+        let read = facts(NEW_ROOT, "new", &listed);
+        let with_read = |inventory: &Inventory, read: DirectoryFacts, revision: u64| {
+            let mut inventory = inventory.clone();
+            inventory.revision = revision;
+            if let Some(snapshot) = inventory.repositories.as_mut() {
+                snapshot.directories.push(read);
+                snapshot.revision += revision;
+            }
+            inventory
+        };
+        let early = DirectoryFacts {
+            worktrees: None,
+            ..read.clone()
+        };
+        let (harness, cx) = grouped_harness(cx, with_read(&inventory, early, 3));
+        let third = named(&harness, "Third", cx);
+        assert!(
+            !row_named(&harness, "Third", cx).unpins,
+            "the repository alone does not say whether the pin is a Worktree"
+        );
+        cx.update(|window, cx| {
+            harness.manager.update(cx, |manager, cx| {
+                manager.perform_workspace_menu_command(
+                    third,
+                    WorkspaceMenuCommand::UnpinDirectory,
+                    window,
+                    cx,
+                );
+            });
+        });
+        cx.run_until_parked();
+        assert!(
+            !harness.edits.submitted().iter().any(|mutation| matches!(
+                mutation,
+                spaceterm_core::hierarchy::Mutation::PinWorkspace { .. }
+            )),
+            "the Command rechecks the pin and sends nothing"
+        );
+
+        let failed = DirectoryFacts {
+            repository: None,
+            worktrees: None,
+            failure: Some(spaceterm_core::repository::RepositoryReadError::Unavailable),
+            ..read.clone()
+        };
+        publish_local(&harness, with_read(&inventory, failed, 4), cx);
+        assert!(
+            !row_named(&harness, "Third", cx).unpins,
+            "a failed read places the pin nowhere"
+        );
+
+        publish_local(&harness, with_read(&inventory, read, 5), cx);
+        let row = row_named(&harness, "Third", cx);
+        assert_eq!(
+            (row.unpins, row.worktree_removal.is_some()),
+            (false, true),
+            "git listed the pin as a linked Worktree"
+        );
+    }
+
     /// The pin spelling of the feature Worktree through a symbolic link, as `/tmp` names
     /// `/private/tmp`. Its server's git reads the directory as inside the feature Worktree.
     const FEATURE_LINK: &str = "/links/app-feature";
