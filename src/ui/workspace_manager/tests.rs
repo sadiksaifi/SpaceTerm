@@ -13807,6 +13807,63 @@ mod workspace_repositories {
         assert_eq!(layout(&harness, cx), ["Other", "old [Build, Third]"]);
     }
 
+    /// This Mac's members leave the Group before its Core answers a repair, so it answers
+    /// Missing. When a member carrying the older name returns there, the window repairs it again.
+    #[gpui::test]
+    fn a_repair_answered_missing_should_be_asked_again_when_a_member_returns(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::{Mutation, Outcome};
+
+        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
+        let mut penguin_inventory = with_other(published(1, "main", false));
+        penguin_inventory.workspaces = vec![Workspace {
+            group: Some(group("new", 5)),
+            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
+        }];
+        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
+        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
+        cx.update(|window, cx| {
+            crate::ui::core_worktrees::testing::present_direct(
+                super::named_route("penguin"),
+                Rc::clone(&penguin),
+                Arc::clone(&reads),
+                cx,
+            );
+            harness.manager.update(cx, |manager, cx| {
+                present_penguin(manager, &penguin, window, cx);
+            });
+        });
+        cx.run_until_parked();
+        let repairs = |harness: &Harness| {
+            harness
+                .edits
+                .submitted()
+                .iter()
+                .filter(|mutation| matches!(mutation, Mutation::RenameGroup { .. }))
+                .count()
+        };
+        assert_eq!(repairs(&harness), 1);
+
+        let mut left = grouped(None);
+        left.revision = 3;
+        // The Core publishes the departure before it answers.
+        harness.edits.set_inventory(left.clone());
+        harness.edits.answer(Outcome::Missing);
+        publish_local(&harness, left, cx);
+        assert_eq!(repairs(&harness), 1, "no member there, nothing to repair");
+
+        let mut returned = grouped(Some(group("old", 1)));
+        returned.revision = 4;
+        publish_local(&harness, returned, cx);
+
+        assert_eq!(
+            repairs(&harness),
+            2,
+            "the returning member's older name is repaired"
+        );
+    }
+
     /// A repair the window queued for This Mac while its Core was busy is dropped when the
     /// Machine disconnects before sending it. The next reading after it reconnects asks again.
     #[gpui::test]

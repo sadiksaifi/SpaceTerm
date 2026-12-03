@@ -34,10 +34,12 @@ const LISTED_MEMBERS: usize = 3;
 /// What this window keeps about Group edits between frames.
 #[derive(Default)]
 pub(in crate::ui::workspace_manager) struct GroupEdits {
-    /// The names each Machine's Core answered a repair of its copy of a Group with. A Core that
-    /// took or refused a name is not asked for it again, so it is asked again only once the
-    /// newest name changes.
-    repaired: BTreeSet<(MachineKey, Id, u64, String)>,
+    /// The name each Machine's Core answered a repair of its copy of a Group with, and the
+    /// Workspaces there that carried the Group when it answered. A Core that took or refused a
+    /// name is not asked for it again until the newest name or those Workspaces change. One that
+    /// answered that no Workspace carries the Group is not recorded, so a member that returns
+    /// there is repaired.
+    repaired: BTreeMap<(MachineKey, Id), Repaired>,
     /// The repairs sent to each Machine's Core for each Group, until their answers arrive. One
     /// that is dropped before it is sent, or whose Machine disconnects before it is answered,
     /// leaves, so the next reading asks again.
@@ -57,6 +59,13 @@ enum EditResult {
     Done,
     Refused(&'static str),
     Unconfirmed,
+}
+
+/// What a Core answered a repair of its copy of a Group with.
+#[derive(PartialEq, Eq)]
+struct Repaired {
+    name: (u64, String),
+    members: BTreeSet<Id>,
 }
 
 /// One repair of a Core's copy of a Group's name, waiting for its answer.
@@ -625,6 +634,23 @@ impl WorkspaceManager {
         }
     }
 
+    /// The Workspaces of `machine`'s Core that carry `group`, as it published them last.
+    fn group_members_on(&self, machine: MachineKey, group: Id) -> BTreeSet<Id> {
+        self.binding
+            .get(machine)
+            .and_then(|binding| binding.latest_inventory())
+            .into_iter()
+            .flat_map(|inventory| &inventory.workspaces)
+            .filter(|workspace| {
+                workspace
+                    .group
+                    .as_ref()
+                    .is_some_and(|held| held.id == group)
+            })
+            .map(|workspace| workspace.id)
+            .collect()
+    }
+
     /// Each Machine whose Core holds a Workspace in `group`, once.
     fn holder_machines(&self, group: Id) -> Vec<MachineKey> {
         let mut machines: Vec<MachineKey> = self
@@ -718,11 +744,12 @@ impl WorkspaceManager {
             };
             for machine in stale {
                 let name = (newest.named_at, newest.name.clone());
+                let current = Repaired {
+                    name: name.clone(),
+                    members: self.group_members_on(machine, group),
+                };
                 if self.groups.repairing.contains_key(&(machine, group))
-                    || self
-                        .groups
-                        .repaired
-                        .contains(&(machine, group, name.0, name.1.clone()))
+                    || self.groups.repaired.get(&(machine, group)) == Some(&current)
                 {
                     continue;
                 }
@@ -760,12 +787,20 @@ impl WorkspaceManager {
         let repairing = std::mem::take(&mut self.groups.repairing);
         for ((machine, group), repair) in repairing {
             match repair.completion.try_recv() {
-                Ok(Ok(_)) => {
+                Ok(Ok(answer)) => {
                     repair.answer.presented();
-                    let (named_at, name) = repair.name;
-                    self.groups
-                        .repaired
-                        .insert((machine, group, named_at, name));
+                    if answer.outcome == Outcome::Missing {
+                        self.groups.repaired.remove(&(machine, group));
+                    } else {
+                        let members = self.group_members_on(machine, group);
+                        self.groups.repaired.insert(
+                            (machine, group),
+                            Repaired {
+                                name: repair.name,
+                                members,
+                            },
+                        );
+                    }
                 }
                 Ok(Err(_)) | Err(async_channel::TryRecvError::Closed) => {}
                 Err(async_channel::TryRecvError::Empty) => {
