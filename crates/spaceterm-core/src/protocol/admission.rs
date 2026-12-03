@@ -427,6 +427,43 @@ mod tests {
         }
     }
 
+    /// This build's client keeps no work 1 code (ADR 0067), so a work 1 Core refuses its work
+    /// connection and names itself as the side to update. The service lane's own major still
+    /// admits the client, which offers that Core's update there.
+    #[test]
+    fn this_build_names_a_work_1_core_as_the_side_to_update_and_keeps_its_service_lane() {
+        let core = CoreVersions {
+            work: v(1, 7),
+            ..versions()
+        };
+        let (client, admitted) = admit(Lane::Work, &Lane::Work.offered(), core.clone());
+        assert_eq!(
+            client,
+            Err(Refused::Incompatible {
+                older: Incompatible::ListenerTooOld,
+                core: core.clone()
+            })
+        );
+        assert_eq!(
+            admitted,
+            Err(CoreError::IncompatibleProtocol(
+                Incompatible::ListenerTooOld
+            ))
+        );
+        assert_eq!(
+            crate::protocol::capability::Unavailable::from(Incompatible::ListenerTooOld),
+            crate::protocol::capability::Unavailable::CoreTooOld
+        );
+        let (client, _) = admit(Lane::Service, &Lane::Service.offered(), core.clone());
+        assert_eq!(
+            client,
+            Ok(Negotiated {
+                selected: crate::protocol::version::SERVICE,
+                core
+            })
+        );
+    }
+
     /// The service lane negotiates its own major, so a client that shares no work major still
     /// administers the Core, and one that shares no service major is refused.
     #[test]
