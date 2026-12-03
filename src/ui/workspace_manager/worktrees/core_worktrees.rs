@@ -268,11 +268,42 @@ impl WorkspaceManager {
                 }
                 _ => None,
             });
-        // Removing the Worktree kills every Workspace pinned in it.
+        // Removing the Worktree kills every Workspace pinned in it, which the alert names, with
+        // their Machine when it is another computer, as Kill Workspaces names them.
         let mut workspaces: Vec<_> = review.tabs.iter().map(|tab| tab.workspace).collect();
         workspaces.sort_unstable();
         workspaces.dedup();
         let killed = workspaces.len();
+        let inventory = self
+            .binding
+            .owning(workspace)
+            .and_then(|binding| binding.latest_inventory());
+        let machine_name = machine
+            .as_deref()
+            .map(|machine| sanitize_for_display(machine, MAXIMUM_NAME_CHARS));
+        let mut named: Vec<String> = workspaces
+            .iter()
+            .filter_map(|id| inventory?.workspaces.iter().find(|w| w.id == *id))
+            .map(|w| {
+                let name = sanitize_for_display(&w.name, MAXIMUM_NAME_CHARS);
+                match &machine_name {
+                    Some(machine) => format!("\u{201C}{name}\u{201D} ({machine})"),
+                    None => format!("\u{201C}{name}\u{201D}"),
+                }
+            })
+            .collect();
+        // A Workspace the server published after this window's last reading is counted.
+        let unnamed = killed - named.len();
+        if unnamed > 0 {
+            let other = if named.is_empty() { "" } else { " other" };
+            let noun = if unnamed == 1 {
+                "Workspace"
+            } else {
+                "Workspaces"
+            };
+            named.push(format!("{unnamed}{other} {noun}"));
+        }
+        let named = list_names(&named);
         let sessions = review
             .tabs
             .iter()
@@ -283,11 +314,11 @@ impl WorkspaceManager {
         let message = if let Some(branch) = branch.as_ref().filter(|_| specific) {
             match &machine {
                 Some(machine) => format!(
-                    "This deletes its uncommitted changes, untracked files, and submodule directories on \u{201C}{}\u{201D}, kills {killed} Workspaces, and ends {sessions} Terminal Sessions for every client. The branch \u{201C}{branch}\u{201D} is kept.",
+                    "This deletes its uncommitted changes, untracked files, and submodule directories on \u{201C}{}\u{201D}, kills {named}, and ends {sessions} Terminal Sessions for every client. The branch \u{201C}{branch}\u{201D} is kept.",
                     sanitize_for_display(machine, MAXIMUM_NAME_CHARS)
                 ),
                 None => format!(
-                    "This deletes its uncommitted changes, untracked files, and submodule directories, kills {killed} Workspaces, and ends {sessions} Terminal Sessions for every client. The branch \u{201C}{branch}\u{201D} is kept."
+                    "This deletes its uncommitted changes, untracked files, and submodule directories, kills {named}, and ends {sessions} Terminal Sessions for every client. The branch \u{201C}{branch}\u{201D} is kept."
                 ),
             }
         } else {
@@ -308,12 +339,7 @@ impl WorkspaceManager {
             };
             let mut message = format!("{directory}{deleted}");
             if killed > 0 {
-                let noun = if killed == 1 {
-                    "Workspace"
-                } else {
-                    "Workspaces"
-                };
-                message.push_str(&format!(" Kills {killed} {noun} for every client."));
+                message.push_str(&format!(" Kills {named} for every client."));
                 match sessions {
                     0 => {}
                     1 => message.push_str(" Ends 1 Terminal Session."),
@@ -745,5 +771,15 @@ impl WorkspaceManager {
             },
         )
         .is_ok()
+    }
+}
+
+/// `names` as one phrase: “A”, “A” and “B”, or “A”, “B”, and “C”.
+fn list_names(names: &[String]) -> String {
+    match names {
+        [] => String::new(),
+        [one] => one.clone(),
+        [first, second] => format!("{first} and {second}"),
+        [rest @ .., last] => format!("{}, and {last}", rest.join(", ")),
     }
 }

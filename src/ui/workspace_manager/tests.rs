@@ -12509,6 +12509,47 @@ mod workspace_repositories {
         assert_eq!(row.worktree_removal, Some(WorktreeRemoval::Allowed));
     }
 
+    /// Remove Worktree names each Workspace it kills, with its Machine when that is another
+    /// computer, as Kill Workspaces does.
+    #[gpui::test]
+    fn the_removal_alert_should_name_each_workspace_it_kills(cx: &mut TestAppContext) {
+        let close = spaceterm_core::hierarchy::CloseInventory {
+            boot: [1; 32],
+            sessions: Vec::new(),
+            controls: Vec::new(),
+        };
+        let mut initial = pinned_to_feature(published(1, "main", true));
+        initial.close = Some(close.clone());
+        let (harness, _, reads, cx) = paired_harness(cx, initial.clone());
+        reads.review_removals_as(spaceterm_core::worktree::Removal {
+            boot: close.boot,
+            confirmation: [5; 32],
+            root: MAIN_ROOT.into(),
+            path: FEATURE_ROOT.into(),
+            changes: false,
+            submodules: false,
+            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
+        });
+        cx.update(|window, cx| {
+            window.activate_window();
+            harness.manager.update(cx, |manager, cx| {
+                manager.request_machine_worktree_removal(harness.binding, window, cx);
+            })
+        });
+        cx.run_until_parked();
+
+        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
+        assert!(
+            tree.with_role("Label")
+                .into_iter()
+                .any(
+                    |node| node["aria"]["value"].as_str().is_some_and(|text| text
+                        .ends_with(" Kills \u{201C}Build\u{201D} (penguin) for every client."))
+                ),
+            "the alert names the Workspace and its Machine"
+        );
+    }
+
     /// The removal alert for the feature Worktree is open when the Root Pane runs `cd` into
     /// another repository. The feature Worktree still exists, so the alert stays.
     #[gpui::test]
