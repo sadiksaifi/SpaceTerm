@@ -7,15 +7,9 @@
     "revision": 8,
     "target": [
       {
-        "id": "0101010101010101010101010101010101010101010101010101010101010101",
-        "label": "api",
+        "id": "0303030303030303030303030303030303030303030303030303030303030303",
+        "label": "feature",
         "level": "workspace",
-        "source": "flag"
-      },
-      {
-        "label": "feature/x",
-        "level": "worktree",
-        "path": "/trees/feature",
         "source": "flag"
       }
     ]

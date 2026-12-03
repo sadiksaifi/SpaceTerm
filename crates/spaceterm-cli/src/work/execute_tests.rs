@@ -17,6 +17,7 @@ struct Script {
     replies: VecDeque<ReadReply>,
     outcomes: VecDeque<Result<Outcome, Failure>>,
     sent: Vec<Mutation>,
+    reads: Vec<WorktreeRead>,
     events: Vec<&'static str>,
     recovery_failure: Option<Failure>,
     recovered: Vec<RecoveredOperation>,
@@ -55,9 +56,10 @@ impl Read for Double {
         self.0.borrow_mut().events.push("home");
         Ok("/server/home".into())
     }
-    fn worktree(&mut self, _read: WorktreeRead) -> Result<ReadReply, Failure> {
-        self.0
-            .borrow_mut()
+    fn worktree(&mut self, read: WorktreeRead) -> Result<ReadReply, Failure> {
+        let mut script = self.0.borrow_mut();
+        script.reads.push(read);
+        script
             .replies
             .pop_front()
             .ok_or_else(|| Failure::new(Code::ProtocolError))
@@ -605,10 +607,28 @@ fn worktree_creation_returns_the_new_workspace_pinned_to_the_worktree() {
     }
 }
 
+/// The fixture with Worktree `/trees/feature` as its own Workspace `feature`, pinned there.
+fn worktree_workspace() -> Inventory {
+    let mut inventory = live(fixture().inventory);
+    let mut feature = inventory.workspaces[0].clone();
+    let tab = inventory.workspaces[0].tabs.remove(1);
+    feature.id = id(3);
+    feature.name = "feature".into();
+    feature.pinned_directory = Some("/trees/feature".into());
+    feature.root_tab = tab.id;
+    feature.tabs = vec![tab];
+    inventory.workspaces.push(feature);
+    let repositories = inventory.repositories.as_mut().unwrap();
+    let mut facts = repositories.directories[0].clone();
+    facts.directory = "/trees/feature".into();
+    repositories.directories.push(facts);
+    inventory
+}
+
 #[test]
-fn worktree_removal_reuses_the_machine_approval_without_requesting_a_new_one() {
-    use spaceterm_core::worktree::{AffectedTab, Operation};
-    let initial = live(fixture().inventory);
+fn worktree_removal_targets_the_worktree_its_workspace_is_pinned_in() {
+    use spaceterm_core::worktree::{AffectedTab, Operation, Read as WorktreeRead};
+    let initial = worktree_workspace();
     let removal = Removal {
         boot: id(9),
         confirmation: id(70),
@@ -617,7 +637,7 @@ fn worktree_removal_reuses_the_machine_approval_without_requesting_a_new_one() {
         changes: false,
         submodules: false,
         tabs: vec![AffectedTab {
-            workspace: id(1),
+            workspace: id(3),
             tab: id(12),
             panes: vec![ConfirmedPane {
                 id: id(22),
@@ -630,53 +650,65 @@ fn worktree_removal_reuses_the_machine_approval_without_requesting_a_new_one() {
         replies: VecDeque::from([ReadReply::Removal(removal.clone())]),
         ..Default::default()
     }));
-    let output = run_script(
-        &[
-            "worktree",
-            "remove",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-        ],
-        &env(),
-        &script,
-    );
+    let args = ["worktree", "remove", "--workspace", "feature"];
+    let output = run_script(&args, &env(), &script);
     assert_eq!(output.envelope.exit(), 3);
+    assert!(matches!(
+        &script.borrow().reads[..],
+        [WorktreeRead::CheckRemoval { root, path }]
+            if root == Path::new("/repo") && path == Path::new("/trees/feature")
+    ));
+    assert_eq!(
+        output.envelope.data.body["confirmation"]["effects"]["removes_workspace"],
+        true
+    );
     assert_golden("work_worktree_remove_preview", &output.envelope);
     let token = output.envelope.data.body["confirmation"]["token"]
         .as_str()
         .unwrap()
         .to_owned();
     let mut updated = initial.clone();
-    updated.workspaces[0].tabs.remove(1);
+    updated.workspaces.pop();
     updated.revision = 8;
     {
         let mut script = script.borrow_mut();
         script.inventories.extend([initial, updated]);
         script
             .outcomes
-            .push_back(Ok(Outcome::Accepted { target: id(12) }));
+            .push_back(Ok(Outcome::Accepted { target: id(3) }));
     }
     let mut env = env();
     env.confirmation = Some(&token);
-    let output = run_script(
-        &[
-            "worktree",
-            "remove",
-            "--workspace",
-            "api",
-            "--worktree",
-            "feature/x",
-        ],
-        &env,
-        &script,
-    );
+    let output = run_script(&args, &env, &script);
     assert_eq!(output.envelope.exit(), 0);
     assert_golden("work_worktree_removed", &output.envelope);
     assert!(
         matches!(&script.borrow().sent[0],Mutation::Worktree(Operation::Remove {confirmation,boot,..}) if *confirmation==id(70)&&*boot==id(9))
     );
+}
+
+#[test]
+fn worktree_removal_needs_a_workspace_pinned_in_a_worktree() {
+    let mut initial = worktree_workspace();
+    initial.workspaces[2].pinned_directory = None;
+    for args in [
+        &["worktree", "remove", "--workspace", "tools"][..],
+        &["worktree", "remove", "--workspace", "feature"],
+    ] {
+        let script = Rc::new(RefCell::new(Script {
+            inventories: VecDeque::from([initial.clone()]),
+            ..Default::default()
+        }));
+        let output = run_script(args, &env(), &script);
+        let error = output.envelope.error.unwrap();
+        assert_eq!(error.code, Code::NotFound, "{args:?}");
+        assert_eq!(
+            serde_json::to_value(&error.details).unwrap(),
+            serde_json::json!({"level": "worktree"}),
+            "{args:?}"
+        );
+        assert!(script.borrow().reads.is_empty());
+    }
 }
 
 #[test]

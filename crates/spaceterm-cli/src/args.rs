@@ -644,12 +644,10 @@ pub enum WorktreeCommand {
         #[arg(long, value_name = "DIR")]
         path: Option<PathBuf>,
     },
-    /// Remove a Worktree.
+    /// Remove the Worktree a Workspace is pinned in, and every Workspace pinned in it.
     Remove {
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
         workspace: Option<Selector>,
-        #[arg(long, value_name = "WORKTREE", value_parser = selector)]
-        worktree: Option<Selector>,
         #[arg(long, value_name = "TOKEN")]
         confirm: Option<String>,
     },
@@ -970,7 +968,7 @@ mod tests {
             &["pane", "read", "--wait-idle", "2s", "--format", "ansi"],
             &["pane", "release"],
             &["worktree", "create", "feature-y"],
-            &["worktree", "remove", "--worktree", "feature-x"],
+            &["worktree", "remove", "--workspace", "feature-x"],
             &["open", "notes.md", "--preview"],
             &["show", "--tab", "id:0be4f3"],
             &["completion", "zsh"],
@@ -1060,6 +1058,7 @@ mod tests {
             &["worktree", "create", "feature-y", "--open"],
             &["tab", "create", "--worktree", "main-worktree"],
             &["tab", "close", "--all"],
+            &["worktree", "remove", "--worktree", "feature-x"],
             &[
                 "tab",
                 "close",

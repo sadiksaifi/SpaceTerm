@@ -113,27 +113,40 @@ pub fn create(
     Ok(Create { target, mutation })
 }
 
+/// The Workspace, its repository's Main Worktree and the Worktree its Pinned Directory is in.
+/// Removing that Worktree ends every Workspace pinned in it, under
+/// [ADR 0067](../../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
 pub fn remove(
     snapshot: &Snapshot,
     args: &ScopeArgs,
     current: Option<&Current>,
 ) -> Result<(Resolved, PathBuf, PathBuf), WorkError> {
-    let target = scope::resolve(snapshot, args, current, Want::Worktree, Effect::Confirmed)?;
-    let workspace = target.workspace.ok_or(WorkError::Code(Code::NotFound))?;
-    let path = target
-        .worktree
-        .clone()
+    let target = scope::resolve(snapshot, args, current, Want::Workspace, Effect::Confirmed)?;
+    let workspace = snapshot
+        .inventory
+        .workspaces
+        .iter()
+        .find(|w| Some(w.id) == target.workspace)
         .ok_or(WorkError::Code(Code::NotFound))?;
-    let repos = snapshot
+    let missing = || {
+        WorkError::Target(TargetError::NotFound {
+            level: crate::contract::Level::Worktree,
+        })
+    };
+    let pin = workspace.pinned_directory.as_deref().ok_or_else(missing)?;
+    let trees = snapshot
         .repositories
         .as_ref()
         .or(snapshot.inventory.repositories.as_ref())
-        .ok_or(WorkError::Code(Code::NotFound))?;
-    let root = organize::workspace_worktrees(&snapshot.inventory, repos, workspace)
-        .ok_or(WorkError::Code(Code::NotFound))?
-        .main_root
-        .clone();
-    Ok((target, root, path))
+        .and_then(|repos| organize::workspace_listing(workspace, repos))
+        .ok_or_else(missing)?;
+    let tree = trees
+        .worktrees
+        .iter()
+        .filter(|tree| pin.starts_with(&tree.root))
+        .max_by_key(|tree| tree.root.components().count())
+        .ok_or_else(missing)?;
+    Ok((target, trees.main_root.clone(), tree.root.clone()))
 }
 
 pub fn confirmed_removal(removal: &worktree::Removal) -> Mutation {

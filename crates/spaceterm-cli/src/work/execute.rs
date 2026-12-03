@@ -981,17 +981,10 @@ fn command_scope(command: &Command) -> ScopeArgs {
         Command::Pane(PaneCommand::Split { scope, .. } | PaneCommand::Close { scope, .. }) => {
             scope.args()
         }
-        Command::Worktree(WorktreeCommand::Create { workspace, .. }) => ScopeArgs {
+        Command::Worktree(
+            WorktreeCommand::Create { workspace, .. } | WorktreeCommand::Remove { workspace, .. },
+        ) => ScopeArgs {
             workspace: workspace.clone(),
-            ..Default::default()
-        },
-        Command::Worktree(WorktreeCommand::Remove {
-            workspace,
-            worktree,
-            ..
-        }) => ScopeArgs {
-            workspace: workspace.clone(),
-            worktree: worktree.clone(),
             ..Default::default()
         },
         _ => ScopeArgs::default(),
