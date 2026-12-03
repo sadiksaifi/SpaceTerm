@@ -133,25 +133,33 @@ fn retain_no_group(record: &mut serde_json::Value) -> Result<(), super::Unmigrat
 }
 
 /// Drops the pending and retired edits that name an operation work protocol 2 no longer has:
-/// Close Tabs in a Worktree, Open Tab in a Worktree and the Pinned Worktree error. SpaceTerm
-/// Core's own generation 3 retires the outcomes of those operations and keeps every other, so a
-/// pending edit of any other operation stays and its retry receives its outcome. Each unseen
-/// outcome dropped counts as forgotten, so the client still says that some went unseen.
+/// Close Tabs in a Worktree and Open Tab in a Worktree. SpaceTerm Core's own generation 3
+/// retires the outcomes of those operations and keeps every other, so a pending edit of any
+/// other operation stays and its retry receives its outcome. Each unseen outcome dropped counts
+/// as forgotten, so the client still says that some went unseen.
 #[cfg(feature = "client")]
 fn drop_work_1_edits(journal: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
     use serde_json::Value;
     let retired = |edit: &Value| {
         edit.pointer("/mutation/Close/target/Worktree").is_some()
             || edit.pointer("/mutation/Worktree/OpenTab").is_some()
-            || edit.pointer("/outcome/WorktreeFailed") == Some(&Value::from("Pinned"))
     };
-    // Create Workspace now names a Group, and an edit from before Groups names none.
-    let in_no_group = |edit: &mut Value| {
+    let current = |edit: &mut Value| {
+        // Create Workspace now names a Group, and an edit from before Groups names none.
         if let Some(create) = edit
             .pointer_mut("/mutation/CreateWorkspace")
             .and_then(Value::as_object_mut)
         {
             create.entry("group").or_insert(Value::Null);
+        }
+        // Work protocol 2 removes no Worktree because a Workspace is pinned in it, and
+        // SpaceTerm Core's generation 3 keeps that refusal as a Worktree changed since its
+        // review, under the same sequence for this client to acknowledge.
+        if let Some(failure) = edit
+            .pointer_mut("/outcome/WorktreeFailed")
+            .filter(|failure| *failure == "Pinned")
+        {
+            *failure = Value::from("Changed");
         }
     };
     let journal = journal.as_object_mut().ok_or(super::Unmigratable)?;
@@ -160,7 +168,7 @@ fn drop_work_1_edits(journal: &mut serde_json::Value) -> Result<(), super::Unmig
         if retired(edit) {
             *edit = Value::Null;
         }
-        in_no_group(edit);
+        current(edit);
     }
     let unseen = journal
         .get_mut("unseen")
@@ -168,7 +176,7 @@ fn drop_work_1_edits(journal: &mut serde_json::Value) -> Result<(), super::Unmig
         .ok_or(super::Unmigratable)?;
     let before = unseen.len();
     unseen.retain(|edit| !retired(edit));
-    unseen.iter_mut().for_each(in_no_group);
+    unseen.iter_mut().for_each(current);
     let dropped = (before - unseen.len()) as u64;
     let forgotten = journal
         .get("forgotten")
@@ -251,14 +259,6 @@ mod tests {
             } } },
             "outcome": { "Accepted": { "target": id(2) } },
         });
-        let pinned = json!({
-            "sequence": 2,
-            "mutation": { "Worktree": { "Remove": {
-                "root": "/src/api", "path": "/worktrees/api/feature",
-                "boot": id(4), "confirmation": id(5),
-            } } },
-            "outcome": { "WorktreeFailed": "Pinned" },
-        });
         let rename = json!({
             "sequence": 4,
             "mutation": { "RenameWorkspace": { "workspace": id(1), "version": 0, "name": "web" } },
@@ -275,7 +275,7 @@ mod tests {
                 } } },
             },
             "last": close_worktree,
-            "unseen": [pinned, open_tab, rename.clone()],
+            "unseen": [open_tab, rename.clone()],
             "forgotten": 3,
             "forgotten_presented": 3,
         });
@@ -288,10 +288,40 @@ mod tests {
                 "pending": null,
                 "last": null,
                 "unseen": [rename],
-                "forgotten": 5,
+                "forgotten": 4,
                 "forgotten_presented": 3,
             })
         );
+        assert!(crate::hierarchy::readable_journal(&migrated));
+    }
+
+    /// SpaceTerm Core's generation 3 keeps an unacknowledged Pinned refusal as Changed, so the
+    /// client keeps it under its sequence to acknowledge and present.
+    #[test]
+    fn a_pinned_refusal_stays_as_a_changed_worktree_under_its_sequence() {
+        let remove = |failure: &str| {
+            json!({
+                "sequence": 2,
+                "mutation": { "Worktree": { "Remove": {
+                    "root": "/src/api", "path": "/worktrees/api/feature",
+                    "boot": id(4), "confirmation": id(5),
+                } } },
+                "outcome": { "WorktreeFailed": failure },
+            })
+        };
+        let journal = |failure: &str| {
+            json!({
+                "core": id(7),
+                "client": id(8),
+                "pending": null,
+                "last": remove(failure),
+                "unseen": [remove(failure)],
+                "forgotten": 1,
+                "forgotten_presented": 1,
+            })
+        };
+        let migrated = apply("operations.json", journal("Pinned"));
+        assert_eq!(migrated, journal("Changed"));
         assert!(crate::hierarchy::readable_journal(&migrated));
     }
 
