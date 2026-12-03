@@ -48,12 +48,14 @@ pub(crate) fn profile(
             Some(DefaultBinding::new("cmd-shift-o", &[])),
         ),
         (Command::NewWorktree, None),
+        (Command::NewWorkspaceInGroup, None),
+        (Command::NewScratchWorkspaceInGroup, None),
         (
-            Command::NextWorktree,
+            Command::NextWorkspaceInGroup,
             Some(DefaultBinding::new("alt-cmd-]", &[])),
         ),
         (
-            Command::PreviousWorktree,
+            Command::PreviousWorkspaceInGroup,
             Some(DefaultBinding::new("alt-cmd-[", &[])),
         ),
         // Cmd+W closes the Focused Pane and Shift+Cmd+W the Active Tab, so Kill Workspace, which

@@ -34,7 +34,8 @@ use super::{
     CloseTab, CloseTerminalFind, CopySelection, FindNext, FindPrevious, FocusNextPane,
     FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPreviousPane, KillWorkspace,
     MoveTabLeft, MoveTabRight, NewRemoteWorkspace, NewScratchWorkspace, NewTab, NewWorkspace,
-    NewWorktree, NextTab, NextWorktree, OpenTerminalFind, PreviousTab, PreviousWorktree,
+    NewScratchWorkspaceInGroup, NewWorkspaceInGroup, NewWorktree, NextTab, NextWorkspaceInGroup,
+    OpenTerminalFind, PreviousTab, PreviousWorkspaceInGroup,
     ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, ShowRepositoryStatus, SplitDown,
     SplitRight, TERMINAL_KEY_CONTEXT, TabManager, TabManagerEvent, TogglePaneZoom, ToggleSidebar,
     ToggleSidebarFocus,
@@ -2220,17 +2221,44 @@ impl WorkspaceManager {
         }
     }
 
-    fn on_next_worktree(&mut self, _: &NextWorktree, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_next_workspace_in_group(
+        &mut self,
+        _: &NextWorkspaceInGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.step_in_group(true, window, cx);
     }
 
-    fn on_previous_worktree(
+    fn on_previous_workspace_in_group(
         &mut self,
-        _: &PreviousWorktree,
+        _: &PreviousWorkspaceInGroup,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.step_in_group(false, window, cx);
+    }
+
+    fn on_new_workspace_in_group(
+        &mut self,
+        _: &NewWorkspaceInGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(group) = self.active_group() {
+            self.create_workspace_in_group(group, WorkspaceCreation::Local, window, cx);
+        }
+    }
+
+    fn on_new_scratch_workspace_in_group(
+        &mut self,
+        _: &NewScratchWorkspaceInGroup,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(group) = self.active_group() {
+            self.create_workspace_in_group(group, WorkspaceCreation::Scratch, window, cx);
+        }
     }
 
     fn on_new_workspace(&mut self, _: &NewWorkspace, window: &mut Window, cx: &mut Context<Self>) {
@@ -5481,7 +5509,8 @@ impl WorkspaceManager {
                 .workspaces
                 .active_workspace_id()
                 .is_some_and(|workspace_id| self.creates_worktrees(workspace_id, cx)),
-            step_worktrees: self.steps_in_group(),
+            step_in_group: self.steps_in_group(),
+            create_in_group: self.active_group().is_some(),
             workspaces: !recovery,
         };
         let content = Self::workspace_action_scope(actions, cx)
@@ -5602,7 +5631,10 @@ impl WorkspaceManager {
 #[derive(Clone, Copy)]
 struct WorkspaceActions {
     new_worktree: bool,
-    step_worktrees: bool,
+    /// The Active Workspace has another member in its Group.
+    step_in_group: bool,
+    /// The Active Workspace is in a Group, which a new Workspace can join.
+    create_in_group: bool,
     /// Switching, creating, and closing Workspaces, and the sidebar that lists them.
     workspaces: bool,
 }
@@ -5616,10 +5648,15 @@ impl WorkspaceManager {
             .when(actions.new_worktree, |scope| {
                 scope.on_action(cx.listener(Self::on_new_worktree))
             })
-            .when(actions.step_worktrees, |scope| {
+            .when(actions.step_in_group, |scope| {
                 scope
-                    .on_action(cx.listener(Self::on_next_worktree))
-                    .on_action(cx.listener(Self::on_previous_worktree))
+                    .on_action(cx.listener(Self::on_next_workspace_in_group))
+                    .on_action(cx.listener(Self::on_previous_workspace_in_group))
+            })
+            .when(actions.create_in_group, |scope| {
+                scope
+                    .on_action(cx.listener(Self::on_new_workspace_in_group))
+                    .on_action(cx.listener(Self::on_new_scratch_workspace_in_group))
             })
             .when(actions.workspaces, |scope| {
                 scope

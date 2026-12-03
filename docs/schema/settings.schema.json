@@ -12,7 +12,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 2
+      "const": 3
     },
     "revision": {
       "type": "integer",
@@ -482,10 +482,16 @@
         "new_worktree": {
           "$ref": "#/$defs/shortcutOverride"
         },
-        "next_worktree": {
+        "new_workspace_in_group": {
           "$ref": "#/$defs/shortcutOverride"
         },
-        "previous_worktree": {
+        "new_scratch_workspace_in_group": {
+          "$ref": "#/$defs/shortcutOverride"
+        },
+        "next_workspace_in_group": {
+          "$ref": "#/$defs/shortcutOverride"
+        },
+        "previous_workspace_in_group": {
           "$ref": "#/$defs/shortcutOverride"
         },
         "kill_workspace": {

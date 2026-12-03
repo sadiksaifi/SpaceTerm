@@ -39,10 +39,16 @@ pub(crate) const CONFIG: Registry = Registry {
         }],
     },
     generations: generations::DESKTOP_CONFIG,
-    steps: &[&[Step::File {
-        name: SETTINGS,
-        apply: rename_workspace_creation_shortcuts,
-    }]],
+    steps: &[
+        &[Step::File {
+            name: SETTINGS,
+            apply: rename_workspace_creation_shortcuts,
+        }],
+        &[Step::File {
+            name: SETTINGS,
+            apply: rename_group_navigation_shortcuts,
+        }],
+    ],
     files: &[CONFIG_RULES],
 };
 
@@ -61,6 +67,26 @@ fn rename_workspace_creation_shortcuts(settings: &mut Value) -> Result<(), Unmig
     }
     if let Some(local) = keybindings.remove("open_local_directory") {
         keybindings.insert("new_workspace".to_owned(), local);
+    }
+    Ok(())
+}
+
+/// Generation 3 renamed Next Worktree and Previous Worktree to Next Workspace in Group and
+/// Previous Workspace in Group, under ADR 0067. A saved Shortcut moves to the renamed Command.
+fn rename_group_navigation_shortcuts(settings: &mut Value) -> Result<(), Unmigratable> {
+    let Some(keybindings) = settings
+        .get_mut("keybindings")
+        .and_then(Value::as_object_mut)
+    else {
+        return Ok(());
+    };
+    for (old, new) in [
+        ("next_worktree", "next_workspace_in_group"),
+        ("previous_worktree", "previous_workspace_in_group"),
+    ] {
+        if let Some(shortcut) = keybindings.remove(old) {
+            keybindings.insert(new.to_owned(), shortcut);
+        }
     }
     Ok(())
 }

@@ -48,12 +48,14 @@ pub(super) fn profile(
             Some(DefaultBinding::new("ctrl-alt-shift-o", &[])),
         ),
         (Command::NewWorktree, None),
+        (Command::NewWorkspaceInGroup, None),
+        (Command::NewScratchWorkspaceInGroup, None),
         (
-            Command::NextWorktree,
+            Command::NextWorkspaceInGroup,
             Some(DefaultBinding::new("ctrl-alt-shift-]", &[])),
         ),
         (
-            Command::PreviousWorktree,
+            Command::PreviousWorkspaceInGroup,
             Some(DefaultBinding::new("ctrl-alt-shift-[", &[])),
         ),
         (Command::KillWorkspace, None),

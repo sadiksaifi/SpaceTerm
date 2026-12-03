@@ -201,6 +201,12 @@ impl WorkspaceManager {
         cx.notify();
     }
 
+    /// The Group the Active Workspace is in, with its newest name.
+    pub(super) fn active_group(&self) -> Option<Group> {
+        let active = self.workspaces.active_workspace_id()?;
+        workspace_groups::group_of(&self.group_entries(), active).map(|group| group.name.clone())
+    }
+
     /// New Workspace in Group and New Scratch Workspace in Group: creates a Workspace as the
     /// creation Command does, and puts it in `group` once its Core accepts it.
     pub(super) fn create_workspace_in_group(
