@@ -22,7 +22,9 @@ A Workspace that listed several Worktrees took one sidebar row and one position 
 
 ## Compatibility
 
-Removing Tab-to-Worktree membership changes the work protocol and `organization.json`, so it ships as work protocol 2 with a Core Data Generation step. The step splits a Workspace whose Tabs name several Worktrees into one Workspace per Worktree, keeping each Tab, Pane and Terminal Session. Each part is pinned to its Worktree, and all parts share one new Group named after the repository. Tabs with no Worktree stay in the original Workspace.
+Removing Tab-to-Worktree membership changes the work protocol and `organization.json`, so it ships as work protocol 2 with Core Data Generation 3. [Its step](../../crates/spaceterm-core/src/migration/core_data/worktree_workspaces.rs) splits a Workspace whose Tabs name several Worktrees into one Workspace per Worktree, keeping each Tab, Pane and Terminal Session. The Main Worktree's part, or else the part of the first Tab that names a Worktree, keeps the Workspace's identity, name and Tabs with no Worktree. Each part is pinned to its Worktree, and the parts of one repository share one new Group named after it. A split that would pass the Workspace bound leaves its Workspace whole. The step also retires every retained edit outcome, whose mutations work protocol 2 reads differently, so a client that sends one again is refused as stale and nothing applies twice.
+
+The retained copy of [ADR 0047](0047-keep-workspace-edits-unavailable-offline.md) now keeps each Workspace's Group. The CLI state and desktop state generations that add it also drop pending and retained edits that name a work protocol 1 operation.
 
 For this major only, a client keeps no work protocol 1 code, which [ADR 0035](0035-negotiate-protocol-versions-per-connection.md) otherwise requires. A client that reaches a work protocol 1 Core reports it as the side to update and offers the Core update over the service lane, whose version is independent.
 

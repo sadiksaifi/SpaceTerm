@@ -1,6 +1,6 @@
 # Share Tab order and keep Pane Layouts specific to each client
 
-Each SpaceTerm Core owns its Workspace's Tab order. Work 1.6 clients present the order in Workspace Inventory and move a Tab with a shared edit. The destination is a zero-based Workspace index or a position beside another Tab. The edit keeps the Tab's identity and Panes. It leaves close approvals for the same Panes and Terminal Sessions valid.
+Each SpaceTerm Core owns its Workspace's Tab order. Clients present the order in Workspace Inventory and move a Tab with a shared edit. The destination is a zero-based Workspace index or a position beside another Tab. The edit keeps the Tab's identity and Panes. It leaves close approvals for the same Panes and Terminal Sessions valid.
 
 The desktop's Tab bar displays every Tab of the Active Workspace in that order and sends moves relative to the landing Tab. Dropping a Pane into a gap creates its Tab at that position in one edit. The desktop uses its saved local arrangement until work admission establishes shared ordering.
 
