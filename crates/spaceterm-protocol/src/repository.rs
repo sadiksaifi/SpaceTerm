@@ -216,13 +216,6 @@ pub struct DirectoryFacts {
     /// Repository Status shows nothing there, but the directory is inside its repository.
     pub inside_git_directory: bool,
 }
-impl DirectoryFacts {
-    /// Whether a successful read placed the directory outside any repository. Only then does a
-    /// Tab leave its Worktree (ADR 0020).
-    pub fn outside_repository(&self) -> bool {
-        self.failure.is_none() && self.repository.is_none() && !self.inside_git_directory
-    }
-}
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Repository {
     pub root: PathBuf,
