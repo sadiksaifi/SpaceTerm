@@ -87,6 +87,23 @@ impl State {
         }
         Ok(group)
     }
+
+    /// Takes every Workspace that carries `group` out of it, which ends the Group on this Core.
+    pub(super) fn ungroup(&mut self, group: Id) -> Result<Id, Outcome> {
+        let mut found = false;
+        for w in &mut self.inventory.workspaces {
+            if w.group.as_ref().is_some_and(|g| g.id == group) {
+                w.group = None;
+                w.group_version += 1;
+                found = true;
+            }
+        }
+        if found {
+            Ok(group)
+        } else {
+            Err(Outcome::Missing)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -244,6 +261,33 @@ mod tests {
             Outcome::Invalid
         );
         assert_eq!(groups(&state), [Some(group("api", 10))]);
+    }
+
+    #[test]
+    fn ungrouping_takes_every_member_out_and_leaves_other_groups() {
+        let (mut state, ids) = workspaces(3);
+        let other = Group {
+            id: [8; 32],
+            ..group("web", 10)
+        };
+        apply(&mut state, [1; 32], set(ids[0], 0, Some(group("api", 10))));
+        apply(&mut state, [1; 32], set(ids[1], 0, Some(group("api", 10))));
+        apply(&mut state, [1; 32], set(ids[2], 0, Some(other.clone())));
+
+        assert_eq!(
+            apply(&mut state, [1; 32], Mutation::Ungroup { group: GROUP }),
+            Outcome::Accepted { target: GROUP }
+        );
+        assert_eq!(groups(&state), [None, None, Some(other)]);
+        assert_eq!(
+            apply(&mut state, [2; 32], set(ids[0], 1, None)),
+            Outcome::Conflict,
+            "ungrouping moved the Workspace"
+        );
+        assert_eq!(
+            apply(&mut state, [1; 32], Mutation::Ungroup { group: GROUP }),
+            Outcome::Missing
+        );
     }
 
     #[test]

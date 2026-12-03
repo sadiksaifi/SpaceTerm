@@ -4947,6 +4947,7 @@ impl WorkspaceManager {
             | Mutation::PinWorkspace { .. }
             | Mutation::SetWorkspaceGroup { .. }
             | Mutation::RenameGroup { .. }
+            | Mutation::Ungroup { .. }
             | Mutation::ReorderTab { .. } => {}
             // The published removal already moved the keyboard to what remains.
             Mutation::Close { .. } | Mutation::Worktree(_) => {}

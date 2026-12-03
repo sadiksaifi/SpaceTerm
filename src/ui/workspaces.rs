@@ -3489,7 +3489,9 @@ mod core_workspaces {
                 // Ending Sessions edits no field, and its refusals reach Settings directly.
                 Mutation::EndAllSessions { .. } => None,
                 // The desktop sends no Group edit yet.
-                Mutation::SetWorkspaceGroup { .. } | Mutation::RenameGroup { .. } => None,
+                Mutation::SetWorkspaceGroup { .. }
+                | Mutation::RenameGroup { .. }
+                | Mutation::Ungroup { .. } => None,
             }
         }
 

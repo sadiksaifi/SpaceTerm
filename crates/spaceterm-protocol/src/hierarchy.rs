@@ -753,6 +753,10 @@ pub enum Mutation {
         name: String,
         named_at: u64,
     },
+    /// Take every Workspace of this Core that carries the Group out of it.
+    Ungroup {
+        group: Id,
+    },
 }
 
 /// A Tab's destination in its Workspace.

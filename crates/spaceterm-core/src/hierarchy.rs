@@ -812,6 +812,10 @@ impl State {
                 Ok(target) => target,
                 Err(outcome) => return Ok(outcome),
             },
+            Mutation::Ungroup { group } => match self.ungroup(*group) {
+                Ok(target) => target,
+                Err(outcome) => return Ok(outcome),
+            },
         };
         self.recalculate_names();
         self.inventory.revision = self
