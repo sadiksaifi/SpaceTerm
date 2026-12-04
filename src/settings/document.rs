@@ -33,6 +33,8 @@ pub(crate) struct SettingsDocument {
     pub(crate) git: super::git::GitPreferences,
     #[serde(default)]
     pub(crate) sidebar: super::sidebar::SidebarPreferences,
+    #[serde(default)]
+    pub(crate) tabs: super::tabs::TabPreferences,
     pub(crate) appearance: AppearancePreferences,
     #[serde(default)]
     pub(crate) terminal_themes: Vec<TerminalTheme>,
@@ -49,6 +51,7 @@ impl Default for SettingsDocument {
             notifications: Default::default(),
             git: Default::default(),
             sidebar: Default::default(),
+            tabs: Default::default(),
             appearance: AppearancePreferences::default(),
             terminal_themes: Vec::new(),
         }
@@ -106,6 +109,7 @@ impl SettingsDocument {
         self.notifications = defaults.notifications;
         self.git = defaults.git;
         self.sidebar = defaults.sidebar;
+        self.tabs = defaults.tabs;
         self.terminal_themes = defaults.terminal_themes;
     }
 
@@ -119,6 +123,7 @@ impl SettingsDocument {
         self.notifications = imported.notifications;
         self.git = imported.git;
         self.sidebar = imported.sidebar;
+        self.tabs = imported.tabs;
         self.terminal_themes = imported.terminal_themes;
     }
 }

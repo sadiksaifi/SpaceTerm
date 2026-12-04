@@ -30,6 +30,7 @@ mod notifications;
 mod permission_access;
 pub(crate) mod remote_admin;
 mod sidebar;
+mod tabs;
 mod theme_gallery;
 mod theme_store;
 mod themes;
@@ -585,6 +586,7 @@ enum RowReset {
     Notifications,
     Git,
     Sidebar,
+    Tabs,
     Shortcut(crate::keybindings::Command),
     /// Clears a System Permission's grant, then sets it up again.
     Permission(SystemPermission),
@@ -1151,6 +1153,9 @@ impl SettingsWindow {
         if let Some(differs) = self.sidebar_preference_differs(row) {
             return differs.then_some(RowReset::Sidebar);
         }
+        if let Some(differs) = self.tab_preference_differs(row) {
+            return differs.then_some(RowReset::Tabs);
+        }
         if matches!(row, SettingsRowId::Opacity | SettingsRowId::Blur)
             && !self.window_background(cx).adjustable()
         {
@@ -1246,6 +1251,7 @@ impl SettingsWindow {
                         RowReset::Notifications => settings.reset_notification_preference(cx),
                         RowReset::Git => settings.reset_git_preference(row, cx),
                         RowReset::Sidebar => settings.reset_sidebar_preference(cx),
+                        RowReset::Tabs => settings.reset_tab_preference(cx),
                         RowReset::Shortcut(command) => settings.reset_shortcut(command, cx),
                     });
                 },
@@ -1811,6 +1817,7 @@ impl SettingsWindow {
             SettingsRowId::TerminalTheme => self.render_current_theme(appearance, cx),
             SettingsRowId::Density => self.render_density(cx),
             SettingsRowId::SidebarDefaultState => self.render_sidebar_default_state(cx),
+            SettingsRowId::OpenTabsNextToActive => self.render_open_tabs_next_to_active(cx),
             SettingsRowId::TerminalFontFamily => self.render_terminal_font(appearance, cx),
             SettingsRowId::TerminalBaseSize => self.render_terminal_size(appearance, cx),
             SettingsRowId::TerminalLineHeight => self.render_line_height(appearance, cx),
@@ -2791,6 +2798,9 @@ impl SettingsWindow {
                 },
             ),
             SettingsRowId::SidebarDefaultState => Some("The sidebar state in each new window."),
+            SettingsRowId::OpenTabsNextToActive => {
+                Some("Otherwise new tabs open after the last tab.")
+            }
             SettingsRowId::TerminalFontFamily => Some("Only monospace fonts."),
             SettingsRowId::TerminalAttentionNotifications => Some(
                 "Notify when a bell rings or a command finishes in a Pane while SpaceTerm is in the background.",

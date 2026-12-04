@@ -496,6 +496,7 @@ fn every_settings_section_round_trips_replaces_and_resets_without_changing_ident
     source.git.show_repository_status = false;
     source.git.show_pull_requests = false;
     source.sidebar.default_state = SidebarState::Collapsed;
+    source.tabs.open_next_to_active_tab = true;
 
     let encoded = export_settings(&source).unwrap();
     let value: serde_json::Value = serde_json::from_str(&encoded).unwrap();
@@ -506,6 +507,7 @@ fn every_settings_section_round_trips_replaces_and_resets_without_changing_ident
         })
     );
     assert_eq!(value["sidebar"]["default_state"], "collapsed");
+    assert_eq!(value["tabs"]["open_next_to_active_tab"], true);
     assert!(encoded.find("\"updates\"").unwrap() < encoded.find("\"keybindings\"").unwrap());
     assert!(encoded.find("\"keybindings\"").unwrap() < encoded.find("\"appearance\"").unwrap());
     let restored = parse_settings(encoded.as_bytes()).unwrap();
@@ -521,6 +523,7 @@ fn every_settings_section_round_trips_replaces_and_resets_without_changing_ident
         notifications,
         git,
         sidebar,
+        tabs,
         appearance,
         terminal_themes,
     } = &source;
@@ -540,6 +543,7 @@ fn every_settings_section_round_trips_replaces_and_resets_without_changing_ident
             notifications: *notifications,
             git: git.clone(),
             sidebar: *sidebar,
+            tabs: *tabs,
             appearance: appearance.clone(),
             terminal_themes: terminal_themes.clone(),
         }

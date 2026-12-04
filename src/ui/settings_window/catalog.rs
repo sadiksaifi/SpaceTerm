@@ -10,7 +10,7 @@ use crate::platform::permission_access::AccessibilityNaming;
 /// One named group of Settings presented as one navigation entry and one content region.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum SettingsSectionId {
-    /// How SpaceTerm's windows present themselves: density, opacity, blur, and the sidebar.
+    /// How SpaceTerm's windows present themselves: density, opacity, blur, the sidebar, and Tabs.
     Interface,
     /// Terminal typography and text rendering.
     Font,
@@ -65,7 +65,7 @@ impl SettingsSectionId {
         desktop: &crate::desktop_profile::DesktopPresentation,
     ) -> &'static str {
         match self {
-            Self::Interface => "Density, opacity, blur, and sidebar.",
+            Self::Interface => "Density, opacity, blur, sidebar, and tabs.",
             Self::Font => "Terminal typeface and text rendering.",
             Self::Themes => "Choose an appearance and a Terminal Theme for each.",
             Self::Keybindings => {
@@ -115,6 +115,8 @@ pub(super) enum SettingsRowId {
     Density,
     /// Whether a new window opens with the sidebar expanded or collapsed.
     SidebarDefaultState,
+    /// Whether New Tab opens the Tab right after the Active Tab.
+    OpenTabsNextToActive,
     /// The Terminal Theme in use, or both slots under Auto.
     TerminalTheme,
     TerminalFontFamily,
@@ -216,6 +218,7 @@ impl SettingsRowId {
             // Update preferences live outside the appearance preferences, so their rows reset
             // through their own field instead of an appearance reset target.
             Self::SidebarDefaultState
+            | Self::OpenTabsNextToActive
             | Self::InstalledThemes
             | Self::MicrophoneAccess
             | Self::CameraAccess
@@ -405,6 +408,25 @@ const PREFERENCE_ROWS: &[SettingsRowDescriptor] = &[
             "workspaces",
         ],
         selector: "settings-row-sidebar-default-state",
+    },
+    SettingsRowDescriptor {
+        id: SettingsRowId::OpenTabsNextToActive,
+        section: SettingsSectionId::Interface,
+        group: "Tabs",
+        label: "Open new tabs next to the active tab",
+        keywords: &[
+            "tab",
+            "tabs",
+            "new tab",
+            "position",
+            "placement",
+            "next",
+            "after",
+            "beside",
+            "end",
+            "order",
+        ],
+        selector: "settings-row-open-tabs-next-to-active",
     },
     SettingsRowDescriptor {
         id: SettingsRowId::TerminalFontFamily,
@@ -1228,6 +1250,7 @@ mod tests {
         BackgroundImage,
         Density,
         SidebarDefaultState,
+        OpenTabsNextToActive,
         TerminalTheme,
         TerminalFontFamily,
         TerminalBaseSize,
