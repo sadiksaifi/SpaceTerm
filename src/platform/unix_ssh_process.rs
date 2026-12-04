@@ -1023,13 +1023,16 @@ case "$rest" in */*) rest=${{rest#*/}};; *) rest=;; esac
 done
 [ -n "$helper" ] && [ -f "$helper" ] && [ -x "$helper" ] || helper=
 group=
+# The unified hierarchy, mounted alone or beside legacy controllers. Only it can freeze a group.
+cgroot=$(sed -n 's/^[^ ]* [^ ]* [^ ]* \/ \(\/[^ ]*\) .* - cgroup2 .*/\1/p' /proc/self/mountinfo 2>/dev/null | head -n 1)
+case "$cgroot" in *'\'*) cgroot=;; esac
+# A zombie whose main thread alone exited still runs its other threads.
+threads() {{ set -- "/proc/$1/task/"*; [ -e "$1" ] && echo "$#" || echo 0; }}
 members() {{
 [ -n "$group" ] || return 0
-if [ ! -d "/sys/fs/cgroup$group" ]; then
-[ -e /sys/fs/cgroup/cgroup.controllers ] || echo "unreadable hierarchy"
-return 0
-fi
-files=$(find "/sys/fs/cgroup$group" -name cgroup.procs 2>/dev/null) || {{ echo "unreadable tree"; return 0; }}
+[ -n "$cgroot" ] || {{ echo "unreadable hierarchy"; return 0; }}
+[ -d "$cgroot$group" ] || return 0
+files=$(find "$cgroot$group" -name cgroup.procs 2>/dev/null) || {{ echo "unreadable tree"; return 0; }}
 printf '%s\n' "$files" | while read -r f; do
 [ -n "$f" ] || continue
 if ! procs=$(cat "$f" 2>/dev/null); then
@@ -1039,17 +1042,19 @@ fi
 for pid in $procs; do
 if line=$(cat "/proc/$pid/stat" 2>/dev/null); then
 set -- ${{line##*) }}
-if [ "$#" -lt 20 ]; then echo "unreadable $pid"; elif [ "$1" != Z ]; then shift 19; echo "$pid $1"; fi
+if [ "$#" -lt 20 ]; then echo "unreadable $pid"; elif [ "$1" != Z ] || [ "$(threads "$pid")" -gt 1 ]; then shift 19; echo "$pid $1"; fi
 elif grep -qx "$pid" "$f" 2>/dev/null; then echo "unreadable $pid"; fi
 done
 done
 }}
 present() {{
+subject=$1
 line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
 cg=$(grep '^0::' "/proc/$1/cgroup" 2>/dev/null) || return 1
 case "$cg" in "0::$group"|"0::$group/"*) ;; *) return 1;; esac
 set -- "$2" ${{line##*) }}
-[ "$#" -ge 21 ] && [ "$2" != Z ] || return 1
+[ "$#" -ge 21 ] || return 1
+[ "$2" != Z ] || [ "$(threads "$subject")" -gt 1 ] || return 1
 expected=$1
 shift 20
 [ "$1" = "$expected" ]
@@ -1128,17 +1133,17 @@ printf '%s\n' "$1" | while read -r p s; do
 [ -z "$p" ] || printf '%s\n' "$listed" | grep -qx "$p $s" || echo "$p"
 done
 }}
-events="/sys/fs/cgroup$group/cgroup.events"
-freezer="/sys/fs/cgroup$group/cgroup.freeze"
+events="$cgroot$group/cgroup.events"
+freezer="$cgroot$group/cgroup.freeze"
 thaw() {{
-[ -n "$group" ] && [ -d "/sys/fs/cgroup$group" ] || return 0
+[ -n "$group" ] && [ -n "$cgroot" ] && [ -d "$cgroot$group" ] || return 0
 echo 0 > "$freezer" 2>/dev/null || return 1
 tries=0
 until grep -qx 'frozen 0' "$events" 2>/dev/null || [ "$tries" -ge 40 ]; do
 sleep 0.05
 tries=$((tries + 1))
 done
-grep -qx 'frozen 0' "$events" 2>/dev/null || [ ! -d "/sys/fs/cgroup$group" ]
+grep -qx 'frozen 0' "$events" 2>/dev/null || [ ! -d "$cgroot$group" ]
 }}
 trap 'thaw; exit 1' HUP INT TERM
 trap thaw EXIT
