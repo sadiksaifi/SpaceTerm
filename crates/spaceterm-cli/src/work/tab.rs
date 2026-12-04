@@ -53,37 +53,48 @@ pub fn create(
 }
 
 /// The anchor Tab, matched exactly as `tab close --tab` matches, and its Workspace. An explicit
-/// source Pane narrows the anchor to its own Workspace, but may be in another of its Tabs.
+/// source Pane and the anchor narrow each other to one Workspace, where the Pane may be in
+/// another Tab.
 fn place(
     snapshot: &Snapshot,
     args: &ScopeArgs,
     anchor: &Anchor,
     current: Option<&Current>,
 ) -> Result<(TabPosition, Id), WorkError> {
-    let selector = match anchor {
-        Anchor::After(selector) | Anchor::Before(selector) => selector,
+    let anchor_in = |workspace: Option<Selector>| {
+        let selector = match anchor {
+            Anchor::After(selector) | Anchor::Before(selector) => selector,
+        };
+        let scope = ScopeArgs {
+            workspace,
+            tab: Some(selector.clone()),
+            pane: None,
+        };
+        let resolved = scope::resolve(snapshot, &scope, current, Want::Tab, Effect::Confirmed)?;
+        let (Some(workspace), Some(tab)) = (resolved.workspace, resolved.tab) else {
+            return Err(WorkError::Code(Code::NotFound));
+        };
+        let position = match anchor {
+            Anchor::After(_) => TabPosition::After(tab),
+            Anchor::Before(_) => TabPosition::Before(tab),
+        };
+        Ok((position, workspace))
     };
-    let workspace = if args.pane.is_some() {
-        let source = scope::resolve(snapshot, args, current, Want::Workspace, Effect::Mutating)?;
-        let workspace = source.workspace.ok_or(WorkError::Code(Code::NotFound))?;
-        Some(Selector::Id(IdPrefix::of(&workspace)))
-    } else {
-        args.workspace.clone()
-    };
-    let scope = ScopeArgs {
-        workspace,
-        tab: Some(selector.clone()),
-        pane: None,
-    };
-    let resolved = scope::resolve(snapshot, &scope, current, Want::Tab, Effect::Confirmed)?;
-    let (Some(workspace), Some(tab)) = (resolved.workspace, resolved.tab) else {
-        return Err(WorkError::Code(Code::NotFound));
-    };
-    let position = match anchor {
-        Anchor::After(_) => TabPosition::After(tab),
-        Anchor::Before(_) => TabPosition::Before(tab),
-    };
-    Ok((position, workspace))
+    if args.pane.is_none() {
+        return anchor_in(args.workspace.clone());
+    }
+    match scope::resolve(snapshot, args, current, Want::Workspace, Effect::Mutating) {
+        Ok(source) => {
+            let workspace = source.workspace.ok_or(WorkError::Code(Code::NotFound))?;
+            anchor_in(Some(Selector::Id(IdPrefix::of(&workspace))))
+        }
+        // A Pane that matches in several Workspaces resolves again inside the one a unique
+        // anchor picks.
+        Err(ambiguous @ TargetError::Ambiguous { .. }) => {
+            anchor_in(args.workspace.clone()).map_err(|_| WorkError::Target(ambiguous))
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 pub fn close(

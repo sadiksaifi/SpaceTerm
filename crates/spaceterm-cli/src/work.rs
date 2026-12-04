@@ -243,6 +243,36 @@ mod tests {
                 if workspace == id(2) && source == id(23) && tab == id(14)
         ));
 
+        // A Pane title in both Workspaces resolves inside the Workspace a unique anchor picks.
+        let mut titled = fixture();
+        for (workspace, tab) in [(0, 1), (1, 0)] {
+            titled.inventory.workspaces[workspace].tabs[tab].panes[0]
+                .presentation
+                .as_mut()
+                .unwrap()
+                .title = "Logs".into();
+        }
+        let plan = tab::create(
+            &titled,
+            &ScopeArgs {
+                pane: Some(selector("Logs")),
+                ..args(None, None)
+            },
+            Some(&Anchor::After(selector("id:0b0b0b"))),
+            None,
+            CreateControl::Unclaimed,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.mutation,
+            Mutation::CreateTab {
+                workspace: id(1),
+                source: Some(id(22)),
+                position: Some(TabPosition::After(id(11))),
+                control: CreateControl::Unclaimed,
+            }
+        );
+
         // Two Workspaces named `api`: the anchor picks one, and the Tab opens there.
         let mut named_twice = fixture();
         named_twice.inventory.workspaces[1].name = "api".into();
