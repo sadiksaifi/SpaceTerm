@@ -149,6 +149,21 @@ impl LaneReply {
                     code: "candidate_unverified".to_owned(),
                 }
             }
+            Self::Error { code }
+                if code == ESCAPED_PROCESSES
+                    && selected.minor < crate::version::MINOR_ESCAPED_PROCESSES =>
+            {
+                Self::Error {
+                    code: OPERATION_FAILED.to_owned(),
+                }
+            }
+            Self::Receipt(mut receipt)
+                if receipt.code.as_deref() == Some(ESCAPED_PROCESSES)
+                    && selected.minor < crate::version::MINOR_ESCAPED_PROCESSES =>
+            {
+                receipt.code = Some(OPERATION_FAILED.to_owned());
+                Self::Receipt(receipt)
+            }
             reply => reply,
         }
     }
@@ -156,6 +171,15 @@ impl LaneReply {
 
 /// The code of a feed check that found this Machine's clock behind. Since service 1.1.
 pub const CLOCK_BEHIND: &str = "clock_behind";
+
+/// The code of a Restart, Update, Uninstall or Remove Machine that processes outside the Core's
+/// Terminal Sessions kept from stopping anything. Since service
+/// [`crate::version::MINOR_ESCAPED_PROCESSES`].
+pub const ESCAPED_PROCESSES: &str = "escaped_processes";
+
+/// What a connection older than [`ESCAPED_PROCESSES`] reads instead: the operation was not
+/// performed.
+const OPERATION_FAILED: &str = "operation_failed";
 
 impl LaneRequest {
     /// The first service lane version that has this request. A client never sends a request

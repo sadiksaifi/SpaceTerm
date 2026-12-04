@@ -3855,6 +3855,44 @@ fn a_lane_of_service_1_0_reads_only_the_facts_and_codes_that_minor_has() {
             code(clock.for_selected(crate::protocol::version::SERVICE)),
             "clock_behind"
         );
+        // A connection older than service 1.5 reads processes outside the Terminal Sessions as
+        // an operation not performed, in an error and in a receipt alike.
+        let before = ProtocolVersion { major: 1, minor: 4 };
+        let escaped = LaneReply::Error {
+            code: "escaped_processes".into(),
+        };
+        assert_eq!(
+            code(escaped.clone().for_selected(before)),
+            "operation_failed"
+        );
+        assert_eq!(
+            code(escaped.for_selected(crate::protocol::version::SERVICE)),
+            "escaped_processes"
+        );
+        let receipt = |code: &str| {
+            LaneReply::Receipt(LaneReceipt {
+                operation: "op".into(),
+                action: LaneAction::Restart,
+                state: spaceterm_protocol::service::lane::LaneOperationState::Failed,
+                code: Some(code.into()),
+                boot: "boot".into(),
+            })
+        };
+        let receipt_code = |reply: LaneReply| match reply {
+            LaneReply::Receipt(receipt) => receipt.code,
+            _ => panic!("expected a receipt"),
+        };
+        assert_eq!(
+            receipt_code(receipt("escaped_processes").for_selected(before)).as_deref(),
+            Some("operation_failed")
+        );
+        assert_eq!(
+            receipt_code(
+                receipt("escaped_processes").for_selected(crate::protocol::version::SERVICE)
+            )
+            .as_deref(),
+            Some("escaped_processes")
+        );
         let failing = UpdateCheck::Failing {
             since: 1,
             last_success: None,
