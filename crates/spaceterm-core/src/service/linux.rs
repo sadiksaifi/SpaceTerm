@@ -629,9 +629,13 @@ impl Supervisor for UserService {
         for signal in [libc::SIGTERM, libc::SIGKILL] {
             let deadline = Instant::now() + LEFTOVER_GRACE;
             let mut signalled = Vec::new();
+            // A process that forks and exits while the group is read can hide its child from
+            // one reading, so a phase ends only once two readings in a row find nothing.
+            let mut empty = 0;
             loop {
                 let remaining = current()?;
-                if remaining.is_empty() || Instant::now() >= deadline {
+                empty = if remaining.is_empty() { empty + 1 } else { 0 };
+                if empty == 2 || Instant::now() >= deadline {
                     break;
                 }
                 for task in remaining {

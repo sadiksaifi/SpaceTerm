@@ -7,24 +7,38 @@
 //! Sessions without reading any process's arguments, environment or name.
 use crate::CoreError;
 
-/// The cgroup hierarchy systemd tracks services in: the unified one, mounted alone or beside
-/// legacy controllers, or else a legacy `name=systemd` one. The service manager names a unit's
-/// group by the same path in either.
+/// The cgroup hierarchy systemd tracks services in, found as systemd itself finds it: the
+/// unified one at `/sys/fs/cgroup`, or beside legacy controllers at `/sys/fs/cgroup/unified`,
+/// where systemd mirrors every unit's group, or else its legacy `name=systemd` one. The service
+/// manager names a unit's group by the same path in each.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Hierarchy {
     root: std::path::PathBuf,
     unified: bool,
 }
 
+/// The file system types `statfs` reports for the mounts systemd chooses between.
+const CGROUP2_MAGIC: i64 = 0x6367_7270;
+const CGROUP_MAGIC: i64 = 0x0027_e0eb;
+const TMPFS_MAGIC: i64 = 0x0102_1994;
+
 impl Hierarchy {
-    /// This computer's, read once from this process's mount table.
+    /// This computer's, read once. A layout systemd wouldn't run on has none.
     pub(crate) fn current() -> Result<&'static Self, CoreError> {
         static FOUND: std::sync::OnceLock<Option<Hierarchy>> = std::sync::OnceLock::new();
         FOUND
             .get_or_init(|| {
-                std::fs::read_to_string("/proc/self/mountinfo")
-                    .ok()
-                    .and_then(|text| parse_mounts(&text))
+                choose(&|path| {
+                    let path = std::ffi::CString::new(path).ok()?;
+                    let mut found = std::mem::MaybeUninit::<libc::statfs>::uninit();
+                    // SAFETY: the path is a valid C string and `found` has room for the reply.
+                    if unsafe { libc::statfs(path.as_ptr(), found.as_mut_ptr()) } != 0 {
+                        return None;
+                    }
+                    // SAFETY: statfs succeeded, so it filled `found`.
+                    #[allow(clippy::useless_conversion)]
+                    Some(i64::from(unsafe { found.assume_init() }.f_type))
+                })
             })
             .as_ref()
             .ok_or(CoreError::ServiceUnavailable)
@@ -69,47 +83,24 @@ impl Hierarchy {
     }
 }
 
-/// The hierarchy a `/proc/self/mountinfo` table mounts, its root mounted whole. A unified one
-/// wins over a legacy `name=systemd` one, as systemd itself prefers it.
-fn parse_mounts(text: &str) -> Option<Hierarchy> {
-    let mut legacy = None;
-    for line in text.lines() {
-        let Some((mount, source)) = line.split_once(" - ") else {
-            continue;
-        };
-        // Fields counted from 1: 4 root, 5 mount point. After the separator: type, source and
-        // super options. A mount point with an escaped character is never chosen.
-        let mount: Vec<&str> = mount.split(' ').collect();
-        let source: Vec<&str> = source.split(' ').collect();
-        let (Some(&"/"), Some(point)) = (mount.get(3), mount.get(4)) else {
-            continue;
-        };
-        if !point.starts_with('/') || point.contains('\\') {
-            continue;
+/// The hierarchy systemd uses, given the file system type of each of its candidate mounts.
+fn choose(kind: &dyn Fn(&str) -> Option<i64>) -> Option<Hierarchy> {
+    let found = |root: &str, unified| {
+        Some(Hierarchy {
+            root: root.into(),
+            unified,
+        })
+    };
+    match kind("/sys/fs/cgroup")? {
+        CGROUP2_MAGIC => found("/sys/fs/cgroup", true),
+        TMPFS_MAGIC if kind("/sys/fs/cgroup/unified") == Some(CGROUP2_MAGIC) => {
+            found("/sys/fs/cgroup/unified", true)
         }
-        let root = std::path::PathBuf::from(point);
-        match source.first() {
-            Some(&"cgroup2") => {
-                return Some(Hierarchy {
-                    root,
-                    unified: true,
-                });
-            }
-            Some(&"cgroup")
-                if legacy.is_none()
-                    && source
-                        .get(2)
-                        .is_some_and(|options| options.split(',').any(|o| o == "name=systemd")) =>
-            {
-                legacy = Some(Hierarchy {
-                    root,
-                    unified: false,
-                });
-            }
-            _ => {}
+        TMPFS_MAGIC if kind("/sys/fs/cgroup/systemd") == Some(CGROUP_MAGIC) => {
+            found("/sys/fs/cgroup/systemd", false)
         }
+        _ => None,
     }
-    legacy
 }
 
 /// The groups directly beneath `directory`. An absent one has none.
@@ -301,17 +292,13 @@ pub(crate) fn task(pid: i32) -> Result<Option<Task>, CoreError> {
         Err(error) if gone(&error) => return Ok(None),
         Err(_) => return Err(CoreError::ServiceUnavailable),
     };
-    let Some((state, parent, session, start)) = parse_stat(&text) else {
+    let Some((state, parent, session, threads, start)) = parse_stat(&text) else {
         return Ok(None);
     };
     let live = match state {
         "X" | "x" => false,
-        // A zombie lists only itself among its threads once every thread exited.
-        "Z" => match std::fs::read_dir(format!("/proc/{pid}/task")) {
-            Ok(threads) => threads.take(2).count() > 1,
-            Err(error) if gone(&error) => false,
-            Err(_) => return Err(CoreError::ServiceUnavailable),
-        },
+        // A zombie counts only itself among its threads once every thread exited.
+        "Z" => threads > 1,
         _ => true,
     };
     Ok(live.then_some(Task {
@@ -322,18 +309,19 @@ pub(crate) fn task(pid: i32) -> Result<Option<Task>, CoreError> {
     }))
 }
 
-/// The state, parent, session and start time of a `/proc/PID/stat` line. The command name may
-/// hold spaces and parentheses, so the fields after it start at its last `)`.
-fn parse_stat(text: &str) -> Option<(&str, i32, i32, u64)> {
+/// The state, parent, session, thread count and start time of a `/proc/PID/stat` line. The
+/// command name may hold spaces and parentheses, so the fields after it start at its last `)`.
+fn parse_stat(text: &str) -> Option<(&str, i32, i32, u32, u64)> {
     let fields: Vec<&str> = text
         .get(text.rfind(')')? + 1..)?
         .split_whitespace()
         .collect();
-    // Fields counted from 1: 3 state, 4 parent, 6 session, 22 start time.
+    // Fields counted from 1: 3 state, 4 parent, 6 session, 20 threads, 22 start time.
     Some((
         fields.first()?,
         fields.get(1)?.parse().ok()?,
         fields.get(3)?.parse().ok()?,
+        fields.get(17)?.parse().ok()?,
         fields.get(19)?.parse().ok()?,
     ))
 }
@@ -426,10 +414,10 @@ mod tests {
     #[test]
     fn stat_fields_follow_the_last_parenthesis_of_the_command_name() {
         let line = "4242 (a) b (c)) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10 0\n";
-        assert_eq!(parse_stat(line), Some(("S", 1, 4242, 987654)));
+        assert_eq!(parse_stat(line), Some(("S", 1, 4242, 1, 987654)));
         assert_eq!(
-            parse_stat("7 (zsh) Z 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0\n"),
-            Some(("Z", 1, 7, 5))
+            parse_stat("7 (zsh) Z 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 2 0 5 0 0 0\n"),
+            Some(("Z", 1, 7, 2, 5))
         );
         assert_eq!(parse_stat("7 (truncated) S 1 7"), None);
     }
@@ -463,46 +451,47 @@ mod tests {
         assert_eq!(live_sessions(&detached, 100), [200]);
     }
 
-    /// systemd mounts the unified hierarchy alone, beside legacy controllers, or not at all.
+    /// systemd mounts the unified hierarchy alone, beside legacy controllers, or not at all,
+    /// and decides which it runs on from `/sys/fs/cgroup` first. Another cgroup2 mount elsewhere
+    /// never counts.
     #[test]
-    fn the_hierarchy_is_the_unified_one_wherever_it_is_mounted_or_else_systemds_named_one() {
-        let unified =
-            "29 23 0:26 / /sys/fs/cgroup rw,nosuid shared:4 - cgroup2 cgroup2 rw,nsdelegate\n";
-        assert_eq!(
-            parse_mounts(unified),
-            Some(Hierarchy {
-                root: "/sys/fs/cgroup".into(),
-                unified: true
+    fn the_hierarchy_is_the_one_systemd_chooses() {
+        let layout = |mounts: &'static [(&'static str, i64)]| {
+            choose(&move |path| {
+                mounts
+                    .iter()
+                    .find(|(mount, _)| *mount == path)
+                    .map(|(_, kind)| *kind)
             })
-        );
-        let hybrid = "\
-30 23 0:27 / /sys/fs/cgroup ro,nosuid shared:5 - tmpfs tmpfs ro,mode=755
-31 30 0:28 / /sys/fs/cgroup/unified rw,nosuid shared:6 - cgroup2 cgroup2 rw,nsdelegate
-32 30 0:29 / /sys/fs/cgroup/systemd rw,nosuid shared:7 - cgroup cgroup rw,xattr,name=systemd
-";
-        assert_eq!(
-            parse_mounts(hybrid),
+        };
+        let hierarchy = |root: &str, unified| {
             Some(Hierarchy {
-                root: "/sys/fs/cgroup/unified".into(),
-                unified: true
+                root: root.into(),
+                unified,
             })
-        );
-        let legacy = "\
-30 23 0:27 / /sys/fs/cgroup ro,nosuid shared:5 - tmpfs tmpfs ro,mode=755
-32 30 0:29 / /sys/fs/cgroup/systemd rw,nosuid shared:7 - cgroup cgroup rw,xattr,name=systemd
-33 30 0:30 / /sys/fs/cgroup/cpu rw,nosuid shared:8 - cgroup cgroup rw,cpu,cpuacct
-";
+        };
         assert_eq!(
-            parse_mounts(legacy),
-            Some(Hierarchy {
-                root: "/sys/fs/cgroup/systemd".into(),
-                unified: false
-            })
+            layout(&[("/sys/fs/cgroup", CGROUP2_MAGIC)]),
+            hierarchy("/sys/fs/cgroup", true)
         );
-        // A part of a hierarchy mounted elsewhere, as in a container, isn't its root.
-        let partial = "40 23 0:26 /user.slice /mnt rw - cgroup2 cgroup2 rw\n";
-        assert_eq!(parse_mounts(partial), None);
-        assert_eq!(parse_mounts(""), None);
+        assert_eq!(
+            layout(&[
+                ("/sys/fs/cgroup", TMPFS_MAGIC),
+                ("/sys/fs/cgroup/unified", CGROUP2_MAGIC),
+                ("/sys/fs/cgroup/systemd", CGROUP_MAGIC),
+            ]),
+            hierarchy("/sys/fs/cgroup/unified", true)
+        );
+        assert_eq!(
+            layout(&[
+                ("/sys/fs/cgroup", TMPFS_MAGIC),
+                ("/sys/fs/cgroup/systemd", CGROUP_MAGIC),
+                ("/mnt/cgroup2", CGROUP2_MAGIC),
+            ]),
+            hierarchy("/sys/fs/cgroup/systemd", false)
+        );
+        assert_eq!(layout(&[("/sys/fs/cgroup", TMPFS_MAGIC)]), None);
+        assert_eq!(layout(&[]), None);
     }
 
     /// A process whose main thread called `pthread_exit` reads as a zombie in procfs while its
