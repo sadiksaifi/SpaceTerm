@@ -403,19 +403,27 @@ impl<A: SshProcessAdapter> NativeSshSetup<A> {
             session.authorize_linger(&ssh_cancellation)?;
         }
         let mut discovered = session.discover(&ssh_cancellation)?;
-        let mut recovered = false;
+        // Whether setup offered to finish an interrupted update, and whether it acted.
+        let mut recovered = None;
         let discovery = loop {
             match discovered {
                 Discovery::Existing(discovery) => break discovery,
                 // An update stopped SpaceTerm Core there and never started it again. Setup
                 // offers to finish it once, then reads the computer again.
-                Discovery::Interrupted if !recovered => {
-                    recovered = true;
-                    session.recover(request.approvals.as_ref(), &ssh_cancellation, progress)?;
+                Discovery::Interrupted if recovered.is_none() => {
+                    recovered = Some(session.recover(
+                        request.approvals.as_ref(),
+                        &ssh_cancellation,
+                        progress,
+                    )?);
                     discovered = session.discover(&ssh_cancellation)?;
                 }
                 Discovery::Interrupted => {
-                    return Err(SetupFailure::UpdateUnfinished { running: false });
+                    return Err(if recovered == Some(true) {
+                        SetupFailure::UpdateUnfinished { running: false }
+                    } else {
+                        SetupFailure::Unavailable(UnavailableKind::ServiceUnavailable)
+                    });
                 }
                 Discovery::NeedsInstallation {
                     account,
@@ -1104,10 +1112,6 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    /// Finishes an update that stopped SpaceTerm Core and never started it again. It reads what
-    /// the stopped service holds, asks the person, then ends only the processes they agreed to
-    /// end and runs the approved installation's recovery helper. A server that still runs is
-    /// left alone, because recovery never Stops it again.
     /// Reads what the stopped service holds, changing nothing.
     fn inspect(&self, cancellation: &CancellationToken) -> Result<Inspection, SetupFailure> {
         let inspect = self.command(
@@ -1132,12 +1136,16 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         }
         parse_inspection(&output.stdout)
     }
+    /// Finishes an update that stopped SpaceTerm Core and never started it again. It reads what
+    /// the stopped service holds, asks the person, then ends only the processes they agreed to
+    /// end and runs the approved installation's recovery helper. A server that still runs is
+    /// left alone, because recovery never Stops it again. Reports whether it ran anything.
     fn recover(
         &self,
         approvals: &dyn SetupApprovalHandler,
         cancellation: &CancellationToken,
         progress: &SetupProgress,
-    ) -> Result<(), SetupFailure> {
+    ) -> Result<bool, SetupFailure> {
         let (leftovers, unit) = match self.inspect(cancellation)? {
             Inspection::Stopping | Inspection::Busy => {
                 return Err(SetupFailure::UpdateUnfinished { running: true });
@@ -1145,12 +1153,9 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
             // Nothing here is SpaceTerm's to end or start over SSH.
             Inspection::Local => return Err(SetupFailure::UpdateUnfinished { running: false }),
-            // Discovery's outcome was some other unconfirmed cleanup, not an update.
-            Inspection::None => {
-                return Err(SetupFailure::Unavailable(
-                    UnavailableKind::ServiceUnavailable,
-                ));
-            }
+            // The update settled after discovery read it, as when another client finished it,
+            // so discovery reads the computer again.
+            Inspection::None => return Ok(false),
             Inspection::Stopped { leftovers, unit } => (leftovers, unit),
         };
         // Only the unit SpaceTerm Core writes, byte for byte, is SpaceTerm's to act on.
@@ -1201,7 +1206,7 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         })?;
         // Whether it finished is what discovery reads next, whatever the helper reported.
         self.completed_effect.set(Some(SetupOperation::Recovery));
-        Ok(())
+        Ok(true)
     }
     /// Reads what the computer is, changing nothing.
     fn preflight(&self, cancellation: &CancellationToken) -> Result<Preflight, SetupFailure> {
