@@ -2363,6 +2363,39 @@ fn successive_refused_tab_closes_restore_the_original_order(cx: &mut TestAppCont
     );
 }
 
+/// A close waiting for SpaceTerm Core's answer that returns to an opener scrolled out of view at
+/// the other end of a full strip brings the opener into view.
+#[gpui::test]
+fn an_awaited_close_returning_to_an_offscreen_opener_scrolls_it_into_view(cx: &mut TestAppContext) {
+    let (harness, cx) = window_harness(cx);
+    for _ in 0..20 {
+        click("create-tab-button", cx);
+        harness.core.finish(true, true);
+        project_window(&harness, cx);
+    }
+    cx.dispatch_action(crate::ui::ActivateTab1);
+    cx.run_until_parked();
+    click("create-tab-button", cx);
+    harness.core.finish(true, true);
+    project_window(&harness, cx);
+    let opened = local_view(&harness, cx).0;
+    assert!(
+        cx.debug_bounds("tab-item-1-inactive").unwrap().right()
+            <= cx.debug_bounds("tab-items").unwrap().left(),
+        "the new Tab at the end scrolls the opener out of view"
+    );
+
+    close_own_tab(&harness, opened, cx);
+    project_window(&harness, cx);
+
+    let strip = cx.debug_bounds("tab-items").unwrap();
+    let opener = cx.debug_bounds("tab-item-1-active").unwrap();
+    assert!(
+        opener.left() >= strip.left() && opener.right() <= strip.right(),
+        "the opener {opener:?} must be in view in {strip:?}"
+    );
+}
+
 #[gpui::test]
 fn optimistic_tab_close_ack_keeps_later_find_focus(cx: &mut TestAppContext) {
     let (harness, cx) = window_harness(cx);

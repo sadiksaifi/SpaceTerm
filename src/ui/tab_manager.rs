@@ -3927,6 +3927,11 @@ impl TabManager {
                             .update(cx, |view, cx| view.activate_without_focus(cx));
                         moves_keyboard |= held_keyboard;
                     }
+                    // The Tab taking its place, such as the opener at the far end of the strip,
+                    // comes into view as a direct close's does.
+                    if was_active {
+                        self.scroll_active_tab_into_view();
+                    }
                     self.sync_terminal_focus_blocker(cx);
                 }
             } else {
