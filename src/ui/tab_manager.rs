@@ -5815,6 +5815,23 @@ mod tests {
             TabId::new(5),
             "closing the new Tab returns to the Tab it opened from, not the Tab now in its place"
         );
+
+        // An anchor this client no longer presents, such as a provisional Tab just refused,
+        // asks for the new Tab after the last Tab instead.
+        let source = next.workspaces[0].tabs[0].root_pane;
+        let submission = manager.read_with(cx, |manager, _| {
+            manager
+                .binding
+                .create_tab(source, Some(TabPosition::After([77; 32])))
+        });
+        assert!(matches!(
+            submission,
+            super::super::workspaces::WorkspaceSubmission::Submitted
+        ));
+        assert!(matches!(
+            edits.submitted().last(),
+            Some(Mutation::CreateTab { position: None, .. })
+        ));
     }
 
     #[gpui::test]
