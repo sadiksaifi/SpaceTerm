@@ -876,18 +876,14 @@ fn executable_case(identity: &str, variable: &str) -> String {
         executable("x86_64-unknown-linux-gnu"),
     )
 }
+/// The script that sets `path` to the approved installation's executable. It selects only the
+/// approved digest in a fixed account/build namespace, and never evaluates a path or an
+/// endpoint supplied by the remote protocol. Without `missing`, an account with no SpaceTerm
+/// Core service exits 73.
 #[cfg(feature = "desktop")]
-impl crate::ssh::provisioning::SshCoreBootstrap for UnixSshProcessAdapter {
-    /// This script selects only the approved digest in a fixed account/build namespace.
-    /// It never evaluates a path or an endpoint supplied by the remote protocol.
-    fn locator(&self, identity: &str, action: &str, missing: bool) -> String {
-        let (action, argument) = action
-            .split_once(' ')
-            .map_or((action, None), |(action, argument)| {
-                (action, Some(argument))
-            });
-        let mut script = format!(
-            r#"set -eu
+fn locate(identity: &str, missing: bool) -> String {
+    let mut script = format!(
+        r#"set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 unset SPACETERM_MACHINE SPACETERM_AS
@@ -897,11 +893,11 @@ root="$HOME/.local/share/{}/core"
 policy="$root/service.json"
 if [ ! -e "$policy" ]; then
 "#,
-            identity
-        );
-        if missing {
-            script.push_str(
-                r#"case "$(uname -s):$(uname -m)" in
+        identity
+    );
+    if missing {
+        script.push_str(
+            r#"case "$(uname -s):$(uname -m)" in
 Darwin:arm64) target=aarch64-apple-darwin;;
 Linux:x86_64) target=x86_64-unknown-linux-gnu;;
 *) exit 72;;
@@ -909,18 +905,18 @@ esac
 printf 'SPACETERM_MISSING %s %s\n' "$uid" "$target"
 exit 0
 "#,
-            );
-        } else {
-            script.push_str("exit 73\n");
-        }
-        script.push_str("fi\n");
-        if missing {
-            // The uninstall helper can remove service.json or its executable after lookup.
-            // Only disappearing approved files turn a failed lookup into retryable discovery.
-            script.push_str(&format!(r#"trap 'code=$?; if [ "$code" -ne 0 ] && {{ [ ! -e "$policy" ] || {{ [ -n "${{path:-}}" ] && [ ! -e "$path" ]; }}; }}; then exit {}; fi' EXIT
+        );
+    } else {
+        script.push_str("exit 73\n");
+    }
+    script.push_str("fi\n");
+    if missing {
+        // The uninstall helper can remove service.json or its executable after lookup.
+        // Only disappearing approved files turn a failed lookup into retryable discovery.
+        script.push_str(&format!(r#"trap 'code=$?; if [ "$code" -ne 0 ] && {{ [ ! -e "$policy" ] || {{ [ -n "${{path:-}}" ] && [ ! -e "$path" ]; }}; }}; then exit {}; fi' EXIT
 "#, spaceterm_core::provisioning::DISCOVERY_BUSY));
-        }
-        script.push_str(r#"[ ! -L "$HOME/.local" ] && [ ! -L "$HOME/.local/share" ] && [ ! -L "${root%/core}" ] && [ ! -L "$root" ] && [ ! -L "$policy" ] || exit 74
+    }
+    script.push_str(r#"[ ! -L "$HOME/.local" ] && [ ! -L "$HOME/.local/share" ] && [ ! -L "${root%/core}" ] && [ ! -L "$root" ] && [ ! -L "$policy" ] || exit 74
 case "$(uname -s)" in
 Darwin) owner=$(stat -f '%u:%Lp' "$policy"); dir_owner=$(stat -f '%u:%Lp' "$root");;
 Linux) owner=$(stat -c '%u:%a' "$policy"); dir_owner=$(stat -c '%u:%a' "$root");;
@@ -934,9 +930,9 @@ digest=$(sed -n 's/.*"installation"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)"
 case "$digest" in *[!0-9a-f]*) exit 74;; esac
 [ ! -L "$root/installations" ] || exit 74
 "#);
-        script.push_str(&executable_case(identity, "executable"));
-        script.push_str(
-            r#"path="$root/installations/$digest"
+    script.push_str(&executable_case(identity, "executable"));
+    script.push_str(
+        r#"path="$root/installations/$digest"
 rest=$executable
 while :; do
 [ ! -L "$path" ] || exit 74
@@ -945,7 +941,111 @@ path="$path/${rest%%/*}"
 case "$rest" in */*) rest=${rest#*/};; *) rest=;; esac
 done
 "#,
-        );
+    );
+    script
+}
+/// The script of one step of finishing an update that stopped SpaceTerm Core and never started
+/// it again. It runs only the approved installation's own recovery helper, which resumes the
+/// update or returns to the version it ran before, and never Stops a server again.
+///
+/// On Linux, processes that SpaceTerm Core's Terminal Sessions left in its stopped service stay
+/// there. SpaceTerm Core releases before 0.13.2 count them as the server still running, so their
+/// recovery waits for them. Inspect lists them as `leftover PID START` lines after `stopped`, or
+/// says `running` when the server itself still runs. Finish reads the listed processes the
+/// person agreed to end, checks the service and each process again, ends only those, then runs
+/// the recovery helper. A process that was not listed stays.
+#[cfg(feature = "desktop")]
+fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep) -> String {
+    use crate::ssh::provisioning::RecoveryStep;
+    let unit_name = format!("com.peblon.{identity}.core.service");
+    let unit = quote(&unit_name);
+    let helper_unit = quote(&format!("{identity}-service-recovery"));
+    let mut script = locate(identity, false);
+    let identity = quote(identity);
+    script.push_str(&format!(
+        r#"unit={unit}
+present() {{
+p=$1; s=$2
+line=$(cat "/proc/$p/stat" 2>/dev/null) || return 1
+cg=$(grep '^0::' "/proc/$p/cgroup" 2>/dev/null) || return 1
+case "$cg" in "0::$group"|"0::$group/"*) ;; *) return 1;; esac
+set -- ${{line##*) }}
+[ "$#" -ge 20 ] && [ "$1" != Z ] || return 1
+shift 19
+[ "$1" = "$s" ]
+}}
+if [ "$(uname -s)" = Linux ]; then
+show() {{ systemctl --user show "$unit" -p "$1" --value; }}
+load=$(show LoadState); active=$(show ActiveState); main=$(show MainPID); group=$(show ControlGroup)
+case "$group" in ''|/*) ;; *) exit 76;; esac
+case "$group" in */../*|*/..|*/./*|*/.) exit 76;; esac
+running=
+[ "$load" = loaded ] || [ "$load" = not-found ] || exit 76
+if [ "$load" = loaded ]; then
+[ "$(show FragmentPath)" = "$HOME/.config/systemd/user/{unit_name}" ] || exit 76
+case "$active" in inactive|failed) ;; *) running=1;; esac
+[ "$main" = 0 ] || running=1
+fi
+"#,
+    ));
+    match step {
+        RecoveryStep::Inspect => script.push_str(
+            r#"if [ -n "$running" ]; then echo running; exit 0; fi
+echo stopped
+if [ -n "$group" ] && [ -d "/sys/fs/cgroup$group" ]; then
+find "/sys/fs/cgroup$group" -name cgroup.procs -exec cat {} + 2>/dev/null | head -n 256 | while read -r pid; do
+case "$pid" in ''|*[!0-9]*) continue;; esac
+line=$(cat "/proc/$pid/stat" 2>/dev/null) || continue
+set -- ${line##*) }
+[ "$#" -ge 20 ] && [ "$1" != Z ] || continue
+shift 19
+echo "leftover $pid $1"
+done
+fi
+else
+echo stopped
+fi
+"#,
+        ),
+        RecoveryStep::Finish => script.push_str(&format!(
+            r#"[ -z "$running" ] || exit 76
+listed=$(head -c 16384)
+if [ -n "$group" ]; then
+for signal in TERM KILL; do
+printf '%s\n' "$listed" | while read -r p s; do
+case "$p:$s" in *[!0-9:]*|:*|*:) continue;; esac
+if present "$p" "$s"; then kill -s "$signal" "$p" 2>/dev/null || :; fi
+done
+tries=0
+while [ "$tries" -lt 25 ]; do
+left=$(printf '%s\n' "$listed" | while read -r p s; do case "$p:$s" in *[!0-9:]*|:*|*:) continue;; esac; if present "$p" "$s"; then echo "$p"; fi; done)
+[ -n "$left" ] || break
+sleep 0.2
+tries=$((tries + 1))
+done
+done
+fi
+systemd-run --user --wait --collect --quiet --unit={helper_unit} -- "$path" internal helper --identity {identity} || :
+else
+"$path" internal helper --identity {identity} || :
+fi
+"#
+        )),
+    }
+    script
+}
+
+#[cfg(feature = "desktop")]
+impl crate::ssh::provisioning::SshCoreBootstrap for UnixSshProcessAdapter {
+    /// This script selects only the approved digest in a fixed account/build namespace.
+    /// It never evaluates a path or an endpoint supplied by the remote protocol.
+    fn locator(&self, identity: &str, action: &str, missing: bool) -> String {
+        let (action, argument) = action
+            .split_once(' ')
+            .map_or((action, None), |(action, argument)| {
+                (action, Some(argument))
+            });
+        let mut script = locate(identity, missing);
         script.push_str(&format!(
             "{}\"$path\" internal {}{}\n",
             if missing { "" } else { "exec " },
@@ -962,6 +1062,9 @@ done
                 .unwrap_or_default()
         ));
         script
+    }
+    fn recovery(&self, identity: &str, step: crate::ssh::provisioning::RecoveryStep) -> String {
+        recovery_script(identity, step)
     }
     fn install(
         &self,

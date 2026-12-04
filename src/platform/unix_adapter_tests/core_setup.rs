@@ -542,6 +542,7 @@ impl SetupApprovalHandler for NativeApprovals {
                 }
                 (NativeOfferKind::Network, Some(address), self.permissions.2)
             }
+            SetupOffer::Recovery { .. } => panic!("the native fixture has no interrupted update"),
         };
         self.observed
             .lock()
@@ -1809,6 +1810,9 @@ impl SshCoreBootstrap for LostEnrollmentReply {
             _ => script,
         }
     }
+    fn recovery(&self, identity: &str, step: RecoveryStep) -> String {
+        crate::platform::unix_ssh_process::UnixSshProcessAdapter.recovery(identity, step)
+    }
     fn install(
         &self,
         identity: &str,
@@ -1955,6 +1959,9 @@ raise SystemExit(86)
         format!(
             "{prefix}python3 -c {quoted} \"$root/identity.json\" \"$policy\" \"$root/installations/$digest/bin/spaceterm\" '{identity}'\n"
         )
+    }
+    fn recovery(&self, identity: &str, step: RecoveryStep) -> String {
+        crate::platform::unix_ssh_process::UnixSshProcessAdapter.recovery(identity, step)
     }
     fn install(&self, identity: &str, length: usize, signature: &[u8], digest: &str) -> String {
         crate::platform::unix_ssh_process::UnixSshProcessAdapter
@@ -2150,6 +2157,9 @@ impl SshCoreBootstrap for BlockingDiscovery {
             "printf authenticated > '{witness}'; while :; do printf . || exit; /bin/sleep 0.05; done\n"
         )
     }
+    fn recovery(&self, identity: &str, step: RecoveryStep) -> String {
+        crate::platform::unix_ssh_process::UnixSshProcessAdapter.recovery(identity, step)
+    }
     fn install(&self, _: &str, _: usize, _: &[u8], _: &str) -> String {
         panic!("the blocking fixture never installs a server")
     }
@@ -2193,6 +2203,9 @@ impl SshCoreBootstrap for StoppedDiscovery {
             .replace('\'', "'\\''");
         let witness = self.0.to_str().unwrap().replace('\'', "'\\''");
         format!("printf x >> '{witness}'; printf '%s\\n' '{response}'\n")
+    }
+    fn recovery(&self, identity: &str, step: RecoveryStep) -> String {
+        crate::platform::unix_ssh_process::UnixSshProcessAdapter.recovery(identity, step)
     }
     fn install(&self, _: &str, _: usize, _: &[u8], _: &str) -> String {
         panic!("the stopped-discovery fixture never installs a server")

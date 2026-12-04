@@ -171,6 +171,7 @@ pub(crate) fn phase_detail(phase: SetupPhase, name: &str) -> SharedString {
         SetupPhase::Authenticating => "Signing in\u{2026}".into(),
         SetupPhase::Discovering => format!("Checking {name}\u{2026}").into(),
         SetupPhase::Installing => "Installing SpaceTerm Core\u{2026}".into(),
+        SetupPhase::Recovering => "Finishing the SpaceTerm Core update\u{2026}".into(),
         SetupPhase::Starting => "Starting SpaceTerm Core\u{2026}".into(),
         SetupPhase::Enrolling => "Pairing this device\u{2026}".into(),
         SetupPhase::Connecting => "Connecting over the network\u{2026}".into(),
@@ -293,6 +294,29 @@ pub(crate) fn problem(failure: &SetupFailure, name: &str) -> SetupProblem {
         SetupFailure::Cancelled => {
             SetupProblem::new(format!("Setup stopped before {n} was added."), true)
         }
+        // The way back runs on that computer: its own CLI finishes the update once the
+        // processes left in the stopped service are gone.
+        SetupFailure::UpdateUnfinished { running } => SetupProblem {
+            explanation: if *running {
+                format!(
+                    "SpaceTerm Core on {n} is still stopping for an update, so wait a moment and try again."
+                )
+            } else {
+                format!(
+                    "SpaceTerm couldn\u{2019}t finish the SpaceTerm Core update on {n} over SSH, so finish it on {n}, then try again."
+                )
+            }
+            .into(),
+            footnote: (!*running).then(|| {
+                let identity =
+                    crate::application_identity::ApplicationIdentity::current().directory_name();
+                format!(
+                    "On {n}, run {identity} start. On Linux, first run systemctl --user kill com.peblon.{identity}.core.service to end what its Terminal Sessions left running."
+                )
+                .into()
+            }),
+            retry: true,
+        },
         SetupFailure::Stopped { network } => SetupProblem {
             footnote: network_after(*network, n).map(Into::into),
             ..SetupProblem::new(format!("Setup stopped before {n} was added."), true)
@@ -421,6 +445,9 @@ fn unconfirmed_detail(operation: SetupOperation, n: &str) -> String {
         SetupOperation::Install => format!(
             "SpaceTerm couldn\u{2019}t confirm the installation on {n}, so try again to check whether it finished."
         ),
+        SetupOperation::Recovery => format!(
+            "SpaceTerm couldn\u{2019}t confirm that the SpaceTerm Core update on {n} finished, so try again to check."
+        ),
         SetupOperation::Start => format!(
             "SpaceTerm couldn\u{2019}t confirm that SpaceTerm Core started on {n}, so try again to check."
         ),
@@ -446,6 +473,20 @@ pub(crate) fn platform_name(os: &str, arch: &str) -> String {
 #[cfg(test)]
 mod connection_loss_tests {
     use super::*;
+
+    /// A server still stopping can finish by itself, so only an unfinished update that is no
+    /// longer running points at the steps on that computer, for this build's own service.
+    #[test]
+    fn an_unfinished_update_names_the_way_back_only_once_the_server_stopped() {
+        let stopping = problem(&SetupFailure::UpdateUnfinished { running: true }, "penguin");
+        assert!(stopping.retry && stopping.footnote.is_none());
+        let stopped = problem(&SetupFailure::UpdateUnfinished { running: false }, "penguin");
+        let identity = crate::application_identity::ApplicationIdentity::current().directory_name();
+        let footnote = stopped.footnote.unwrap();
+        assert!(stopped.retry);
+        assert!(footnote.contains(&format!("com.peblon.{identity}.core.service")));
+        assert!(footnote.contains(&format!("run {identity} start")));
+    }
 
     #[test]
     fn a_lost_install_connection_names_the_loss_and_keeps_the_effect_unconfirmed() {
