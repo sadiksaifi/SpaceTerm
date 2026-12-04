@@ -209,6 +209,11 @@ impl UserService {
             .map_err(|_| CoreError::StorageUnavailable)
     }
 }
+/// Whether the manager's `SystemState` reply says it is shutting down, or can't be read.
+fn manager_stopping(reply: Result<Vec<u8>, CoreError>) -> bool {
+    reply.map_or(true, |state| state.trim_ascii() == b"stopping")
+}
+
 /// How long each signal gives a confirmed operation's leftover processes to exit.
 const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
 
@@ -320,9 +325,23 @@ impl Supervisor for UserService {
         self.systemctl(&["daemon-reload"])?;
         Ok(())
     }
+    /// The manager's own `SystemState`, which `show` reports with a successful exit, unlike
+    /// `is-system-running`. A state that can't be read counts as shutting down, so no Start is
+    /// recorded that the manager may refuse.
     fn shutting_down(&self) -> bool {
-        self.systemctl(&["is-system-running"])
-            .is_ok_and(|state| state.starts_with(b"stopping"))
+        manager_stopping(self.systemctl(&["show", "--property=SystemState", "--value"]))
+    }
+    fn helpers_running(&self) -> bool {
+        let pattern = format!("{}-service-*", self.identity);
+        self.systemctl(&[
+            "list-units",
+            "--plain",
+            "--no-legend",
+            "--state=active,activating,deactivating,reloading",
+            &pattern,
+        ])
+        // A listing that can't be read keeps what a helper may still run.
+        .map_or(true, |units| !units.trim_ascii().is_empty())
     }
     fn recovery_armed(&self) -> bool {
         self.directory
@@ -676,6 +695,21 @@ mod tests {
 
     /// systemd keeps an escaped Terminal Session process in the inactive unit's group, as
     /// Debian 13's systemd 257 reported after a Stop. Only the server itself counts as running.
+    /// `is-system-running` exits nonzero while the manager stops, so only the `SystemState`
+    /// property reads that state. Anything unreadable defers a Start.
+    #[test]
+    fn only_a_running_or_starting_manager_admits_a_start() {
+        for (reply, stopping) in [
+            (Ok(b"running\n".to_vec()), false),
+            (Ok(b"degraded\n".to_vec()), false),
+            (Ok(b"starting\n".to_vec()), false),
+            (Ok(b"stopping\n".to_vec()), true),
+            (Err(CoreError::ServiceUnavailable), true),
+        ] {
+            assert_eq!(manager_stopping(reply.clone()), stopping, "{reply:?}");
+        }
+    }
+
     #[test]
     fn processes_left_in_an_inactive_unit_are_not_its_server_running() {
         let observe = |active: &str, pid: &str, tasks: &str| {

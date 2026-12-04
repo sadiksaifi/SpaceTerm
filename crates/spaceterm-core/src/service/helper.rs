@@ -117,6 +117,9 @@ pub fn exited(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     // The manager runs exit hooks while it shuts down too, and refuses new Starts then. The
     // boot entry finishes the activation at the next start instead.
     if service.supervisor.shutting_down() {
+        eprintln!(
+            "SpaceTerm Core's service manager is shutting down, so the boot entry finishes this update."
+        );
         return Ok(());
     }
     settle_exited(&service, op)

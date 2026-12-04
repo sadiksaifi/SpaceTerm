@@ -1283,7 +1283,11 @@ impl Updates {
         if self.shared.lock().retire_pending {
             // A helper still at work may end, and its exit hook runs from the previous
             // installation, so retirement waits until no helper holds its lock.
-            // Checked without holding it, so a helper launched now is never refused.
+            // Checked without holding it, so a helper launched now is never refused. Its exit
+            // hook runs after it releases the lock, while its unit is still active.
+            if service.supervisor.helpers_running() {
+                return;
+            }
             if matches!(
                 self.shared
                     .data
@@ -1668,6 +1672,7 @@ fn prune(service: &Service, state: &State, keep: &[Option<&str>]) -> Result<(), 
     // An armed boot entry, and the exit hook of a helper still at work, run the previous
     // installation, so it stays while either may run.
     let armed = service.supervisor.recovery_armed()
+        || service.supervisor.helpers_running()
         || Directory::open(&service.paths.data, false)
             .and_then(|data| data.try_observation_lock(super::super::operations::HELPER_LOCK))
             .is_ok_and(|lock| lock.is_none());

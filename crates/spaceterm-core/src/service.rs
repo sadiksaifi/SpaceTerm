@@ -219,6 +219,10 @@ trait Supervisor: Send + Sync {
     fn shutting_down(&self) -> bool {
         false
     }
+    /// Whether a service helper's transient unit is still active, its exit hook included.
+    fn helpers_running(&self) -> bool {
+        false
+    }
     /// Replace only the admitted old definition or finish its exact already-published replacement.
     fn replace(&self, _previous: &Path, _candidate: &Path) -> Result<(), CoreError> {
         Err(CoreError::Unsupported)
@@ -1061,6 +1065,9 @@ impl Service {
                 return Err(CoreError::CleanupUnresolved);
             }
             std::thread::sleep(Duration::from_millis(50));
+        }
+        if self.supervisor.shutting_down() {
+            return Err(CoreError::ServiceBusy);
         }
         Ok(())
     }
