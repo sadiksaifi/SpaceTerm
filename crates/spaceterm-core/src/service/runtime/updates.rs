@@ -1281,6 +1281,17 @@ impl Updates {
     fn retire_step(&self) {
         let service = &self.shared.service;
         if self.shared.lock().retire_pending {
+            // A helper still at work may end, and its exit hook runs from the previous
+            // installation, so retirement waits until no helper holds its lock.
+            // Checked without holding it, so a helper launched now is never refused.
+            if matches!(
+                self.shared
+                    .data
+                    .try_observation_lock(super::super::operations::HELPER_LOCK),
+                Ok(None)
+            ) {
+                return;
+            }
             let Ok(Some(_operation)) = self.shared.data.try_lock("service.lock") else {
                 return;
             };
@@ -1654,8 +1665,12 @@ fn verification(archive: &Path, error: CoreError) -> InstallError {
 /// unregistered from Launch Services before it goes, so System Settings never names a bundle
 /// that no longer exists.
 fn prune(service: &Service, state: &State, keep: &[Option<&str>]) -> Result<(), CoreError> {
-    // An armed boot entry runs the previous installation, so it stays while the entry does.
-    let armed = service.supervisor.recovery_armed();
+    // An armed boot entry, and the exit hook of a helper still at work, run the previous
+    // installation, so it stays while either may run.
+    let armed = service.supervisor.recovery_armed()
+        || Directory::open(&service.paths.data, false)
+            .and_then(|data| data.try_observation_lock(super::super::operations::HELPER_LOCK))
+            .is_ok_and(|lock| lock.is_none());
     let rollback = state
         .activation
         .as_ref()

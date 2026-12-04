@@ -75,10 +75,32 @@ pub fn recover(identity: &str) -> Result<(), CoreError> {
         return Ok(());
     };
     let service = Service::for_identity(identity)?;
-    service.recover_activation()?;
+    // The boot entry starts nothing that automatic startup doesn't ask for. Any other caller,
+    // a Core that found the activation or Add Machine, finishes it.
+    let boot = started_by_boot_entry(identity);
+    if boot {
+        service.recover_activation_at_boot()?;
+    } else {
+        service.recover_activation()?;
+    }
     settle_abandoned(&service, None)?;
     service.disarm_settled_recovery()?;
-    service.start_settled(true)
+    service.start_settled(boot)
+}
+
+/// Whether the boot recovery entry runs this process: its own control group is that unit's.
+fn started_by_boot_entry(identity: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::tasks::own_group().is_ok_and(|group| {
+            group.ends_with(&format!("/com.peblon.{identity}.core-recovery.service"))
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = identity;
+        false
+    }
 }
 
 /// Settles what the helper of `op` left once it ended, however it ended. An activation it
@@ -91,7 +113,13 @@ pub fn exited(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     let Some(_helper) = data.try_lock(HELPER_LOCK)? else {
         return Ok(());
     };
-    settle_exited(&Service::for_identity(identity)?, op)
+    let service = Service::for_identity(identity)?;
+    // The manager runs exit hooks while it shuts down too, and refuses new Starts then. The
+    // boot entry finishes the activation at the next start instead.
+    if service.supervisor.shutting_down() {
+        return Ok(());
+    }
+    settle_exited(&service, op)
 }
 
 /// [`exited`], once the caller holds the helper lock.

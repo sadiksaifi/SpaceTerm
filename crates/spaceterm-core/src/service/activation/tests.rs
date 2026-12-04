@@ -42,6 +42,8 @@ struct SupervisorFixture {
     leftovers: Mutex<Vec<Leftover>>,
     /// The leftovers each cleanup was asked to end.
     ended: Mutex<Vec<Vec<Leftover>>>,
+    /// The service manager is shutting down.
+    shutting_down: AtomicBool,
 }
 /// When the fixture's running server started, on the clock leftovers use.
 const SERVER_STARTED: u64 = 100;
@@ -198,6 +200,9 @@ impl Supervisor for SupervisorFixture {
     fn recovery_armed(&self) -> bool {
         self.recovery.lock().unwrap().is_some()
     }
+    fn shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
     fn replace(&self, previous: &Path, candidate: &Path) -> Result<(), CoreError> {
         self.replacements
             .lock()
@@ -261,6 +266,7 @@ fn with_service_identity(
                 armed_at_stop: Mutex::new(Vec::new()),
                 leftovers: Mutex::new(Vec::new()),
                 ended: Mutex::new(Vec::new()),
+                shutting_down: AtomicBool::new(false),
             });
             let service = Service::new(
                 fixture.paths.clone(),
@@ -2308,6 +2314,109 @@ fn an_armed_boot_entry_keeps_the_installation_it_runs() {
         assert!(previous.directory.exists());
         *supervisor.recovery.lock().unwrap() = None;
         assert_eq!(runtime::updates::retire_obsolete(&service), Ok(true));
+        assert!(!previous.directory.exists());
+    });
+}
+
+/// A shutting-down service manager refuses new Starts. None is recorded as dispatched then, so
+/// the boot entry dispatches it at the next start instead of waiting on one that never ran.
+#[test]
+fn no_start_is_recorded_while_the_service_manager_shuts_down() {
+    with_service(|service, previous, candidate, supervisor| {
+        supervisor
+            .ready
+            .lock()
+            .unwrap()
+            .push(candidate.directory.clone());
+        *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        supervisor.shutting_down.store(true, Ordering::SeqCst);
+        assert_eq!(service.recover_activation(), Err(CoreError::ServiceBusy));
+        assert!(supervisor.started.lock().unwrap().is_empty());
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let step = Service::state(&data)
+            .unwrap()
+            .unwrap()
+            .activation
+            .unwrap()
+            .step;
+        assert_eq!(step, Step::Approved);
+        supervisor.shutting_down.store(false, Ordering::SeqCst);
+        let status = service.recover_activation().unwrap().unwrap();
+        assert_eq!(status.phase, ActivationPhase::Completed { running: true });
+    });
+}
+
+/// At boot with automatic startup off, recovery settles what it can and dispatches no Start.
+/// The person's own start resumes from the same step.
+#[test]
+fn boot_recovery_dispatches_no_start_while_automatic_startup_is_off() {
+    with_service(|service, previous, candidate, supervisor| {
+        supervisor
+            .ready
+            .lock()
+            .unwrap()
+            .push(candidate.directory.clone());
+        *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let mut state = Service::state(&data).unwrap().unwrap();
+        state.automatic_start = false;
+        data.write_json(c"service.json", &state).unwrap();
+        service.recover_activation_at_boot().unwrap();
+        assert!(supervisor.started.lock().unwrap().is_empty());
+        let step = Service::state(&data)
+            .unwrap()
+            .unwrap()
+            .activation
+            .unwrap()
+            .step;
+        assert_eq!(step, Step::Approved);
+        let status = service.recover_activation().unwrap().unwrap();
+        assert_eq!(status.phase, ActivationPhase::Completed { running: true });
+    });
+}
+
+/// A helper still at work may end, and its exit hook runs from the previous installation, so
+/// retirement keeps it until no helper holds the helper lock.
+#[test]
+fn retirement_keeps_the_installation_a_live_helper_runs() {
+    with_service(|service, previous, candidate, supervisor| {
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::Completed,
+            false,
+        );
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let mut state = Service::state(&data).unwrap().unwrap();
+        state.activation.as_mut().unwrap().ready = true;
+        data.write_json(c"service.json", &state).unwrap();
+        {
+            let _helper = data
+                .try_lock(crate::service::operations::HELPER_LOCK)
+                .unwrap()
+                .unwrap();
+            runtime::updates::retire_obsolete(&service).unwrap();
+            assert!(previous.directory.exists());
+        }
+        runtime::updates::retire_obsolete(&service).unwrap();
         assert!(!previous.directory.exists());
     });
 }

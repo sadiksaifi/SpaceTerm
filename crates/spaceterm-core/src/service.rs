@@ -215,6 +215,10 @@ trait Supervisor: Send + Sync {
     fn recovery_armed(&self) -> bool {
         false
     }
+    /// Whether the account's service manager is shutting down. It refuses new Starts then.
+    fn shutting_down(&self) -> bool {
+        false
+    }
     /// Replace only the admitted old definition or finish its exact already-published replacement.
     fn replace(&self, _previous: &Path, _candidate: &Path) -> Result<(), CoreError> {
         Err(CoreError::Unsupported)
@@ -1046,6 +1050,11 @@ impl Service {
     /// dispatched, or recorded as dispatched, before they are gone. Processes still exiting
     /// get a moment.
     fn require_startable(&self) -> Result<(), CoreError> {
+        // A Start the shutting-down manager refuses would still be recorded as dispatched, and
+        // never repeated. The boot entry dispatches it at the next start instead.
+        if self.supervisor.shutting_down() {
+            return Err(CoreError::ServiceBusy);
+        }
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.supervisor.occupied()? {
             if Instant::now() >= deadline {

@@ -320,6 +320,10 @@ impl Supervisor for UserService {
         self.systemctl(&["daemon-reload"])?;
         Ok(())
     }
+    fn shutting_down(&self) -> bool {
+        self.systemctl(&["is-system-running"])
+            .is_ok_and(|state| state.starts_with(b"stopping"))
+    }
     fn recovery_armed(&self) -> bool {
         self.directory
             .join(self.recovery_name())

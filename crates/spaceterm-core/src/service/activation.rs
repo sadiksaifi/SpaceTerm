@@ -716,7 +716,25 @@ impl Service {
     /// Called only under service.lock. A failed write may already be durable, so each next
     /// entrypoint rereads the record instead of continuing an in-memory transition.
     pub(super) fn resume_activation(&self, data: &Directory) -> Result<(), CoreError> {
-        let result = self.resume_steps(data);
+        self.resume_activation_with(data, true)
+    }
+
+    /// Recovery at boot while automatic startup is off: it settles what it can, and leaves the
+    /// next Start to the person's own start, which resumes from the same step.
+    pub(crate) fn recover_activation_at_boot(&self) -> Result<(), CoreError> {
+        let Some((data, state)) = self.read()? else {
+            return Ok(());
+        };
+        if state.activation.is_none() {
+            return Ok(());
+        }
+        let _operation = data.lock("service.lock", false)?;
+        let start = Self::state(&data)?.is_some_and(|state| state.automatic_start);
+        self.resume_activation_with(&data, start)
+    }
+
+    fn resume_activation_with(&self, data: &Directory, start: bool) -> Result<(), CoreError> {
+        let result = self.resume_steps(data, start);
         if result.is_err() {
             let _intent = data.lock("service-intent.lock", false)?;
             let Some(mut state) = Self::state(data)? else {
@@ -732,7 +750,7 @@ impl Service {
         result
     }
 
-    fn resume_steps(&self, data: &Directory) -> Result<(), CoreError> {
+    fn resume_steps(&self, data: &Directory, start: bool) -> Result<(), CoreError> {
         // A failed change to automatic startup fails no start. It is reported once the
         // activation settles, and a later start or Stop sets the policy again.
         let mut policy = Ok(());
@@ -818,6 +836,9 @@ impl Service {
                     if state.stopped {
                         self.set_step(data, operation.id, Step::Completed)?;
                         continue;
+                    }
+                    if !start {
+                        return policy;
                     }
                     self.supervisor.check(&self.runtime(&state), false)?;
                     self.supervisor.prepare_start()?;
@@ -948,6 +969,9 @@ impl Service {
                     if state.stopped {
                         self.set_step(data, operation.id, Step::Returned)?;
                         continue;
+                    }
+                    if !start {
+                        return policy;
                     }
                     self.supervisor.check(&self.runtime(&state), false)?;
                     self.supervisor.prepare_start()?;
