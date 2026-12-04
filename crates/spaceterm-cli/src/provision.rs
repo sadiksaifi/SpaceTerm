@@ -167,6 +167,7 @@ pub fn run(command: &InternalCommand) -> Result<(), Error> {
         InternalCommand::Helper {
             operation,
             identity,
+            exited,
         } => {
             if identity != IDENTITY {
                 return Err(Error::Failure(Failure::new(Code::InvalidArguments)));
@@ -175,10 +176,12 @@ pub fn run(command: &InternalCommand) -> Result<(), Error> {
                 Some(operation) => {
                     let bytes = decode_id(operation)
                         .ok_or_else(|| Error::Failure(Failure::new(Code::InvalidArguments)))?;
-                    spaceterm_core::service::helper::run(
-                        IDENTITY,
-                        &spaceterm_core::service::operations::OperationId(bytes),
-                    )?;
+                    let operation = spaceterm_core::service::operations::OperationId(bytes);
+                    if *exited {
+                        spaceterm_core::service::helper::exited(IDENTITY, &operation)?;
+                    } else {
+                        spaceterm_core::service::helper::run(IDENTITY, &operation)?;
+                    }
                 }
                 None => spaceterm_core::service::helper::recover(IDENTITY)?,
             }

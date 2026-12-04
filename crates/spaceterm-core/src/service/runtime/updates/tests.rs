@@ -1065,6 +1065,83 @@ fn a_restart_the_fence_refuses_never_shows_in_the_facts() {
     });
 }
 
+/// The fence counts the silent restarts it refused because a process in the Core's service is
+/// outside the Core and its live Terminal Sessions.
+#[derive(Default)]
+struct Confined(Mutex<u32>);
+impl Restarter for Confined {
+    fn restart(self: Arc<Self>, _: Option<[u8; 32]>, _: Fence) -> Result<Launch, RestartRefusal> {
+        *self.0.lock().unwrap() += 1;
+        Err(RestartRefusal::Core(CoreError::CleanupUnresolved))
+    }
+}
+
+/// An escaped process may outlive its Terminal Session by days. The engine then looks again
+/// only after a while, and its facts stop promising a restart within the grace period.
+#[test]
+fn a_process_left_in_the_service_defers_the_silent_restart_without_retrying_each_watch() {
+    with_fixture_trust(|| {
+        let machine = machine("1.0.0");
+        let updates = Updates::open(machine.service.clone()).unwrap();
+        let confined = Arc::new(Confined::default());
+        let restarter: Arc<dyn Restarter> = confined.clone();
+        updates
+            .run(Arc::downgrade(&restarter), Arc::new(|_| Vec::new()), || {
+                None
+            })
+            .unwrap();
+        install(
+            &updates,
+            &machine,
+            "1.1.0",
+            Protocols::CURRENT,
+            Source::Feed,
+        )
+        .unwrap();
+        assert_eq!(updates.detailed().continuation, Some(Continuation::Soon));
+        let start = Instant::now();
+        updates.observe(sessions(0), start);
+        for second in 10..70 {
+            updates.observe(sessions(0), start + Duration::from_secs(second));
+        }
+        assert_eq!(*confined.0.lock().unwrap(), 1);
+        assert_eq!(updates.detailed().continuation, Some(Continuation::Unknown));
+        updates.observe(sessions(0), start + SILENT_GRACE + SILENT_RETRY);
+        assert_eq!(*confined.0.lock().unwrap(), 2);
+    });
+}
+
+/// A process that escaped after admission refuses the helper's final grant instead. The
+/// silent restart waits the same way.
+#[test]
+fn a_refused_final_grant_defers_the_silent_restart_like_a_refused_admission() {
+    with_fixture_trust(|| {
+        let machine = machine("1.0.0");
+        let updates = Updates::open(machine.service.clone()).unwrap();
+        let admitted = Arc::new(Admitted::default());
+        let restarter: Arc<dyn Restarter> = admitted.clone();
+        updates
+            .run(Arc::downgrade(&restarter), Arc::new(|_| Vec::new()), || {
+                None
+            })
+            .unwrap();
+        install(
+            &updates,
+            &machine,
+            "1.1.0",
+            Protocols::CURRENT,
+            Source::Feed,
+        )
+        .unwrap();
+        updates.confined();
+        assert_eq!(updates.detailed().continuation, Some(Continuation::Unknown));
+        let start = Instant::now();
+        updates.observe(sessions(0), start);
+        updates.observe(sessions(0), start + SILENT_GRACE);
+        assert!(admitted.0.lock().unwrap().is_empty());
+    });
+}
+
 #[test]
 fn a_restart_without_a_pending_version_shows_that_the_version_stays() {
     with_fixture_trust(|| {

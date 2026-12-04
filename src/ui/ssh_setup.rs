@@ -171,6 +171,7 @@ pub(crate) fn phase_detail(phase: SetupPhase, name: &str) -> SharedString {
         SetupPhase::Authenticating => "Signing in\u{2026}".into(),
         SetupPhase::Discovering => format!("Checking {name}\u{2026}").into(),
         SetupPhase::Installing => "Installing SpaceTerm Core\u{2026}".into(),
+        SetupPhase::Recovering => "Finishing the SpaceTerm Core update\u{2026}".into(),
         SetupPhase::Starting => "Starting SpaceTerm Core\u{2026}".into(),
         SetupPhase::Enrolling => "Pairing this device\u{2026}".into(),
         SetupPhase::Connecting => "Connecting over the network\u{2026}".into(),
@@ -292,6 +293,68 @@ pub(crate) fn problem(failure: &SetupFailure, name: &str) -> SetupProblem {
         ),
         SetupFailure::Cancelled => {
             SetupProblem::new(format!("Setup stopped before {n} was added."), true)
+        }
+        // The way back runs on that computer: its own CLI finishes the update once the
+        // processes left in the stopped service are gone.
+        SetupFailure::UpdateUnfinished { running } => SetupProblem {
+            explanation: if *running {
+                format!(
+                    "SpaceTerm Core on {n} is still stopping, so wait a moment and try again."
+                )
+            } else {
+                format!(
+                    "SpaceTerm couldn\u{2019}t finish the SpaceTerm Core update on {n} over SSH, so finish it on {n}, then try again."
+                )
+            }
+            .into(),
+            footnote: (!*running).then(|| {
+                let identity =
+                    crate::application_identity::ApplicationIdentity::current().directory_name();
+                format!(
+                    "On {n}, run {identity} start. If processes its Terminal Sessions left keep it from starting, SpaceTerm Core\u{2019}s guide to finishing an interrupted update explains how to end them."
+                )
+                .into()
+            }),
+            retry: true,
+        },
+        // A start on that computer finishes it. A released SpaceTerm Core stops itself to do so
+        // even while it runs, ending its Terminal Sessions, so the person is told first.
+        SetupFailure::UpdateAdmitted => {
+            let identity =
+                crate::application_identity::ApplicationIdentity::current().directory_name();
+            SetupProblem {
+                explanation: format!(
+                    "An update of SpaceTerm Core on {n} was confirmed but didn\u{2019}t finish, so finish it on {n}, then try again."
+                )
+                .into(),
+                footnote: Some(
+                    format!(
+                        "On {n}, run {identity} start. Finishing the update can stop SpaceTerm Core and end the Terminal Sessions running there, so save their work first."
+                    )
+                    .into(),
+                ),
+                retry: true,
+            }
+        }
+        // Only a start with no helper left settles the record. A restart of the service could
+        // leave processes its Terminal Sessions started in the stopped unit, which systemd won't
+        // start again, so the safe way is a restart of the computer.
+        SetupFailure::OperationUnsettled => {
+            let identity =
+                crate::application_identity::ApplicationIdentity::current().directory_name();
+            SetupProblem {
+                explanation: format!(
+                    "SpaceTerm Core on {n} is running but still lists an earlier operation as unfinished, so restart {n}, then try again."
+                )
+                .into(),
+                footnote: Some(
+                    format!(
+                        "Restarting {n} ends its Terminal Sessions and any other work on it. Afterwards, run {identity} start on {n}."
+                    )
+                    .into(),
+                ),
+                retry: true,
+            }
         }
         SetupFailure::Stopped { network } => SetupProblem {
             footnote: network_after(*network, n).map(Into::into),
@@ -421,6 +484,9 @@ fn unconfirmed_detail(operation: SetupOperation, n: &str) -> String {
         SetupOperation::Install => format!(
             "SpaceTerm couldn\u{2019}t confirm the installation on {n}, so try again to check whether it finished."
         ),
+        SetupOperation::Recovery => format!(
+            "SpaceTerm couldn\u{2019}t confirm that the SpaceTerm Core update on {n} finished, so try again to check."
+        ),
         SetupOperation::Start => format!(
             "SpaceTerm couldn\u{2019}t confirm that SpaceTerm Core started on {n}, so try again to check."
         ),
@@ -446,6 +512,37 @@ pub(crate) fn platform_name(os: &str, arch: &str) -> String {
 #[cfg(test)]
 mod connection_loss_tests {
     use super::*;
+
+    /// A server still stopping can finish by itself, so only an unfinished update that is no
+    /// longer running points at the steps on that computer, for this build's own service.
+    #[test]
+    fn an_unfinished_update_names_the_way_back_only_once_the_server_stopped() {
+        let stopping = problem(&SetupFailure::UpdateUnfinished { running: true }, "penguin");
+        assert!(stopping.retry && stopping.footnote.is_none());
+        let stopped = problem(
+            &SetupFailure::UpdateUnfinished { running: false },
+            "penguin",
+        );
+        let identity = crate::application_identity::ApplicationIdentity::current().directory_name();
+        let footnote = stopped.footnote.unwrap();
+        assert!(stopped.retry);
+        assert!(footnote.contains(&format!("run {identity} start")));
+        assert!(
+            !footnote.contains("systemctl"),
+            "a unit setup couldn't verify is never one to signal"
+        );
+        // Finishing an update that never stopped the server warns that it can end sessions.
+        let admitted = problem(&SetupFailure::UpdateAdmitted, "penguin");
+        let footnote = admitted.footnote.unwrap();
+        assert!(admitted.retry);
+        assert!(footnote.contains(&format!("run {identity} start")));
+        assert!(footnote.contains("end the Terminal Sessions"));
+        // A restart of the service could leave processes in its unit that block its start.
+        let unsettled = problem(&SetupFailure::OperationUnsettled, "penguin");
+        let footnote = unsettled.footnote.unwrap();
+        assert!(!footnote.contains("systemctl"));
+        assert!(footnote.contains(&format!("run {identity} start")));
+    }
 
     #[test]
     fn a_lost_install_connection_names_the_loss_and_keeps_the_effect_unconfirmed() {

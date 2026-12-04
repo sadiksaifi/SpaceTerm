@@ -95,6 +95,9 @@ pub(crate) enum RemoteFailure {
     Unverified,
     /// An earlier update on the server hasn't finished, so it takes no other.
     ActivationUnresolved,
+    /// Processes that left their Terminal Sessions on the server would outlive its Stop, so
+    /// nothing stopped. Only the person ends them.
+    EscapedProcesses,
     /// The server refused this device's pairing.
     Refused,
     /// The server answered in a way this SpaceTerm doesn't read.
@@ -115,6 +118,7 @@ impl RemoteFailure {
             "capacity" => Self::Capacity,
             "candidate_unverified" => Self::Unverified,
             "activation_unresolved" => Self::ActivationUnresolved,
+            "escaped_processes" => Self::EscapedProcesses,
             "authentication_refused"
             | "revoked"
             | "machine_identity_changed"
@@ -164,6 +168,9 @@ impl RemoteFailure {
             }
             Self::ActivationUnresolved => format!(
                 "An earlier update of {name} hasn\u{2019}t finished. Finish it on its own computer with \u{201C}spaceterm update\u{201D}."
+            ),
+            Self::EscapedProcesses => format!(
+                "Processes that left their Terminal Sessions on {name} would keep SpaceTerm Core from going, so nothing changed. End them or restart {name}, then try again."
             ),
             Self::Refused => {
                 format!("{name} didn\u{2019}t accept this device. Reconnect, then try again.")
@@ -359,6 +366,7 @@ fn tool_failure(error: LaneError) -> ToolFailure {
         RemoteFailure::Changed
         | RemoteFailure::Capacity
         | RemoteFailure::ActivationUnresolved
+        | RemoteFailure::EscapedProcesses
         | RemoteFailure::Protocol
         | RemoteFailure::Failed => ToolFailure::Failed,
     }

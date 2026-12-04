@@ -550,6 +550,13 @@ fn failure(error: CoreError) -> (&'static str, &'static str, bool) {
             "settings-local-server-state-cleanup-unresolved",
             true,
         ),
+        // Processes that left their Terminal Sessions kept a Restart or Uninstall from
+        // stopping anything. A check reads whether the person ended them.
+        CoreError::EscapedProcesses => (
+            "Processes remain",
+            "settings-local-server-state-escaped-processes",
+            true,
+        ),
         // The server is holding shared edit outcomes for clients that have not acknowledged
         // them. Another check reports whether they have since.
         CoreError::Capacity => ("At capacity", "settings-local-server-state-capacity", true),

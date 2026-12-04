@@ -238,6 +238,11 @@ impl Service {
             {
                 return Err(CoreError::Changed.into());
             }
+            // Nothing is forgotten, and the preview isn't spent, while a process its confirmation
+            // doesn't cover would keep the service from going. This is the removal's only such
+            // check: anything that starts after it descends from what the confirmation covers,
+            // so nothing after `forget` refuses for it.
+            self.refuse_uncovered()?;
             // Before the preview is spent, so the same confirmation can retry a failed `forget`.
             forget()?;
             data.remove(c"uninstall.json")?;
@@ -277,6 +282,8 @@ impl Service {
         let data = Directory::open(&self.paths.data, false)?;
         let _operation = data.lock("service.lock", false)?;
         data.verify_path(&self.paths.data)?;
+        // Pairings go only once the service can go too.
+        self.require_vacant()?;
         crate::direct::forget(&data)?;
         let installed = Self::state(&data)?.is_some();
         self.remove_locked(&data, installed, false)
@@ -292,7 +299,12 @@ impl Service {
         running: bool,
     ) -> Result<(), CoreError> {
         if installed {
-            self.apply_control_locked(data, control::Action::Uninstall, Some(running))?;
+            self.apply_control_locked(
+                data,
+                control::Action::Uninstall,
+                Some(running),
+                super::Cover::Checked,
+            )?;
         }
         self.remove_files()?;
         data.remove(c"service.json")

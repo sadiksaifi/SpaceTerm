@@ -12,8 +12,12 @@ mod macos;
 pub mod operations;
 mod registration;
 mod runtime;
+#[cfg(target_os = "linux")]
+pub(crate) mod tasks;
 pub mod tokens;
+mod unit;
 pub use runtime::updates;
+pub use unit::systemd_unit;
 mod uninstall;
 pub use runtime::{
     CandidateFiles, CandidateMetadata, CliLauncher, CliLink, Layout, bundle_identifier,
@@ -118,6 +122,38 @@ struct Run {
     token: [u8; 32],
 }
 
+/// A process left in the service's control group after its server exited, such as one that
+/// left a Terminal Session's session. Its ID and start time name one process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Leftover {
+    pid: i32,
+    /// The session the process is in.
+    session: i32,
+    start: u64,
+}
+
+/// The running server's process: when it started, on the clock [`Leftover::start`] uses, the
+/// session it leads, and the sessions its live Terminal Sessions' shells lead.
+#[derive(Clone, Debug, Eq, PartialEq)]
+struct ServerProcess {
+    start: u64,
+    session: i32,
+    sessions: Vec<i32>,
+}
+
+/// Which leftovers a Stop's own cleanup may end, after its server exited. Only processes that
+/// started no earlier than that server can be its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Cover {
+    /// A silent restart: the server's own session, such as a Git command it ran.
+    Own,
+    /// A confirmed Stop: also the sessions its confirmation named, its live Terminal Sessions'.
+    Confirmed,
+    /// A confirmed Restart, Update or Uninstall, which first refused while any process was
+    /// outside those sessions. Whatever started since descends from them, so all of it.
+    Checked,
+}
+
 /// Local owning-account authority. Construction only resolves account paths.
 #[derive(Clone)]
 pub struct Service {
@@ -153,6 +189,39 @@ trait Supervisor: Send + Sync {
     fn process(&self) -> Result<Option<u32>, CoreError> {
         Ok(None)
     }
+    /// The running server's process, as [`Self::end_leftovers`] covers what it started.
+    fn server_process(&self) -> Option<ServerProcess> {
+        None
+    }
+    /// Whether a Stop of the server is in progress: it was dispatched and the server has not
+    /// exited yet.
+    fn stopping(&self) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+    /// Whether the running service holds a process outside the server's session and its live
+    /// Terminal Sessions' sessions, such as one that left a Terminal Session or outlived it.
+    /// A confirmation covers none of those. A service whose server doesn't run counts any
+    /// process left in it.
+    fn foreign_processes(&self) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+    /// Whether any process remains in the service's control group. systemd refuses to start the
+    /// unit while one does. Unlike a reading of the group's processes, it can't miss one that
+    /// forked meanwhile.
+    fn occupied(&self) -> Result<bool, CoreError> {
+        Ok(false)
+    }
+    /// Ends the `covered` leftovers within a bound, first asking each to exit and then forcing
+    /// it, and returns how many processes remain in the service's control group, covered or
+    /// not. Only a stopped server's own service is touched.
+    fn end_leftovers(&self, _covered: &dyn Fn(&Leftover) -> bool) -> Result<usize, CoreError> {
+        Ok(0)
+    }
+    /// Whether the boot recovery entry is armed before Stop, which needs an entry that honors
+    /// automatic startup. Otherwise it is armed once the server is quiescent.
+    fn arms_before_stop(&self) -> bool {
+        false
+    }
     /// Registers a boot entry that runs the recovery helper of `runtime`, the previous
     /// version, so a power loss during an activation is finished by that version rather than
     /// by a Pending Version that may not start. The entry acts at the next boot or login.
@@ -162,6 +231,18 @@ trait Supervisor: Send + Sync {
     /// Removes the boot recovery entry once the activation settled.
     fn disarm_recovery(&self) -> Result<(), CoreError> {
         Ok(())
+    }
+    /// Whether the boot recovery entry is armed.
+    fn recovery_armed(&self) -> bool {
+        false
+    }
+    /// Whether the account's service manager is shutting down. It refuses new Starts then.
+    fn shutting_down(&self) -> bool {
+        false
+    }
+    /// Whether a service helper's transient unit is still active, its exit hook included.
+    fn helpers_running(&self) -> bool {
+        false
     }
     /// Replace only the admitted old definition or finish its exact already-published replacement.
     fn replace(&self, _previous: &Path, _candidate: &Path) -> Result<(), CoreError> {
@@ -558,7 +639,21 @@ impl Service {
             .iter()
             .any(|record| !record.state.terminal())
         {
-            return Err(CoreError::ServiceBusy);
+            // An update whose helper ended, with no helper left to settle its record, is an
+            // interrupted update for its owner to finish, not an operation still running.
+            let abandoned = Self::state(&data)?.is_some_and(|state| {
+                state
+                    .activation
+                    .as_ref()
+                    .is_some_and(activation::Operation::pending)
+            }) && data
+                .try_observation_lock(operations::HELPER_LOCK)?
+                .is_some();
+            return Err(if abandoned {
+                CoreError::ActivationUnresolved
+            } else {
+                CoreError::ServiceBusy
+            });
         }
         let Some(state) = Self::state(&data)? else {
             return Ok((ServiceStatus::default(), None));
@@ -685,6 +780,7 @@ impl Service {
         }
         self.check_stopped(state)?;
         self.prove_quiescent()?;
+        self.require_startable()?;
         state.run = None;
         data.read()?; // Unavailable or missing identity is never replaced by service controls.
         runtime::verify(&self.runtime(state), &self.identity)?;
@@ -747,7 +843,16 @@ impl Service {
         let _operation = data.lock("service.lock", false)?;
         let stopped = Self::state(&data)?.is_some_and(|state| state.stopped);
         let observed = (!stopped).then_some(false);
-        self.apply_control_locked(&data, control::Action::Stop, observed)
+        self.apply_control_locked(&data, control::Action::Stop, observed, Cover::Confirmed)
+    }
+    /// Remove Machine's Stop. It refuses while a process its confirmation doesn't cover runs,
+    /// and then ends everything the server's sessions left, so the service can go.
+    pub(crate) fn stop_for_removal(&self) -> Result<ServiceStatus, CoreError> {
+        let (data, _) = self.read()?.ok_or(CoreError::NotInstalled)?;
+        let _operation = data.lock("service.lock", false)?;
+        self.refuse_uncovered()?;
+        let running = self.supervisor.running()?;
+        self.apply_control_locked(&data, control::Action::Stop, Some(running), Cover::Checked)
     }
     /// Confirm an already completed Stop without issuing another native service action.
     pub fn stop_if_stopped(&self) -> Result<Option<ServiceStatus>, CoreError> {
@@ -791,7 +896,12 @@ impl Service {
         self.prove_quiescent()?;
         Ok(Some(status))
     }
-    fn stop_locked(&self, data: &Directory, state: &mut State) -> Result<(), CoreError> {
+    fn stop_locked(
+        &self,
+        data: &Directory,
+        state: &mut State,
+        cover: Cover,
+    ) -> Result<(), CoreError> {
         // Publication precedes all service-manager operations, so partial failure fails closed.
         {
             let _intent = data.lock("service-intent.lock", false)?;
@@ -801,8 +911,10 @@ impl Service {
         }
         self.supervisor
             .check(&self.runtime(state), state.removing)?;
+        let server = self.supervisor.server_process();
         self.supervisor.stop()?;
         self.wait_running(false)?;
+        self.end_leftovers(server, cover);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             *state = Self::state(data)?.ok_or(CoreError::StorageUnavailable)?;
@@ -829,13 +941,22 @@ impl Service {
     ) -> Result<ServiceStatus, CoreError> {
         let (data, _) = self.read()?.ok_or(CoreError::NotInstalled)?;
         let _operation = data.lock("service.lock", false)?;
-        self.apply_control_locked(&data, action, observed_running)
+        // A Restart must start again and an Uninstall must remove the service, and neither can
+        // while a process its confirmation doesn't cover remains. Stop alone ends nothing more.
+        let cover = if action == control::Action::Stop {
+            Cover::Confirmed
+        } else {
+            self.refuse_uncovered()?;
+            Cover::Checked
+        };
+        self.apply_control_locked(&data, action, observed_running, cover)
     }
     fn apply_control_locked(
         &self,
         data: &Directory,
         action: control::Action,
         observed_running: Option<bool>,
+        cover: Cover,
     ) -> Result<ServiceStatus, CoreError> {
         let recovering = Self::state(data)?.is_some_and(|s| {
             s.activation
@@ -862,6 +983,8 @@ impl Service {
         if action == control::Action::Restart && state.stopped {
             return Err(CoreError::Stopped);
         }
+        // A caller that passes `Cover::Checked` already refused, under the same service lock,
+        // while a process its confirmation doesn't cover remained.
         if action == control::Action::Stop && state.stopped {
             match self.snapshot(&state) {
                 Ok(status) => {
@@ -873,11 +996,14 @@ impl Service {
                 Err(error) => return Err(error),
             }
         }
-        self.stop_locked(data, &mut state)?;
+        self.stop_locked(data, &mut state, cover)?;
         match action {
             control::Action::Stop => {}
             control::Action::Restart => self.start_locked(data, &mut state, true)?,
             control::Action::Uninstall => {
+                // Processes left in the unit outlive its registration, which nothing could
+                // recover afterwards. The service stays until they are gone.
+                self.require_vacant()?;
                 state.removing = true;
                 data.write_json(c"service.json", &state)?;
                 self.supervisor.uninstall(&self.runtime(&state))?;
@@ -940,6 +1066,72 @@ impl Service {
             stopped: state.stopped,
             running,
         })
+    }
+    /// Ends what the stopped `server` left in its service, as `cover` allows. What remains is
+    /// reported, and blocks the next Start under [`Self::require_startable`].
+    fn end_leftovers(&self, server: Option<ServerProcess>, cover: Cover) {
+        let Some(server) = server else {
+            return;
+        };
+        let result = self.supervisor.end_leftovers(&|leftover: &Leftover| {
+            leftover.start >= server.start
+                && match cover {
+                    Cover::Own => leftover.session == server.session,
+                    Cover::Confirmed => {
+                        leftover.session == server.session
+                            || server.sessions.contains(&leftover.session)
+                    }
+                    Cover::Checked => true,
+                }
+        });
+        match result {
+            Ok(0) => {}
+            Ok(remaining) => eprintln!(
+                "SpaceTerm Core stopped, and {remaining} processes remain in its service."
+            ),
+            Err(_) => eprintln!(
+                "SpaceTerm Core stopped, and SpaceTerm couldn\u{2019}t end the processes its \
+                 Terminal Sessions left."
+            ),
+        }
+    }
+    /// Refuses with [`CoreError::CleanupUnresolved`] while processes remain in the stopped
+    /// service. systemd refuses to start the server's unit while they do, so no Start is
+    /// dispatched, or recorded as dispatched, before they are gone. Processes still exiting
+    /// get a moment.
+    fn require_startable(&self) -> Result<(), CoreError> {
+        // A Start the shutting-down manager refuses would still be recorded as dispatched, and
+        // never repeated. The boot entry dispatches it at the next start instead.
+        if self.supervisor.shutting_down() {
+            return Err(CoreError::ServiceBusy);
+        }
+        self.require_vacant()?;
+        if self.supervisor.shutting_down() {
+            return Err(CoreError::ServiceBusy);
+        }
+        Ok(())
+    }
+    /// Refuses with [`CoreError::CleanupUnresolved`] while processes remain in the service.
+    /// Processes still exiting get a moment.
+    fn require_vacant(&self) -> Result<(), CoreError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while self.supervisor.occupied()? {
+            if Instant::now() >= deadline {
+                return Err(CoreError::CleanupUnresolved);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
+    }
+    /// Refuses with [`CoreError::EscapedProcesses`], before anything stops, while the service
+    /// holds processes its confirmation doesn't cover: what it would end no longer matches
+    /// what was confirmed. They would outlive the Stop and keep the service from starting
+    /// again, or from going.
+    pub(crate) fn refuse_uncovered(&self) -> Result<(), CoreError> {
+        if self.supervisor.foreign_processes()? {
+            return Err(CoreError::EscapedProcesses);
+        }
+        Ok(())
     }
     fn wait_running(&self, desired: bool) -> Result<(), CoreError> {
         let deadline = Instant::now()

@@ -162,6 +162,10 @@ pub trait SessionProbe: Send + Sync {
     fn activity(&self) -> Option<spaceterm_core::idle_restart::Activity> {
         None
     }
+    /// The session ID the shell leads. `None` where the platform can't tell.
+    fn session(&self) -> Option<i32> {
+        None
+    }
 
     /// Reads the PTY foreground now. An unavailable read never proves the shell owns it.
     fn shell_foreground(&self) -> io::Result<bool> {

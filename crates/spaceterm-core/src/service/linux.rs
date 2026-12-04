@@ -41,22 +41,19 @@ impl UserService {
                 .executable(),
         );
         let executable = executable.to_str().ok_or(CoreError::RuntimeUnavailable)?;
-        // Unit strings have C escapes, percent specifiers, and (in ExecStart) dollar expansion.
-        let mut quoted = String::new();
-        for byte in executable.bytes() {
-            match byte {
-                b'%' => quoted.push_str("%%"),
-                b'$' => quoted.push_str("$$"),
-                b'\\' => quoted.push_str("\\\\"),
-                b'"' => quoted.push_str("\\\""),
-                0x20..=0x7e => quoted.push(char::from(byte)),
-                value => {
-                    use std::fmt::Write;
-                    let _ = write!(quoted, "\\x{value:02x}");
-                }
-            }
-        }
-        Ok(quoted)
+        Ok(super::unit::quote(executable))
+    }
+    /// The executable of `runtime`, unquoted.
+    fn executable(&self, runtime: &Path) -> Result<String, CoreError> {
+        let executable = runtime.join(
+            super::runtime::Layout::host(&self.identity)
+                .ok_or(CoreError::RuntimeUnavailable)?
+                .executable(),
+        );
+        executable
+            .to_str()
+            .map(str::to_owned)
+            .ok_or(CoreError::RuntimeUnavailable)
     }
     /// The recovery entry's unit name, beside the server's.
     fn recovery_name(&self) -> String {
@@ -70,12 +67,17 @@ impl UserService {
         Ok(format!("[Unit]\nDescription=SpaceTerm Core update recovery ({})\n\n[Service]\nType=oneshot\nExecStart=\"{quoted}\" internal helper --identity {}\nTimeoutStartSec=infinity\nUMask=0077\n\n[Install]\nWantedBy=default.target\n", self.identity, self.identity).into_bytes())
     }
     fn contents(&self, runtime: &Path) -> Result<Vec<u8>, CoreError> {
-        let quoted = self.exec(runtime)?;
-        // Only the main process gets SIGTERM. It closes admissions, drains started Git writes,
-        // and shuts down its Terminal Sessions before exiting. No manager SIGKILL bypasses that.
-        Ok(format!("[Unit]\nDescription=SpaceTerm Core ({})\nStartLimitIntervalSec=60\nStartLimitBurst=3\n\n[Service]\nType=exec\nExecStart=\"{quoted}\" internal serve --service --identity {}\nRestart=on-failure\nRestartSec=2\nTimeoutStopSec=infinity\nKillMode=mixed\nSendSIGKILL=no\nUMask=0077\n\n[Install]\nWantedBy=default.target\n", self.identity, self.identity).into_bytes())
+        Ok(super::unit::systemd_unit(&self.identity, &self.executable(runtime)?).into_bytes())
     }
     fn manager(&self, program: &str, args: &[OsString]) -> Result<Vec<u8>, CoreError> {
+        self.manager_within(program, args, Duration::from_secs(20))
+    }
+    fn manager_within(
+        &self,
+        program: &str,
+        args: &[OsString],
+        limit: Duration,
+    ) -> Result<Vec<u8>, CoreError> {
         let mut command = Command::new(program);
         command
             .arg("--user")
@@ -85,7 +87,7 @@ impl UserService {
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path=/run/user/{}/bus", self.uid),
             );
-        execute(&mut command)
+        super::command::execute(&mut command, limit)
     }
     fn systemctl(&self, args: &[&str]) -> Result<Vec<u8>, CoreError> {
         let mut arguments = vec!["--no-pager".into(), "--no-ask-password".into()];
@@ -94,6 +96,18 @@ impl UserService {
     }
     fn observation(&self) -> Result<Vec<(String, String)>, CoreError> {
         parse_observation(&self.systemctl(&["show", &self.name, UNIT_PROPERTIES])?)
+    }
+    /// The unit's control group, which the service manager keeps while processes remain in it.
+    fn group(&self) -> Result<Option<String>, CoreError> {
+        let bytes = self.systemctl(&["show", &self.name, "--property=ControlGroup", "--value"])?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| CoreError::ServiceUnavailable)?;
+        let group = text.trim_end_matches('\n');
+        if group.is_empty() {
+            return Ok(None);
+        }
+        super::tasks::valid_group(group)
+            .map(|group| Some(group.to_owned()))
+            .ok_or(CoreError::ServiceUnavailable)
     }
     fn linger(&self) -> Result<(), CoreError> {
         let bytes = command(
@@ -203,6 +217,33 @@ impl UserService {
             .map_err(|_| CoreError::StorageUnavailable)
     }
 }
+/// Whether the manager's `SystemState` reply leaves a Start in doubt: it is stopping, offline,
+/// or says anything other than a state in which it accepts one, or can't be read.
+fn manager_stopping(reply: Result<Vec<u8>, CoreError>) -> bool {
+    !reply.is_ok_and(|state| {
+        matches!(
+            state.trim_ascii(),
+            b"initializing" | b"starting" | b"running" | b"degraded" | b"maintenance"
+        )
+    })
+}
+
+/// How long each signal gives a confirmed operation's leftover processes to exit.
+const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
+
+/// Whether the server itself runs: an active unit or a main process. Processes left in the
+/// unit's control group after its server exited are leftovers, which [`Supervisor::leftovers`]
+/// reports apart. They hold no instance lock and no endpoint.
+fn server_running(state: &[(String, String)]) -> Result<bool, CoreError> {
+    if property(state, "LoadState")? == "not-found" {
+        return Ok(false);
+    }
+    if !matches!(property(state, "ActiveState")?, "inactive" | "failed") {
+        return Ok(true);
+    }
+    Ok(property(state, "MainPID")? != "0")
+}
+
 fn parse_observation(bytes: &[u8]) -> Result<Vec<(String, String)>, CoreError> {
     let text = std::str::from_utf8(bytes).map_err(|_| CoreError::ServiceUnavailable)?;
     text.lines()
@@ -289,18 +330,93 @@ impl Supervisor for UserService {
             super::remove_entry(&link)?;
             std::os::unix::fs::symlink(&unit, &link).map_err(|_| CoreError::StorageUnavailable)?;
         }
+        // The entry must survive the power loss it exists for, before Stop is dispatched.
+        for directory in [&self.directory, &wants] {
+            std::fs::File::open(directory)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|_| CoreError::StorageUnavailable)?;
+        }
         self.systemctl(&["daemon-reload"])?;
         Ok(())
     }
-    fn disarm_recovery(&self) -> Result<(), CoreError> {
-        super::remove_entry(
-            &self
+    /// The manager's own `SystemState`, which `show` reports with a successful exit, unlike
+    /// `is-system-running`. A state that can't be read counts as shutting down, so no Start is
+    /// recorded that the manager may refuse.
+    fn shutting_down(&self) -> bool {
+        // A one-shot boot entry gets one chance, so a passing failure to reach the manager is
+        // retried, all within one short budget, before the Start waits for the next one.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let arguments: Vec<OsString> = [
+            "--no-pager",
+            "--no-ask-password",
+            "show",
+            "--property=SystemState",
+            "--value",
+        ]
+        .map(OsString::from)
+        .into();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            let reply = self.manager_within("/usr/bin/systemctl", &arguments, left);
+            if reply.is_ok() || Instant::now() + Duration::from_millis(300) >= deadline {
+                return manager_stopping(reply);
+            }
+            std::thread::sleep(Duration::from_millis(300));
+        }
+    }
+    fn foreign_processes(&self) -> Result<bool, CoreError> {
+        let Some(group) = self.group()? else {
+            return Ok(false);
+        };
+        let Some(core) = self.process()?.and_then(|pid| i32::try_from(pid).ok()) else {
+            return self.occupied();
+        };
+        Ok(!super::tasks::confined_in(&group, core, &|members| {
+            super::tasks::live_sessions(members, core)
+        })?)
+    }
+    fn arms_before_stop(&self) -> bool {
+        true
+    }
+    fn helpers_running(&self) -> bool {
+        let pattern = format!("{}-service-*", self.identity);
+        self.systemctl(&[
+            "list-units",
+            "--plain",
+            "--no-legend",
+            "--state=active,activating,deactivating,reloading",
+            &pattern,
+        ])
+        // A listing that can't be read keeps what a helper may still run.
+        .map_or(true, |units| !units.trim_ascii().is_empty())
+    }
+    fn recovery_armed(&self) -> bool {
+        self.directory
+            .join(self.recovery_name())
+            .symlink_metadata()
+            .is_ok()
+            || self
                 .directory
                 .join("default.target.wants")
-                .join(self.recovery_name()),
-        )?;
-        super::remove_entry(&self.directory.join(self.recovery_name()))?;
-        self.systemctl(&["daemon-reload"])?;
+                .join(self.recovery_name())
+                .symlink_metadata()
+                .is_ok()
+    }
+    fn disarm_recovery(&self) -> Result<(), CoreError> {
+        let link = self
+            .directory
+            .join("default.target.wants")
+            .join(self.recovery_name());
+        let unit = self.directory.join(self.recovery_name());
+        let armed = link.symlink_metadata().is_ok() || unit.symlink_metadata().is_ok();
+        super::remove_entry(&link)?;
+        super::remove_entry(&unit)?;
+        if armed {
+            self.systemctl(&["daemon-reload"])?;
+        }
         Ok(())
     }
     fn replace(&self, previous: &Path, candidate: &Path) -> Result<(), CoreError> {
@@ -437,18 +553,7 @@ impl Supervisor for UserService {
         Ok(())
     }
     fn running(&self) -> Result<bool, CoreError> {
-        let state = self.observation()?;
-        if property(&state, "LoadState")? == "not-found" {
-            return Ok(false);
-        }
-        if !matches!(property(&state, "ActiveState")?, "inactive" | "failed") {
-            return Ok(true);
-        }
-        let tasks = property(&state, "TasksCurrent")?;
-        if !matches!(tasks, "0" | "[not set]") {
-            return Ok(true);
-        }
-        Ok(property(&state, "MainPID")? != "0")
+        server_running(&self.observation()?)
     }
     fn process(&self) -> Result<Option<u32>, CoreError> {
         let state = self.observation()?;
@@ -456,6 +561,88 @@ impl Supervisor for UserService {
             .parse::<u32>()
             .ok()
             .filter(|pid| *pid > 0))
+    }
+    fn server_process(&self) -> Option<ServerProcess> {
+        let pid = i32::try_from(self.process().ok()??).ok()?;
+        let task = super::tasks::task(pid).ok()??;
+        // Read now, before Stop ends them: the sessions a confirmation covers.
+        let sessions = self
+            .group()
+            .ok()
+            .flatten()
+            .and_then(|group| super::tasks::members(&group, false).ok())
+            .map(|members| super::tasks::live_sessions(&members, pid))
+            .unwrap_or_default();
+        Some(ServerProcess {
+            start: task.start,
+            session: task.session,
+            sessions,
+        })
+    }
+    /// cgroup v2 keeps `populated` for the whole subtree, so a process that forked while the
+    /// group was listed still counts.
+    fn occupied(&self) -> Result<bool, CoreError> {
+        let Some(group) = self.group()? else {
+            return Ok(false);
+        };
+        // Without a hierarchy to read, nothing proves the unit empty.
+        super::tasks::Hierarchy::current()
+            .map_err(|_| CoreError::CleanupUnresolved)?
+            .populated(&group)
+    }
+    fn stopping(&self) -> Result<bool, CoreError> {
+        Ok(property(&self.observation()?, "ActiveState")? == "deactivating")
+    }
+    /// Signals each covered process through its process descriptor, only while the unit is
+    /// SpaceTerm's own, its server stopped and the process is still in the unit's group. Each
+    /// pass keeps reading the group while it waits and signals every covered process it finds,
+    /// so one that a covered process started meanwhile, such as in its SIGTERM handler, ends
+    /// as well.
+    fn end_leftovers(&self, covered: &dyn Fn(&Leftover) -> bool) -> Result<usize, CoreError> {
+        let state = self.observation()?;
+        if !loaded_definition(&state, &self.registration().path())? {
+            return Ok(0);
+        }
+        if server_running(&state)? {
+            return Err(CoreError::CleanupUnresolved);
+        }
+        let Some(group) = self.group()? else {
+            return Ok(0);
+        };
+        let current = || -> Result<Vec<super::tasks::Task>, CoreError> {
+            Ok(super::tasks::members(&group, false)?
+                .into_iter()
+                .filter(|task| {
+                    covered(&Leftover {
+                        pid: task.pid,
+                        session: task.session,
+                        start: task.start,
+                    })
+                })
+                .collect())
+        };
+        for signal in [libc::SIGTERM, libc::SIGKILL] {
+            let deadline = Instant::now() + LEFTOVER_GRACE;
+            let mut signalled = Vec::new();
+            // A process that forks and exits while the group is read can hide its child from
+            // one reading, so a phase ends only once two readings in a row find nothing.
+            let mut empty = 0;
+            loop {
+                let remaining = current()?;
+                empty = if remaining.is_empty() { empty + 1 } else { 0 };
+                if empty == 2 || Instant::now() >= deadline {
+                    break;
+                }
+                for task in remaining {
+                    if !signalled.contains(&(task.pid, task.start)) {
+                        super::tasks::signal(&task, &group, signal);
+                        signalled.push((task.pid, task.start));
+                    }
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Ok(super::tasks::members(&group, false)?.len())
     }
     fn enable_linger(&self, authorization: LingerAuthorization) -> Result<(), CoreError> {
         match self.linger() {
@@ -547,6 +734,44 @@ mod tests {
         }
     }
 
+    /// systemd keeps an escaped Terminal Session process in the inactive unit's group, as
+    /// Debian 13's systemd 257 reported after a Stop. Only the server itself counts as running.
+    /// `is-system-running` exits nonzero while the manager stops, so only the `SystemState`
+    /// property reads that state. Anything unreadable defers a Start.
+    #[test]
+    fn only_a_running_or_starting_manager_admits_a_start() {
+        for (reply, stopping) in [
+            (Ok(b"running\n".to_vec()), false),
+            (Ok(b"degraded\n".to_vec()), false),
+            (Ok(b"starting\n".to_vec()), false),
+            (Ok(b"stopping\n".to_vec()), true),
+            (Ok(b"offline\n".to_vec()), true),
+            (Ok(b"\n".to_vec()), true),
+            (Err(CoreError::ServiceUnavailable), true),
+        ] {
+            assert_eq!(manager_stopping(reply.clone()), stopping, "{reply:?}");
+        }
+    }
+
+    #[test]
+    fn processes_left_in_an_inactive_unit_are_not_its_server_running() {
+        let observe = |active: &str, pid: &str, tasks: &str| {
+            parse_observation(
+                format!(
+                    "LoadState=loaded\nActiveState={active}\nMainPID={pid}\nTasksCurrent={tasks}\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        assert_eq!(server_running(&observe("inactive", "0", "2")), Ok(false));
+        assert_eq!(server_running(&observe("failed", "0", "1")), Ok(false));
+        assert_eq!(server_running(&observe("inactive", "0", "0")), Ok(false));
+        assert_eq!(server_running(&observe("deactivating", "0", "2")), Ok(true));
+        assert_eq!(server_running(&observe("inactive", "42", "1")), Ok(true));
+        assert_eq!(server_running(&observe("active", "42", "1")), Ok(true));
+    }
+
     #[test]
     fn fresh_inactive_registration_starts_without_resetting_an_unloaded_unit() {
         let mut manager = StartManager::new("inactive", "success");
@@ -613,6 +838,88 @@ mod tests {
         manager.observation = Ok(b"LoadState=not-found\n".to_vec());
         assert_eq!(manager.run(), Ok(()));
         assert_eq!(manager.commands(), ["show", "start"]);
+    }
+
+    impl UserService {
+        /// The processes in the service's control group.
+        fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
+            let Some(group) = self.group()? else {
+                return Ok(Vec::new());
+            };
+            Ok(crate::service::tasks::members(&group, false)?
+                .into_iter()
+                .map(|task| Leftover {
+                    pid: task.pid,
+                    session: task.session,
+                    start: task.start,
+                })
+                .collect())
+        }
+    }
+
+    /// A Terminal Session process that leaves its session stays in the Core's unit after Stop,
+    /// as on Debian 13. This runs a fixture unit with the Core's kill policy under the real user
+    /// manager: Stop finishes once the server exits, the escaped process is a leftover, and a
+    /// confirmed cleanup ends it.
+    #[test]
+    #[ignore = "starts a fixture unit in the user manager; run on Linux with systemd"]
+    fn an_escaped_session_process_is_a_leftover_that_never_holds_stop() {
+        let suffix =
+            u64::from_be_bytes(crate::protocol::random().unwrap()[..8].try_into().unwrap());
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+        let service = UserService {
+            directory: home.join(".config/systemd/user"),
+            name: format!("spaceterm-leftover-probe-{suffix:x}.service"),
+            identity: "spaceterm-development".into(),
+            uid: unsafe { libc::geteuid() },
+        };
+        struct Unit<'a>(&'a UserService);
+        impl Drop for Unit<'_> {
+            fn drop(&mut self) {
+                let _ = self
+                    .0
+                    .systemctl(&["kill", "--signal=SIGKILL", &self.0.name]);
+                let _ = std::fs::remove_file(self.0.registration().path());
+                let _ = self.0.systemctl(&["daemon-reload"]);
+            }
+        }
+        std::fs::create_dir_all(&service.directory).unwrap();
+        std::fs::write(
+            service.registration().path(),
+            "[Service]\nType=exec\nExecStart=/bin/sh -c 'setsid /bin/sleep 600 </dev/null >/dev/null 2>&1 & exec /bin/sleep 600'\nTimeoutStopSec=infinity\nKillMode=mixed\nSendSIGKILL=no\n",
+        )
+        .unwrap();
+        let _unit = Unit(&service);
+        service.systemctl(&["daemon-reload"]).unwrap();
+        service.systemctl(&["start", &service.name]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while service.leftovers().unwrap().len() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the escaped process never started"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let started = service.server_process().unwrap().start;
+        service
+            .systemctl(&["--no-block", "stop", &service.name])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while service.running().unwrap() {
+            assert!(
+                Instant::now() < deadline,
+                "a leftover process held the stopped server running"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let leftovers = service.leftovers().unwrap();
+        assert_eq!(leftovers.len(), 1, "the escaped process stays in the unit");
+        assert!(leftovers[0].start >= started);
+        assert_eq!(
+            service.end_leftovers(&|leftover| leftovers.contains(leftover)),
+            Ok(0)
+        );
+        assert!(service.leftovers().unwrap().is_empty());
     }
 
     #[test]

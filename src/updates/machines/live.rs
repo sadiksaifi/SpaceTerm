@@ -1255,6 +1255,7 @@ pub(crate) fn failure_of_code(code: &str) -> ActionFailure {
         "outcome_unconfirmed" | "cleanup_unresolved" => ActionFailure::Unconfirmed,
         "login_item_off" => ActionFailure::LoginItemOff,
         "disk_full" => ActionFailure::DiskFull,
+        "escaped_processes" => ActionFailure::EscapedProcesses,
         "feed_unreachable"
         | "proxy_unreachable"
         | "unreachable"

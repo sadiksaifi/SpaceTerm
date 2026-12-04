@@ -136,6 +136,7 @@ enum SheetAction {
     Install,
     Start,
     AllowNetwork,
+    FinishUpdate,
     TryAgain,
     Back,
     StartAgain,
@@ -152,6 +153,7 @@ impl SheetAction {
             Self::Install => "Install",
             Self::Start => "Start SpaceTerm Core",
             Self::AllowNetwork => "Allow",
+            Self::FinishUpdate => "Finish Update",
             Self::TryAgain => "Try Again",
             Self::Back => "Back",
             Self::StartAgain => "Start Again",
@@ -168,6 +170,7 @@ impl SheetAction {
             Self::Install => "add-server-install",
             Self::Start => "add-server-start",
             Self::AllowNetwork => "add-server-allow-network",
+            Self::FinishUpdate => "add-server-finish-update",
             Self::TryAgain => "add-server-try-again",
             Self::Back => "add-server-back",
             Self::StartAgain => "add-server-start-again",
@@ -194,7 +197,11 @@ impl SheetAction {
             | Self::StartAgain => action
                 .with_emphasis(ModalActionEmphasis::Prominent)
                 .default_action(true),
-            Self::Withdraw => action.with_intent(ModalActionIntent::Destructive),
+            // Finishing may end processes the stopped Core's Terminal Sessions left, so Cancel
+            // stays the default, as for a Core restart.
+            Self::Withdraw | Self::FinishUpdate => {
+                action.with_intent(ModalActionIntent::Destructive)
+            }
             _ => action,
         }
     }
@@ -808,11 +815,22 @@ impl AddMachineSheet {
                         format!("Allow Network Access on {}?", quoted(&setup.destination)),
                         SheetAction::AllowNetwork,
                     ),
+                    SetupOffer::Recovery { .. } => (
+                        format!(
+                            "Finish the SpaceTerm Core update on {}?",
+                            quoted(&setup.destination)
+                        ),
+                        SheetAction::FinishUpdate,
+                    ),
                 };
                 Shape {
                     title: title.into(),
                     actions: vec![action, SheetAction::Cancel],
-                    focus: FocusTarget::Action(action),
+                    focus: FocusTarget::Action(if action == SheetAction::FinishUpdate {
+                        SheetAction::Cancel
+                    } else {
+                        action
+                    }),
                 }
             }
             Stage::SettingUp { cancelling, .. } => {
@@ -1147,7 +1165,10 @@ impl AddMachineSheet {
             SheetAction::SetUp => self.set_up_typed(window, cx),
             SheetAction::Join => self.join(window, cx),
             // The person approves exactly the step setup waits on, and setup goes on.
-            SheetAction::Install | SheetAction::Start | SheetAction::AllowNetwork => {
+            SheetAction::Install
+            | SheetAction::Start
+            | SheetAction::AllowNetwork
+            | SheetAction::FinishUpdate => {
                 if let Stage::SettingUp {
                     offer: offer @ Some(_),
                     network_allowed,
@@ -2411,6 +2432,22 @@ fn offer_lines(offer: &SetupOffer) -> Vec<SharedString> {
                     lines.push("Network access is off on that machine. Allowing turns it on.".into());
                 }
                 _ => {}
+            }
+            lines
+        }
+        SetupOffer::Recovery { processes } => {
+            let mut lines = vec![SharedString::from(
+                "An update stopped SpaceTerm Core there and didn\u{2019}t start it again. Finishing starts the new version, or the version it ran before if the new one doesn\u{2019}t start. Its Workspaces and pairings stay.",
+            )];
+            match processes {
+                0 => {}
+                1 => lines.push(
+                    "This ends 1 process that its ended Terminal Sessions left running.".into(),
+                ),
+                count => lines.push(
+                    format!("This ends {count} processes that its ended Terminal Sessions left running.")
+                        .into(),
+                ),
             }
             lines
         }

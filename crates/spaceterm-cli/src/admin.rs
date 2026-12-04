@@ -696,9 +696,9 @@ pub fn offline_receipts(context: &Context<'_>) -> Vec<RecoveredOperation> {
             let record = ledger.resolve_now(&id).ok()??;
             let (state, code) = match record.state {
                 State::Done => (RecoveredState::Applied, None),
-                State::Failed { code } => (
+                State::Failed { code, detail } => (
                     RecoveredState::Refused,
-                    Some(contract::from_lane_code(&code).code),
+                    Some(contract::from_lane_code(detail.as_deref().unwrap_or(&code)).code),
                 ),
                 State::NotPerformed(_) => (RecoveredState::Refused, Some(Code::OperationFailed)),
                 _ => (RecoveredState::Unknown, None),

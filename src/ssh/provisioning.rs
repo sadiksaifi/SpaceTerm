@@ -43,6 +43,19 @@ use spaceterm_core::{
 };
 
 const OBSERVATION: Duration = Duration::from_secs(15);
+/// How long finishing an interrupted update may run: ending leftovers, then a helper that may
+/// wait out a Pending Version's 60-second readiness deadline and a return to the previous one.
+const RECOVERY: Duration = Duration::from_secs(240);
+/// The exit status a CLI step reports for an outcome SpaceTerm couldn't confirm, such as an
+/// activation or a Stop's cleanup left unresolved. Discovery reads it as an interrupted update.
+const DISCOVERY_UNRESOLVED: i32 = 7;
+/// How long discovery reports busy before setup checks for an update whose helper ended.
+const BUSY_INSPECTION: Duration = Duration::from_secs(10);
+/// How long setup waits for an interrupted update that a helper still works on, or whose
+/// server still stops, to settle before it offers to finish it.
+const RECOVERY_WAIT: Duration = Duration::from_secs(180);
+/// The most leftover processes recovery lists for the person to end.
+const MAX_LEFTOVERS: usize = 256;
 const MAX_DISCOVERY: usize = 16 * 1024;
 const MAX_ARTIFACT: u64 = 256 * 1024 * 1024;
 
@@ -61,6 +74,21 @@ pub(crate) enum SetupOffer {
         current: Option<SocketAddr>,
         enabled: bool,
     },
+    /// An update stopped SpaceTerm Core and never started it again. Finishing starts its Pending
+    /// Version or returns to the version it ran before, and first ends the `processes` that its
+    /// ended Terminal Sessions left in its service.
+    Recovery {
+        processes: usize,
+    },
+}
+
+/// One step of finishing an interrupted update over SSH.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum RecoveryStep {
+    /// Reads whether the server runs and which processes remain in its service. Changes nothing.
+    Inspect,
+    /// Ends the processes it reads on standard input, then runs the recovery helper.
+    Finish,
 }
 
 /// Waits for consent on the setup worker, returning false when declined or cancelled.
@@ -81,6 +109,8 @@ pub(crate) enum SetupPhase {
     Authenticating,
     Discovering,
     Installing,
+    /// Finishing an update that stopped SpaceTerm Core.
+    Recovering,
     Starting,
     Enrolling,
     Connecting,
@@ -97,6 +127,8 @@ impl SetupProgress {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SetupOperation {
     Install,
+    /// Finishing an interrupted update.
+    Recovery,
     Start,
     Enrollment,
     Save,
@@ -156,6 +188,17 @@ pub(crate) enum SetupFailure {
     Refused(RefusalKind),
     Unavailable(UnavailableKind),
     Unconfirmed(SetupOperation),
+    /// An update stopped SpaceTerm Core and setup couldn't finish it over SSH. `running` says
+    /// the server is still stopping, so nothing was tried.
+    UpdateUnfinished {
+        running: bool,
+    },
+    /// An update was confirmed, but its helper ended before it stopped SpaceTerm Core. Finishing
+    /// it on that computer can stop SpaceTerm Core and end its Terminal Sessions.
+    UpdateAdmitted,
+    /// SpaceTerm Core runs, but its record of an earlier operation whose helper ended stays
+    /// unsettled, so it reports itself busy. A start of SpaceTerm Core with no helper left settles it.
+    OperationUnsettled,
 }
 /// What setup left Network Access as when this computer couldn't reach SpaceTerm Core.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -366,9 +409,44 @@ impl<A: SshProcessAdapter> NativeSshSetup<A> {
             session.authorize_linger(&ssh_cancellation)?;
         }
         let mut discovered = session.discover(&ssh_cancellation)?;
+        // Whether setup offered to finish an interrupted update, and whether it acted.
+        let mut recovered = None;
+        let mut waiting = None;
         let discovery = loop {
             match discovered {
                 Discovery::Existing(discovery) => break discovery,
+                // An update stopped SpaceTerm Core there and never started it again. Setup
+                // offers to finish it once, then reads the computer again. While a helper or
+                // its exit hook still works on it, or its server still stops, setup waits.
+                Discovery::Interrupted if recovered.is_none() => {
+                    match session.recover(
+                        request.approvals.as_ref(),
+                        &ssh_cancellation,
+                        progress,
+                    )? {
+                        Recovery::Waiting => {
+                            // One deadline covers the wait and every discovery within it.
+                            let until =
+                                *waiting.get_or_insert_with(|| Instant::now() + RECOVERY_WAIT);
+                            if Instant::now() >= until {
+                                return Err(SetupFailure::UpdateUnfinished { running: true });
+                            }
+                            session.pause(&ssh_cancellation, BUSY_INSPECTION / 5)?;
+                            discovered = session.discover_until(&ssh_cancellation, until, true)?;
+                            continue;
+                        }
+                        Recovery::Acted => recovered = Some(true),
+                        Recovery::Settled => recovered = Some(false),
+                    }
+                    discovered = session.discover(&ssh_cancellation)?;
+                }
+                Discovery::Interrupted => {
+                    return Err(if recovered == Some(true) {
+                        SetupFailure::UpdateUnfinished { running: false }
+                    } else {
+                        SetupFailure::Unavailable(UnavailableKind::ServiceUnavailable)
+                    });
+                }
                 Discovery::NeedsInstallation {
                     account,
                     target,
@@ -444,7 +522,7 @@ impl<A: SshProcessAdapter> NativeSshSetup<A> {
             )?;
             let current = match session.discover(&ssh_cancellation)? {
                 Discovery::Existing(current) => current,
-                Discovery::NeedsInstallation { .. } => {
+                Discovery::NeedsInstallation { .. } | Discovery::Interrupted => {
                     return Err(SetupFailure::Refused(RefusalKind::MachineChanged));
                 }
             };
@@ -1012,24 +1090,168 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             .map(|reply| reply.restored)
     }
     fn discover(&self, cancellation: &CancellationToken) -> Result<Discovery, SetupFailure> {
+        self.discover_until(
+            cancellation,
+            Instant::now() + Duration::from_secs(180),
+            false,
+        )
+    }
+    /// [`Self::discover`] until `deadline`. `interrupted` says setup already found an
+    /// interrupted update, so a discovery still busy at the deadline reports that update.
+    fn discover_until(
+        &self,
+        cancellation: &CancellationToken,
+        deadline: Instant,
+        interrupted: bool,
+    ) -> Result<Discovery, SetupFailure> {
         // Remove Machine loses its lane at shutdown, before its helper removes the runtime.
         // Re-enter discovery until that admitted work is settled; never offer the old runtime.
-        let deadline = Instant::now() + Duration::from_secs(180);
+        // A released runtime reports busy while the record of a helper that ended stays
+        // unsettled. A stopped update with no helper left is an interrupted update.
+        let mut inspect_at = Instant::now() + BUSY_INSPECTION;
+        let mut stopping = false;
         loop {
             self.check_cancelled(cancellation)?;
             let output = self.read_output("ssh-discover", cancellation)?;
             if output.exit.is_success() {
                 return parse_discovery(&output.stdout);
             }
-            if output.exit.code() != Some(i32::from(spaceterm_core::provisioning::DISCOVERY_BUSY))
-                || Instant::now() >= deadline
-            {
+            if output.exit.code() == Some(DISCOVERY_UNRESOLVED) {
+                return Ok(Discovery::Interrupted);
+            }
+            if output.exit.code() != Some(i32::from(spaceterm_core::provisioning::DISCOVERY_BUSY)) {
                 return Err(SetupFailure::Unavailable(
                     UnavailableKind::ServiceUnavailable,
                 ));
             }
+            // An interrupted update still stopping says what busy means here.
+            if Instant::now() >= deadline {
+                return Err(if stopping || interrupted {
+                    SetupFailure::UpdateUnfinished { running: true }
+                } else {
+                    SetupFailure::Unavailable(UnavailableKind::ServiceUnavailable)
+                });
+            }
+            if Instant::now() >= inspect_at {
+                inspect_at = Instant::now() + BUSY_INSPECTION;
+                match self.inspect(cancellation)? {
+                    Inspection::Stopped { .. } => return Ok(Discovery::Interrupted),
+                    Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
+                    Inspection::Admitted => return Err(SetupFailure::UpdateAdmitted),
+                    Inspection::Local => {
+                        return Err(SetupFailure::UpdateUnfinished { running: false });
+                    }
+                    Inspection::Stopping => stopping = true,
+                    Inspection::None | Inspection::Busy => {}
+                }
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
+    }
+    /// Reads what the stopped service holds, changing nothing.
+    fn inspect(&self, cancellation: &CancellationToken) -> Result<Inspection, SetupFailure> {
+        let inspect = self.command(
+            &self
+                .config
+                .bootstrap
+                .recovery(identity(), RecoveryStep::Inspect),
+        )?;
+        let output = run_captured_process(
+            &self.config.adapter,
+            &inspect,
+            &self.environment,
+            Vec::new(),
+            MAX_DISCOVERY,
+            cancellation,
+            Instant::now() + OBSERVATION,
+        )
+        .map_err(|error| self.process_failure(error))?;
+        // A probe that fails, as when the installation went away meanwhile, says nothing.
+        if !output.exit.is_success() {
+            return Ok(Inspection::None);
+        }
+        parse_inspection(&output.stdout)
+    }
+    /// Finishes an update that stopped SpaceTerm Core and never started it again. It reads what
+    /// the stopped service holds, asks the person, then ends only the processes they agreed to
+    /// end and runs the approved installation's recovery helper. A server that still runs is
+    /// left alone, because recovery never Stops it again. Reports whether it ran anything, or
+    /// whether the update is still settling.
+    fn recover(
+        &self,
+        approvals: &dyn SetupApprovalHandler,
+        cancellation: &CancellationToken,
+        progress: &SetupProgress,
+    ) -> Result<Recovery, SetupFailure> {
+        let (leftovers, unit) = match self.inspect(cancellation)? {
+            Inspection::Stopping | Inspection::Busy => return Ok(Recovery::Waiting),
+            Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
+            Inspection::Admitted => return Err(SetupFailure::UpdateAdmitted),
+            // Nothing here is SpaceTerm's to end or start over SSH.
+            Inspection::Local => return Err(SetupFailure::UpdateUnfinished { running: false }),
+            // The update settled after discovery read it, as when another client finished it,
+            // so discovery reads the computer again.
+            Inspection::None => return Ok(Recovery::Settled),
+            Inspection::Stopped { leftovers, unit } => (leftovers, unit),
+        };
+        // Only the unit SpaceTerm Core writes, byte for byte, is SpaceTerm's to act on.
+        let (digest, server) = unit;
+        if digest != unit_digest(&server) {
+            return Err(SetupFailure::UpdateUnfinished { running: false });
+        }
+        let unit = Some(digest);
+        self.approve(
+            approvals,
+            SetupOffer::Recovery {
+                processes: leftovers.len(),
+            },
+            cancellation,
+        )?;
+        progress.report(SetupPhase::Recovering);
+        let finish = self.command(
+            &self
+                .config
+                .bootstrap
+                .recovery(identity(), RecoveryStep::Finish),
+        )?;
+        let input = unit
+            .map(|digest| format!("unit {digest}\n"))
+            .into_iter()
+            .chain(
+                leftovers
+                    .iter()
+                    .map(|(pid, start)| format!("{pid} {start}\n")),
+            )
+            .collect::<String>()
+            .into_bytes();
+        run_captured_effect(
+            &self.config.adapter,
+            &finish,
+            &self.environment,
+            input,
+            MAX_DISCOVERY,
+            cancellation,
+            Instant::now() + RECOVERY,
+        )
+        .map_err(|error| match error {
+            CapturedEffectError::NotAdmitted(error) => self.process_failure(error),
+            CapturedEffectError::Unconfirmed => SetupFailure::Unconfirmed(SetupOperation::Recovery),
+            CapturedEffectError::ConnectionLost => {
+                SetupFailure::ConnectionLost(Some(SetupOperation::Recovery))
+            }
+        })?;
+        // Whether it finished is what discovery reads next, whatever the helper reported.
+        self.completed_effect.set(Some(SetupOperation::Recovery));
+        Ok(Recovery::Acted)
+    }
+    /// Waits `delay` unless setup is cancelled meanwhile.
+    fn pause(&self, cancellation: &CancellationToken, delay: Duration) -> Result<(), SetupFailure> {
+        let until = Instant::now() + delay;
+        while Instant::now() < until {
+            self.check_cancelled(cancellation)?;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
     /// Reads what the computer is, changing nothing.
     fn preflight(&self, cancellation: &CancellationToken) -> Result<Preflight, SetupFailure> {
@@ -1296,6 +1518,8 @@ fn map_core_error(error: CoreError) -> SetupFailure {
 
 pub(crate) trait SshCoreBootstrap: Send + Sync {
     fn locator(&self, identity: &str, action: &str, missing: bool) -> String;
+    /// The script of one step of finishing an interrupted update.
+    fn recovery(&self, identity: &str, step: RecoveryStep) -> String;
     fn install(
         &self,
         identity: &str,
@@ -1304,7 +1528,6 @@ pub(crate) trait SshCoreBootstrap: Send + Sync {
         digest: &str,
     ) -> String;
 }
-
 /// Signed server packages captured by host composition.
 #[derive(Clone)]
 pub(crate) struct CoreArtifactCatalog {
@@ -1442,6 +1665,9 @@ fn platform(target: &str) -> Result<(String, String), SetupFailure> {
 }
 enum Discovery {
     Existing(Box<AccountDiscovery>),
+    /// An update stopped SpaceTerm Core and didn't finish: discovery couldn't confirm its
+    /// outcome.
+    Interrupted,
     NeedsInstallation {
         account: u32,
         target: String,
@@ -1484,6 +1710,109 @@ fn parse_discovery(bytes: &[u8]) -> Result<Discovery, SetupFailure> {
     }
     Ok(Discovery::Existing(Box::new(discovery)))
 }
+/// What setup's recovery did with an interrupted update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Recovery {
+    /// It ended what the person agreed to and ran the recovery helper.
+    Acted,
+    /// The update settled before the person was asked.
+    Settled,
+    /// A helper or its exit hook still works on the update, or its server still stops.
+    Waiting,
+}
+
+/// What the stopped service holds, as recovery's inspection reads it.
+#[derive(Debug, Eq, PartialEq)]
+enum Inspection {
+    /// No unfinished update.
+    None,
+    /// A confirmed update whose helper ended before it stopped the server.
+    Admitted,
+    /// An unfinished update that only the steps on that computer can finish.
+    Local,
+    /// The server is still stopping.
+    Stopping,
+    /// A service helper or the recovery entry is still at work.
+    Busy,
+    /// The update settled and SpaceTerm Core runs, but a record of a helper that ended stays
+    /// unsettled.
+    Unsettled,
+    /// The server stopped and the update can finish here. `leftovers` remain in its service by
+    /// ID and start time. `unit` is the unit file's SHA-256 and the server it runs.
+    Stopped {
+        leftovers: Vec<(u32, u64)>,
+        unit: (String, String),
+    },
+}
+
+/// The SHA-256 of the unit SpaceTerm Core writes to run `server`, in lowercase hex.
+fn unit_digest(server: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(spaceterm_core::service::systemd_unit(identity(), server).as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
+    let unavailable = SetupFailure::Unavailable(UnavailableKind::ServiceUnavailable);
+    let text = std::str::from_utf8(bytes).map_err(|_| unavailable.clone())?;
+    let mut lines = text.lines();
+    let state = lines.next();
+    let alone = |inspection| {
+        if lines.clone().next().is_none() {
+            Ok(inspection)
+        } else {
+            Err(unavailable.clone())
+        }
+    };
+    match state {
+        Some("none") => return alone(Inspection::None),
+        Some("admitted") => return alone(Inspection::Admitted),
+        Some("local") => return alone(Inspection::Local),
+        Some("stopping") => return alone(Inspection::Stopping),
+        Some("busy") => return alone(Inspection::Busy),
+        Some("unsettled") => return alone(Inspection::Unsettled),
+        Some("stopped") => {}
+        _ => return Err(unavailable),
+    }
+    let (digest, server) = lines
+        .next()
+        .and_then(|line| line.strip_prefix("unit "))
+        .and_then(|rest| rest.split_once(' '))
+        .filter(|(digest, server)| {
+            digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                && server.starts_with('/')
+        })
+        .ok_or_else(|| unavailable.clone())?;
+    let mut leftovers = Vec::new();
+    for line in lines {
+        let fields: Vec<&str> = line.split(' ').collect();
+        let ["leftover", pid, start] = fields.as_slice() else {
+            return Err(unavailable);
+        };
+        let pid = pid
+            .parse::<u32>()
+            .ok()
+            .filter(|pid| *pid > 1)
+            .ok_or_else(|| unavailable.clone())?;
+        let start = start.parse::<u64>().map_err(|_| unavailable.clone())?;
+        if !leftovers.contains(&(pid, start)) {
+            leftovers.push((pid, start));
+        }
+        if leftovers.len() > MAX_LEFTOVERS {
+            return Err(unavailable);
+        }
+    }
+    Ok(Inspection::Stopped {
+        leftovers,
+        unit: (digest.to_owned(), server.to_owned()),
+    })
+}
+
 fn validate_discovery(discovery: &AccountDiscovery) -> Result<(), SetupFailure> {
     if discovery.schema != 1 || discovery.account == 0 || discovery.build != identity() {
         return Err(SetupFailure::Refused(RefusalKind::MachineChanged));
@@ -1505,6 +1834,73 @@ fn validate_discovery(discovery: &AccountDiscovery) -> Result<(), SetupFailure> 
 ))]
 #[path = "../platform/unix_adapter_tests/core_setup.rs"]
 mod unix_adapter_tests;
+
+#[cfg(test)]
+mod recovery_tests {
+    use super::{Inspection, SetupFailure, UnavailableKind, parse_inspection, unit_digest};
+
+    /// The digest names the unit SpaceTerm Core writes for exactly that server path.
+    #[test]
+    fn the_unit_digest_follows_the_unit_spaceterm_core_writes() {
+        use sha2::{Digest, Sha256};
+        let server = "/home/o/.local/share/spaceterm/core/installations/ab/bin/spaceterm";
+        let unit = spaceterm_core::service::systemd_unit(super::identity(), server);
+        let expected: String = Sha256::digest(unit.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(unit_digest(server), expected);
+        assert_ne!(unit_digest(&format!("{server}2")), expected);
+    }
+
+    #[test]
+    fn inspection_lists_each_leftover_once_and_refuses_anything_else() {
+        for (reply, inspection) in [
+            (&b"none\n"[..], Inspection::None),
+            (&b"admitted\n"[..], Inspection::Admitted),
+            (b"local\n", Inspection::Local),
+            (b"stopping\n", Inspection::Stopping),
+            (b"busy\n", Inspection::Busy),
+            (b"unsettled\n", Inspection::Unsettled),
+        ] {
+            assert_eq!(parse_inspection(reply), Ok(inspection));
+        }
+        let sum = "a".repeat(64);
+        assert_eq!(
+            parse_inspection(
+                format!("stopped\nunit {sum} /home/o w/core/bin/spaceterm\nleftover 4242 987654\nleftover 4242 987654\nleftover 7 12\n")
+                    .as_bytes()
+            ),
+            Ok(Inspection::Stopped {
+                leftovers: vec![(4242, 987654), (7, 12)],
+                unit: (sum.clone(), "/home/o w/core/bin/spaceterm".into()),
+            })
+        );
+        let refused = Err(SetupFailure::Unavailable(
+            UnavailableKind::ServiceUnavailable,
+        ));
+        let unit = format!("unit {sum} /x\n");
+        for reply in [
+            String::new(),
+            "running\n".into(),
+            "busy\nleftover 2 3\n".into(),
+            "stopped\n".into(),
+            "stopped\nleftover 2 3\n".into(),
+            "stopped\nunit abc /x\n".into(),
+            format!("stopped\n{unit}leftover 1 3\n"),
+            format!("stopped\n{unit}leftover -2 3\n"),
+            format!("stopped\n{unit}leftover 2\n"),
+            format!("stopped\n{unit}leftover 2 3 4\n"),
+            format!("stopped\n{unit}{unit}"),
+        ] {
+            assert_eq!(parse_inspection(reply.as_bytes()), refused, "{reply:?}");
+        }
+        let many: String = std::iter::once(format!("stopped\n{unit}"))
+            .chain((2..=258).map(|pid| format!("leftover {pid} 1\n")))
+            .collect();
+        assert_eq!(parse_inspection(many.as_bytes()), refused);
+    }
+}
 
 #[cfg(test)]
 mod proxy_tests {

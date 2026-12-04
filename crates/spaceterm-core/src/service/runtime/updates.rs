@@ -480,6 +480,10 @@ struct Live {
     /// A silent restart that settled while this server kept running waits until then before
     /// the next one, so a helper that keeps failing does not fence the server every second.
     silent_after: Option<Instant>,
+    /// The last silent restart found a process in the Core's service outside the Core and its
+    /// live Terminal Sessions (ADR 0034). It waits [`SILENT_RETRY`] before it looks again, and
+    /// meanwhile the detailed facts promise no restart.
+    confined: bool,
     /// The server is shutting down, so no caller waits for the facts to change.
     stopped: bool,
     /// Retained installations may still wait for removal, because another service operation,
@@ -624,6 +628,7 @@ impl Updates {
                 quiet_since: None,
                 reserved: false,
                 silent_after: None,
+                confined: false,
                 stopped: false,
                 retire_pending: false,
                 unowned_pending: false,
@@ -856,6 +861,17 @@ impl Updates {
         let admitted = restarter.restart(candidate, fence);
         let mut live = self.shared.lock();
         live.reserved = false;
+        if request == Restart::Silent {
+            // A process left in the service may stay for days. Look again only after a while,
+            // instead of writing the attempt on every watch.
+            live.confined = matches!(
+                admitted,
+                Err(RestartRefusal::Core(CoreError::CleanupUnresolved))
+            );
+            if live.confined {
+                live.silent_after = Some(monotonic + SILENT_RETRY);
+            }
+        }
         if let Err(refusal) = &admitted {
             let refusal = *refusal;
             if request == Restart::Silent
@@ -930,6 +946,18 @@ impl Updates {
         admitted
     }
 
+    /// A process in the Core's service outside the Core and its live Terminal Sessions refused a
+    /// silent restart's final grant. Like a refused admission, the next silent restart waits
+    /// [`SILENT_RETRY`], and meanwhile the detailed facts promise no restart.
+    pub(crate) fn confined(&self) {
+        {
+            let mut live = self.shared.lock();
+            live.confined = true;
+            live.silent_after = Some(Instant::now() + SILENT_RETRY);
+        }
+        self.refresh();
+    }
+
     /// Every admitted service operation settled while this server still runs, so a restart or
     /// Stop it owned did not stop it. That operation ends, and a silent restart may try again
     /// after [`SILENT_RETRY`].
@@ -960,7 +988,11 @@ impl Updates {
             })
         {
             live.record = record;
-            live.silent_after = Some(Instant::now() + retry);
+            let after = Instant::now() + retry;
+            live.silent_after = Some(
+                live.silent_after
+                    .map_or(after, |earlier| earlier.max(after)),
+            );
         }
         drop(live);
         self.refresh();
@@ -1249,6 +1281,21 @@ impl Updates {
     fn retire_step(&self) {
         let service = &self.shared.service;
         if self.shared.lock().retire_pending {
+            // A helper still at work may end, and its exit hook runs from the previous
+            // installation, so retirement waits until no helper holds its lock.
+            // Checked without holding it, so a helper launched now is never refused. Its exit
+            // hook runs after it releases the lock, while its unit is still active.
+            if service.supervisor.helpers_running() {
+                return;
+            }
+            if matches!(
+                self.shared
+                    .data
+                    .try_observation_lock(super::super::operations::HELPER_LOCK),
+                Ok(None)
+            ) {
+                return;
+            }
             let Ok(Some(_operation)) = self.shared.data.try_lock("service.lock") else {
                 return;
             };
@@ -1282,10 +1329,11 @@ pub(in crate::service) fn retire_obsolete(service: &Service) -> Result<bool, Cor
     let (data, state) = service.read()?.ok_or(CoreError::NotInstalled)?;
     let pending = load(&data)?.pending.map(|pending| pending.digest);
     prune(service, &state, &[pending.as_deref()])?;
-    Ok(!state
-        .activation
-        .as_ref()
-        .is_some_and(super::super::activation::Operation::retains_previous))
+    Ok(!service.supervisor.recovery_armed()
+        && !state
+            .activation
+            .as_ref()
+            .is_some_and(super::super::activation::Operation::retains_previous))
 }
 
 impl Shared {
@@ -1335,14 +1383,21 @@ impl Shared {
             live.operation,
             Some(Operation::Restarting { .. } | Operation::RestartingSameVersion)
         );
+        let continuation = finishes(
+            &live.record,
+            &self.protocols,
+            self.boot.as_deref(),
+            live.sessions,
+            now(),
+        );
         Detail {
-            continuation: finishes(
-                &live.record,
-                &self.protocols,
-                self.boot.as_deref(),
-                live.sessions,
-                now(),
-            ),
+            // A silent restart that waits for a process in the service to end can't say when.
+            continuation: match continuation {
+                Some(Continuation::Soon | Continuation::WhenNothingRuns) if live.confined => {
+                    Some(Continuation::Unknown)
+                }
+                continuation => continuation,
+            },
             working: live.working.min(live.sessions),
             restart: live.cause.filter(|_| restarting),
         }
@@ -1614,10 +1669,17 @@ fn verification(archive: &Path, error: CoreError) -> InstallError {
 /// unregistered from Launch Services before it goes, so System Settings never names a bundle
 /// that no longer exists.
 fn prune(service: &Service, state: &State, keep: &[Option<&str>]) -> Result<(), CoreError> {
+    // An armed boot entry, and the exit hook of a helper still at work, run the previous
+    // installation, so it stays while either may run.
+    let armed = service.supervisor.recovery_armed()
+        || service.supervisor.helpers_running()
+        || Directory::open(&service.paths.data, false)
+            .and_then(|data| data.try_observation_lock(super::super::operations::HELPER_LOCK))
+            .is_ok_and(|lock| lock.is_none());
     let rollback = state
         .activation
         .as_ref()
-        .filter(|operation| operation.retains_previous())
+        .filter(|operation| operation.retains_previous() || armed)
         .map(super::super::activation::Operation::installations);
     let kept = |text: &str| {
         text == state.installation

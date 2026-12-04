@@ -36,7 +36,23 @@ struct SupervisorFixture {
     recovery: Mutex<Option<PathBuf>>,
     /// The recovery entry each registration replacement found, as `(registered, armed)`.
     replacements: Mutex<Vec<(PathBuf, Option<PathBuf>)>>,
+    /// The recovery entry each dispatched Stop found armed.
+    armed_at_stop: Mutex<Vec<Option<PathBuf>>>,
+    /// The processes the service's control group holds besides its server.
+    leftovers: Mutex<Vec<Leftover>>,
+    /// The leftovers each cleanup was asked to end.
+    ended: Mutex<Vec<Vec<Leftover>>>,
+    /// The service manager is shutting down.
+    shutting_down: AtomicBool,
+    /// The running service holds a process its confirmation doesn't cover.
+    foreign: AtomicBool,
 }
+/// When the fixture's running server started, on the clock leftovers use.
+const SERVER_STARTED: u64 = 100;
+/// The session the fixture's running server leads.
+const SERVER_SESSION: i32 = 4000;
+/// The session the fixture server's one live Terminal Session leads.
+const LIVE_SESSION: i32 = 5000;
 impl SupervisorFixture {
     /// The server's own run: it admits itself into the service state, then marks readiness.
     fn serve(&self, ready: bool) {
@@ -120,6 +136,10 @@ impl Supervisor for SupervisorFixture {
     }
     fn stop(&self) -> Result<(), CoreError> {
         self.set_automatic_start(false)?;
+        self.armed_at_stop
+            .lock()
+            .unwrap()
+            .push(self.recovery.lock().unwrap().clone());
         self.stops.fetch_add(1, Ordering::SeqCst);
         if self.fail_stop.load(Ordering::SeqCst) {
             return Err(CoreError::ServiceUnavailable);
@@ -149,6 +169,33 @@ impl Supervisor for SupervisorFixture {
         }
         Ok(self.running.load(Ordering::SeqCst))
     }
+    fn server_process(&self) -> Option<ServerProcess> {
+        self.running
+            .load(Ordering::SeqCst)
+            .then_some(ServerProcess {
+                start: SERVER_STARTED,
+                session: SERVER_SESSION,
+                sessions: vec![LIVE_SESSION],
+            })
+    }
+    fn stopping(&self) -> Result<bool, CoreError> {
+        Ok(self.exits_at.lock().unwrap().is_some())
+    }
+    fn occupied(&self) -> Result<bool, CoreError> {
+        Ok(!self.leftovers.lock().unwrap().is_empty())
+    }
+    fn end_leftovers(&self, covered: &dyn Fn(&Leftover) -> bool) -> Result<usize, CoreError> {
+        assert!(!self.running()?, "only a stopped server's leftovers end");
+        let mut leftovers = self.leftovers.lock().unwrap();
+        let ended = leftovers
+            .iter()
+            .copied()
+            .filter(|leftover| covered(leftover))
+            .collect::<Vec<_>>();
+        self.ended.lock().unwrap().push(ended);
+        leftovers.retain(|leftover| !covered(leftover));
+        Ok(leftovers.len())
+    }
     fn arm_recovery(&self, runtime: &Path) -> Result<(), CoreError> {
         *self.recovery.lock().unwrap() = Some(runtime.to_owned());
         Ok(())
@@ -156,6 +203,18 @@ impl Supervisor for SupervisorFixture {
     fn disarm_recovery(&self) -> Result<(), CoreError> {
         *self.recovery.lock().unwrap() = None;
         Ok(())
+    }
+    fn recovery_armed(&self) -> bool {
+        self.recovery.lock().unwrap().is_some()
+    }
+    fn shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+    fn arms_before_stop(&self) -> bool {
+        true
+    }
+    fn foreign_processes(&self) -> Result<bool, CoreError> {
+        Ok(self.foreign.load(Ordering::SeqCst))
     }
     fn replace(&self, previous: &Path, candidate: &Path) -> Result<(), CoreError> {
         self.replacements
@@ -217,6 +276,11 @@ fn with_service_identity(
                 policy_fails_after_start: AtomicBool::new(false),
                 recovery: Mutex::new(None),
                 replacements: Mutex::new(Vec::new()),
+                armed_at_stop: Mutex::new(Vec::new()),
+                leftovers: Mutex::new(Vec::new()),
+                ended: Mutex::new(Vec::new()),
+                shutting_down: AtomicBool::new(false),
+                foreign: AtomicBool::new(false),
             });
             let service = Service::new(
                 fixture.paths.clone(),
@@ -648,16 +712,14 @@ fn stop_dispatch_gap_refuses_repeated_dispatch_and_ordinary_lifecycle_consent() 
     });
 }
 
+/// A helper that ended before it dispatched Stop holds no consent for a server that still runs:
+/// the Core may have let new Terminal Sessions start since. Recovery abandons the activation
+/// without stopping anything, and the update stays pending for a new confirmation.
 #[test]
-fn admitted_running_operation_stops_once_and_a_refused_start_returns_without_redispatch() {
+fn an_admitted_activation_whose_server_still_runs_is_abandoned_without_stop() {
     with_service(|service, previous, candidate, supervisor| {
         *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
-        supervisor
-            .ready
-            .lock()
-            .unwrap()
-            .push(previous.directory.clone());
-        let id = interrupted(
+        interrupted(
             &service,
             &previous,
             &candidate,
@@ -666,24 +728,18 @@ fn admitted_running_operation_stops_once_and_a_refused_start_returns_without_red
             false,
         );
         supervisor.running.store(true, Ordering::SeqCst);
-        let status = service.recover_activation().unwrap().unwrap();
-        assert_eq!(
-            (status.operation, status.phase),
-            (
-                id,
-                ActivationPhase::Returned {
-                    failure: StartFailure::NotReady,
-                    running: true
-                }
-            )
-        );
-        service.recover_activation().unwrap();
-        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            *supervisor.started.lock().unwrap(),
-            [candidate.directory.clone(), previous.directory.clone()]
-        );
+        supervisor
+            .recovery
+            .lock()
+            .unwrap()
+            .replace(previous.directory.clone());
+        assert_eq!(service.recover_activation(), Ok(None));
+        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+        assert!(supervisor.started.lock().unwrap().is_empty());
+        assert!(!supervisor.recovery_armed());
         assert_eq!(*supervisor.approved.lock().unwrap(), previous.directory);
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        assert!(Service::state(&data).unwrap().unwrap().activation.is_none());
     });
 }
 
@@ -792,18 +848,11 @@ fn set_running(service: &Service, supervisor: &SupervisorFixture) {
 #[test]
 fn failed_native_stop_is_not_repeated_after_lost_reply() {
     with_service(|service, previous, candidate, supervisor| {
-        interrupted(
-            &service,
-            &previous,
-            &candidate,
-            &supervisor,
-            Step::Admitted,
-            false,
-        );
-        supervisor.running.store(true, Ordering::SeqCst);
+        set_running(&service, &supervisor);
         supervisor.fail_stop.store(true, Ordering::SeqCst);
+        let approval = service.prepare_activation(&candidate).unwrap().unwrap();
         assert_eq!(
-            service.recover_activation(),
+            service.activate(approval).map(drop),
             Err(CoreError::ServiceUnavailable)
         );
         supervisor.fail_stop.store(false, Ordering::SeqCst);
@@ -1818,6 +1867,11 @@ fn a_refused_final_recheck_never_stops_or_leaves_a_recoverable_stop() {
         assert!(Service::state(&data).unwrap().unwrap().activation.is_none());
         assert_eq!(service.recover_activation().unwrap(), None);
         assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            *supervisor.recovery.lock().unwrap(),
+            None,
+            "no boot entry outlives a refused Stop"
+        );
     });
 }
 
@@ -1884,5 +1938,537 @@ fn a_helper_refused_its_idle_stop_grant_creates_no_recoverable_stop() {
         assert!(Service::state(&data).unwrap().unwrap().activation.is_none());
         assert_eq!(service.recover_activation().unwrap(), None);
         assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+        assert_eq!(*supervisor.recovery.lock().unwrap(), None);
+    });
+}
+
+/// A core-owned update record, as the engine admits for a silent restart.
+fn silent_record(service: &Service) -> crate::service::operations::Record {
+    crate::service::operations::Record {
+        id: crate::service::operations::OperationId([1; 16]),
+        actor: crate::service::operations::Actor::CORE,
+        core: service.passive_machine_id().unwrap().unwrap(),
+        boot: [2; 32],
+        action: crate::service::operations::Action::Update,
+        observation_digest: [0; 32],
+        candidate: Some([3; 32]),
+        state: crate::service::operations::State::Running,
+        updated_at: 0,
+        orphaned: false,
+    }
+}
+
+/// A helper can end, or the computer can restart, anywhere between Stop and the candidate's
+/// start. The previous runtime's boot entry is armed before Stop, so it finishes either way.
+#[test]
+fn the_boot_recovery_entry_is_armed_before_any_update_stops_the_server() {
+    for silent in [false, true] {
+        with_service(|service, previous, candidate, supervisor| {
+            set_running(&service, &supervisor);
+            if silent {
+                let record = silent_record(&service);
+                let _ =
+                    crate::service::helper::activate_pending(&service, &candidate, &record, |_| {
+                        Ok(())
+                    });
+            } else {
+                let approval = service.prepare_activation(&candidate).unwrap().unwrap();
+                let _ = service.activate(approval);
+            }
+            assert_eq!(
+                *supervisor.armed_at_stop.lock().unwrap(),
+                [Some(previous.directory.clone())],
+                "silent: {silent}"
+            );
+        });
+    }
+}
+
+/// An escaped Terminal Session process stays in the service after its server exits, and systemd
+/// refuses to start the unit while one does. A confirmed update ends what its server started;
+/// a silent one ends only the server's own session, whose other processes its checks refused.
+/// Whatever remains holds the update before any Start is dispatched, and recovery goes on once
+/// it ends.
+#[test]
+fn leftovers_hold_the_update_before_start_and_only_covered_ones_end() {
+    for silent in [false, true] {
+        with_service(|service, _, candidate, supervisor| {
+            set_running(&service, &supervisor);
+            *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+            supervisor
+                .ready
+                .lock()
+                .unwrap()
+                .push(candidate.directory.clone());
+            let leftover = |pid, start, session| Leftover {
+                pid,
+                session,
+                start,
+            };
+            let older = leftover(1, SERVER_STARTED - 1, 1);
+            let escaped = leftover(2, SERVER_STARTED + 1, 2);
+            let own = leftover(3, SERVER_STARTED + 1, SERVER_SESSION);
+            let job = leftover(4, SERVER_STARTED + 1, LIVE_SESSION);
+            *supervisor.leftovers.lock().unwrap() = vec![older, escaped, own, job];
+            let result = if silent {
+                let record = silent_record(&service);
+                crate::service::helper::activate_pending(&service, &candidate, &record, |_| Ok(()))
+                    .map(drop)
+            } else {
+                let approval = service.prepare_activation(&candidate).unwrap().unwrap();
+                service.activate(approval).map(drop)
+            };
+            assert_eq!(
+                result,
+                Err(CoreError::CleanupUnresolved),
+                "silent: {silent}"
+            );
+            // A confirmed update checked before Stop that every process was in a session its
+            // confirmation named, so it ends whatever started since, an escaped one included. A
+            // silent restart ends only its server's own session.
+            let ended = supervisor.ended.lock().unwrap().clone();
+            assert_eq!(
+                ended,
+                [if silent {
+                    vec![own]
+                } else {
+                    vec![escaped, own, job]
+                }]
+            );
+            assert!(
+                supervisor.started.lock().unwrap().is_empty(),
+                "no Start is dispatched while processes remain"
+            );
+            let data = Directory::open(&service.paths.data, false).unwrap();
+            let step = Service::state(&data)
+                .unwrap()
+                .unwrap()
+                .activation
+                .unwrap()
+                .step;
+            assert_eq!(step, Step::Approved);
+            assert_eq!(
+                service.recover_activation(),
+                Err(CoreError::CleanupUnresolved)
+            );
+            // The person ends what remained, as Add Machine or the local steps do.
+            supervisor.leftovers.lock().unwrap().clear();
+            let status = service.recover_activation().unwrap().unwrap();
+            assert_eq!(status.phase, ActivationPhase::Completed { running: true });
+            assert_eq!(
+                *supervisor.started.lock().unwrap(),
+                std::slice::from_ref(&candidate.directory)
+            );
+        });
+    }
+}
+
+/// The helper ended just after it dispatched Stop, while the server was still draining. Its
+/// recovery watches that Stop finish, never sends another, and goes on.
+#[test]
+fn recovery_watches_a_dispatched_stop_finish_without_sending_another() {
+    with_service(|service, previous, candidate, supervisor| {
+        supervisor
+            .ready
+            .lock()
+            .unwrap()
+            .push(candidate.directory.clone());
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+        supervisor.running.store(true, Ordering::SeqCst);
+        *supervisor.exits_at.lock().unwrap() = Some(Instant::now() + Duration::from_millis(500));
+        let status = service.recover_activation().unwrap().unwrap();
+        assert_eq!(status.phase, ActivationPhase::Completed { running: true });
+        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+    });
+}
+
+/// A helper that ended before its Stop leaves the activation at Admitted. Its exit hook never
+/// stops the server: the Core may have let new Terminal Sessions start since.
+#[test]
+fn a_helper_that_ended_before_stop_leaves_its_activation_to_its_owner() {
+    with_service(|service, previous, candidate, supervisor| {
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::Admitted,
+            false,
+        );
+        supervisor.running.store(true, Ordering::SeqCst);
+        let status = service
+            .recover_dispatched_activation(&digest_of(&candidate))
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.phase, ActivationPhase::Activating);
+        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+    });
+}
+
+#[test]
+fn a_boot_entry_with_no_activation_left_to_finish_is_removed() {
+    with_service(|service, previous, _, supervisor| {
+        *supervisor.recovery.lock().unwrap() = Some(previous.directory.clone());
+        service.disarm_settled_recovery().unwrap();
+        assert_eq!(*supervisor.recovery.lock().unwrap(), None);
+    });
+}
+
+/// A helper killed mid-update leaves its record running. With no helper left, SSH discovery
+/// reports the interrupted update for Add Machine to finish, not an operation still running.
+#[test]
+fn discovery_reports_an_update_whose_helper_ended_as_interrupted() {
+    with_service(|service, previous, candidate, supervisor| {
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        let mut ledger = crate::service::operations::Ledger::in_directory(
+            Directory::open(&service.paths.data, false).unwrap(),
+        );
+        let record = crate::service::operations::Record {
+            state: crate::service::operations::State::Admitted,
+            ..silent_record(&service)
+        };
+        ledger.admit(record.clone()).unwrap();
+        ledger.claim(&record.id).unwrap().unwrap();
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        {
+            let _helper = data
+                .try_lock(crate::service::operations::HELPER_LOCK)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                service.setup_observation().map(drop),
+                Err(CoreError::ServiceBusy),
+                "a live helper still owns it"
+            );
+        }
+        assert_eq!(
+            service.setup_observation().map(drop),
+            Err(CoreError::ActivationUnresolved)
+        );
+    });
+}
+
+/// A helper that gave up on a Stop slower than its timeout recorded its operation unresolved,
+/// yet the activation it dispatched Stop for still waits. Its exit hook goes on from the journal,
+/// not from the record's state.
+#[test]
+fn the_exit_hook_finishes_a_dispatched_update_its_helper_recorded_unresolved() {
+    with_service(|service, previous, candidate, supervisor| {
+        supervisor
+            .ready
+            .lock()
+            .unwrap()
+            .push(candidate.directory.clone());
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+        let mut ledger = crate::service::operations::Ledger::in_directory(
+            Directory::open(&service.paths.data, false).unwrap(),
+        );
+        let record = crate::service::operations::Record {
+            state: crate::service::operations::State::Admitted,
+            candidate: Some(digest_of(&candidate)),
+            ..silent_record(&service)
+        };
+        ledger.admit(record.clone()).unwrap();
+        ledger.claim(&record.id).unwrap().unwrap();
+        ledger
+            .mark(&record.id, crate::service::operations::State::Unresolved)
+            .unwrap();
+        *supervisor.recovery.lock().unwrap() = Some(previous.directory.clone());
+        crate::service::helper::settle_exited(&service, &record.id).unwrap();
+        let status = service.activation_status().unwrap().unwrap();
+        assert_eq!(status.phase, ActivationPhase::Completed { running: true });
+        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+        // Stop turned automatic startup off. It comes back before the boot entry goes.
+        assert!(supervisor.automatic_start.load(Ordering::SeqCst));
+        assert_eq!(*supervisor.recovery.lock().unwrap(), None);
+    });
+}
+
+/// A delayed exit hook of an earlier helper never resumes a later activation.
+#[test]
+fn an_exit_hook_leaves_an_activation_into_another_candidate_alone() {
+    with_service(|service, previous, candidate, supervisor| {
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        let status = service
+            .recover_dispatched_activation(&[9; 32])
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.phase, ActivationPhase::Activating);
+        assert!(supervisor.started.lock().unwrap().is_empty());
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let step = Service::state(&data)
+            .unwrap()
+            .unwrap()
+            .activation
+            .unwrap()
+            .step;
+        assert_eq!(step, Step::StopDispatched);
+    });
+}
+
+/// The installation digest of `installation`, as a ledger record names its candidate.
+fn digest_of(installation: &RetainedInstallation) -> [u8; 32] {
+    let name = installation
+        .directory
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let mut digest = [0; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&name[index * 2..index * 2 + 2], 16).unwrap();
+    }
+    digest
+}
+
+/// A power loss after the candidate became ready, before automatic startup came back, leaves
+/// only the boot entry. Its recovery starts the approved Core as an ordinary start, unless
+/// automatic startup is off.
+#[test]
+fn boot_recovery_starts_a_settled_core_only_when_automatic_startup_asks() {
+    for automatic in [true, false] {
+        with_service(|service, previous, candidate, supervisor| {
+            supervisor
+                .ready
+                .lock()
+                .unwrap()
+                .push(candidate.directory.clone());
+            *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+            interrupted(
+                &service,
+                &previous,
+                &candidate,
+                &supervisor,
+                Step::Completed,
+                false,
+            );
+            let data = Directory::open(&service.paths.data, false).unwrap();
+            let mut state = Service::state(&data).unwrap().unwrap();
+            state.automatic_start = automatic;
+            let operation = state.activation.as_mut().unwrap();
+            operation.ready = true;
+            data.write_json(c"service.json", &state).unwrap();
+            service.recover_activation().unwrap();
+            assert!(!supervisor.running.load(Ordering::SeqCst));
+            // The fixture's server publishes no endpoint, so only the dispatch is observed.
+            let _ = service.start_settled(true);
+            assert_eq!(
+                *supervisor.started.lock().unwrap(),
+                if automatic {
+                    vec![candidate.directory.clone()]
+                } else {
+                    Vec::new()
+                },
+                "automatic: {automatic}"
+            );
+        });
+    }
+}
+
+/// While the boot entry stays armed, as when restoring automatic startup failed, the running
+/// candidate keeps the installation that entry runs.
+#[test]
+fn an_armed_boot_entry_keeps_the_installation_it_runs() {
+    with_service(|service, previous, candidate, supervisor| {
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::Completed,
+            false,
+        );
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let mut state = Service::state(&data).unwrap().unwrap();
+        state.activation.as_mut().unwrap().ready = true;
+        data.write_json(c"service.json", &state).unwrap();
+        *supervisor.recovery.lock().unwrap() = Some(previous.directory.clone());
+        assert_eq!(runtime::updates::retire_obsolete(&service), Ok(false));
+        assert!(previous.directory.exists());
+        *supervisor.recovery.lock().unwrap() = None;
+        assert_eq!(runtime::updates::retire_obsolete(&service), Ok(true));
+        assert!(!previous.directory.exists());
+    });
+}
+
+/// A shutting-down service manager refuses new Starts. None is recorded as dispatched then, so
+/// the boot entry dispatches it at the next start instead of waiting on one that never ran.
+#[test]
+fn no_start_is_recorded_while_the_service_manager_shuts_down() {
+    with_service(|service, previous, candidate, supervisor| {
+        supervisor
+            .ready
+            .lock()
+            .unwrap()
+            .push(candidate.directory.clone());
+        *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        supervisor.shutting_down.store(true, Ordering::SeqCst);
+        assert_eq!(service.recover_activation(), Err(CoreError::ServiceBusy));
+        assert!(supervisor.started.lock().unwrap().is_empty());
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let step = Service::state(&data)
+            .unwrap()
+            .unwrap()
+            .activation
+            .unwrap()
+            .step;
+        assert_eq!(step, Step::Approved);
+        supervisor.shutting_down.store(false, Ordering::SeqCst);
+        let status = service.recover_activation().unwrap().unwrap();
+        assert_eq!(status.phase, ActivationPhase::Completed { running: true });
+    });
+}
+
+/// At boot with automatic startup off, recovery settles what it can and dispatches no Start.
+/// The person's own start resumes from the same step.
+#[test]
+fn boot_recovery_dispatches_no_start_while_automatic_startup_is_off() {
+    with_service(|service, previous, candidate, supervisor| {
+        supervisor
+            .ready
+            .lock()
+            .unwrap()
+            .push(candidate.directory.clone());
+        *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let mut state = Service::state(&data).unwrap().unwrap();
+        state.automatic_start = false;
+        data.write_json(c"service.json", &state).unwrap();
+        service.recover_activation_at_boot().unwrap();
+        assert!(supervisor.started.lock().unwrap().is_empty());
+        let step = Service::state(&data)
+            .unwrap()
+            .unwrap()
+            .activation
+            .unwrap()
+            .step;
+        assert_eq!(step, Step::Approved);
+        let status = service.recover_activation().unwrap().unwrap();
+        assert_eq!(status.phase, ActivationPhase::Completed { running: true });
+    });
+}
+
+/// A helper still at work may end, and its exit hook runs from the previous installation, so
+/// retirement keeps it until no helper holds the helper lock.
+#[test]
+fn retirement_keeps_the_installation_a_live_helper_runs() {
+    with_service(|service, previous, candidate, supervisor| {
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::Completed,
+            false,
+        );
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let mut state = Service::state(&data).unwrap().unwrap();
+        state.activation.as_mut().unwrap().ready = true;
+        data.write_json(c"service.json", &state).unwrap();
+        {
+            let _helper = data
+                .try_lock(crate::service::operations::HELPER_LOCK)
+                .unwrap()
+                .unwrap();
+            runtime::updates::retire_obsolete(&service).unwrap();
+            assert!(previous.directory.exists());
+        }
+        runtime::updates::retire_obsolete(&service).unwrap();
+        assert!(!previous.directory.exists());
+    });
+}
+
+/// Processes left in the unit would outlive its registration, which nothing could recover
+/// afterwards, so Uninstall keeps the service until they are gone.
+#[test]
+fn uninstall_keeps_the_service_while_processes_remain_in_its_unit() {
+    with_service(|service, _, _, supervisor| {
+        *supervisor.leftovers.lock().unwrap() = vec![Leftover {
+            pid: 7,
+            session: 7,
+            start: SERVER_STARTED - 1,
+        }];
+        assert_eq!(service.uninstall(), Err(CoreError::CleanupUnresolved));
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        assert!(Service::state(&data).unwrap().unwrap().installed);
+    });
+}
+
+/// A confirmation names the live Terminal Sessions. A process that left one, or outlived one,
+/// would survive the Stop and keep the service from starting again, so a confirmed update,
+/// Restart or Uninstall refuses before anything stops.
+#[test]
+fn confirmed_controls_refuse_before_stop_while_an_uncovered_process_runs() {
+    with_service(|service, previous, candidate, supervisor| {
+        set_running(&service, &supervisor);
+        supervisor.foreign.store(true, Ordering::SeqCst);
+        let approval = service.prepare_activation(&candidate).unwrap().unwrap();
+        assert_eq!(
+            service.activate(approval).map(drop),
+            Err(CoreError::EscapedProcesses)
+        );
+        assert_eq!(
+            service.restart().map(drop),
+            Err(CoreError::EscapedProcesses)
+        );
+        assert_eq!(
+            service.uninstall().map(drop),
+            Err(CoreError::EscapedProcesses)
+        );
+        assert_eq!(
+            service.stop_for_removal().map(drop),
+            Err(CoreError::EscapedProcesses)
+        );
+        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+        assert!(supervisor.running.load(Ordering::SeqCst));
+        assert_eq!(*supervisor.approved.lock().unwrap(), previous.directory);
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        assert!(Service::state(&data).unwrap().unwrap().activation.is_none());
     });
 }

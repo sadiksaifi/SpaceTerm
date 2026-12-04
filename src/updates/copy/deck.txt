@@ -337,6 +337,7 @@ Couldn’t Check for SpaceTerm Updates | The check didn’t finish. Check your n
 Couldn’t Check for SpaceTerm Updates | The check didn’t finish. Check your network, then try again. | Check Again, Cancel
 Couldn’t Check for Updates on This Computer | The check didn’t finish. Check your network, then try again. | Check Again, Cancel
 Couldn’t Check for Updates on This Mac | On This Mac, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Check for Updates on This Mac | Processes that left their Terminal Sessions on This Mac would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart This Mac, then try again. | OK
 Couldn’t Check for Updates on This Mac | SpaceTerm Core on This Mac didn’t finish. Try again. | OK
 Couldn’t Check for Updates on This Mac | SpaceTerm Core on This Mac is busy with another operation. Try again when it finishes. SpaceTerm Core 0.11.4 stays downloaded. | Check Again, Cancel
 Couldn’t Check for Updates on This Mac | SpaceTerm Core on This Mac is busy with another operation. Try again when it finishes. | Check Again, Cancel
@@ -353,6 +354,7 @@ Couldn’t Check for Updates on This Mac | This Mac’s clock is behind. Set the
 Couldn’t Check for Updates on This Mac | This Mac’s clock is more than five minutes behind. Set the correct date and time on This Mac, then try again. | OK
 Couldn’t Check for Updates on This Mac | This SpaceTerm is too old for SpaceTerm Core on This Mac. | OK
 Couldn’t Check for Updates on penguin | On penguin, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Check for Updates on penguin | Processes that left their Terminal Sessions on penguin would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart penguin, then try again. | OK
 Couldn’t Check for Updates on penguin | SpaceTerm Core on penguin didn’t finish. Try again. | OK
 Couldn’t Check for Updates on penguin | SpaceTerm Core on penguin is busy with another operation. Try again when it finishes. SpaceTerm Core 0.11.4 stays downloaded. | Check Again, Cancel
 Couldn’t Check for Updates on penguin | SpaceTerm Core on penguin is busy with another operation. Try again when it finishes. | Check Again, Cancel
@@ -394,6 +396,7 @@ Couldn’t Download SpaceTerm Core 0.12.1 to This Computer | This Computer needs
 Couldn’t Download SpaceTerm Core 0.12.1 to This Mac | This Mac needs SpaceTerm Core 0.12.0 first and couldn’t get it. Its Terminal Sessions keep running. | Try Again, Cancel (dismisses the step)
 Couldn’t Download SpaceTerm Core 0.12.1 to penguin | penguin needs SpaceTerm Core 0.12.0 first and couldn’t get it. Its Terminal Sessions keep running. | Try Again, Cancel (dismisses the step)
 Couldn’t Download SpaceTerm Core to This Mac | On This Mac, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Download SpaceTerm Core to This Mac | Processes that left their Terminal Sessions on This Mac would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart This Mac, then try again. | OK
 Couldn’t Download SpaceTerm Core to This Mac | SpaceTerm Core on This Mac didn’t finish. Try again. | OK
 Couldn’t Download SpaceTerm Core to This Mac | SpaceTerm Core on This Mac is busy with another operation. Try again when it finishes. | OK
 Couldn’t Download SpaceTerm Core to This Mac | SpaceTerm Core on This Mac is too old for this SpaceTerm. | OK
@@ -404,6 +407,7 @@ Couldn’t Download SpaceTerm Core to This Mac | This Mac needs SpaceTerm Core 0
 Couldn’t Download SpaceTerm Core to This Mac | This Mac’s clock is more than five minutes behind. Set the correct date and time on This Mac, then try again. | OK
 Couldn’t Download SpaceTerm Core to This Mac | This SpaceTerm is too old for SpaceTerm Core on This Mac. | OK
 Couldn’t Download SpaceTerm Core to penguin | On penguin, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Download SpaceTerm Core to penguin | Processes that left their Terminal Sessions on penguin would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart penguin, then try again. | OK
 Couldn’t Download SpaceTerm Core to penguin | SpaceTerm Core on penguin didn’t finish. Try again. | OK
 Couldn’t Download SpaceTerm Core to penguin | SpaceTerm Core on penguin is busy with another operation. Try again when it finishes. | OK
 Couldn’t Download SpaceTerm Core to penguin | SpaceTerm Core on penguin is too old for this SpaceTerm. | OK
@@ -420,6 +424,7 @@ Couldn’t Restart SpaceTerm Core on This Computer | SpaceTerm Core 0.11.4 didn�
 Couldn’t Restart SpaceTerm Core on This Computer | SpaceTerm Core 0.11.4 didn’t start. It stays downloaded. | Try Again, Cancel
 Couldn’t Restart SpaceTerm Core on This Computer | The restart into SpaceTerm Core 0.11.4 was interrupted, so it went back to 0.11.3. | Try Again, Cancel (dismisses the step)
 Couldn’t Restart SpaceTerm Core on This Mac | On This Mac, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Restart SpaceTerm Core on This Mac | Processes that left their Terminal Sessions on This Mac would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart This Mac, then try again. | Try Again, Cancel
 Couldn’t Restart SpaceTerm Core on This Mac | SpaceTerm Core 0.11.4 couldn’t start because This Mac is out of disk space, so it went back to 0.11.3. Free some space, then try again. | Try Again, Cancel (dismisses the step)
 Couldn’t Restart SpaceTerm Core on This Mac | SpaceTerm Core 0.11.4 couldn’t start because another app is using This Mac’s Network Access port, so it went back to 0.11.3. Close that app or change the port, then try again. | Try Again, Cancel (dismisses the step)
 Couldn’t Restart SpaceTerm Core on This Mac | SpaceTerm Core 0.11.4 didn’t start, so it went back to 0.11.3. The Terminal Sessions that ended don’t come back. SpaceTerm waits for the next update. | OK (dismisses the step)
@@ -436,6 +441,7 @@ Couldn’t Restart SpaceTerm Core on This Mac | This Mac needs SpaceTerm Core 0.
 Couldn’t Restart SpaceTerm Core on This Mac | This Mac’s clock is more than five minutes behind. Set the correct date and time on This Mac, then try again. | OK
 Couldn’t Restart SpaceTerm Core on This Mac | This SpaceTerm is too old for SpaceTerm Core on This Mac. | OK
 Couldn’t Restart SpaceTerm Core on penguin | On penguin, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Restart SpaceTerm Core on penguin | Processes that left their Terminal Sessions on penguin would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart penguin, then try again. | Try Again, Cancel
 Couldn’t Restart SpaceTerm Core on penguin | SpaceTerm Core 0.11.4 couldn’t start because another app is using penguin’s Network Access port, so it went back to 0.11.3. Close that app or change the port, then try again. | Try Again, Cancel (dismisses the step)
 Couldn’t Restart SpaceTerm Core on penguin | SpaceTerm Core 0.11.4 couldn’t start because penguin is out of disk space, so it went back to 0.11.3. Free some space, then try again. | Try Again, Cancel (dismisses the step)
 Couldn’t Restart SpaceTerm Core on penguin | SpaceTerm Core 0.11.4 didn’t start, so it went back to 0.11.3. The Terminal Sessions that ended don’t come back. SpaceTerm waits for the next update. | OK (dismisses the step)
@@ -452,6 +458,7 @@ Couldn’t Restart SpaceTerm Core on penguin | penguin is out of disk space. Fre
 Couldn’t Restart SpaceTerm Core on penguin | penguin needs SpaceTerm Core 0.12.0 first and couldn’t get it. | OK
 Couldn’t Restart SpaceTerm Core on penguin | penguin’s clock is more than five minutes behind. Set the correct date and time on penguin, then try again. | OK
 Couldn’t Start SpaceTerm Core on This Mac | On This Mac, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Start SpaceTerm Core on This Mac | Processes that left their Terminal Sessions on This Mac would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart This Mac, then try again. | Try Again, Cancel
 Couldn’t Start SpaceTerm Core on This Mac | SpaceTerm Core on This Mac didn’t finish. Try again. | Try Again, Cancel
 Couldn’t Start SpaceTerm Core on This Mac | SpaceTerm Core on This Mac is busy with another operation. Try again when it finishes. | Try Again, Cancel
 Couldn’t Start SpaceTerm Core on This Mac | SpaceTerm Core on This Mac is too old for this SpaceTerm. | OK
@@ -463,6 +470,7 @@ Couldn’t Start SpaceTerm Core on This Mac | This Mac needs SpaceTerm Core 0.12
 Couldn’t Start SpaceTerm Core on This Mac | This Mac’s clock is more than five minutes behind. Set the correct date and time on This Mac, then try again. | OK
 Couldn’t Start SpaceTerm Core on This Mac | This SpaceTerm is too old for SpaceTerm Core on This Mac. | OK
 Couldn’t Start SpaceTerm Core on penguin | On penguin, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Start SpaceTerm Core on penguin | Processes that left their Terminal Sessions on penguin would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart penguin, then try again. | Try Again, Cancel
 Couldn’t Start SpaceTerm Core on penguin | SpaceTerm Core on penguin didn’t finish. Try again. | Try Again, Cancel
 Couldn’t Start SpaceTerm Core on penguin | SpaceTerm Core on penguin is busy with another operation. Try again when it finishes. | Try Again, Cancel
 Couldn’t Start SpaceTerm Core on penguin | SpaceTerm Core on penguin is too old for this SpaceTerm. | OK
@@ -474,6 +482,7 @@ Couldn’t Start SpaceTerm Core on penguin | penguin is out of disk space. Free 
 Couldn’t Start SpaceTerm Core on penguin | penguin needs SpaceTerm Core 0.12.0 first and couldn’t get it. | OK
 Couldn’t Start SpaceTerm Core on penguin | penguin’s clock is more than five minutes behind. Set the correct date and time on penguin, then try again. | OK
 Couldn’t Stop SpaceTerm Core on This Mac | On This Mac, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Stop SpaceTerm Core on This Mac | Processes that left their Terminal Sessions on This Mac would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart This Mac, then try again. | Try Again, Cancel
 Couldn’t Stop SpaceTerm Core on This Mac | SpaceTerm Core on This Mac didn’t finish. Try again. | Try Again, Cancel
 Couldn’t Stop SpaceTerm Core on This Mac | SpaceTerm Core on This Mac is busy with another operation. Try again when it finishes. | Try Again, Cancel
 Couldn’t Stop SpaceTerm Core on This Mac | SpaceTerm Core on This Mac is too old for this SpaceTerm. | OK
@@ -485,6 +494,7 @@ Couldn’t Stop SpaceTerm Core on This Mac | This Mac needs SpaceTerm Core 0.12.
 Couldn’t Stop SpaceTerm Core on This Mac | This Mac’s clock is more than five minutes behind. Set the correct date and time on This Mac, then try again. | OK
 Couldn’t Stop SpaceTerm Core on This Mac | This SpaceTerm is too old for SpaceTerm Core on This Mac. | OK
 Couldn’t Stop SpaceTerm Core on penguin | On penguin, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK
+Couldn’t Stop SpaceTerm Core on penguin | Processes that left their Terminal Sessions on penguin would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart penguin, then try again. | Try Again, Cancel
 Couldn’t Stop SpaceTerm Core on penguin | SpaceTerm Core on penguin didn’t finish. Try again. | Try Again, Cancel
 Couldn’t Stop SpaceTerm Core on penguin | SpaceTerm Core on penguin is busy with another operation. Try again when it finishes. | Try Again, Cancel
 Couldn’t Stop SpaceTerm Core on penguin | SpaceTerm Core on penguin is too old for this SpaceTerm. | OK

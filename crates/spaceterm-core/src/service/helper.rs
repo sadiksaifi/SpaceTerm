@@ -35,9 +35,17 @@ fn arguments(identity: &str, op: &OperationId) -> Vec<OsString> {
 /// runs the approved runtime, so its own executable is the helper's.
 pub fn launch(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     let program = std::env::current_exe().map_err(|_| CoreError::RuntimeUnavailable)?;
-    let mut argv = vec![program.into_os_string()];
+    let mut argv = vec![program.clone().into_os_string()];
     argv.extend(arguments(identity, op));
-    spawn_detached(&format!("{identity}-service-{}", op.short()), &argv)
+    // However the helper ends, the same runtime then settles what it left of this operation.
+    let mut recovery = vec![program.into_os_string()];
+    recovery.extend(arguments(identity, op));
+    recovery.push("--exited".into());
+    spawn_detached(
+        &format!("{identity}-service-{}", op.short()),
+        &argv,
+        Some(&recovery),
+    )
 }
 
 /// The arguments of the recovery helper of `identity`, after its executable.
@@ -54,7 +62,7 @@ pub(crate) fn launch_recovery(identity: &str, previous: &std::path::Path) -> Res
     let program = previous.join(layout.executable());
     let mut argv = vec![program.into_os_string()];
     argv.extend(recovery_arguments(identity));
-    spawn_detached(&format!("{identity}-service-recovery"), &argv)
+    spawn_detached(&format!("{identity}-service-recovery"), &argv, None)
 }
 
 /// The recovery helper's own work: finishes the interrupted activation under the helper lock.
@@ -66,26 +74,121 @@ pub fn recover(identity: &str) -> Result<(), CoreError> {
     let Some(_helper) = data.try_lock(HELPER_LOCK)? else {
         return Ok(());
     };
-    Service::for_identity(identity)?
-        .recover_activation()
-        .map(drop)
+    let service = Service::for_identity(identity)?;
+    // The boot entry starts nothing that automatic startup doesn't ask for. Any other caller,
+    // a Core that found the activation or Add Machine, finishes it.
+    let boot = started_by_boot_entry(identity);
+    if boot {
+        service.recover_activation_at_boot()?;
+    } else {
+        service.recover_activation()?;
+    }
+    settle_abandoned(&service, None)?;
+    service.disarm_settled_recovery()?;
+    service.start_settled(boot)
 }
+
+/// Whether the boot recovery entry runs this process: its own control group is that unit's.
+fn started_by_boot_entry(identity: &str) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        super::tasks::own_group().is_ok_and(|group| {
+            group.ends_with(&format!("/com.peblon.{identity}.core-recovery.service"))
+        })
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = identity;
+        false
+    }
+}
+
+/// Settles what the helper of `op` left once it ended, however it ended. An activation it
+/// had dispatched Stop for goes on to start the Pending Version or return. One still at
+/// Admitted never stopped the server, and its Core may have let new Terminal Sessions start,
+/// so it stays for its owner. A helper that settled its record leaves nothing to do.
+pub fn exited(identity: &str, op: &OperationId) -> Result<(), CoreError> {
+    let paths = crate::host::Paths::for_identity(identity)?;
+    let data = Directory::open(&paths.data, false)?;
+    let Some(_helper) = data.try_lock(HELPER_LOCK)? else {
+        return Ok(());
+    };
+    let service = Service::for_identity(identity)?;
+    // The manager runs exit hooks while it shuts down too, and refuses new Starts then. The
+    // boot entry finishes the activation at the next start instead.
+    if service.supervisor.shutting_down() {
+        eprintln!(
+            "SpaceTerm Core's service manager is shutting down, so the boot entry finishes this update."
+        );
+        return Ok(());
+    }
+    settle_exited(&service, op)
+}
+
+/// [`exited`], once the caller holds the helper lock.
+pub(super) fn settle_exited(service: &Service, op: &OperationId) -> Result<(), CoreError> {
+    let ledger = Ledger::in_directory(Directory::open(&service.paths.data, false)?);
+    // A helper that gave up on a slow Stop recorded its record unresolved, yet the activation it
+    // dispatched Stop for still waits. The journal decides, not the record's state.
+    if let Some(candidate) = ledger
+        .resolve(op)?
+        .filter(|record| record.action == Action::Update)
+        .and_then(|record| record.candidate)
+    {
+        let _ = service.recover_dispatched_activation(&candidate);
+    }
+    settle_abandoned(service, Some(op))?;
+    service.disarm_settled_recovery()?;
+    service.start_settled(false)
+}
+
+/// Marks the records whose helper ended while running them, `only` that one when given. The
+/// caller holds the helper lock, so no helper still runs any of them. Nothing ties a record to
+/// one activation: a retry into the same candidate whose helper ended before it journaled finds
+/// the earlier attempt. So each ends unresolved, an outcome the person resolves, and the update
+/// facts follow the journal either way.
+fn settle_abandoned(service: &Service, only: Option<&OperationId>) -> Result<(), CoreError> {
+    let mut ledger = Ledger::in_directory(Directory::open(&service.paths.data, false)?);
+    for record in ledger.records()? {
+        // The lane itself runs a Network Access change, without the helper lock.
+        if record.state != State::Running
+            || matches!(record.action, Action::Network(_))
+            || only.is_some_and(|op| record.id != *op)
+        {
+            continue;
+        }
+        let _ = ledger.mark(&record.id, State::Unresolved);
+    }
+    Ok(())
+}
+
+/// How long a helper waits for the helper lock. The lane admits an operation once the previous
+/// one's record settled, while that helper's exit hook may still hold the lock for its checks.
+/// It stays well inside the launch grace, after which the Core settles an unclaimed record.
+const HELPER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
 
 /// The helper's own work: takes the helper lock, claims its record, runs the same control a local
 /// command runs and records the outcome. A record settled without it is left alone.
 pub fn run(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     let paths = crate::host::Paths::for_identity(identity)?;
     let data = Directory::open(&paths.data, false)?;
-    let _helper = data.try_lock(HELPER_LOCK)?.ok_or(CoreError::ServiceBusy)?;
+    let deadline = std::time::Instant::now() + HELPER_LOCK_WAIT;
+    let _helper = loop {
+        if let Some(lock) = data.try_lock(HELPER_LOCK)? {
+            break lock;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(CoreError::ServiceBusy);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let mut ledger = Ledger::in_directory(Directory::open(&paths.data, false)?);
     let Some(record) = ledger.claim(op)? else {
         return Ok(());
     };
     let state = perform(identity, &record).unwrap_or_else(|error| match error {
         CoreError::ActivationUnresolved | CoreError::CleanupUnresolved => State::Unresolved,
-        error => State::Failed {
-            code: super::lane_codes::code(&error).to_owned(),
-        },
+        error => State::failed(super::lane_codes::code(&error).to_owned()),
     });
     ledger.mark(op, state)?;
     Ok(())
@@ -122,7 +225,7 @@ fn perform(identity: &str, record: &Record) -> Result<State, CoreError> {
             })?
         }
         Action::Uninstall => {
-            controller.confirm(controller.prepare(ControlAction::Stop)?)?;
+            service.stop_for_removal()?;
             service.remove_machine()?;
             return Ok(State::Done);
         }
@@ -219,9 +322,7 @@ pub(crate) fn activation_outcome(phase: super::activation::ActivationPhase) -> S
     use super::activation::ActivationPhase;
     match phase {
         ActivationPhase::Completed { .. } => State::Done,
-        ActivationPhase::Returned { .. } => State::Failed {
-            code: "startup_failed".to_owned(),
-        },
+        ActivationPhase::Returned { .. } => State::failed("startup_failed".to_owned()),
         ActivationPhase::Activating | ActivationPhase::Uncertain => State::Unresolved,
     }
 }
@@ -233,15 +334,29 @@ fn paths_installation(identity: &str, digest: &str) -> Result<std::path::PathBuf
         .join(digest))
 }
 
-/// Starts `argv` outside this process's service unit or job, without waiting for it.
+/// Starts `argv` outside this process's service unit or job, without waiting for it. On Linux,
+/// `after` runs once `argv` exits for any reason, a crash included.
 #[cfg(target_os = "linux")]
-fn spawn_detached(unit: &str, argv: &[OsString]) -> Result<(), CoreError> {
+fn spawn_detached(
+    unit: &str,
+    argv: &[OsString],
+    after: Option<&[OsString]>,
+) -> Result<(), CoreError> {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let mut command = std::process::Command::new("/usr/bin/systemd-run");
     command
         .args(["--user", "--collect", "--quiet", "--no-ask-password"])
-        .arg(format!("--unit={unit}"))
+        .arg(format!("--unit={unit}"));
+    if let Some(after) = after {
+        // A runtime the activation retired meanwhile is absent, which "-" ignores. The step
+        // may watch a Stop the helper dispatched finish, then a Pending Version's readiness
+        // deadline and a return, all inside the unit's stop timeout.
+        command
+            .arg(format!("--property=ExecStopPost=-{}", exec_line(after)?))
+            .arg("--property=TimeoutStopSec=15min");
+    }
+    command
         .arg("--")
         .args(argv)
         .env_clear()
@@ -253,13 +368,46 @@ fn spawn_detached(unit: &str, argv: &[OsString]) -> Result<(), CoreError> {
     super::command::execute(&mut command, Duration::from_secs(20)).map(drop)
 }
 
+/// `argv` as one `systemd-run --property` command line: each word quoted with C escapes. The
+/// manager takes a transient unit's command over D-Bus, so neither percent specifiers nor
+/// dollar signs in a word are expanded, and neither is escaped.
+#[cfg(target_os = "linux")]
+fn exec_line(argv: &[OsString]) -> Result<String, CoreError> {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut line = String::new();
+    for (index, word) in argv.iter().enumerate() {
+        if index > 0 {
+            line.push(' ');
+        }
+        line.push('"');
+        for &byte in word.as_bytes() {
+            match byte {
+                b'\\' => line.push_str("\\\\"),
+                b'"' => line.push_str("\\\""),
+                0x20..=0x7e => line.push(char::from(byte)),
+                0 => return Err(CoreError::RuntimeUnavailable),
+                value => {
+                    let _ = write!(line, "\\x{value:02x}");
+                }
+            }
+        }
+        line.push('"');
+    }
+    Ok(line)
+}
+
 /// macOS has no `POSIX_SPAWN_SETSID` in `libc` yet. The value is from `<sys/spawn.h>`.
 #[cfg(target_os = "macos")]
 const POSIX_SPAWN_SETSID: libc::c_int = 0x0400;
 
 /// Starts `argv` outside this process's service unit or job, without waiting for it.
 #[cfg(target_os = "macos")]
-fn spawn_detached(_unit: &str, argv: &[OsString]) -> Result<(), CoreError> {
+fn spawn_detached(
+    _unit: &str,
+    argv: &[OsString],
+    _after: Option<&[OsString]>,
+) -> Result<(), CoreError> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let strings = argv
@@ -371,6 +519,27 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_helper_unit_runs_recovery_with_quoted_words_after_it_exits() {
+        let argv = [
+            "/home/o w/.local/share/spaceterm/core/installations/ab/bin/spaceterm",
+            "internal",
+            "helper",
+            "--identity",
+            "spaceterm",
+        ]
+        .map(OsString::from);
+        assert_eq!(
+            exec_line(&argv).unwrap(),
+            "\"/home/o w/.local/share/spaceterm/core/installations/ab/bin/spaceterm\" \"internal\" \"helper\" \"--identity\" \"spaceterm\""
+        );
+        assert_eq!(
+            exec_line(&[OsString::from("/a%b$c\"d\\e\u{e9}")]).unwrap(),
+            "\"/a%b$c\\\"d\\\\e\\xc3\\xa9\""
+        );
+    }
+
     /// The fixture directory named by a role's command line.
     fn fixture() -> Option<PathBuf> {
         std::env::args()
@@ -434,7 +603,12 @@ mod tests {
                 exit_cleanly as *const () as libc::sighandler_t,
             )
         };
-        spawn_detached(&format!("{}-helper", label(&root)), &role(HELPER, &root)).unwrap();
+        spawn_detached(
+            &format!("{}-helper", label(&root)),
+            &role(HELPER, &root),
+            None,
+        )
+        .unwrap();
         std::fs::write(root.join("launched"), identities()).unwrap();
         loop {
             std::thread::sleep(Duration::from_secs(1));

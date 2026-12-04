@@ -2119,12 +2119,7 @@ mod flow {
                     let mut ledger = old.ledger().unwrap();
                     ledger.claim(&op).unwrap();
                     ledger
-                        .mark(
-                            &op,
-                            State::Failed {
-                                code: "startup_failed".into(),
-                            },
-                        )
+                        .mark(&op, State::failed("startup_failed".into()))
                         .unwrap();
                 });
             }));
@@ -3106,9 +3101,7 @@ mod flow {
     fn an_acknowledgement_lost_after_the_core_forgot_the_receipt_keeps_its_outcome() {
         with_lane(|lane| {
             let pending = pending(&lane);
-            let failed = State::Failed {
-                code: "startup_failed".into(),
-            };
+            let failed = State::failed("startup_failed".into());
             let recovered = settled_leftover_as(&lane, &pending, failed.clone());
             let (route, cut) = cutting(&lane, true);
             let check = |id: &OperationId| {
@@ -3295,13 +3288,8 @@ mod flow {
             };
 
             let done = settled_leftover(&lane, &pending);
-            let refused = settled_leftover_as(
-                &lane,
-                &pending,
-                State::Failed {
-                    code: "address_unavailable".into(),
-                },
-            );
+            let refused =
+                settled_leftover_as(&lane, &pending, State::failed("address_unavailable".into()));
             let (_, settled) =
                 admin::open(&route, &pending, Instant::now() + REQUEST_LIMIT).unwrap();
             assert_eq!(settled.len(), 2);
@@ -3855,6 +3843,44 @@ fn a_lane_of_service_1_0_reads_only_the_facts_and_codes_that_minor_has() {
             code(clock.for_selected(crate::protocol::version::SERVICE)),
             "clock_behind"
         );
+        // A connection older than service 1.5 reads processes outside the Terminal Sessions as
+        // an operation not performed, in an error and in a receipt alike.
+        let before = ProtocolVersion { major: 1, minor: 4 };
+        let escaped = LaneReply::Error {
+            code: "escaped_processes".into(),
+        };
+        assert_eq!(
+            code(escaped.clone().for_selected(before)),
+            "operation_failed"
+        );
+        assert_eq!(
+            code(escaped.for_selected(crate::protocol::version::SERVICE)),
+            "escaped_processes"
+        );
+        let receipt = |code: &str| {
+            LaneReply::Receipt(LaneReceipt {
+                operation: "op".into(),
+                action: LaneAction::Restart,
+                state: spaceterm_protocol::service::lane::LaneOperationState::Failed,
+                code: Some(code.into()),
+                boot: "boot".into(),
+            })
+        };
+        let receipt_code = |reply: LaneReply| match reply {
+            LaneReply::Receipt(receipt) => receipt.code,
+            _ => panic!("expected a receipt"),
+        };
+        assert_eq!(
+            receipt_code(receipt("escaped_processes").for_selected(before)).as_deref(),
+            Some("operation_failed")
+        );
+        assert_eq!(
+            receipt_code(
+                receipt("escaped_processes").for_selected(crate::protocol::version::SERVICE)
+            )
+            .as_deref(),
+            Some("escaped_processes")
+        );
         let failing = UpdateCheck::Failing {
             since: 1,
             last_success: None,
@@ -3958,12 +3984,7 @@ fn a_restart_whose_helper_fails_before_stopping_the_server_ends_and_may_try_agai
         lane.lane
             .ledger()
             .unwrap()
-            .mark(
-                &records[0].id,
-                State::Failed {
-                    code: "service_busy".into(),
-                },
-            )
+            .mark(&records[0].id, State::failed("service_busy".into()))
             .unwrap();
         assert!(lane.lane.release_if_settled());
         assert_eq!(updates.facts().operation, None);

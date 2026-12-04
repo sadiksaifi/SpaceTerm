@@ -303,6 +303,9 @@ pub enum InternalCommand {
         operation: Option<String>,
         #[arg(long)]
         identity: String,
+        /// The helper of `operation` ended. Settle what it left.
+        #[arg(long, requires = "operation")]
+        exited: bool,
     },
     /// Retain an unpacked installation for the installer.
     Retain {

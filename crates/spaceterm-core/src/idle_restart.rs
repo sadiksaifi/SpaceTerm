@@ -144,6 +144,12 @@ impl Drop for Completion {
 pub trait Session: Send + Sync {
     fn activity(&self) -> Activity;
     fn working(&self, now: Instant) -> bool;
+    /// The session ID its shell leads. A silent restart requires every other process in the
+    /// Core's control group to be in the Core's session or in one of these. `None` where the
+    /// host cannot tell, which refuses a silent restart.
+    fn session(&self) -> Option<i32> {
+        None
+    }
     /// Freeze native execution, then verify prompt, foreground, membership, slave holders
     /// and pending output. Dropping the returned guard thaws exactly this attempt's processes.
     /// Receipt locks are held here; this operation must not acquire them again.

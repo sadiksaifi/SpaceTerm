@@ -876,18 +876,14 @@ fn executable_case(identity: &str, variable: &str) -> String {
         executable("x86_64-unknown-linux-gnu"),
     )
 }
+/// The script that sets `path` to the approved installation's executable. It selects only the
+/// approved digest in a fixed account/build namespace, and never evaluates a path or an
+/// endpoint supplied by the remote protocol. Without `missing`, an account with no SpaceTerm
+/// Core service exits 73.
 #[cfg(feature = "desktop")]
-impl crate::ssh::provisioning::SshCoreBootstrap for UnixSshProcessAdapter {
-    /// This script selects only the approved digest in a fixed account/build namespace.
-    /// It never evaluates a path or an endpoint supplied by the remote protocol.
-    fn locator(&self, identity: &str, action: &str, missing: bool) -> String {
-        let (action, argument) = action
-            .split_once(' ')
-            .map_or((action, None), |(action, argument)| {
-                (action, Some(argument))
-            });
-        let mut script = format!(
-            r#"set -eu
+fn locate(identity: &str, missing: bool) -> String {
+    let mut script = format!(
+        r#"set -eu
 PATH=/usr/bin:/bin:/usr/sbin:/sbin
 export PATH
 unset SPACETERM_MACHINE SPACETERM_AS
@@ -897,11 +893,11 @@ root="$HOME/.local/share/{}/core"
 policy="$root/service.json"
 if [ ! -e "$policy" ]; then
 "#,
-            identity
-        );
-        if missing {
-            script.push_str(
-                r#"case "$(uname -s):$(uname -m)" in
+        identity
+    );
+    if missing {
+        script.push_str(
+            r#"case "$(uname -s):$(uname -m)" in
 Darwin:arm64) target=aarch64-apple-darwin;;
 Linux:x86_64) target=x86_64-unknown-linux-gnu;;
 *) exit 72;;
@@ -909,18 +905,18 @@ esac
 printf 'SPACETERM_MISSING %s %s\n' "$uid" "$target"
 exit 0
 "#,
-            );
-        } else {
-            script.push_str("exit 73\n");
-        }
-        script.push_str("fi\n");
-        if missing {
-            // The uninstall helper can remove service.json or its executable after lookup.
-            // Only disappearing approved files turn a failed lookup into retryable discovery.
-            script.push_str(&format!(r#"trap 'code=$?; if [ "$code" -ne 0 ] && {{ [ ! -e "$policy" ] || {{ [ -n "${{path:-}}" ] && [ ! -e "$path" ]; }}; }}; then exit {}; fi' EXIT
+        );
+    } else {
+        script.push_str("exit 73\n");
+    }
+    script.push_str("fi\n");
+    if missing {
+        // The uninstall helper can remove service.json or its executable after lookup.
+        // Only disappearing approved files turn a failed lookup into retryable discovery.
+        script.push_str(&format!(r#"trap 'code=$?; if [ "$code" -ne 0 ] && {{ [ ! -e "$policy" ] || {{ [ -n "${{path:-}}" ] && [ ! -e "$path" ]; }}; }}; then exit {}; fi' EXIT
 "#, spaceterm_core::provisioning::DISCOVERY_BUSY));
-        }
-        script.push_str(r#"[ ! -L "$HOME/.local" ] && [ ! -L "$HOME/.local/share" ] && [ ! -L "${root%/core}" ] && [ ! -L "$root" ] && [ ! -L "$policy" ] || exit 74
+    }
+    script.push_str(r#"[ ! -L "$HOME/.local" ] && [ ! -L "$HOME/.local/share" ] && [ ! -L "${root%/core}" ] && [ ! -L "$root" ] && [ ! -L "$policy" ] || exit 74
 case "$(uname -s)" in
 Darwin) owner=$(stat -f '%u:%Lp' "$policy"); dir_owner=$(stat -f '%u:%Lp' "$root");;
 Linux) owner=$(stat -c '%u:%a' "$policy"); dir_owner=$(stat -c '%u:%a' "$root");;
@@ -934,9 +930,9 @@ digest=$(sed -n 's/.*"installation"[[:space:]]*:[[:space:]]*"\([0-9a-f]\{64\}\)"
 case "$digest" in *[!0-9a-f]*) exit 74;; esac
 [ ! -L "$root/installations" ] || exit 74
 "#);
-        script.push_str(&executable_case(identity, "executable"));
-        script.push_str(
-            r#"path="$root/installations/$digest"
+    script.push_str(&executable_case(identity, "executable"));
+    script.push_str(
+        r#"path="$root/installations/$digest"
 rest=$executable
 while :; do
 [ ! -L "$path" ] || exit 74
@@ -945,7 +941,267 @@ path="$path/${rest%%/*}"
 case "$rest" in */*) rest=${rest#*/};; *) rest=;; esac
 done
 "#,
-        );
+    );
+    script
+}
+/// The script of one step of finishing an update that stopped SpaceTerm Core and never started
+/// it again, on Linux. It runs the recovery helper of the runtime the activation started from,
+/// as the boot entry does, which resumes the update or returns to that version and never Stops
+/// a server again.
+///
+/// Each step prints one state first. `none`: no unfinished update. `local`: an unfinished
+/// update this script won't act on, because the computer isn't Linux, the activation never
+/// dispatched its Stop, the server still runs without stopping, or the unit or its control
+/// group isn't one SpaceTerm Core would accept or can't be read whole. `stopping`: the server
+/// is still stopping. `busy`: a service helper or the recovery entry is at work. `unsettled`:
+/// the update settled and SpaceTerm Core runs, but a record of a helper that ended stays
+/// unsettled. `stopped`: the update can finish here; a `unit SHA256 SERVER` line follows, for
+/// the caller to compare byte for byte with the unit SpaceTerm Core writes, then a
+/// `leftover PID START` line for each process its ended Terminal Sessions left in the unit.
+///
+/// Finish holds a lock that admits one Finish at a time before it observes anything, then
+/// checks it all again. It reads the unit digest the caller verified and the processes the
+/// person agreed to end. It freezes the unit's control group, so nothing there forks or exits,
+/// confirms every process there is one of those, signals each of them by process ID while the
+/// group stays frozen, and thaws it, on a hangup or termination too. A process anyone didn't
+/// agree to end, including one moved into the group, is never signalled.
+#[cfg(feature = "desktop")]
+fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep) -> String {
+    use crate::ssh::provisioning::RecoveryStep;
+    let unit = quote(&format!("com.peblon.{identity}.core.service"));
+    let recovery_unit = quote(&format!("com.peblon.{identity}.core-recovery.service"));
+    let helpers = quote(&format!("{identity}-service-*"));
+    let helper_unit = quote(&format!("{identity}-service-recovery"));
+    let lock = quote(&format!("{identity}-core-recovery.lock"));
+    let mut script = locate(identity, false);
+    let identity = quote(identity);
+    script.push_str(&format!(
+        r#"unit={unit}
+say() {{ echo "$1"; exit 0; }}
+linux=
+if [ "$(uname -s)" = Linux ]; then
+linux=1
+XDG_RUNTIME_DIR="/run/user/$uid"
+DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+fi
+"#
+    ));
+    if step == RecoveryStep::Finish {
+        script.push_str(&format!(
+            r#"inspect=
+[ -n "$linux" ] || exit 76
+command -v flock >/dev/null || exit 76
+exec 9> "$XDG_RUNTIME_DIR/"{lock}
+flock -n 9 || exit 76
+"#
+        ));
+    } else {
+        script.push_str("inspect=1\n");
+    }
+    script.push_str(&format!(
+        r#"step=$(grep -o '"step":"[a-z_]*"' "$policy" | head -n 1)
+settled= admitted=
+case "$step" in
+'') say none;;
+'"step":"completed"'|'"step":"returned"') settled=1;;
+'"step":"admitted"') admitted=1;;
+esac
+if [ -z "$linux" ]; then
+[ -n "$settled" ] && say none
+say local
+fi
+digest_of() {{ grep -o "\"$1\":{{\"digest\":\"[0-9a-f]*\"" "$policy" | head -n 1 | sed 's/.*"\([0-9a-f]*\)"$/\1/'; }}
+previous=$(digest_of previous)
+candidate=$(digest_of candidate)
+[ "${{#previous}}" = 64 ] && [ "${{#candidate}}" = 64 ] || say local
+[ -z "$(printf '%s%s' "$previous" "$candidate" | tr -d 0-9a-f)" ] || say local
+helper="$root/installations/$previous"
+rest=$executable
+while :; do
+[ ! -L "$helper" ] || helper=
+[ -n "$helper" ] && [ -n "$rest" ] || break
+helper="$helper/${{rest%%/*}}"
+case "$rest" in */*) rest=${{rest#*/}};; *) rest=;; esac
+done
+[ -n "$helper" ] && [ -f "$helper" ] && [ -x "$helper" ] || helper=
+group=
+# The unified hierarchy systemd uses, alone or beside legacy controllers, found as systemd finds
+# it. Only it can freeze a group.
+cgroot=
+case "$(stat -f -c %T /sys/fs/cgroup 2>/dev/null)" in
+cgroup2fs) cgroot=/sys/fs/cgroup;;
+tmpfs)
+if [ "$(stat -f -c %T /sys/fs/cgroup/unified 2>/dev/null)" = cgroup2fs ]; then cgroot=/sys/fs/cgroup/unified
+elif [ "$(stat -f -c %T /sys/fs/cgroup/systemd 2>/dev/null)" = cgroup2fs ]; then cgroot=/sys/fs/cgroup/systemd
+fi;;
+esac
+members() {{
+[ -n "$group" ] || return 0
+[ -n "$cgroot" ] || {{ echo "unreadable hierarchy"; return 0; }}
+[ -d "$cgroot$group" ] || return 0
+files=$(find "$cgroot$group" -name cgroup.procs 2>/dev/null) || {{ echo "unreadable tree"; return 0; }}
+printf '%s\n' "$files" | while read -r f; do
+[ -n "$f" ] || continue
+if ! procs=$(cat "$f" 2>/dev/null); then
+[ ! -e "$f" ] || echo "unreadable group"
+continue
+fi
+for pid in $procs; do
+if line=$(cat "/proc/$pid/stat" 2>/dev/null); then
+set -- ${{line##*) }}
+# A zombie whose main thread alone exited still runs its other threads, which field 20 counts.
+if [ "$#" -lt 20 ]; then echo "unreadable $pid"
+elif [ "$1" = Z ] && ! [ "${{18}}" -ge 1 ] 2>/dev/null; then echo "unreadable $pid"
+elif [ "$1" != Z ] || [ "${{18}}" -gt 1 ]; then shift 19; echo "$pid $1"; fi
+elif grep -qx "$pid" "$f" 2>/dev/null; then echo "unreadable $pid"; fi
+done
+done
+}}
+present() {{
+line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+cg=$(grep '^0::' "/proc/$1/cgroup" 2>/dev/null) || return 1
+case "$cg" in "0::$group"|"0::$group/"*) ;; *) return 1;; esac
+set -- "$2" ${{line##*) }}
+[ "$#" -ge 21 ] || return 1
+[ "$2" != Z ] || [ "${{19}}" -gt 1 ] 2>/dev/null || return 1
+expected=$1
+shift 20
+[ "$1" = "$expected" ]
+}}
+safe_path() {{
+p=
+rest=${{1#/}}
+while [ -n "$rest" ]; do
+part=${{rest%%/*}}
+case "$rest" in */*) rest=${{rest#*/}};; *) rest=;; esac
+p="$p/$part"
+[ ! -L "$p" ] || return 1
+owner=$(stat -c '%u' "$p") && mode=$(stat -c '%a' "$p") || return 1
+m=$((0$mode))
+if {{ [ "$owner" != 0 ] && [ "$owner" != "$uid" ]; }} || [ $((m & 18)) -ne 0 ]; then
+[ "$owner" = 0 ] && [ -d "$p" ] && [ $((m & 512)) -ne 0 ] && [ -n "$rest" ] || return 1
+fi
+[ -n "$rest" ] || [ "$owner" = "$uid" ] || return 1
+done
+}}
+busy=$(systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,reloading {helpers} {recovery_unit} 2>/dev/null) || busy=unverified
+# A helper at work may be replacing the unit, so Inspect reads it as busy, not as a unit to refuse.
+unverified() {{ [ -z "$inspect" ] || [ -z "$busy" ] || say busy; say local; }}
+show() {{ systemctl --user show "$unit" -p "$1" --value; }}
+load=$(show LoadState) || unverified
+[ "$load" = loaded ] || unverified
+unit_file="$HOME/.config/systemd/user/$unit"
+fragment=$(show FragmentPath) || unverified
+[ "$fragment" = "$unit_file" ] && [ -f "$unit_file" ] || unverified
+safe_path "${{unit_file%/*}}" && safe_path "$unit_file" || unverified
+[ "$(stat -c '%h' "$unit_file")" = 1 ] || unverified
+dropins=$(show DropInPaths) || unverified
+reload=$(show NeedDaemonReload) || unverified
+[ -z "$dropins" ] && [ "$reload" = no ] || unverified
+server=$(sed -n 's/^ExecStart="\(.*\)" internal serve --service --identity [^ ]*$/\1/p' "$unit_file" | head -n 1)
+case "$server" in ''|*'\'*|*%*|*'$'*|*'"'*) unverified;; esac
+[ "$server" = "$root/installations/$previous/$executable" ] || [ "$server" = "$root/installations/$candidate/$executable" ] || unverified
+unit_sum=$(sha256sum "$unit_file" | cut -d ' ' -f 1)
+group=$(show ControlGroup) || unverified
+[ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || unverified
+active=$(show ActiveState) || unverified
+main=$(show MainPID) || unverified
+"#
+    ));
+    match step {
+        RecoveryStep::Inspect => script.push_str(
+            r#"if [ -n "$settled" ]; then
+if [ -z "$busy" ] && [ "$active" = active ] && sed 's/{"id":/\n{"id":/g' "$root/service-operations.json" 2>/dev/null | grep '"action":"Update"' | grep -q '"state":"Running"'; then say unsettled; fi
+say none
+fi
+# A helper still at work may not have dispatched its Stop yet.
+if [ -n "$admitted" ]; then [ -z "$busy" ] || say busy; say admitted; fi
+# A dispatched Stop still draining reads as stopping, whether or not its helper still runs.
+[ "$active" != deactivating ] || say stopping
+[ -z "$busy" ] || say busy
+case "$active" in
+inactive|failed) ;;
+*) say local;;
+esac
+[ "$main" = 0 ] || say stopping
+[ -n "$helper" ] || say local
+listing=$(members | head -n 257)
+[ -z "$(printf '%s\n' "$listing" | grep '^unreadable')" ] || say local
+[ "$(printf '%s\n' "$listing" | grep -c .)" -le 256 ] || say local
+echo stopped
+printf 'unit %s %s\n' "$unit_sum" "$server"
+[ -z "$listing" ] || printf '%s\n' "$listing" | sed 's/^/leftover /'
+"#,
+        ),
+        RecoveryStep::Finish => script.push_str(&format!(
+            r#"[ -z "$settled$admitted$busy" ] && [ "$main" = 0 ] && [ -n "$helper" ] || exit 76
+[ "$active" = inactive ] || [ "$active" = failed ] || exit 76
+input=$(head -c 16384)
+expected=$(printf '%s\n' "$input" | sed -n 's/^unit \([0-9a-f]*\)$/\1/p')
+listed=$(printf '%s\n' "$input" | grep -v '^unit ' || :)
+[ -n "$expected" ] && [ "$expected" = "$unit_sum" ] || exit 76
+outside() {{
+printf '%s\n' "$1" | while read -r p s; do
+[ -z "$p" ] || printf '%s\n' "$listed" | grep -qx "$p $s" || echo "$p"
+done
+}}
+events="$cgroot$group/cgroup.events"
+freezer="$cgroot$group/cgroup.freeze"
+thaw() {{
+[ -n "$group" ] && [ -n "$cgroot" ] && [ -d "$cgroot$group" ] || return 0
+echo 0 > "$freezer" 2>/dev/null || return 1
+tries=0
+until grep -qx 'frozen 0' "$events" 2>/dev/null || [ "$tries" -ge 40 ]; do
+sleep 0.05
+tries=$((tries + 1))
+done
+grep -qx 'frozen 0' "$events" 2>/dev/null || [ ! -d "$cgroot$group" ]
+}}
+trap 'thaw; exit 1' HUP INT TERM
+trap thaw EXIT
+thaw || exit 76
+for signal in TERM KILL; do
+[ -n "$group" ] && [ -n "$(members)" ] || break
+echo 1 > "$freezer" 2>/dev/null || break
+tries=0
+until grep -qx 'frozen 1' "$events" 2>/dev/null || [ "$tries" -ge 40 ]; do
+sleep 0.05
+tries=$((tries + 1))
+done
+if ! grep -qx 'frozen 1' "$events" 2>/dev/null; then thaw || exit 76; break; fi
+current=$(members)
+main=$(show MainPID) || main=unverified
+if [ -n "$(outside "$current")" ] || [ "$main" != 0 ]; then thaw || exit 76; break; fi
+printf '%s\n' "$current" | while read -r p s; do
+if [ -n "$p" ] && present "$p" "$s"; then kill -s "$signal" "$p" 2>/dev/null || :; fi
+done
+thaw || exit 76
+tries=0
+while [ "$tries" -lt 25 ] && grep -qx 'populated 1' "$events" 2>/dev/null; do
+sleep 0.2
+tries=$((tries + 1))
+done
+done
+trap - EXIT
+systemd-run --user --wait --collect --quiet --unit={helper_unit} -- "$helper" internal helper --identity {identity} || :
+"#
+        )),
+    }
+    script
+}
+
+#[cfg(feature = "desktop")]
+impl crate::ssh::provisioning::SshCoreBootstrap for UnixSshProcessAdapter {
+    /// This script selects only the approved digest in a fixed account/build namespace.
+    /// It never evaluates a path or an endpoint supplied by the remote protocol.
+    fn locator(&self, identity: &str, action: &str, missing: bool) -> String {
+        let (action, argument) = action
+            .split_once(' ')
+            .map_or((action, None), |(action, argument)| {
+                (action, Some(argument))
+            });
+        let mut script = locate(identity, missing);
         script.push_str(&format!(
             "{}\"$path\" internal {}{}\n",
             if missing { "" } else { "exec " },
@@ -962,6 +1218,9 @@ done
                 .unwrap_or_default()
         ));
         script
+    }
+    fn recovery(&self, identity: &str, step: crate::ssh::provisioning::RecoveryStep) -> String {
+        recovery_script(identity, step)
     }
     fn install(
         &self,
@@ -1007,4 +1266,50 @@ tar -xzf "$work/artifact.tar.gz" -C "$work/runtime"
         quote(action),
         quote(digest)
     )
+}
+
+#[cfg(test)]
+mod recovery_script_tests {
+    use super::recovery_script;
+    use crate::ssh::provisioning::RecoveryStep;
+
+    /// The recovery script picks the unified hierarchy as systemd does, from the file system
+    /// type `stat -f` reports at each of its candidate mounts.
+    #[test]
+    fn the_script_finds_the_unified_hierarchy_systemd_uses() {
+        let script = recovery_script("spaceterm", RecoveryStep::Inspect);
+        let start = script.find("\ncgroot=\n").expect("the hierarchy block") + 1;
+        let end = start + script[start..].find("\nesac\n").expect("its end") + "\nesac\n".len();
+        let block = &script[start..end];
+        for (mounts, expected) in [
+            ("/sys/fs/cgroup) echo cgroup2fs;;", "/sys/fs/cgroup"),
+            (
+                "/sys/fs/cgroup) echo tmpfs;; /sys/fs/cgroup/unified) echo cgroup2fs;;",
+                "/sys/fs/cgroup/unified",
+            ),
+            (
+                "/sys/fs/cgroup) echo tmpfs;; /sys/fs/cgroup/systemd) echo cgroup2fs;;",
+                "/sys/fs/cgroup/systemd",
+            ),
+            // A legacy layout can't freeze a group, so recovery finds no hierarchy to use.
+            (
+                "/sys/fs/cgroup) echo tmpfs;; /sys/fs/cgroup/systemd) echo cgroup;;",
+                "",
+            ),
+        ] {
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "stat() {{ case \"$4\" in {mounts} *) return 1;; esac; }}\n{block}printf '%s' \"$cgroot\""
+                ))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{mounts}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{mounts}"
+            );
+        }
+    }
 }

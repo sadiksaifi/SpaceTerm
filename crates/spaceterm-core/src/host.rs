@@ -301,7 +301,24 @@ struct IdleOperation {
     boot: [u8; 32],
     idle: bool,
     sessions: Vec<[u8; 32]>,
+    /// The session IDs the live Terminal Sessions' shells lead, as the fence read them.
+    leaders: Vec<i32>,
     lease: crate::idle_restart::Lease,
+}
+
+/// Refuses a silent restart unless the Core's control group holds only the Core and the live
+/// Terminal Sessions that `leaders` lead (ADR 0034). Another process there, such as one that
+/// left its Terminal Session, may be work, so the update waits. Only Linux has such a group.
+fn confine_service(leaders: &[i32]) -> Result<(), CoreError> {
+    #[cfg(target_os = "linux")]
+    {
+        crate::service::tasks::confine(leaders)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = leaders;
+        Ok(())
+    }
 }
 struct HostService {
     idle: Arc<Mutex<IdleHost>>,
@@ -520,7 +537,11 @@ struct HostLane {
     fence: Arc<AtomicBool>,
     direct: Option<crate::direct::host::Shared>,
     stop: Arc<Stop>,
+    /// Refuses a silent restart while the Core's service holds a process outside the Core and
+    /// the live Terminal Sessions that the given session IDs lead. [`confine_service`] reads it.
+    confine: Confine,
 }
+type Confine = Arc<dyn Fn(&[i32]) -> Result<(), CoreError> + Send + Sync>;
 impl HostLane {
     fn manage(
         &self,
@@ -571,6 +592,12 @@ impl crate::service::lane::LaneHost for HostLane {
         if observations.len() != sessions.len() {
             return Err(CoreError::Changed);
         }
+        let leaders = observations
+            .iter()
+            .map(|session| session.session())
+            .collect::<Option<Vec<_>>>()
+            .ok_or(CoreError::Changed)?;
+        (self.confine)(&leaders)?;
         let lease = crate::idle_restart::Lease::scan(
             &observations,
             Instant::now(),
@@ -584,6 +611,7 @@ impl crate::service::lane::LaneHost for HostLane {
             boot,
             idle: idle_restart,
             sessions,
+            leaders,
             lease,
         });
         self.fence.store(true, Ordering::Release);
@@ -615,7 +643,8 @@ impl crate::service::lane::LaneHost for HostLane {
             }
             return Err(CoreError::Changed);
         }
-        if let Err(error) = check(operation.idle) {
+        if let Err(error) = check(operation.idle).and_then(|()| (self.confine)(&operation.leaders))
+        {
             if operation.lease.granted() {
                 operation.lease.refuse();
             }
@@ -899,6 +928,7 @@ fn serve_runtime_ready(
         fence,
         direct: direct.clone(),
         stop: Arc::clone(&stop),
+        confine: Arc::new(confine_service),
     });
     // One update engine per Core: the lane answers from it, and the watcher below drives it.
     let updates = crate::service::Service::for_paths(paths.clone())
@@ -3376,7 +3406,12 @@ mod idle_restart_tests {
         fn working(&self, _: Instant) -> bool {
             false
         }
+        fn session(&self) -> Option<i32> {
+            Some(SHELL_SESSION)
+        }
     }
+    /// The session ID the fixture's shell leads.
+    const SHELL_SESSION: i32 = 4242;
     struct Panes {
         activity: Activity,
         delivered: Arc<AtomicUsize>,
@@ -3429,6 +3464,10 @@ mod idle_restart_tests {
         frozen: Arc<AtomicUsize>,
         valid: Arc<AtomicBool>,
         live: Arc<AtomicBool>,
+        /// The Core's service holds a process outside the Core and its Terminal Sessions.
+        escaped: Arc<AtomicBool>,
+        /// The session IDs each confinement check allowed.
+        confined: Arc<Mutex<Vec<Vec<i32>>>>,
     }
     impl World {
         fn new() -> Self {
@@ -3477,6 +3516,19 @@ mod idle_restart_tests {
             let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
             host.admitted(&peer, "fixture".into(), outbox.clone());
             let panes = Arc::new(Mutex::new(Box::new(host) as Box<dyn PaneService>));
+            let escaped = Arc::new(AtomicBool::new(false));
+            let confined = Arc::new(Mutex::new(Vec::new()));
+            let confine: Confine = {
+                let (escaped, confined) = (escaped.clone(), confined.clone());
+                Arc::new(move |leaders: &[i32]| {
+                    confined.lock().unwrap().push(leaders.to_vec());
+                    if escaped.load(Ordering::Acquire) {
+                        Err(CoreError::CleanupUnresolved)
+                    } else {
+                        Ok(())
+                    }
+                })
+            };
             Self {
                 lane: HostLane {
                     idle,
@@ -3486,6 +3538,7 @@ mod idle_restart_tests {
                     fence,
                     direct: None,
                     stop,
+                    confine,
                 },
                 peer,
                 outbox,
@@ -3493,6 +3546,8 @@ mod idle_restart_tests {
                 frozen,
                 valid,
                 live,
+                escaped,
+                confined,
             }
         }
         fn lease(&self) -> Result<(), CoreError> {
@@ -3528,6 +3583,48 @@ mod idle_restart_tests {
                 },
             );
         }
+    }
+    /// A process that left its Terminal Session's session stays in the Core's service. It may be
+    /// work, so neither silent rule admits a restart while it runs, and the final grant before
+    /// Stop checks again.
+    #[test]
+    fn a_process_outside_the_core_and_its_sessions_defers_every_silent_restart() {
+        let world = World::with_live_session(false);
+        world.escaped.store(true, Ordering::Release);
+        let no_sessions = |world: &World| {
+            world
+                .lane
+                .fence_automatic(false, OperationId([3; 16]), [5; 32], [6; 32], &mut |_| {
+                    Ok(())
+                })
+        };
+        assert_eq!(no_sessions(&world), Err(CoreError::CleanupUnresolved));
+        assert_eq!(*world.confined.lock().unwrap(), [Vec::<i32>::new()]);
+
+        let world = World::with_native(true, true, false);
+        world.escaped.store(true, Ordering::Release);
+        assert_eq!(world.lease(), Err(CoreError::CleanupUnresolved));
+        assert_eq!(world.frozen.load(Ordering::SeqCst), 0);
+        world.escaped.store(false, Ordering::Release);
+        world.lease().unwrap();
+        world.grant([5; 32], [6; 32]).unwrap();
+        assert_eq!(world.frozen.load(Ordering::SeqCst), 1);
+        // The process escapes after the grant froze the session, before the helper's Stop.
+        world.escaped.store(true, Ordering::Release);
+        assert_eq!(
+            world.grant([5; 32], [6; 32]),
+            Err(CoreError::CleanupUnresolved)
+        );
+        assert_eq!(world.frozen.load(Ordering::SeqCst), 0, "the refusal thaws");
+        assert!(
+            world
+                .confined
+                .lock()
+                .unwrap()
+                .iter()
+                .skip(1)
+                .all(|leaders| leaders == &[SHELL_SESSION])
+        );
     }
     #[test]
     fn the_second_grant_rechecks_native_facts_and_thaws_on_refusal() {

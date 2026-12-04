@@ -41,6 +41,14 @@ spaceterm --machine local end-all-sessions --confirm TOKEN
 
 Use `--json` to read the preview from `data.confirmation`, including `token`, `expires_at` and `effects.sessions`. A preview exits 3; confirmation succeeds with exit 0 and reports `data.ended`. A wrong, expired or stale token reports `changed` and ends nothing. A paired `--machine` selector reports `local_only` and exits 5. [ADR 0048](adr/0048-end-all-sessions-from-the-selected-servers-settings.md) owns the action and its confirmation scope.
 
+## Finish an interrupted update
+
+An update that stopped SpaceTerm Core and never started it again leaves `spaceterm status` reporting `activation_unresolved`. Start Core resumes it: it starts the Pending Version, or returns to the version it ran before, and keeps the Machine ID, pairings, Workspace organization and startup policy. [ADR 0034](adr/0034-confirm-server-update-restarts-and-explain-incompatibility.md) owns the recovery.
+
+On Linux, processes that Terminal Sessions left running can stay in the stopped service, and systemd won't start SpaceTerm Core again while they do. SpaceTerm Core 0.13.1 and earlier wait for them. Restart the computer, which ends them, then run `spaceterm start`. Add Machine can end them over SSH instead, after showing how many it ends.
+
+If the service stays active while `spaceterm status` reports `activation_unresolved`, the update's helper ended before it stopped SpaceTerm Core. Stop it with `systemctl --user stop com.peblon.spaceterm.core.service`, which ends its Terminal Sessions, then run `spaceterm start`. Preflight uses `com.peblon.spaceterm-preflight.core.service` and `spaceterm-preflight`. Add Machine offers the same recovery over SSH under [ADR 0029](adr/0029-enroll-remote-servers-through-add-server.md).
+
 ## Add a remote Machine
 
 Use Settings > Machines > Add Machine… with SSH Setup or an Invitation Link. [ADR 0029](adr/0029-enroll-remote-servers-through-add-server.md) owns setup authority, consent, completion and cancellation. Both methods save a paired QUIC connection. Configure normal OpenSSH destinations outside SpaceTerm; SSH configuration is used only for setup.

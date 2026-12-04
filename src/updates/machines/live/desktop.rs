@@ -268,7 +268,9 @@ fn ledger_outcome(identity: &str, operation: &str) -> Result<(), ActionFailure> 
         .map(|record| record.state);
     match state {
         Some(State::Done) => Ok(()),
-        Some(State::Failed { code }) => Err(failure_of_code(&code)),
+        Some(State::Failed { code, detail }) => {
+            Err(failure_of_code(detail.as_deref().unwrap_or(&code)))
+        }
         Some(State::NotPerformed(_)) => Err(ActionFailure::Failed),
         _ => Err(ActionFailure::Unconfirmed),
     }

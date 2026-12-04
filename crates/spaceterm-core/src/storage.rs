@@ -1116,6 +1116,7 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Draft".into(),
                     directory: None,
+                    group: None,
                     control: crate::hierarchy::CreateControl::Creator,
                 }
             ),

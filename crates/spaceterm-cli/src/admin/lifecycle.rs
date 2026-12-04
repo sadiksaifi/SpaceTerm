@@ -621,9 +621,10 @@ fn confirm_local_stop(context: &Context<'_>, settled: Settled, deadline: Instant
             .map(|record| record.state);
         let (receipt_state, failure) = match state {
             Some(State::Done) => (ReceiptState::Done, None),
-            Some(State::Failed { code }) => {
-                (ReceiptState::Failed, Some(contract::from_lane_code(&code)))
-            }
+            Some(State::Failed { code, detail }) => (
+                ReceiptState::Failed,
+                Some(contract::from_lane_code(detail.as_deref().unwrap_or(&code))),
+            ),
             Some(State::NotPerformed(_)) => (
                 ReceiptState::NotPerformed,
                 Some(Failure::new(Code::OperationFailed)),

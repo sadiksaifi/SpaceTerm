@@ -510,6 +510,10 @@ impl spaceterm_core::idle_restart::Session for TerminalEventPublisher {
     fn activity(&self) -> spaceterm_core::idle_restart::Activity {
         self.receipt_activity()
     }
+    fn session(&self) -> Option<i32> {
+        let state = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        state.activity.probe.as_ref()?.session()
+    }
     fn working(&self, now: Instant) -> bool {
         !self.receipt_activity().quiet(now, IDLE_PERIOD) || self.work_going_on(now)
     }

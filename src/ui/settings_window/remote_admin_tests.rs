@@ -170,6 +170,7 @@ fn lane_codes_classify_without_carrying_their_text() {
         ("unreachable", RemoteFailure::Unreachable),
         ("revoked", RemoteFailure::Refused),
         ("activation_unresolved", RemoteFailure::ActivationUnresolved),
+        ("escaped_processes", RemoteFailure::EscapedProcesses),
         ("something_new", RemoteFailure::Failed),
     ] {
         assert_eq!(RemoteFailure::of_code(code), failure, "{code}");
