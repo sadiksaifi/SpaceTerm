@@ -442,6 +442,7 @@ pub(crate) fn action_failure(
             "SpaceTerm Core on {name} is busy with another operation. Try again when it finishes."
         ),
         ActionFailure::DiskFull => format!("{name} is out of disk space. Free some space, then try again."),
+        ActionFailure::EscapedProcesses => format!("Processes that left their Terminal Sessions on {name} would keep SpaceTerm Core from starting again, so nothing stopped. End them or restart {name}, then try again."),
         ActionFailure::RelaunchRequired => "SpaceTerm was replaced on disk while it was running. Relaunch SpaceTerm, then try again.".to_owned(),
         ActionFailure::ClockBehind => format!("{name}\u{2019}s clock is more than five minutes behind. Set the correct date and time on {name}, then try again."),
         ActionFailure::SteppingStoneSkipped(_) => format!("On {name}, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release."),
@@ -503,6 +504,7 @@ pub(crate) fn action_failure_alert(
             ActionFailure::Busy
             | ActionFailure::Unreachable
             | ActionFailure::DiskFull
+            | ActionFailure::EscapedProcesses
             | ActionFailure::Failed,
             MachineAction::Start | MachineAction::Stop | MachineAction::Restart,
             _,
@@ -514,6 +516,7 @@ pub(crate) fn action_failure_alert(
             ActionFailure::Busy
             | ActionFailure::Unreachable
             | ActionFailure::DiskFull
+            | ActionFailure::EscapedProcesses
             | ActionFailure::Failed,
             MachineAction::CheckStatus(checked, _),
             _,

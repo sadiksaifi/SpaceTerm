@@ -217,6 +217,9 @@ pub(crate) enum ActionFailure {
     Unreachable,
     /// The Machine ran out of disk space.
     DiskFull,
+    /// Processes that left their Terminal Sessions would outlive a Stop and keep SpaceTerm Core
+    /// from starting again, so nothing stopped. Only the person ends them.
+    EscapedProcesses,
     /// This Mac's Core is off in Login Items, so it refused to start. Only the person turns it on,
     /// there, and the surface opens that list instead of explaining a failure.
     LoginItemOff,

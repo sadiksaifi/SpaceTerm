@@ -98,6 +98,7 @@ core_error_cases! {
     Unsupported => (true, Error),
     DirectoryUnavailable => (true, Error),
     CleanupUnresolved => (true, Error),
+    EscapedProcesses => (true, Error),
     Capacity => (true, Error),
 }
 

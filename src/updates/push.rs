@@ -192,6 +192,7 @@ pub(crate) fn failure(error: &LaneError) -> ActionFailure {
         LaneError::Code(code) => match code.as_str() {
             "service_busy" => ActionFailure::Busy,
             "disk_full" => ActionFailure::DiskFull,
+            "escaped_processes" => ActionFailure::EscapedProcesses,
             "changed" | "not_newer" | "version_skipped" => ActionFailure::Changed,
             "unreachable" => ActionFailure::Unreachable,
             _ => ActionFailure::Failed,

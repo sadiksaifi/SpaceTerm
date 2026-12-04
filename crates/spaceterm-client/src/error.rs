@@ -82,6 +82,13 @@ pub enum CoreError {
     DirectoryUnavailable,
     #[error("Couldn\u{2019}t confirm the Terminal Sessions ended.")]
     CleanupUnresolved,
+    /// A process left its Terminal Session or outlived it. No confirmation covers it, and it
+    /// would keep the service from starting again or from going, so nothing stops. Only the
+    /// person ends it, or a restart of the computer.
+    #[error(
+        "Processes that left their Terminal Sessions keep SpaceTerm Core from stopping. End them or restart the computer, then try again."
+    )]
+    EscapedProcesses,
     #[error("Waiting for other clients to reconnect.")]
     Capacity,
 }

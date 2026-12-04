@@ -548,6 +548,7 @@ fn build() -> Deck {
                 ActionFailure::Unreachable,
                 ActionFailure::Busy,
                 ActionFailure::DiskFull,
+                ActionFailure::EscapedProcesses,
                 ActionFailure::RelaunchRequired,
                 ActionFailure::ClockBehind,
                 ActionFailure::SteppingStoneSkipped([0, 12, 0]),

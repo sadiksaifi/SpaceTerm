@@ -2451,13 +2451,19 @@ fn confirmed_controls_refuse_before_stop_while_an_uncovered_process_runs() {
         let approval = service.prepare_activation(&candidate).unwrap().unwrap();
         assert_eq!(
             service.activate(approval).map(drop),
-            Err(CoreError::Changed)
+            Err(CoreError::EscapedProcesses)
         );
-        assert_eq!(service.restart().map(drop), Err(CoreError::Changed));
-        assert_eq!(service.uninstall().map(drop), Err(CoreError::Changed));
+        assert_eq!(
+            service.restart().map(drop),
+            Err(CoreError::EscapedProcesses)
+        );
+        assert_eq!(
+            service.uninstall().map(drop),
+            Err(CoreError::EscapedProcesses)
+        );
         assert_eq!(
             service.stop_for_removal().map(drop),
-            Err(CoreError::Changed)
+            Err(CoreError::EscapedProcesses)
         );
         assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
         assert!(supervisor.running.load(Ordering::SeqCst));

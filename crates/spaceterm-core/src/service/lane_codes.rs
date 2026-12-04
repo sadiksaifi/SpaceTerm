@@ -37,6 +37,7 @@ pub fn code(error: &CoreError) -> &'static str {
         CoreError::Unsupported => "unsupported",
         CoreError::DirectoryUnavailable => "directory_unavailable",
         CoreError::CleanupUnresolved => "cleanup_unresolved",
+        CoreError::EscapedProcesses => "escaped_processes",
         CoreError::Capacity => "capacity",
     }
 }

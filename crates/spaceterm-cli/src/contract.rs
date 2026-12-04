@@ -973,6 +973,7 @@ codes! {
     Unsupported = "unsupported", Unavailable, false, "This operation isn\u{2019}t supported.";
     DirectoryUnavailable = "directory_unavailable", Target, false, "The Terminal Session's directory is unavailable. Repair it with --directory.";
     CleanupUnresolved = "cleanup_unresolved", Unconfirmed, false, "SpaceTerm couldn\u{2019}t confirm the Terminal Sessions ended.";
+    EscapedProcesses = "escaped_processes", ActionRequired, false, "Processes that left their Terminal Sessions keep SpaceTerm Core from stopping. End them or restart this computer, then try again.";
     Capacity = "capacity", Unavailable, true, "SpaceTerm Core reached a capacity limit.";
     // DirectError.
     Unreachable = "unreachable", Unavailable, true, "The machine is unreachable.";
@@ -1083,6 +1084,7 @@ pub fn from_core_error(error: CoreError) -> Failure {
         CoreError::Unsupported => Code::Unsupported,
         CoreError::DirectoryUnavailable => Code::DirectoryUnavailable,
         CoreError::CleanupUnresolved => Code::CleanupUnresolved,
+        CoreError::EscapedProcesses => Code::EscapedProcesses,
         CoreError::Capacity => Code::Capacity,
     };
     Failure::new(code)
@@ -2577,6 +2579,7 @@ mod tests {
             (E::Unsupported, "unsupported", 5),
             (E::DirectoryUnavailable, "directory_unavailable", 4),
             (E::CleanupUnresolved, "cleanup_unresolved", 7),
+            (E::EscapedProcesses, "escaped_processes", 3),
             (E::Capacity, "capacity", 5),
             (E::Direct(DirectError::Transport), "unreachable", 5),
         ] {

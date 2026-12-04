@@ -532,6 +532,7 @@ impl MachineUpdates {
                     | ActionFailure::Unreachable
                     | ActionFailure::RelaunchRequired
                     | ActionFailure::Changed
+                    | ActionFailure::EscapedProcesses
                     | ActionFailure::LoginItemOff)
             )
         {

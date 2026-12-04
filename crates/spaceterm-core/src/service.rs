@@ -1126,13 +1126,13 @@ impl Service {
         }
         Ok(())
     }
-    /// Refuses with [`CoreError::Changed`], before anything stops, while the running service
+    /// Refuses with [`CoreError::EscapedProcesses`], before anything stops, while the service
     /// holds processes its confirmation doesn't cover: what it would end no longer matches
     /// what was confirmed. They would outlive the Stop and keep the service from starting
     /// again, or from going.
     pub(crate) fn refuse_uncovered(&self) -> Result<(), CoreError> {
         if self.supervisor.foreign_processes()? {
-            return Err(CoreError::Changed);
+            return Err(CoreError::EscapedProcesses);
         }
         Ok(())
     }
