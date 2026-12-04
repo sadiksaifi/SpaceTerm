@@ -1023,11 +1023,13 @@ case "$rest" in */*) rest=${{rest#*/}};; *) rest=;; esac
 done
 [ -n "$helper" ] && [ -f "$helper" ] && [ -x "$helper" ] || helper=
 group=
-# The unified hierarchy, mounted alone or beside legacy controllers. Only it can freeze a group.
-cgroot=$(sed -n 's/^[^ ]* [^ ]* [^ ]* \/ \(\/[^ ]*\) .* - cgroup2 .*/\1/p' /proc/self/mountinfo 2>/dev/null | head -n 1)
-case "$cgroot" in *'\'*) cgroot=;; esac
-# A zombie whose main thread alone exited still runs its other threads.
-threads() {{ set -- "/proc/$1/task/"*; [ -e "$1" ] && echo "$#" || echo 0; }}
+# The unified hierarchy systemd uses, alone or beside legacy controllers, found as systemd finds
+# it. Only it can freeze a group.
+cgroot=
+case "$(stat -f -c %T /sys/fs/cgroup 2>/dev/null)" in
+cgroup2fs) cgroot=/sys/fs/cgroup;;
+tmpfs) [ "$(stat -f -c %T /sys/fs/cgroup/unified 2>/dev/null)" != cgroup2fs ] || cgroot=/sys/fs/cgroup/unified;;
+esac
 members() {{
 [ -n "$group" ] || return 0
 [ -n "$cgroot" ] || {{ echo "unreadable hierarchy"; return 0; }}
@@ -1042,19 +1044,21 @@ fi
 for pid in $procs; do
 if line=$(cat "/proc/$pid/stat" 2>/dev/null); then
 set -- ${{line##*) }}
-if [ "$#" -lt 20 ]; then echo "unreadable $pid"; elif [ "$1" != Z ] || [ "$(threads "$pid")" -gt 1 ]; then shift 19; echo "$pid $1"; fi
+# A zombie whose main thread alone exited still runs its other threads, which field 20 counts.
+if [ "$#" -lt 20 ]; then echo "unreadable $pid"
+elif [ "$1" = Z ] && ! [ "${{18}}" -ge 1 ] 2>/dev/null; then echo "unreadable $pid"
+elif [ "$1" != Z ] || [ "${{18}}" -gt 1 ]; then shift 19; echo "$pid $1"; fi
 elif grep -qx "$pid" "$f" 2>/dev/null; then echo "unreadable $pid"; fi
 done
 done
 }}
 present() {{
-subject=$1
 line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
 cg=$(grep '^0::' "/proc/$1/cgroup" 2>/dev/null) || return 1
 case "$cg" in "0::$group"|"0::$group/"*) ;; *) return 1;; esac
 set -- "$2" ${{line##*) }}
 [ "$#" -ge 21 ] || return 1
-[ "$2" != Z ] || [ "$(threads "$subject")" -gt 1 ] || return 1
+[ "$2" != Z ] || [ "${{19}}" -gt 1 ] 2>/dev/null || return 1
 expected=$1
 shift 20
 [ "$1" = "$expected" ]
@@ -1103,7 +1107,8 @@ busy=$(systemctl --user list-units --plain --no-legend --state=active,activating
 if [ -z "$busy" ] && [ "$active" = active ] && sed 's/{"id":/\n{"id":/g' "$root/service-operations.json" 2>/dev/null | grep '"action":"Update"' | grep -q '"state":"Running"'; then say unsettled; fi
 say none
 fi
-[ -z "$admitted" ] || say local
+# A helper still at work may not have dispatched its Stop yet.
+if [ -n "$admitted" ]; then [ -z "$busy" ] || say busy; say local; fi
 # A dispatched Stop still draining reads as stopping, whether or not its helper still runs.
 [ "$active" != deactivating ] || say stopping
 [ -z "$busy" ] || say busy
