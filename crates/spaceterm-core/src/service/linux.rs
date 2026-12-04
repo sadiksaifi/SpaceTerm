@@ -590,33 +590,19 @@ impl Supervisor for UserService {
         let Some(group) = self.group()? else {
             return Ok(false);
         };
-        match std::fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.events")) {
-            Ok(events) => match events
-                .lines()
-                .find_map(|line| line.strip_prefix("populated "))
-            {
-                Some("0") => Ok(false),
-                Some("1") => Ok(true),
-                _ => Err(CoreError::ServiceUnavailable),
-            },
-            // The group went away, which only the unified hierarchy can prove. On a legacy or
-            // hybrid hierarchy nothing here proves the unit empty, so it counts as occupied.
-            Err(error)
-                if error.kind() == std::io::ErrorKind::NotFound
-                    && std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists() =>
-            {
-                Ok(false)
-            }
-            Err(_) => Err(CoreError::CleanupUnresolved),
-        }
+        // Without a hierarchy to read, nothing proves the unit empty.
+        super::tasks::Hierarchy::current()
+            .map_err(|_| CoreError::CleanupUnresolved)?
+            .populated(&group)
     }
     fn stopping(&self) -> Result<bool, CoreError> {
         Ok(property(&self.observation()?, "ActiveState")? == "deactivating")
     }
     /// Signals each covered process through its process descriptor, only while the unit is
     /// SpaceTerm's own, its server stopped and the process is still in the unit's group. Each
-    /// pass reads the group again, so a covered process that one started meanwhile, such as
-    /// in its SIGTERM handler, is covered as well.
+    /// pass keeps reading the group while it waits and signals every covered process it finds,
+    /// so one that a covered process started meanwhile, such as in its SIGTERM handler, ends
+    /// as well.
     fn end_leftovers(&self, covered: &dyn Fn(&Leftover) -> bool) -> Result<usize, CoreError> {
         let state = self.observation()?;
         if !loaded_definition(&state, &self.registration().path())? {
@@ -641,15 +627,19 @@ impl Supervisor for UserService {
                 .collect())
         };
         for signal in [libc::SIGTERM, libc::SIGKILL] {
-            let remaining = current()?;
-            if remaining.is_empty() {
-                break;
-            }
-            for task in &remaining {
-                super::tasks::signal(task, &group, signal);
-            }
             let deadline = Instant::now() + LEFTOVER_GRACE;
-            while !current()?.is_empty() && Instant::now() < deadline {
+            let mut signalled = Vec::new();
+            loop {
+                let remaining = current()?;
+                if remaining.is_empty() || Instant::now() >= deadline {
+                    break;
+                }
+                for task in remaining {
+                    if !signalled.contains(&(task.pid, task.start)) {
+                        super::tasks::signal(&task, &group, signal);
+                        signalled.push((task.pid, task.start));
+                    }
+                }
                 std::thread::sleep(Duration::from_millis(50));
             }
         }

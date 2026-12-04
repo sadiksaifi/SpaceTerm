@@ -162,12 +162,26 @@ fn settle_abandoned(service: &Service, only: Option<&OperationId>) -> Result<(),
     Ok(())
 }
 
+/// How long a helper waits for the helper lock. The lane admits an operation once the previous
+/// one's record settled, while that helper's exit hook may still hold the lock for its checks.
+/// It stays well inside the launch grace, after which the Core settles an unclaimed record.
+const HELPER_LOCK_WAIT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The helper's own work: takes the helper lock, claims its record, runs the same control a local
 /// command runs and records the outcome. A record settled without it is left alone.
 pub fn run(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     let paths = crate::host::Paths::for_identity(identity)?;
     let data = Directory::open(&paths.data, false)?;
-    let _helper = data.try_lock(HELPER_LOCK)?.ok_or(CoreError::ServiceBusy)?;
+    let deadline = std::time::Instant::now() + HELPER_LOCK_WAIT;
+    let _helper = loop {
+        if let Some(lock) = data.try_lock(HELPER_LOCK)? {
+            break lock;
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err(CoreError::ServiceBusy);
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    };
     let mut ledger = Ledger::in_directory(Directory::open(&paths.data, false)?);
     let Some(record) = ledger.claim(op)? else {
         return Ok(());
