@@ -38,6 +38,8 @@ pub struct ActivationStatus {
     pub candidate: RetainedInstallation,
     pub stopped: bool,
     pub phase: ActivationPhase,
+    /// Unix seconds when this activation last dispatched a Start, if it did.
+    pub started_at: Option<u64>,
 }
 
 /// One approval binds the selected service, artifact, boot and observed installation/run policy.
@@ -613,6 +615,8 @@ impl Service {
             .as_ref()
             .is_none_or(|operation| !operation.retains_previous())
         {
+            // The entry stays until automatic startup is back, or the next boot starts nothing.
+            self.settle_startup(&state)?;
             self.supervisor.disarm_recovery()?;
         }
         Ok(())
@@ -684,6 +688,7 @@ impl Service {
             candidate: operation.candidate.installation(self),
             stopped: state.stopped,
             phase,
+            started_at: operation.started_at,
         }))
     }
 

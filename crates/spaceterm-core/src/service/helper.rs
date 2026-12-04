@@ -131,8 +131,14 @@ fn settle_abandoned(service: &Service, only: Option<&OperationId>) -> Result<(),
                 .and_then(|name| name.to_str())
                 .and_then(|name| super::lane::digest_bytes(name).ok())
         });
+        // A retry into the same candidate whose helper ended before it journaled its own
+        // activation finds the earlier one. Only an activation that started after this helper
+        // claimed its record can be its own.
+        let own = status
+            .as_ref()
+            .is_some_and(|status| status.started_at.is_some_and(|at| at >= record.updated_at));
         let state = match (&status, record.action) {
-            (Some(status), Action::Update) if candidate == record.candidate => {
+            (Some(status), Action::Update) if candidate == record.candidate && own => {
                 activation_outcome(status.phase)
             }
             _ => State::Unresolved,
