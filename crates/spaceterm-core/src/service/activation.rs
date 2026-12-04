@@ -491,6 +491,10 @@ impl Service {
             });
             data.write_json(c"service.json", &state)?;
         }
+        // Read before the final grant, which then precedes Stop as closely as it can.
+        let silent_server = before_stop
+            .as_ref()
+            .and_then(|_| self.supervisor.server_process());
         if let Some(verify) = before_stop {
             if let Err(error) = self
                 .supervisor
@@ -513,7 +517,6 @@ impl Service {
                 return Err(error);
             }
             if !approval.state.stopped {
-                let server = self.supervisor.server_process();
                 if let Err(error) = self
                     .supervisor
                     .stop()
@@ -522,10 +525,10 @@ impl Service {
                     self.change(&data, activation_id, |operation| operation.failed = true)?;
                     return Err(error);
                 }
-                self.end_leftovers(server, false);
+                self.end_leftovers(silent_server, super::Cover::Own);
             }
         }
-        self.resume_activation(&data)?;
+        self.resume_activation_with(&data, true, true)?;
         self.activation_status_locked(&data)?
             .ok_or(CoreError::ActivationUnresolved)
     }
@@ -724,7 +727,7 @@ impl Service {
     /// Called only under service.lock. A failed write may already be durable, so each next
     /// entrypoint rereads the record instead of continuing an in-memory transition.
     pub(super) fn resume_activation(&self, data: &Directory) -> Result<(), CoreError> {
-        self.resume_activation_with(data, true)
+        self.resume_activation_with(data, true, false)
     }
 
     /// Recovery at boot while automatic startup is off: it settles what it can, and leaves the
@@ -738,11 +741,18 @@ impl Service {
         }
         let _operation = data.lock("service.lock", false)?;
         let start = Self::state(&data)?.is_some_and(|state| state.automatic_start);
-        self.resume_activation_with(&data, start)
+        self.resume_activation_with(&data, start, false)
     }
 
-    fn resume_activation_with(&self, data: &Directory, start: bool) -> Result<(), CoreError> {
-        let result = self.resume_steps(data, start);
+    /// `fresh` only for the call that admitted the activation, which holds the consent its
+    /// Stop needs.
+    fn resume_activation_with(
+        &self,
+        data: &Directory,
+        start: bool,
+        fresh: bool,
+    ) -> Result<(), CoreError> {
+        let result = self.resume_steps(data, start, fresh);
         if result.is_err() {
             let _intent = data.lock("service-intent.lock", false)?;
             let Some(mut state) = Self::state(data)? else {
@@ -758,7 +768,7 @@ impl Service {
         result
     }
 
-    fn resume_steps(&self, data: &Directory, start: bool) -> Result<(), CoreError> {
+    fn resume_steps(&self, data: &Directory, start: bool, fresh: bool) -> Result<(), CoreError> {
         // A failed change to automatic startup fails no start. It is reported once the
         // activation settles, and a later start or Stop sets the policy again.
         let mut policy = Ok(());
@@ -773,6 +783,23 @@ impl Service {
             let previous = operation.previous.installation(self);
             let candidate = operation.candidate.installation(self);
             match operation.step {
+                // An activation whose helper ended before it dispatched Stop holds no consent
+                // for a server that still runs: new Terminal Sessions may have started since.
+                // Nothing native happened, so it is abandoned and the update stays pending.
+                Step::Admitted if !fresh && !state.stopped && self.supervisor.running()? => {
+                    let _intent = data.lock("service-intent.lock", false)?;
+                    let mut state = Self::state(data)?.ok_or(CoreError::NotInstalled)?;
+                    if state
+                        .activation
+                        .as_ref()
+                        .is_some_and(|current| current.id == operation.id)
+                    {
+                        state.activation = None;
+                        data.write_json(c"service.json", &state)?;
+                    }
+                    let _ = self.supervisor.disarm_recovery();
+                    return policy;
+                }
                 Step::Admitted => {
                     self.verify_choice(&previous)?;
                     self.verify_choice(&candidate)?;
@@ -789,9 +816,9 @@ impl Service {
                         let server = self.supervisor.server_process();
                         self.supervisor.stop()?;
                         self.wait_running(false)?;
-                        // A person confirmed this update, and with it the end of every
-                        // Terminal Session and what those sessions left behind.
-                        self.end_leftovers(server, true);
+                        // A person confirmed this update, which refused while any process
+                        // was outside its Terminal Sessions, so what remains is theirs.
+                        self.end_leftovers(server, super::Cover::Checked);
                     }
                 }
                 Step::StopDispatched => {

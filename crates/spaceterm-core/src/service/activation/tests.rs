@@ -181,17 +181,19 @@ impl Supervisor for SupervisorFixture {
     fn stopping(&self) -> Result<bool, CoreError> {
         Ok(self.exits_at.lock().unwrap().is_some())
     }
-    fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
-        Ok(self.leftovers.lock().unwrap().clone())
-    }
     fn occupied(&self) -> Result<bool, CoreError> {
         Ok(!self.leftovers.lock().unwrap().is_empty())
     }
-    fn end_leftovers(&self, covered: &[Leftover]) -> Result<usize, CoreError> {
+    fn end_leftovers(&self, covered: &dyn Fn(&Leftover) -> bool) -> Result<usize, CoreError> {
         assert!(!self.running()?, "only a stopped server's leftovers end");
-        self.ended.lock().unwrap().push(covered.to_vec());
         let mut leftovers = self.leftovers.lock().unwrap();
-        leftovers.retain(|leftover| !covered.contains(leftover));
+        let ended = leftovers
+            .iter()
+            .copied()
+            .filter(|leftover| covered(leftover))
+            .collect::<Vec<_>>();
+        self.ended.lock().unwrap().push(ended);
+        leftovers.retain(|leftover| !covered(leftover));
         Ok(leftovers.len())
     }
     fn arm_recovery(&self, runtime: &Path) -> Result<(), CoreError> {
@@ -710,16 +712,14 @@ fn stop_dispatch_gap_refuses_repeated_dispatch_and_ordinary_lifecycle_consent() 
     });
 }
 
+/// A helper that ended before it dispatched Stop holds no consent for a server that still runs:
+/// the Core may have let new Terminal Sessions start since. Recovery abandons the activation
+/// without stopping anything, and the update stays pending for a new confirmation.
 #[test]
-fn admitted_running_operation_stops_once_and_a_refused_start_returns_without_redispatch() {
+fn an_admitted_activation_whose_server_still_runs_is_abandoned_without_stop() {
     with_service(|service, previous, candidate, supervisor| {
         *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
-        supervisor
-            .ready
-            .lock()
-            .unwrap()
-            .push(previous.directory.clone());
-        let id = interrupted(
+        interrupted(
             &service,
             &previous,
             &candidate,
@@ -728,24 +728,18 @@ fn admitted_running_operation_stops_once_and_a_refused_start_returns_without_red
             false,
         );
         supervisor.running.store(true, Ordering::SeqCst);
-        let status = service.recover_activation().unwrap().unwrap();
-        assert_eq!(
-            (status.operation, status.phase),
-            (
-                id,
-                ActivationPhase::Returned {
-                    failure: StartFailure::NotReady,
-                    running: true
-                }
-            )
-        );
-        service.recover_activation().unwrap();
-        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            *supervisor.started.lock().unwrap(),
-            [candidate.directory.clone(), previous.directory.clone()]
-        );
+        supervisor
+            .recovery
+            .lock()
+            .unwrap()
+            .replace(previous.directory.clone());
+        assert_eq!(service.recover_activation(), Ok(None));
+        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+        assert!(supervisor.started.lock().unwrap().is_empty());
+        assert!(!supervisor.recovery_armed());
         assert_eq!(*supervisor.approved.lock().unwrap(), previous.directory);
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        assert!(Service::state(&data).unwrap().unwrap().activation.is_none());
     });
 }
 
@@ -854,18 +848,11 @@ fn set_running(service: &Service, supervisor: &SupervisorFixture) {
 #[test]
 fn failed_native_stop_is_not_repeated_after_lost_reply() {
     with_service(|service, previous, candidate, supervisor| {
-        interrupted(
-            &service,
-            &previous,
-            &candidate,
-            &supervisor,
-            Step::Admitted,
-            false,
-        );
-        supervisor.running.store(true, Ordering::SeqCst);
+        set_running(&service, &supervisor);
         supervisor.fail_stop.store(true, Ordering::SeqCst);
+        let approval = service.prepare_activation(&candidate).unwrap().unwrap();
         assert_eq!(
-            service.recover_activation(),
+            service.activate(approval).map(drop),
             Err(CoreError::ServiceUnavailable)
         );
         supervisor.fail_stop.store(false, Ordering::SeqCst);
@@ -2036,10 +2023,18 @@ fn leftovers_hold_the_update_before_start_and_only_covered_ones_end() {
                 Err(CoreError::CleanupUnresolved),
                 "silent: {silent}"
             );
-            // A confirmed update covers its live Terminal Session's session, never a process that
-            // left one. That one escaped after the check before Stop.
+            // A confirmed update checked before Stop that every process was in a session its
+            // confirmation named, so it ends whatever started since, an escaped one included. A
+            // silent restart ends only its server's own session.
             let ended = supervisor.ended.lock().unwrap().clone();
-            assert_eq!(ended, [if silent { vec![own] } else { vec![own, job] }]);
+            assert_eq!(
+                ended,
+                [if silent {
+                    vec![own]
+                } else {
+                    vec![escaped, own, job]
+                }]
+            );
             assert!(
                 supervisor.started.lock().unwrap().is_empty(),
                 "no Start is dispatched while processes remain"
@@ -2456,15 +2451,13 @@ fn confirmed_controls_refuse_before_stop_while_an_uncovered_process_runs() {
         let approval = service.prepare_activation(&candidate).unwrap().unwrap();
         assert_eq!(
             service.activate(approval).map(drop),
-            Err(CoreError::CleanupUnresolved)
+            Err(CoreError::Changed)
         );
+        assert_eq!(service.restart().map(drop), Err(CoreError::Changed));
+        assert_eq!(service.uninstall().map(drop), Err(CoreError::Changed));
         assert_eq!(
-            service.restart().map(drop),
-            Err(CoreError::CleanupUnresolved)
-        );
-        assert_eq!(
-            service.uninstall().map(drop),
-            Err(CoreError::CleanupUnresolved)
+            service.stop_for_removal().map(drop),
+            Err(CoreError::Changed)
         );
         assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
         assert!(supervisor.running.load(Ordering::SeqCst));

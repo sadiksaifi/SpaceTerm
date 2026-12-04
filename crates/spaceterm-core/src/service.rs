@@ -141,6 +141,19 @@ struct ServerProcess {
     sessions: Vec<i32>,
 }
 
+/// Which leftovers a Stop's own cleanup may end, after its server exited. Only processes that
+/// started no earlier than that server can be its own.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Cover {
+    /// A silent restart: the server's own session, such as a Git command it ran.
+    Own,
+    /// A confirmed Stop: also the sessions its confirmation named, its live Terminal Sessions'.
+    Confirmed,
+    /// A confirmed Restart, Update or Uninstall, which first refused while any process was
+    /// outside those sessions. Whatever started since descends from them, so all of it.
+    Checked,
+}
+
 /// Local owning-account authority. Construction only resolves account paths.
 #[derive(Clone)]
 pub struct Service {
@@ -185,11 +198,6 @@ trait Supervisor: Send + Sync {
     fn stopping(&self) -> Result<bool, CoreError> {
         Ok(false)
     }
-    /// The processes in the service's control group. Once its server stopped, they are
-    /// leftovers, which never count as the server running.
-    fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
-        Ok(Vec::new())
-    }
     /// Whether the running service holds a process outside the server's session and its live
     /// Terminal Sessions' sessions, such as one that left a Terminal Session or outlived it.
     /// A confirmation covers none of those. A service whose server doesn't run counts any
@@ -198,15 +206,15 @@ trait Supervisor: Send + Sync {
         Ok(false)
     }
     /// Whether any process remains in the service's control group. systemd refuses to start the
-    /// unit while one does. Unlike [`Self::leftovers`], it can't miss a process that forked
-    /// while the group was read.
+    /// unit while one does. Unlike a reading of the group's processes, it can't miss one that
+    /// forked meanwhile.
     fn occupied(&self) -> Result<bool, CoreError> {
         Ok(false)
     }
     /// Ends the `covered` leftovers within a bound, first asking each to exit and then forcing
     /// it, and returns how many processes remain in the service's control group, covered or
     /// not. Only a stopped server's own service is touched.
-    fn end_leftovers(&self, _covered: &[Leftover]) -> Result<usize, CoreError> {
+    fn end_leftovers(&self, _covered: &dyn Fn(&Leftover) -> bool) -> Result<usize, CoreError> {
         Ok(0)
     }
     /// Whether the boot recovery entry is armed before Stop, which needs an entry that honors
@@ -835,7 +843,16 @@ impl Service {
         let _operation = data.lock("service.lock", false)?;
         let stopped = Self::state(&data)?.is_some_and(|state| state.stopped);
         let observed = (!stopped).then_some(false);
-        self.apply_control_locked(&data, control::Action::Stop, observed)
+        self.apply_control_locked(&data, control::Action::Stop, observed, Cover::Confirmed)
+    }
+    /// Remove Machine's Stop. It refuses while a process its confirmation doesn't cover runs,
+    /// and then ends everything the server's sessions left, so the service can go.
+    pub(crate) fn stop_for_removal(&self) -> Result<ServiceStatus, CoreError> {
+        let (data, _) = self.read()?.ok_or(CoreError::NotInstalled)?;
+        let _operation = data.lock("service.lock", false)?;
+        self.refuse_uncovered()?;
+        let running = self.supervisor.running()?;
+        self.apply_control_locked(&data, control::Action::Stop, Some(running), Cover::Checked)
     }
     /// Confirm an already completed Stop without issuing another native service action.
     pub fn stop_if_stopped(&self) -> Result<Option<ServiceStatus>, CoreError> {
@@ -879,7 +896,12 @@ impl Service {
         self.prove_quiescent()?;
         Ok(Some(status))
     }
-    fn stop_locked(&self, data: &Directory, state: &mut State) -> Result<(), CoreError> {
+    fn stop_locked(
+        &self,
+        data: &Directory,
+        state: &mut State,
+        cover: Cover,
+    ) -> Result<(), CoreError> {
         // Publication precedes all service-manager operations, so partial failure fails closed.
         {
             let _intent = data.lock("service-intent.lock", false)?;
@@ -892,7 +914,7 @@ impl Service {
         let server = self.supervisor.server_process();
         self.supervisor.stop()?;
         self.wait_running(false)?;
-        self.end_leftovers(server, true);
+        self.end_leftovers(server, cover);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             *state = Self::state(data)?.ok_or(CoreError::StorageUnavailable)?;
@@ -919,13 +941,19 @@ impl Service {
     ) -> Result<ServiceStatus, CoreError> {
         let (data, _) = self.read()?.ok_or(CoreError::NotInstalled)?;
         let _operation = data.lock("service.lock", false)?;
-        self.apply_control_locked(&data, action, observed_running)
+        let cover = if action == control::Action::Stop {
+            Cover::Confirmed
+        } else {
+            Cover::Checked
+        };
+        self.apply_control_locked(&data, action, observed_running, cover)
     }
     fn apply_control_locked(
         &self,
         data: &Directory,
         action: control::Action,
         observed_running: Option<bool>,
+        cover: Cover,
     ) -> Result<ServiceStatus, CoreError> {
         let recovering = Self::state(data)?.is_some_and(|s| {
             s.activation
@@ -971,7 +999,7 @@ impl Service {
                 Err(error) => return Err(error),
             }
         }
-        self.stop_locked(data, &mut state)?;
+        self.stop_locked(data, &mut state, cover)?;
         match action {
             control::Action::Stop => {}
             control::Action::Restart => self.start_locked(data, &mut state, true)?,
@@ -1042,27 +1070,22 @@ impl Service {
             running,
         })
     }
-    /// Ends what the stopped `server` left in its service. Only processes that started no
-    /// earlier than the server can be its own. A `confirmed` Stop, Restart or Update covers the
-    /// sessions its confirmation named, those of the live Terminal Sessions, and the server's
-    /// own session. A silent restart covers only the server's own session, such as a Git
-    /// command it ran. A process that left its Terminal Session's session, or outlived one, is
-    /// never covered. What remains is reported, and blocks the next Start under
-    /// [`Self::require_startable`].
-    fn end_leftovers(&self, server: Option<ServerProcess>, confirmed: bool) {
+    /// Ends what the stopped `server` left in its service, as `cover` allows. What remains is
+    /// reported, and blocks the next Start under [`Self::require_startable`].
+    fn end_leftovers(&self, server: Option<ServerProcess>, cover: Cover) {
         let Some(server) = server else {
             return;
         };
-        let result = self.supervisor.leftovers().and_then(|leftovers| {
-            let covered: Vec<_> = leftovers
-                .into_iter()
-                .filter(|leftover| {
-                    leftover.start >= server.start
-                        && (leftover.session == server.session
-                            || (confirmed && server.sessions.contains(&leftover.session)))
-                })
-                .collect();
-            self.supervisor.end_leftovers(&covered)
+        let result = self.supervisor.end_leftovers(&|leftover: &Leftover| {
+            leftover.start >= server.start
+                && match cover {
+                    Cover::Own => leftover.session == server.session,
+                    Cover::Confirmed => {
+                        leftover.session == server.session
+                            || server.sessions.contains(&leftover.session)
+                    }
+                    Cover::Checked => true,
+                }
         });
         match result {
             Ok(0) => {}
@@ -1103,12 +1126,13 @@ impl Service {
         }
         Ok(())
     }
-    /// Refuses with [`CoreError::CleanupUnresolved`], before anything stops, while the running
-    /// service holds processes its confirmation doesn't cover. They would outlive the Stop and
-    /// keep the service from starting again, or from going.
+    /// Refuses with [`CoreError::Changed`], before anything stops, while the running service
+    /// holds processes its confirmation doesn't cover: what it would end no longer matches
+    /// what was confirmed. They would outlive the Stop and keep the service from starting
+    /// again, or from going.
     pub(crate) fn refuse_uncovered(&self) -> Result<(), CoreError> {
         if self.supervisor.foreign_processes()? {
-            return Err(CoreError::CleanupUnresolved);
+            return Err(CoreError::Changed);
         }
         Ok(())
     }

@@ -238,6 +238,9 @@ impl Service {
             {
                 return Err(CoreError::Changed.into());
             }
+            // Nothing is forgotten, and the preview isn't spent, while a process its confirmation
+            // doesn't cover would keep the service from going.
+            self.refuse_uncovered()?;
             // Before the preview is spent, so the same confirmation can retry a failed `forget`.
             forget()?;
             data.remove(c"uninstall.json")?;
@@ -294,7 +297,12 @@ impl Service {
         running: bool,
     ) -> Result<(), CoreError> {
         if installed {
-            self.apply_control_locked(data, control::Action::Uninstall, Some(running))?;
+            self.apply_control_locked(
+                data,
+                control::Action::Uninstall,
+                Some(running),
+                super::Cover::Checked,
+            )?;
         }
         self.remove_files()?;
         data.remove(c"service.json")

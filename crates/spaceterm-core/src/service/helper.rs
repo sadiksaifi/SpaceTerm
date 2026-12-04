@@ -188,21 +188,6 @@ fn perform(identity: &str, record: &Record) -> Result<State, CoreError> {
         return Err(CoreError::Changed);
     }
     let controller = Controller::new(service.clone());
-    // A confirmed Restart, Update or Uninstall refuses before anything stops while the service
-    // holds a process its confirmation doesn't cover. Nothing was performed, so the refusal is
-    // a failure, not an outcome to confirm.
-    let confirmed = record.actor != super::operations::Actor::CORE;
-    if confirmed
-        && matches!(
-            record.action,
-            Action::Restart | Action::Update | Action::Uninstall
-        )
-        && let Err(error) = service.refuse_uncovered()
-    {
-        return Ok(State::Failed {
-            code: super::lane_codes::code(&error).to_owned(),
-        });
-    }
     let phase = match record.action {
         Action::Stop | Action::Restart => {
             let action = if record.action == Action::Stop {
@@ -228,7 +213,7 @@ fn perform(identity: &str, record: &Record) -> Result<State, CoreError> {
             })?
         }
         Action::Uninstall => {
-            controller.confirm(controller.prepare(ControlAction::Stop)?)?;
+            service.stop_for_removal()?;
             service.remove_machine()?;
             return Ok(State::Done);
         }

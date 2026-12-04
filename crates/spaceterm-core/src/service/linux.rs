@@ -613,22 +613,11 @@ impl Supervisor for UserService {
     fn stopping(&self) -> Result<bool, CoreError> {
         Ok(property(&self.observation()?, "ActiveState")? == "deactivating")
     }
-    fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
-        let Some(group) = self.group()? else {
-            return Ok(Vec::new());
-        };
-        Ok(super::tasks::members(&group, false)?
-            .into_iter()
-            .map(|task| Leftover {
-                pid: task.pid,
-                session: task.session,
-                start: task.start,
-            })
-            .collect())
-    }
     /// Signals each covered process through its process descriptor, only while the unit is
-    /// SpaceTerm's own, its server stopped and the process is still in the unit's group.
-    fn end_leftovers(&self, covered: &[Leftover]) -> Result<usize, CoreError> {
+    /// SpaceTerm's own, its server stopped and the process is still in the unit's group. Each
+    /// pass reads the group again, so a covered process that one started meanwhile, such as
+    /// in its SIGTERM handler, is covered as well.
+    fn end_leftovers(&self, covered: &dyn Fn(&Leftover) -> bool) -> Result<usize, CoreError> {
         let state = self.observation()?;
         if !loaded_definition(&state, &self.registration().path())? {
             return Ok(0);
@@ -639,20 +628,20 @@ impl Supervisor for UserService {
         let Some(group) = self.group()? else {
             return Ok(0);
         };
-        let tasks: Vec<_> = covered
-            .iter()
-            .map(|leftover| super::tasks::Task {
-                pid: leftover.pid,
-                parent: 0,
-                session: leftover.session,
-                start: leftover.start,
-            })
-            .collect();
+        let current = || -> Result<Vec<super::tasks::Task>, CoreError> {
+            Ok(super::tasks::members(&group, false)?
+                .into_iter()
+                .filter(|task| {
+                    covered(&Leftover {
+                        pid: task.pid,
+                        session: task.session,
+                        start: task.start,
+                    })
+                })
+                .collect())
+        };
         for signal in [libc::SIGTERM, libc::SIGKILL] {
-            let remaining: Vec<_> = tasks
-                .iter()
-                .filter(|task| super::tasks::present(task, &group))
-                .collect();
+            let remaining = current()?;
             if remaining.is_empty() {
                 break;
             }
@@ -660,9 +649,7 @@ impl Supervisor for UserService {
                 super::tasks::signal(task, &group, signal);
             }
             let deadline = Instant::now() + LEFTOVER_GRACE;
-            while tasks.iter().any(|task| super::tasks::present(task, &group))
-                && Instant::now() < deadline
-            {
+            while !current()?.is_empty() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
@@ -864,6 +851,23 @@ mod tests {
         assert_eq!(manager.commands(), ["show", "start"]);
     }
 
+    impl UserService {
+        /// The processes in the service's control group.
+        fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
+            let Some(group) = self.group()? else {
+                return Ok(Vec::new());
+            };
+            Ok(crate::service::tasks::members(&group, false)?
+                .into_iter()
+                .map(|task| Leftover {
+                    pid: task.pid,
+                    session: task.session,
+                    start: task.start,
+                })
+                .collect())
+        }
+    }
+
     /// A Terminal Session process that leaves its session stays in the Core's unit after Stop,
     /// as on Debian 13. This runs a fixture unit with the Core's kill policy under the real user
     /// manager: Stop finishes once the server exits, the escaped process is a leftover, and a
@@ -922,7 +926,10 @@ mod tests {
         let leftovers = service.leftovers().unwrap();
         assert_eq!(leftovers.len(), 1, "the escaped process stays in the unit");
         assert!(leftovers[0].start >= started);
-        assert_eq!(service.end_leftovers(&leftovers), Ok(0));
+        assert_eq!(
+            service.end_leftovers(&|leftover| leftovers.contains(leftover)),
+            Ok(0)
+        );
         assert!(service.leftovers().unwrap().is_empty());
     }
 
