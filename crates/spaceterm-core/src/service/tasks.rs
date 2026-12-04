@@ -9,7 +9,8 @@ use crate::CoreError;
 
 /// The cgroup hierarchy systemd tracks services in, found as systemd itself finds it: the
 /// unified one at `/sys/fs/cgroup`, or beside legacy controllers at `/sys/fs/cgroup/unified`,
-/// where systemd mirrors every unit's group, or else its legacy `name=systemd` one. The service
+/// where systemd mirrors every unit's group, or at `/sys/fs/cgroup/systemd` as its own named
+/// hierarchy, or else its legacy `name=systemd` one. The service
 /// manager names a unit's group by the same path in each.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct Hierarchy {
@@ -96,9 +97,11 @@ fn choose(kind: &dyn Fn(&str) -> Option<i64>) -> Option<Hierarchy> {
         TMPFS_MAGIC if kind("/sys/fs/cgroup/unified") == Some(CGROUP2_MAGIC) => {
             found("/sys/fs/cgroup/unified", true)
         }
-        TMPFS_MAGIC if kind("/sys/fs/cgroup/systemd") == Some(CGROUP_MAGIC) => {
-            found("/sys/fs/cgroup/systemd", false)
-        }
+        TMPFS_MAGIC => match kind("/sys/fs/cgroup/systemd")? {
+            CGROUP2_MAGIC => found("/sys/fs/cgroup/systemd", true),
+            CGROUP_MAGIC => found("/sys/fs/cgroup/systemd", false),
+            _ => None,
+        },
         _ => None,
     }
 }
@@ -159,16 +162,36 @@ pub(crate) fn live_sessions(members: &[Task], core: i32) -> Vec<i32> {
 pub(crate) fn confine(sessions: &[i32]) -> Result<(), CoreError> {
     let refused = |_| CoreError::CleanupUnresolved;
     let group = own_group().map_err(refused)?;
-    let members = members(&group, true).map_err(refused)?;
-    // SAFETY: getsid and getpid have no preconditions.
-    let (core, own) = unsafe { (libc::getsid(0), libc::getpid()) };
-    if core < 1
-        || !members.iter().any(|task| task.pid == own)
-        || !confined_to(&members, core, sessions)
-    {
+    // SAFETY: getpid has no preconditions.
+    let own = unsafe { libc::getpid() };
+    let confined = confined_in(&group, own, &|_| sessions.to_vec()).map_err(refused)?;
+    if !confined {
         return Err(CoreError::CleanupUnresolved);
     }
     Ok(())
+}
+
+/// Whether every process in `group` is in the session of the Core's process `core` or in one
+/// of the sessions `sessions` finds among the group's processes. A process that forks and exits
+/// while the group is read hides its child from that reading, so two readings must agree: the
+/// child of an escaped process inherits its session and shows in the next one.
+pub(crate) fn confined_in(
+    group: &str,
+    core: i32,
+    sessions: &dyn Fn(&[Task]) -> Vec<i32>,
+) -> Result<bool, CoreError> {
+    for _ in 0..2 {
+        let members = members(group, true)?;
+        let session = members
+            .iter()
+            .find(|task| task.pid == core)
+            .ok_or(CoreError::CleanupUnresolved)?
+            .session;
+        if session < 1 || !confined_to(&members, session, &sessions(&members)) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// This process's control group in the hierarchy systemd tracks services in.
@@ -489,6 +512,14 @@ mod tests {
                 ("/mnt/cgroup2", CGROUP2_MAGIC),
             ]),
             hierarchy("/sys/fs/cgroup/systemd", false)
+        );
+        // An older hybrid layout mounts the unified hierarchy as systemd's own.
+        assert_eq!(
+            layout(&[
+                ("/sys/fs/cgroup", TMPFS_MAGIC),
+                ("/sys/fs/cgroup/systemd", CGROUP2_MAGIC),
+            ]),
+            hierarchy("/sys/fs/cgroup/systemd", true)
         );
         assert_eq!(layout(&[("/sys/fs/cgroup", TMPFS_MAGIC)]), None);
         assert_eq!(layout(&[]), None);

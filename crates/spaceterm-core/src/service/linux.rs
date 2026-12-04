@@ -374,14 +374,9 @@ impl Supervisor for UserService {
         let Some(core) = self.process()?.and_then(|pid| i32::try_from(pid).ok()) else {
             return self.occupied();
         };
-        let members = super::tasks::members(&group, true)?;
-        let session = members
-            .iter()
-            .find(|task| task.pid == core)
-            .ok_or(CoreError::CleanupUnresolved)?
-            .session;
-        let sessions = super::tasks::live_sessions(&members, core);
-        Ok(!super::tasks::confined_to(&members, session, &sessions))
+        Ok(!super::tasks::confined_in(&group, core, &|members| {
+            super::tasks::live_sessions(members, core)
+        })?)
     }
     fn arms_before_stop(&self) -> bool {
         true
