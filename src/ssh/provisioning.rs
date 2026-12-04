@@ -190,6 +190,9 @@ pub(crate) enum SetupFailure {
     UpdateUnfinished {
         running: bool,
     },
+    /// SpaceTerm Core runs, but its record of an earlier operation whose helper ended stays
+    /// unsettled, so it reports itself busy. A start of SpaceTerm Core with no helper left settles it.
+    OperationUnsettled,
 }
 /// What setup left Network Access as when this computer couldn't reach SpaceTerm Core.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1081,8 +1084,10 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             }
             if Instant::now() >= inspect_at {
                 inspect_at = Instant::now() + BUSY_INSPECTION;
-                if matches!(self.inspect(cancellation)?, Inspection::Stopped { .. }) {
-                    return Ok(Discovery::Interrupted);
+                match self.inspect(cancellation)? {
+                    Inspection::Stopped { .. } => return Ok(Discovery::Interrupted),
+                    Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
+                    _ => {}
                 }
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -1125,6 +1130,7 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             Inspection::Running | Inspection::Busy => {
                 return Err(SetupFailure::UpdateUnfinished { running: true });
             }
+            Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
             // Not an update SpaceTerm Core recorded, or not a unit it would accept: nothing
             // here is SpaceTerm's to end.
             Inspection::Unrelated => {
@@ -1647,6 +1653,8 @@ enum Inspection {
     Running,
     /// A service helper or the recovery entry is still at work.
     Busy,
+    /// The update settled and SpaceTerm Core runs, with no helper at work.
+    Unsettled,
     /// No unfinished update SpaceTerm Core recorded, or a service it wouldn't accept as its own.
     Unrelated,
     /// The server stopped. `leftovers` remain in its service by ID and start time. On Linux,
@@ -1674,6 +1682,7 @@ fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
         Some("running") if lines.next().is_none() => return Ok(Inspection::Running),
         Some("unrelated") if lines.next().is_none() => return Ok(Inspection::Unrelated),
         Some("busy") if lines.next().is_none() => return Ok(Inspection::Busy),
+        Some("unsettled") if lines.next().is_none() => return Ok(Inspection::Unsettled),
         Some("stopped") => {}
         _ => return Err(unavailable),
     }
@@ -1760,6 +1769,7 @@ mod recovery_tests {
         assert_eq!(parse_inspection(b"running\n"), Ok(Inspection::Running));
         assert_eq!(parse_inspection(b"unrelated\n"), Ok(Inspection::Unrelated));
         assert_eq!(parse_inspection(b"busy\n"), Ok(Inspection::Busy));
+        assert_eq!(parse_inspection(b"unsettled\n"), Ok(Inspection::Unsettled));
         let sum = "a".repeat(64);
         assert_eq!(
             parse_inspection(

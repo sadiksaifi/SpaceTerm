@@ -968,13 +968,15 @@ fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep)
     let recovery_unit = quote(&format!("com.peblon.{identity}.core-recovery.service"));
     let helpers = quote(&format!("{identity}-service-*"));
     let helper_unit = quote(&format!("{identity}-service-recovery"));
+    let lock = format!("{identity}-core-recovery.lock");
     let mut script = locate(identity, false);
     let identity = quote(identity);
     script.push_str(&format!(
         r#"unit={unit}
 unrelated() {{ echo unrelated; exit 0; }}
 step=$(grep -o '"step":"[a-z_]*"' "$policy" | head -n 1)
-[ -n "$step" ] && [ "$step" != '"step":"completed"' ] && [ "$step" != '"step":"returned"' ] || unrelated
+settled=
+case "$step" in '') unrelated;; '"step":"completed"'|'"step":"returned"') settled=1;; esac
 digest_of() {{ grep -o "\"$1\":{{\"digest\":\"[0-9a-f]*\"" "$policy" | head -n 1 | sed 's/.*"\([0-9a-f]*\)"$/\1/'; }}
 previous=$(digest_of previous)
 candidate=$(digest_of candidate)
@@ -983,21 +985,31 @@ candidate=$(digest_of candidate)
 helper="$root/installations/$previous"
 rest=$executable
 while :; do
-[ ! -L "$helper" ] || unrelated
-[ -n "$rest" ] || break
+[ ! -L "$helper" ] || helper=
+[ -n "$helper" ] && [ -n "$rest" ] || break
 helper="$helper/${{rest%%/*}}"
 case "$rest" in */*) rest=${{rest#*/}};; *) rest=;; esac
 done
-[ -f "$helper" ] && [ -x "$helper" ] || unrelated
+[ -n "$helper" ] && [ -f "$helper" ] && [ -x "$helper" ] || helper=
 members() {{
-[ -n "$group" ] && [ -d "/sys/fs/cgroup$group" ] || return 0
-find "/sys/fs/cgroup$group" -name cgroup.procs 2>/dev/null | while read -r f; do
-while read -r pid; do
+[ -n "$group" ] || return 0
+if [ ! -d "/sys/fs/cgroup$group" ]; then
+[ -e /sys/fs/cgroup/cgroup.controllers ] || echo "unreadable hierarchy"
+return 0
+fi
+files=$(find "/sys/fs/cgroup$group" -name cgroup.procs 2>/dev/null) || {{ echo "unreadable tree"; return 0; }}
+printf '%s\n' "$files" | while read -r f; do
+[ -n "$f" ] || continue
+if ! procs=$(cat "$f" 2>/dev/null); then
+[ ! -e "$f" ] || echo "unreadable group"
+continue
+fi
+for pid in $procs; do
 if line=$(cat "/proc/$pid/stat" 2>/dev/null); then
 set -- ${{line##*) }}
 if [ "$#" -lt 20 ]; then echo "unreadable $pid"; elif [ "$1" != Z ]; then shift 19; echo "$pid $1"; fi
 elif grep -qx "$pid" "$f" 2>/dev/null; then echo "unreadable $pid"; fi
-done < "$f"
+done
 done
 }}
 outside() {{
@@ -1014,6 +1026,10 @@ show() {{ systemctl --user show "$unit" -p "$1" --value; }}
 [ "$(show LoadState)" = loaded ] || unrelated
 unit_file="$HOME/.config/systemd/user/$unit"
 [ "$(show FragmentPath)" = "$unit_file" ] && [ -f "$unit_file" ] && [ ! -L "$unit_file" ] || unrelated
+[ "$(stat -c '%u:%h' "$unit_file")" = "$uid:1" ] || unrelated
+set -- $(stat -c '%u %a' "${{unit_file%/*}}")
+[ "$1" = "$uid" ] || unrelated
+case "$2" in *[2367]?|*[2367]) unrelated;; esac
 [ -z "$(show DropInPaths)" ] && [ "$(show NeedDaemonReload)" = no ] || unrelated
 registered=$(show ExecStart | sed -n 's/^{{ path=\([^ ;]*\) ; argv\[\]=\([^;]*\) ; .*/\1|\2/p')
 server=${{registered%%|*}}
@@ -1033,7 +1049,11 @@ fi
     ));
     match step {
         RecoveryStep::Inspect => script.push_str(
-            r#"[ -z "$busy" ] || { echo busy; exit 0; }
+            r#"if [ -n "$settled" ]; then
+if [ -z "$busy" ] && [ -n "$running" ]; then echo unsettled; exit 0; fi
+unrelated
+fi
+[ -z "$busy" ] || { echo busy; exit 0; }
 [ -z "$running" ] || { echo running; exit 0; }
 listing=$(members | head -n 257)
 [ -z "$(printf '%s\n' "$listing" | grep '^unreadable')" ] || unrelated
@@ -1043,15 +1063,31 @@ echo stopped
 "#,
         ),
         RecoveryStep::Finish => script.push_str(&format!(
-            r#"[ -z "$busy" ] && [ -z "$running" ] || exit 76
+            r#"[ -z "$settled" ] && [ -z "$busy" ] && [ -z "$running" ] && [ -n "$helper" ] || exit 76
 input=$(head -c 16384)
 expected=$(printf '%s\n' "$input" | sed -n 's/^unit \([0-9a-f]*\)$/\1/p')
 listed=$(printf '%s\n' "$input" | grep -v '^unit ' || :)
 [ "$expected" = "$unit_sum" ] || exit 76
 events="/sys/fs/cgroup$group/cgroup.events"
 freezer="/sys/fs/cgroup$group/cgroup.freeze"
-thaw() {{ if [ -n "$group" ] && [ -w "$freezer" ]; then echo 0 > "$freezer" 2>/dev/null || :; fi; }}
+if [ "$(uname -s)" = Linux ]; then
+command -v flock >/dev/null || exit 76
+exec 9> "$XDG_RUNTIME_DIR/{lock}"
+flock -n 9 || exit 76
+fi
+thaw() {{
+[ -n "$group" ] && [ -e "$freezer" ] || return 0
+echo 0 > "$freezer" 2>/dev/null || :
+tries=0
+until ! grep -qx 'frozen 1' "$events" 2>/dev/null || [ "$tries" -ge 40 ]; do
+sleep 0.05
+tries=$((tries + 1))
+done
+! grep -qx 'frozen 1' "$events" 2>/dev/null
+}}
+trap 'thaw; exit 1' HUP INT TERM
 trap thaw EXIT
+thaw || exit 76
 for signal in TERM KILL; do
 [ -n "$group" ] && [ -n "$(members)" ] || break
 echo 1 > "$freezer" 2>/dev/null || break
@@ -1062,9 +1098,9 @@ tries=$((tries + 1))
 done
 if ! grep -qx 'frozen 1' "$events" 2>/dev/null; then thaw; break; fi
 current=$(members)
-if [ -n "$(outside "$current")" ] || [ "$(show MainPID)" != 0 ]; then thaw; break; fi
+if [ -n "$(outside "$current")" ] || [ "$(show MainPID)" != 0 ]; then thaw || exit 76; break; fi
 systemctl --user kill --signal="$signal" "$unit" || :
-thaw
+thaw || exit 76
 tries=0
 while [ "$tries" -lt 25 ] && grep -qx 'populated 1' "$events" 2>/dev/null; do
 sleep 0.2

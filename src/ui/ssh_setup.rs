@@ -311,12 +311,31 @@ pub(crate) fn problem(failure: &SetupFailure, name: &str) -> SetupProblem {
                 let identity =
                     crate::application_identity::ApplicationIdentity::current().directory_name();
                 format!(
-                    "On {n}, run {identity} start. On Linux, if systemctl --user is-active com.peblon.{identity}.core.service says inactive or failed, first end what its Terminal Sessions left with systemctl --user kill com.peblon.{identity}.core.service."
+                    "On {n}, run {identity} start. If processes its Terminal Sessions left keep it from starting, SpaceTerm Core\u{2019}s guide to finishing an interrupted update explains how to end them."
                 )
                 .into()
             }),
             retry: true,
         },
+        // Only a start with no helper left settles the record, and it ends Terminal Sessions,
+        // so the person runs it on that computer.
+        SetupFailure::OperationUnsettled => {
+            let identity =
+                crate::application_identity::ApplicationIdentity::current().directory_name();
+            SetupProblem {
+                explanation: format!(
+                    "SpaceTerm Core on {n} is running but still lists an earlier operation as unfinished, so restart it on {n}, then try again."
+                )
+                .into(),
+                footnote: Some(
+                    format!(
+                        "On {n}, run systemctl --user restart com.peblon.{identity}.core.service. It ends that Machine\u{2019}s Terminal Sessions."
+                    )
+                    .into(),
+                ),
+                retry: true,
+            }
+        }
         SetupFailure::Stopped { network } => SetupProblem {
             footnote: network_after(*network, n).map(Into::into),
             ..SetupProblem::new(format!("Setup stopped before {n} was added."), true)
@@ -487,8 +506,11 @@ mod connection_loss_tests {
         let identity = crate::application_identity::ApplicationIdentity::current().directory_name();
         let footnote = stopped.footnote.unwrap();
         assert!(stopped.retry);
-        assert!(footnote.contains(&format!("com.peblon.{identity}.core.service")));
         assert!(footnote.contains(&format!("run {identity} start")));
+        assert!(
+            !footnote.contains("systemctl"),
+            "a unit setup couldn't verify is never one to signal"
+        );
     }
 
     #[test]
