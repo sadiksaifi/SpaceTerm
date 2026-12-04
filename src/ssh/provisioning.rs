@@ -1066,6 +1066,7 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         // A released runtime reports busy while the record of a helper that ended stays
         // unsettled. A stopped update with no helper left is an interrupted update.
         let mut inspect_at = Instant::now() + BUSY_INSPECTION;
+        let mut stopping = false;
         loop {
             self.check_cancelled(cancellation)?;
             let output = self.read_output("ssh-discover", cancellation)?;
@@ -1075,12 +1076,18 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             if output.exit.code() == Some(DISCOVERY_UNRESOLVED) {
                 return Ok(Discovery::Interrupted);
             }
-            if output.exit.code() != Some(i32::from(spaceterm_core::provisioning::DISCOVERY_BUSY))
-                || Instant::now() >= deadline
-            {
+            if output.exit.code() != Some(i32::from(spaceterm_core::provisioning::DISCOVERY_BUSY)) {
                 return Err(SetupFailure::Unavailable(
                     UnavailableKind::ServiceUnavailable,
                 ));
+            }
+            // An interrupted update still stopping says what busy means here.
+            if Instant::now() >= deadline {
+                return Err(if stopping {
+                    SetupFailure::UpdateUnfinished { running: true }
+                } else {
+                    SetupFailure::Unavailable(UnavailableKind::ServiceUnavailable)
+                });
             }
             if Instant::now() >= inspect_at {
                 inspect_at = Instant::now() + BUSY_INSPECTION;
@@ -1090,7 +1097,8 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
                     Inspection::Local => {
                         return Err(SetupFailure::UpdateUnfinished { running: false });
                     }
-                    Inspection::None | Inspection::Stopping | Inspection::Busy => {}
+                    Inspection::Stopping => stopping = true,
+                    Inspection::None | Inspection::Busy => {}
                 }
             }
             std::thread::sleep(Duration::from_millis(50));

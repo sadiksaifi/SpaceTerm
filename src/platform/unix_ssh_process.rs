@@ -1071,21 +1071,25 @@ fi
 done
 }}
 show() {{ systemctl --user show "$unit" -p "$1" --value; }}
-[ "$(show LoadState)" = loaded ] || say local
+load=$(show LoadState) || say local
+[ "$load" = loaded ] || say local
 unit_file="$HOME/.config/systemd/user/$unit"
-[ "$(show FragmentPath)" = "$unit_file" ] && [ -f "$unit_file" ] || say local
+fragment=$(show FragmentPath) || say local
+[ "$fragment" = "$unit_file" ] && [ -f "$unit_file" ] || say local
 safe_path "${{unit_file%/*}}" && safe_path "$unit_file" || say local
 [ "$(stat -c '%h' "$unit_file")" = 1 ] || say local
-[ -z "$(show DropInPaths)" ] && [ "$(show NeedDaemonReload)" = no ] || say local
+dropins=$(show DropInPaths) || say local
+reload=$(show NeedDaemonReload) || say local
+[ -z "$dropins" ] && [ "$reload" = no ] || say local
 server=$(sed -n 's/^ExecStart="\(.*\)" internal serve --service --identity [^ ]*$/\1/p' "$unit_file" | head -n 1)
 case "$server" in ''|*'\'*|*%*|*'$'*|*'"'*) say local;; esac
 [ "$server" = "$root/installations/$previous/$executable" ] || [ "$server" = "$root/installations/$candidate/$executable" ] || say local
 unit_sum=$(sha256sum "$unit_file" | cut -d ' ' -f 1)
-group=$(show ControlGroup)
+group=$(show ControlGroup) || say local
 [ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || say local
-active=$(show ActiveState)
-main=$(show MainPID)
-busy=$(systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,reloading {helpers} {recovery_unit} 2>/dev/null || :)
+active=$(show ActiveState) || say local
+main=$(show MainPID) || say local
+busy=$(systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,reloading {helpers} {recovery_unit} 2>/dev/null) || busy=unverified
 "#
     ));
     match step {
@@ -1147,7 +1151,8 @@ tries=$((tries + 1))
 done
 if ! grep -qx 'frozen 1' "$events" 2>/dev/null; then thaw || exit 76; break; fi
 current=$(members)
-if [ -n "$(outside "$current")" ] || [ "$(show MainPID)" != 0 ]; then thaw || exit 76; break; fi
+main=$(show MainPID) || main=unverified
+if [ -n "$(outside "$current")" ] || [ "$main" != 0 ]; then thaw || exit 76; break; fi
 printf '%s\n' "$current" | while read -r p s; do
 if [ -n "$p" ] && present "$p" "$s"; then kill -s "$signal" "$p" 2>/dev/null || :; fi
 done
