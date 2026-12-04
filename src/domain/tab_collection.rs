@@ -157,6 +157,17 @@ impl<T> TabCollection<T> {
             .then_some(Opener { opened, from });
     }
 
+    /// Forgets the return to a Tab that is leaving with others in one change, so closing the
+    /// opened Tab in that change follows the current close rule instead.
+    pub(crate) fn forget_opener_among(&mut self, leaving: &[TabId]) {
+        if self
+            .opener
+            .is_some_and(|opener| leaving.contains(&opener.from))
+        {
+            self.opener = None;
+        }
+    }
+
     fn owns(&self, tab_id: TabId) -> bool {
         self.index_of(tab_id).is_ok()
     }

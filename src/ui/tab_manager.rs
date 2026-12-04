@@ -3882,6 +3882,7 @@ impl TabManager {
                     .is_some_and(|core| !workspace.tabs.iter().any(|tab| tab.id == core))
             })
             .collect();
+        self.tabs.forget_opener_among(&absent);
         let active = self.tabs.active_tab_id();
         let keyboard_tab = absent.iter().copied().find(|&tab_id| {
             self.tabs
@@ -5806,6 +5807,67 @@ mod tests {
             manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
             TabId::new(5),
             "closing the new Tab returns to the Tab it opened from, not the Tab now in its place"
+        );
+    }
+
+    #[gpui::test]
+    fn closing_a_new_tab_with_its_opener_in_one_publication_follows_the_close_rule(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::TabPosition;
+
+        cx.update(crate::ui::init).unwrap();
+        let (manager, edits, cx) = standalone_tab_manager_with_edits(cx);
+        edits.set_shared_tab_order();
+        for _ in 0..2 {
+            cx.dispatch_action(NewTab);
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.activate_tab(TabId::new(1), window, cx);
+            });
+        });
+        // N opens from A, then another client moves it so the strip reads N, B, A, C.
+        cx.dispatch_action(NewTab);
+        cx.run_until_parked();
+        let publish = |next: &spaceterm_core::hierarchy::Inventory, cx: &mut VisualTestContext| {
+            edits.set_inventory(next.clone());
+            cx.update(|window, cx| {
+                manager.update(cx, |manager, cx| {
+                    manager.reconcile(
+                        &next.workspaces[0],
+                        super::super::workspaces::WorkspaceRemoval::Published,
+                        window,
+                        cx,
+                    );
+                });
+            });
+        };
+        let mut next = edits.applied_inventory();
+        let opened = next.workspaces[0].tabs[3].id;
+        let opener = next.workspaces[0].tabs[0].id;
+        next.workspaces[0]
+            .reorder_tab(opened, TabPosition::Index(0))
+            .unwrap();
+        next.workspaces[0]
+            .reorder_tab(opener, TabPosition::Index(2))
+            .unwrap();
+        next.revision += 1;
+        publish(&next, cx);
+        assert_eq!(tab_order(&manager, cx), vec![4, 2, 1, 3]);
+
+        next.workspaces[0]
+            .tabs
+            .retain(|tab| tab.id != opened && tab.id != opener);
+        next.revision += 1;
+        publish(&next, cx);
+
+        assert_eq!(tab_order(&manager, cx), vec![2, 3]);
+        assert_eq!(
+            manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
+            TabId::new(2),
+            "a closing opener is no return; the Tab in N's place is B"
         );
     }
 
