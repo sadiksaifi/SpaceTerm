@@ -12,6 +12,8 @@ mod macos;
 pub mod operations;
 mod registration;
 mod runtime;
+#[cfg(target_os = "linux")]
+pub(crate) mod tasks;
 pub mod tokens;
 pub use runtime::updates;
 mod uninstall;
@@ -118,6 +120,14 @@ struct Run {
     token: [u8; 32],
 }
 
+/// A process left in the service's control group after its server exited, such as one that
+/// left a Terminal Session's session. Its ID and start time name one process.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Leftover {
+    pid: i32,
+    start: u64,
+}
+
 /// Local owning-account authority. Construction only resolves account paths.
 #[derive(Clone)]
 pub struct Service {
@@ -152,6 +162,21 @@ trait Supervisor: Send + Sync {
     /// The running server's process identifier, as the service manager reports it.
     fn process(&self) -> Result<Option<u32>, CoreError> {
         Ok(None)
+    }
+    /// When the running server's process started, on the clock [`Leftover::start`] uses.
+    fn process_start(&self) -> Option<u64> {
+        None
+    }
+    /// The processes in the service's control group. Once its server stopped, they are
+    /// leftovers, which never count as the server running.
+    fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
+        Ok(Vec::new())
+    }
+    /// Ends the `covered` leftovers within a bound, first asking each to exit and then forcing
+    /// it, and returns how many processes remain in the service's control group, covered or
+    /// not. Only a stopped server's own service is touched.
+    fn end_leftovers(&self, _covered: &[Leftover]) -> Result<usize, CoreError> {
+        Ok(0)
     }
     /// Registers a boot entry that runs the recovery helper of `runtime`, the previous
     /// version, so a power loss during an activation is finished by that version rather than
@@ -801,8 +826,10 @@ impl Service {
         }
         self.supervisor
             .check(&self.runtime(state), state.removing)?;
+        let started = self.supervisor.process_start();
         self.supervisor.stop()?;
         self.wait_running(false)?;
+        self.end_leftovers(started);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             *state = Self::state(data)?.ok_or(CoreError::StorageUnavailable)?;
@@ -940,6 +967,33 @@ impl Service {
             stopped: state.stopped,
             running,
         })
+    }
+    /// Ends what the stopped server left in its service, which the confirmed Stop, Restart or
+    /// Update that stopped it covers: processes that started no earlier than the server whose
+    /// process started at `started`. Its Terminal Sessions' processes that left their session
+    /// are such leftovers. An older process is not the server's, so it stays. Leftovers never
+    /// hold the server's lock or endpoint, so what remains fails nothing; it is reported.
+    fn end_leftovers(&self, started: Option<u64>) {
+        let Some(started) = started else {
+            return;
+        };
+        let result = self.supervisor.leftovers().and_then(|leftovers| {
+            let covered: Vec<_> = leftovers
+                .into_iter()
+                .filter(|leftover| leftover.start >= started)
+                .collect();
+            self.supervisor.end_leftovers(&covered)
+        });
+        match result {
+            Ok(0) => {}
+            Ok(remaining) => eprintln!(
+                "SpaceTerm Core stopped, and {remaining} processes remain in its service."
+            ),
+            Err(_) => eprintln!(
+                "SpaceTerm Core stopped, and SpaceTerm couldn\u{2019}t end the processes its \
+                 Terminal Sessions left."
+            ),
+        }
     }
     fn wait_running(&self, desired: bool) -> Result<(), CoreError> {
         let deadline = Instant::now()

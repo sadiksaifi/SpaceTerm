@@ -95,6 +95,18 @@ impl UserService {
     fn observation(&self) -> Result<Vec<(String, String)>, CoreError> {
         parse_observation(&self.systemctl(&["show", &self.name, UNIT_PROPERTIES])?)
     }
+    /// The unit's control group, which the service manager keeps while processes remain in it.
+    fn group(&self) -> Result<Option<String>, CoreError> {
+        let bytes = self.systemctl(&["show", &self.name, "--property=ControlGroup", "--value"])?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| CoreError::ServiceUnavailable)?;
+        let group = text.trim_end_matches('\n');
+        if group.is_empty() {
+            return Ok(None);
+        }
+        super::tasks::valid_group(group)
+            .map(|group| Some(group.to_owned()))
+            .ok_or(CoreError::ServiceUnavailable)
+    }
     fn linger(&self) -> Result<(), CoreError> {
         let bytes = command(
             "/usr/bin/loginctl",
@@ -203,6 +215,22 @@ impl UserService {
             .map_err(|_| CoreError::StorageUnavailable)
     }
 }
+/// How long each signal gives a confirmed operation's leftover processes to exit.
+const LEFTOVER_GRACE: Duration = Duration::from_secs(5);
+
+/// Whether the server itself runs: an active unit or a main process. Processes left in the
+/// unit's control group after its server exited are leftovers, which [`Supervisor::leftovers`]
+/// reports apart. They hold no instance lock and no endpoint.
+fn server_running(state: &[(String, String)]) -> Result<bool, CoreError> {
+    if property(state, "LoadState")? == "not-found" {
+        return Ok(false);
+    }
+    if !matches!(property(state, "ActiveState")?, "inactive" | "failed") {
+        return Ok(true);
+    }
+    Ok(property(state, "MainPID")? != "0")
+}
+
 fn parse_observation(bytes: &[u8]) -> Result<Vec<(String, String)>, CoreError> {
     let text = std::str::from_utf8(bytes).map_err(|_| CoreError::ServiceUnavailable)?;
     text.lines()
@@ -293,14 +321,17 @@ impl Supervisor for UserService {
         Ok(())
     }
     fn disarm_recovery(&self) -> Result<(), CoreError> {
-        super::remove_entry(
-            &self
-                .directory
-                .join("default.target.wants")
-                .join(self.recovery_name()),
-        )?;
-        super::remove_entry(&self.directory.join(self.recovery_name()))?;
-        self.systemctl(&["daemon-reload"])?;
+        let link = self
+            .directory
+            .join("default.target.wants")
+            .join(self.recovery_name());
+        let unit = self.directory.join(self.recovery_name());
+        let armed = link.symlink_metadata().is_ok() || unit.symlink_metadata().is_ok();
+        super::remove_entry(&link)?;
+        super::remove_entry(&unit)?;
+        if armed {
+            self.systemctl(&["daemon-reload"])?;
+        }
         Ok(())
     }
     fn replace(&self, previous: &Path, candidate: &Path) -> Result<(), CoreError> {
@@ -437,18 +468,7 @@ impl Supervisor for UserService {
         Ok(())
     }
     fn running(&self) -> Result<bool, CoreError> {
-        let state = self.observation()?;
-        if property(&state, "LoadState")? == "not-found" {
-            return Ok(false);
-        }
-        if !matches!(property(&state, "ActiveState")?, "inactive" | "failed") {
-            return Ok(true);
-        }
-        let tasks = property(&state, "TasksCurrent")?;
-        if !matches!(tasks, "0" | "[not set]") {
-            return Ok(true);
-        }
-        Ok(property(&state, "MainPID")? != "0")
+        server_running(&self.observation()?)
     }
     fn process(&self) -> Result<Option<u32>, CoreError> {
         let state = self.observation()?;
@@ -456,6 +476,63 @@ impl Supervisor for UserService {
             .parse::<u32>()
             .ok()
             .filter(|pid| *pid > 0))
+    }
+    fn process_start(&self) -> Option<u64> {
+        let pid = i32::try_from(self.process().ok()??).ok()?;
+        Some(super::tasks::task(pid).ok()??.start)
+    }
+    fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
+        let Some(group) = self.group()? else {
+            return Ok(Vec::new());
+        };
+        Ok(super::tasks::members(&group)?
+            .into_iter()
+            .map(|task| Leftover {
+                pid: task.pid,
+                start: task.start,
+            })
+            .collect())
+    }
+    /// Signals each covered process through its process descriptor, only while the unit is
+    /// SpaceTerm's own, its server stopped and the process is still in the unit's group.
+    fn end_leftovers(&self, covered: &[Leftover]) -> Result<usize, CoreError> {
+        let state = self.observation()?;
+        if !loaded_definition(&state, &self.registration().path())? {
+            return Ok(0);
+        }
+        if server_running(&state)? {
+            return Err(CoreError::CleanupUnresolved);
+        }
+        let Some(group) = self.group()? else {
+            return Ok(0);
+        };
+        let tasks: Vec<_> = covered
+            .iter()
+            .map(|leftover| super::tasks::Task {
+                pid: leftover.pid,
+                session: 0,
+                start: leftover.start,
+            })
+            .collect();
+        for signal in [libc::SIGTERM, libc::SIGKILL] {
+            let remaining: Vec<_> = tasks
+                .iter()
+                .filter(|task| super::tasks::present(task, &group))
+                .collect();
+            if remaining.is_empty() {
+                break;
+            }
+            for task in &remaining {
+                super::tasks::signal(task, &group, signal);
+            }
+            let deadline = Instant::now() + LEFTOVER_GRACE;
+            while tasks.iter().any(|task| super::tasks::present(task, &group))
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+        Ok(super::tasks::members(&group)?.len())
     }
     fn enable_linger(&self, authorization: LingerAuthorization) -> Result<(), CoreError> {
         match self.linger() {
@@ -545,6 +622,27 @@ mod tests {
         fn commands(&self) -> Vec<&str> {
             self.calls.iter().map(|args| args[0].as_str()).collect()
         }
+    }
+
+    /// systemd keeps an escaped Terminal Session process in the inactive unit's group, as
+    /// Debian 13's systemd 257 reported after a Stop. Only the server itself counts as running.
+    #[test]
+    fn processes_left_in_an_inactive_unit_are_not_its_server_running() {
+        let observe = |active: &str, pid: &str, tasks: &str| {
+            parse_observation(
+                format!(
+                    "LoadState=loaded\nActiveState={active}\nMainPID={pid}\nTasksCurrent={tasks}\n"
+                )
+                .as_bytes(),
+            )
+            .unwrap()
+        };
+        assert_eq!(server_running(&observe("inactive", "0", "2")), Ok(false));
+        assert_eq!(server_running(&observe("failed", "0", "1")), Ok(false));
+        assert_eq!(server_running(&observe("inactive", "0", "0")), Ok(false));
+        assert_eq!(server_running(&observe("deactivating", "0", "2")), Ok(true));
+        assert_eq!(server_running(&observe("inactive", "42", "1")), Ok(true));
+        assert_eq!(server_running(&observe("active", "42", "1")), Ok(true));
     }
 
     #[test]

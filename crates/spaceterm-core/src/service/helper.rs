@@ -35,9 +35,17 @@ fn arguments(identity: &str, op: &OperationId) -> Vec<OsString> {
 /// runs the approved runtime, so its own executable is the helper's.
 pub fn launch(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     let program = std::env::current_exe().map_err(|_| CoreError::RuntimeUnavailable)?;
-    let mut argv = vec![program.into_os_string()];
+    let mut argv = vec![program.clone().into_os_string()];
     argv.extend(arguments(identity, op));
-    spawn_detached(&format!("{identity}-service-{}", op.short()), &argv)
+    // Should the helper end, however it ends, the recovery helper of the same runtime finishes
+    // any activation it left. One that settled leaves nothing to finish.
+    let mut recovery = vec![program.into_os_string()];
+    recovery.extend(recovery_arguments(identity));
+    spawn_detached(
+        &format!("{identity}-service-{}", op.short()),
+        &argv,
+        Some(&recovery),
+    )
 }
 
 /// The arguments of the recovery helper of `identity`, after its executable.
@@ -54,7 +62,7 @@ pub(crate) fn launch_recovery(identity: &str, previous: &std::path::Path) -> Res
     let program = previous.join(layout.executable());
     let mut argv = vec![program.into_os_string()];
     argv.extend(recovery_arguments(identity));
-    spawn_detached(&format!("{identity}-service-recovery"), &argv)
+    spawn_detached(&format!("{identity}-service-recovery"), &argv, None)
 }
 
 /// The recovery helper's own work: finishes the interrupted activation under the helper lock.
@@ -66,9 +74,9 @@ pub fn recover(identity: &str) -> Result<(), CoreError> {
     let Some(_helper) = data.try_lock(HELPER_LOCK)? else {
         return Ok(());
     };
-    Service::for_identity(identity)?
-        .recover_activation()
-        .map(drop)
+    let service = Service::for_identity(identity)?;
+    service.recover_activation()?;
+    service.disarm_settled_recovery()
 }
 
 /// The helper's own work: takes the helper lock, claims its record, runs the same control a local
@@ -233,15 +241,25 @@ fn paths_installation(identity: &str, digest: &str) -> Result<std::path::PathBuf
         .join(digest))
 }
 
-/// Starts `argv` outside this process's service unit or job, without waiting for it.
+/// Starts `argv` outside this process's service unit or job, without waiting for it. On Linux,
+/// `after` runs once `argv` exits for any reason, a crash included.
 #[cfg(target_os = "linux")]
-fn spawn_detached(unit: &str, argv: &[OsString]) -> Result<(), CoreError> {
+fn spawn_detached(
+    unit: &str,
+    argv: &[OsString],
+    after: Option<&[OsString]>,
+) -> Result<(), CoreError> {
     // SAFETY: geteuid has no preconditions.
     let uid = unsafe { libc::geteuid() };
     let mut command = std::process::Command::new("/usr/bin/systemd-run");
     command
         .args(["--user", "--collect", "--quiet", "--no-ask-password"])
-        .arg(format!("--unit={unit}"))
+        .arg(format!("--unit={unit}"));
+    if let Some(after) = after {
+        // A runtime the activation retired meanwhile is absent, which "-" ignores.
+        command.arg(format!("--property=ExecStopPost=-{}", exec_line(after)?));
+    }
+    command
         .arg("--")
         .args(argv)
         .env_clear()
@@ -253,13 +271,47 @@ fn spawn_detached(unit: &str, argv: &[OsString]) -> Result<(), CoreError> {
     super::command::execute(&mut command, Duration::from_secs(20)).map(drop)
 }
 
+/// `argv` as one systemd command line: each word quoted, with C escapes, percent specifiers
+/// and dollar expansion escaped.
+#[cfg(target_os = "linux")]
+fn exec_line(argv: &[OsString]) -> Result<String, CoreError> {
+    use std::fmt::Write;
+    use std::os::unix::ffi::OsStrExt;
+    let mut line = String::new();
+    for (index, word) in argv.iter().enumerate() {
+        if index > 0 {
+            line.push(' ');
+        }
+        line.push('"');
+        for &byte in word.as_bytes() {
+            match byte {
+                b'%' => line.push_str("%%"),
+                b'$' => line.push_str("$$"),
+                b'\\' => line.push_str("\\\\"),
+                b'"' => line.push_str("\\\""),
+                0x20..=0x7e => line.push(char::from(byte)),
+                0 => return Err(CoreError::RuntimeUnavailable),
+                value => {
+                    let _ = write!(line, "\\x{value:02x}");
+                }
+            }
+        }
+        line.push('"');
+    }
+    Ok(line)
+}
+
 /// macOS has no `POSIX_SPAWN_SETSID` in `libc` yet. The value is from `<sys/spawn.h>`.
 #[cfg(target_os = "macos")]
 const POSIX_SPAWN_SETSID: libc::c_int = 0x0400;
 
 /// Starts `argv` outside this process's service unit or job, without waiting for it.
 #[cfg(target_os = "macos")]
-fn spawn_detached(_unit: &str, argv: &[OsString]) -> Result<(), CoreError> {
+fn spawn_detached(
+    _unit: &str,
+    argv: &[OsString],
+    _after: Option<&[OsString]>,
+) -> Result<(), CoreError> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let strings = argv
@@ -371,6 +423,27 @@ mod tests {
         );
     }
 
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_helper_unit_runs_recovery_with_quoted_words_after_it_exits() {
+        let argv = [
+            "/home/o w/.local/share/spaceterm/core/installations/ab/bin/spaceterm",
+            "internal",
+            "helper",
+            "--identity",
+            "spaceterm",
+        ]
+        .map(OsString::from);
+        assert_eq!(
+            exec_line(&argv).unwrap(),
+            "\"/home/o w/.local/share/spaceterm/core/installations/ab/bin/spaceterm\" \"internal\" \"helper\" \"--identity\" \"spaceterm\""
+        );
+        assert_eq!(
+            exec_line(&[OsString::from("/a%b$c\"d\\e\u{e9}")]).unwrap(),
+            "\"/a%%b$$c\\\"d\\\\e\\xc3\\xa9\""
+        );
+    }
+
     /// The fixture directory named by a role's command line.
     fn fixture() -> Option<PathBuf> {
         std::env::args()
@@ -434,7 +507,12 @@ mod tests {
                 exit_cleanly as *const () as libc::sighandler_t,
             )
         };
-        spawn_detached(&format!("{}-helper", label(&root)), &role(HELPER, &root)).unwrap();
+        spawn_detached(
+            &format!("{}-helper", label(&root)),
+            &role(HELPER, &root),
+            None,
+        )
+        .unwrap();
         std::fs::write(root.join("launched"), identities()).unwrap();
         loop {
             std::thread::sleep(Duration::from_secs(1));

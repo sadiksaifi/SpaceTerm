@@ -452,8 +452,16 @@ impl Service {
             runtime::verify(&approval.candidate.directory, &self.identity)?;
             if before_stop.is_some() {
                 self.supervisor.check(&self.runtime(&state), false)?;
+                // The dispatch marker below lets only this helper Stop. Should it end after
+                // that Stop, the boot entry finishes the activation.
+                self.supervisor.arm_recovery(&approval.previous.directory)?;
             }
-            grant()?;
+            if let Err(error) = grant() {
+                if before_stop.is_some() {
+                    let _ = self.supervisor.disarm_recovery();
+                }
+                return Err(error);
+            }
             state.activation = Some(Operation {
                 schema: 1,
                 id: activation_id,
@@ -493,6 +501,7 @@ impl Service {
                 state.activation = None;
                 data.write_json(c"service.json", &state)
                     .map_err(|_| CoreError::ActivationUnresolved)?;
+                let _ = self.supervisor.disarm_recovery();
                 return Err(error);
             }
             if !approval.state.stopped
@@ -546,6 +555,25 @@ impl Service {
         let _operation = contention.operation_lock(&data)?;
         self.resume_activation(&data)?;
         self.activation_status_locked(&data)
+    }
+
+    /// Removes the boot recovery entry once no activation may still need it. An entry armed for
+    /// an activation that was refused before its journal recorded it is left with nothing to
+    /// finish.
+    pub(crate) fn disarm_settled_recovery(&self) -> Result<(), CoreError> {
+        let Some((data, _)) = self.read()? else {
+            return Ok(());
+        };
+        let _operation = data.lock("service.lock", false)?;
+        let state = Self::state(&data)?.ok_or(CoreError::NotInstalled)?;
+        if state
+            .activation
+            .as_ref()
+            .is_none_or(|operation| !operation.retains_previous())
+        {
+            self.supervisor.disarm_recovery()?;
+        }
+        Ok(())
     }
 
     fn same_service(&self, other: &Self) -> Result<(), CoreError> {
@@ -655,12 +683,19 @@ impl Service {
                     self.verify_choice(&previous)?;
                     self.verify_choice(&candidate)?;
                     self.supervisor.check(&self.runtime(&state), false)?;
+                    // The boot entry is armed before Stop, so a helper that ends or a reboot
+                    // anywhere between Stop and the candidate's start still finishes.
+                    self.supervisor.arm_recovery(&previous.directory)?;
                     // Durable dispatch marker precedes the native call. Interruption in this
                     // gap requires intervention if the old process remains live; never resend.
                     self.set_step(data, operation.id, Step::StopDispatched)?;
                     if !state.stopped {
+                        let started = self.supervisor.process_start();
                         self.supervisor.stop()?;
                         self.wait_running(false)?;
+                        // A person confirmed this update, and with it the end of every
+                        // Terminal Session and what those sessions left behind.
+                        self.end_leftovers(started);
                     }
                 }
                 Step::StopDispatched => {

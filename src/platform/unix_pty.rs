@@ -628,6 +628,9 @@ impl SessionProbe for ShellSession {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    fn session(&self) -> Option<i32> {
+        Some(self.session.session)
+    }
 
     fn shell_foreground(&self) -> io::Result<bool> {
         let descriptor = self
