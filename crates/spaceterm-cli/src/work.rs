@@ -111,6 +111,7 @@ mod tests {
         let plan = tab::create(
             &snapshot,
             &args(Some("api"), None),
+            None,
             Some(&current),
             CreateControl::Creator,
         )
@@ -136,6 +137,73 @@ mod tests {
             matches!(split.mutation, Mutation::SplitPane { source, axis: Axis::Down, .. } if source == id(21))
         );
         assert_eq!(split.target.sources.pane, Some(Source::Root));
+    }
+
+    #[test]
+    fn tab_creation_beside_an_anchor_opens_in_its_workspace_or_names_the_failure() {
+        use spaceterm_core::hierarchy::TabPosition;
+        use tab::Anchor;
+
+        let snapshot = fixture();
+        let selector = |text: &str| Selector::parse(text).unwrap();
+        let create = |args: &ScopeArgs, anchor: Anchor| {
+            tab::create(
+                &snapshot,
+                args,
+                Some(&anchor),
+                None,
+                CreateControl::Unclaimed,
+            )
+        };
+
+        let plan = create(&args(None, None), Anchor::After(selector("id:0b0b0b"))).unwrap();
+        assert_eq!(
+            plan.mutation,
+            Mutation::CreateTab {
+                workspace: id(1),
+                source: Some(id(21)),
+                position: Some(TabPosition::After(id(11))),
+                control: CreateControl::Unclaimed,
+            },
+            "the anchor's Workspace is where the Tab opens"
+        );
+        let plan = create(&args(None, None), Anchor::Before(selector("id:0d0d0d"))).unwrap();
+        assert!(matches!(
+            plan.mutation,
+            Mutation::CreateTab { workspace, position: Some(TabPosition::Before(tab)), .. }
+                if workspace == id(2) && tab == id(13)
+        ));
+
+        let failure = |args: &ScopeArgs, anchor| match create(args, anchor) {
+            Err(WorkError::Target(error)) => error,
+            other => panic!(
+                "expected a target failure, got {:?}",
+                other.map(|p| p.mutation)
+            ),
+        };
+        assert!(matches!(
+            failure(&args(None, None), Anchor::After(selector("id:ffffff"))),
+            TargetError::NotFound { .. }
+        ));
+        assert!(matches!(
+            failure(&args(None, None), Anchor::After(selector("cargo test"))),
+            TargetError::Ambiguous { .. }
+        ));
+        assert!(matches!(
+            failure(
+                &args(Some("tools"), None),
+                Anchor::After(selector("id:0b0b0b"))
+            ),
+            TargetError::Mismatch { .. }
+        ));
+        let elsewhere = ScopeArgs {
+            pane: Some(selector("id:161616")),
+            ..args(None, None)
+        };
+        assert!(matches!(
+            failure(&elsewhere, Anchor::Before(selector("id:0d0d0d"))),
+            TargetError::Mismatch { .. }
+        ));
     }
 
     #[test]

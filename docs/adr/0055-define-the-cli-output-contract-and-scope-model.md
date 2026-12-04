@@ -25,7 +25,7 @@ The desktop and CLI share [organization plans](../../crates/spaceterm-core/src/o
 | Creation | Source and Starting Directory |
 | --- | --- |
 | Workspace | `--directory`, otherwise the home directory of the Machine's account. |
-| Tab | The current Pane in that Workspace, otherwise the Root Tab's Root Pane. Starts at the Pinned Directory, otherwise the source Pane's confirmed directory, otherwise its Starting Directory. |
+| Tab | The current Pane in that Workspace, otherwise the Root Tab's Root Pane. Starts at the Pinned Directory, otherwise the source Pane's confirmed directory, otherwise its Starting Directory. `--after` or `--before` names a Tab with the destructive selector rule, and the new Tab opens beside it, in its Workspace; otherwise after the last Tab. |
 | Split | The current Pane in that Tab, otherwise its Root Pane. Starts at the Pinned Directory, otherwise the source Pane's confirmed directory, otherwise its Starting Directory. |
 | Worktree | SpaceTerm Core validates the requested path or resolves its Worktree Location template. Creation opens one Workspace pinned to the Worktree, with one Tab, under [ADR 0058](0058-derive-agent-identities-at-admission.md)'s shared creation control policy. |
 
