@@ -713,6 +713,68 @@ mod tests {
         assert_eq!(manager.commands(), ["show", "start"]);
     }
 
+    /// A Terminal Session process that leaves its session stays in the Core's unit after Stop,
+    /// as on Debian 13. This runs a fixture unit with the Core's kill policy under the real user
+    /// manager: Stop finishes once the server exits, the escaped process is a leftover, and a
+    /// confirmed cleanup ends it.
+    #[test]
+    #[ignore = "starts a fixture unit in the user manager; run on Linux with systemd"]
+    fn an_escaped_session_process_is_a_leftover_that_never_holds_stop() {
+        let suffix =
+            u64::from_be_bytes(crate::protocol::random().unwrap()[..8].try_into().unwrap());
+        let home = std::env::var_os("HOME").map(PathBuf::from).unwrap();
+        let service = UserService {
+            directory: home.join(".config/systemd/user"),
+            name: format!("spaceterm-leftover-probe-{suffix:x}.service"),
+            identity: "spaceterm-development".into(),
+            uid: unsafe { libc::geteuid() },
+        };
+        struct Unit<'a>(&'a UserService);
+        impl Drop for Unit<'_> {
+            fn drop(&mut self) {
+                let _ = self
+                    .0
+                    .systemctl(&["kill", "--signal=SIGKILL", &self.0.name]);
+                let _ = std::fs::remove_file(self.0.registration().path());
+                let _ = self.0.systemctl(&["daemon-reload"]);
+            }
+        }
+        std::fs::create_dir_all(&service.directory).unwrap();
+        std::fs::write(
+            service.registration().path(),
+            "[Service]\nType=exec\nExecStart=/bin/sh -c 'setsid /bin/sleep 600 </dev/null >/dev/null 2>&1 & exec /bin/sleep 600'\nTimeoutStopSec=infinity\nKillMode=mixed\nSendSIGKILL=no\n",
+        )
+        .unwrap();
+        let _unit = Unit(&service);
+        service.systemctl(&["daemon-reload"]).unwrap();
+        service.systemctl(&["start", &service.name]).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while service.leftovers().unwrap().len() < 2 {
+            assert!(
+                Instant::now() < deadline,
+                "the escaped process never started"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let started = service.process_start().unwrap();
+        service
+            .systemctl(&["--no-block", "stop", &service.name])
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while service.running().unwrap() {
+            assert!(
+                Instant::now() < deadline,
+                "a leftover process held the stopped server running"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let leftovers = service.leftovers().unwrap();
+        assert_eq!(leftovers.len(), 1, "the escaped process stays in the unit");
+        assert!(leftovers[0].start >= started);
+        assert_eq!(service.end_leftovers(&leftovers), Ok(0));
+        assert!(service.leftovers().unwrap().is_empty());
+    }
+
     #[test]
     fn startup_link_cleanup_preserves_a_replacement_and_removes_only_its_own_link() {
         let root = std::env::temp_dir().join(format!(
