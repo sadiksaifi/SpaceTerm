@@ -978,15 +978,19 @@ fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep)
     script.push_str(&format!(
         r#"unit={unit}
 say() {{ echo "$1"; exit 0; }}
-[ "$(uname -s)" = Linux ] || say local
+linux=
+if [ "$(uname -s)" = Linux ]; then
+linux=1
 XDG_RUNTIME_DIR="/run/user/$uid"
 DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+fi
 "#
     ));
     if step == RecoveryStep::Finish {
         script.push_str(&format!(
-            r#"command -v flock >/dev/null || exit 76
+            r#"[ -n "$linux" ] || exit 76
+command -v flock >/dev/null || exit 76
 exec 9> "$XDG_RUNTIME_DIR/"{lock}
 flock -n 9 || exit 76
 "#
@@ -1000,6 +1004,10 @@ case "$step" in
 '"step":"completed"'|'"step":"returned"') settled=1;;
 '"step":"admitted"') admitted=1;;
 esac
+if [ -z "$linux" ]; then
+[ -n "$settled" ] && say none
+say local
+fi
 digest_of() {{ grep -o "\"$1\":{{\"digest\":\"[0-9a-f]*\"" "$policy" | head -n 1 | sed 's/.*"\([0-9a-f]*\)"$/\1/'; }}
 previous=$(digest_of previous)
 candidate=$(digest_of candidate)
@@ -1046,27 +1054,32 @@ expected=$1
 shift 20
 [ "$1" = "$expected" ]
 }}
-private() {{
-[ ! -L "$1" ] || return 1
-set -- $(stat -c '%u %h %a' "$1") || return 1
-[ "$1" = "$uid" ] || return 1
-case "$3" in *[2367]?|*[2367]) return 1;; esac
+safe_path() {{
+p=
+rest=${{1#/}}
+while [ -n "$rest" ]; do
+part=${{rest%%/*}}
+case "$rest" in */*) rest=${{rest#*/}};; *) rest=;; esac
+p="$p/$part"
+[ ! -L "$p" ] || return 1
+owner=$(stat -c '%u' "$p") && mode=$(stat -c '%a' "$p") || return 1
+m=$((0$mode))
+if {{ [ "$owner" != 0 ] && [ "$owner" != "$uid" ]; }} || [ $((m & 18)) -ne 0 ]; then
+[ "$owner" = 0 ] && [ -d "$p" ] && [ $((m & 512)) -ne 0 ] && [ -n "$rest" ] || return 1
+fi
+[ -n "$rest" ] || [ "$owner" = "$uid" ] || return 1
+done
 }}
 show() {{ systemctl --user show "$unit" -p "$1" --value; }}
 [ "$(show LoadState)" = loaded ] || say local
 unit_file="$HOME/.config/systemd/user/$unit"
 [ "$(show FragmentPath)" = "$unit_file" ] && [ -f "$unit_file" ] || say local
-for path in "$HOME/.config" "$HOME/.config/systemd" "$HOME/.config/systemd/user" "$unit_file"; do
-private "$path" || say local
-done
+safe_path "${{unit_file%/*}}" && safe_path "$unit_file" || say local
 [ "$(stat -c '%h' "$unit_file")" = 1 ] || say local
 [ -z "$(show DropInPaths)" ] && [ "$(show NeedDaemonReload)" = no ] || say local
-registered=$(show ExecStart | sed -n 's/^{{ path=\([^ ;]*\) ; argv\[\]=\([^;]*\) ; .*/\1|\2/p')
-server=${{registered%%|*}}
-argv=${{registered#*|}}
-[ -n "$registered" ] || say local
+server=$(sed -n 's/^ExecStart="\(.*\)" internal serve --service --identity [^ ]*$/\1/p' "$unit_file" | head -n 1)
+case "$server" in ''|*'\'*|*%*|*'$'*|*'"'*) say local;; esac
 [ "$server" = "$root/installations/$previous/$executable" ] || [ "$server" = "$root/installations/$candidate/$executable" ] || say local
-[ "$argv" = "$server internal serve --service --identity "{identity} ] || say local
 unit_sum=$(sha256sum "$unit_file" | cut -d ' ' -f 1)
 group=$(show ControlGroup)
 [ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || say local
@@ -1078,7 +1091,7 @@ busy=$(systemctl --user list-units --plain --no-legend --state=active,activating
     match step {
         RecoveryStep::Inspect => script.push_str(
             r#"if [ -n "$settled" ]; then
-if [ -z "$busy" ] && [ "$active" = active ] && grep -q '"state":"Running"' "$root/service-operations.json" 2>/dev/null; then say unsettled; fi
+if [ -z "$busy" ] && [ "$active" = active ] && sed 's/{"id":/\n{"id":/g' "$root/service-operations.json" 2>/dev/null | grep '"action":"Update"' | grep -q '"state":"Running"'; then say unsettled; fi
 say none
 fi
 [ -z "$busy" ] || say busy
