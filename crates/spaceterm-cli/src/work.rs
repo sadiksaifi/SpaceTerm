@@ -272,6 +272,38 @@ mod tests {
                 control: CreateControl::Unclaimed,
             }
         );
+        let titled_failure = |anchor: &str| {
+            tab::create(
+                &titled,
+                &ScopeArgs {
+                    pane: Some(selector("Logs")),
+                    ..args(None, None)
+                },
+                Some(&Anchor::After(selector(anchor))),
+                None,
+                CreateControl::Unclaimed,
+            )
+            .map(|plan| plan.mutation)
+        };
+        assert!(
+            matches!(
+                titled_failure("id:ffffff"),
+                Err(WorkError::Target(TargetError::NotFound {
+                    level: crate::contract::Level::Tab
+                }))
+            ),
+            "a missing anchor is reported, not the Pane's ambiguity"
+        );
+        assert!(
+            matches!(
+                titled_failure("Logs"),
+                Err(WorkError::Target(TargetError::Ambiguous {
+                    level: crate::contract::Level::Pane,
+                    ..
+                }))
+            ),
+            "an ambiguous anchor leaves the Pane's ambiguity"
+        );
 
         // Two Workspaces named `api`: the anchor picks one, and the Tab opens there.
         let mut named_twice = fixture();

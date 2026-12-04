@@ -89,10 +89,13 @@ fn place(
             anchor_in(Some(Selector::Id(IdPrefix::of(&workspace))))
         }
         // A Pane that matches in several Workspaces resolves again inside the one a unique
-        // anchor picks.
-        Err(ambiguous @ TargetError::Ambiguous { .. }) => {
-            anchor_in(args.workspace.clone()).map_err(|_| WorkError::Target(ambiguous))
-        }
+        // anchor picks. An anchor that matches nothing, or nothing in `--workspace`, says so.
+        Err(ambiguous @ TargetError::Ambiguous { .. }) => match anchor_in(args.workspace.clone()) {
+            Err(WorkError::Target(TargetError::Ambiguous { .. })) => {
+                Err(WorkError::Target(ambiguous))
+            }
+            placed => placed,
+        },
         Err(error) => Err(error.into()),
     }
 }
