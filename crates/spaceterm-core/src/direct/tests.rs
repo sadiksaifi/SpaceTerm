@@ -90,6 +90,7 @@ pub(crate) fn accept_from(listener: &QuicListener) -> QuicStream {
 /// Answers the next connection's pairing exchange as SpaceTerm Core does, then never answers its
 /// admission, like a work lane that stalls once its route authenticated. The connection stays
 /// open until `release` sends or hangs up.
+#[cfg(feature = "client")]
 pub(crate) fn authenticate_then_stall(
     state: &host::Shared,
     release: std::sync::mpsc::Receiver<()>,
