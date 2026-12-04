@@ -450,6 +450,11 @@ impl Service {
             self.verify_choice(&approval.previous)?;
             self.verify_choice(&approval.candidate)?;
             runtime::verify(&approval.candidate.directory, &self.identity)?;
+            // A confirmed update starts again only once the service is empty. A process its
+            // confirmation doesn't cover refuses it now, while nothing stopped.
+            if before_stop.is_none() && !state.stopped {
+                self.refuse_uncovered()?;
+            }
             let arm = before_stop.is_some() && self.supervisor.arms_before_stop();
             if before_stop.is_some() {
                 self.supervisor.check(&self.runtime(&state), false)?;

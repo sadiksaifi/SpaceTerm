@@ -44,11 +44,15 @@ struct SupervisorFixture {
     ended: Mutex<Vec<Vec<Leftover>>>,
     /// The service manager is shutting down.
     shutting_down: AtomicBool,
+    /// The running service holds a process its confirmation doesn't cover.
+    foreign: AtomicBool,
 }
 /// When the fixture's running server started, on the clock leftovers use.
 const SERVER_STARTED: u64 = 100;
 /// The session the fixture's running server leads.
 const SERVER_SESSION: i32 = 4000;
+/// The session the fixture server's one live Terminal Session leads.
+const LIVE_SESSION: i32 = 5000;
 impl SupervisorFixture {
     /// The server's own run: it admits itself into the service state, then marks readiness.
     fn serve(&self, ready: bool) {
@@ -171,6 +175,7 @@ impl Supervisor for SupervisorFixture {
             .then_some(ServerProcess {
                 start: SERVER_STARTED,
                 session: SERVER_SESSION,
+                sessions: vec![LIVE_SESSION],
             })
     }
     fn stopping(&self) -> Result<bool, CoreError> {
@@ -205,6 +210,9 @@ impl Supervisor for SupervisorFixture {
     }
     fn arms_before_stop(&self) -> bool {
         true
+    }
+    fn foreign_processes(&self) -> Result<bool, CoreError> {
+        Ok(self.foreign.load(Ordering::SeqCst))
     }
     fn replace(&self, previous: &Path, candidate: &Path) -> Result<(), CoreError> {
         self.replacements
@@ -270,6 +278,7 @@ fn with_service_identity(
                 leftovers: Mutex::new(Vec::new()),
                 ended: Mutex::new(Vec::new()),
                 shutting_down: AtomicBool::new(false),
+                foreign: AtomicBool::new(false),
             });
             let service = Service::new(
                 fixture.paths.clone(),
@@ -2012,7 +2021,8 @@ fn leftovers_hold_the_update_before_start_and_only_covered_ones_end() {
             let older = leftover(1, SERVER_STARTED - 1, 1);
             let escaped = leftover(2, SERVER_STARTED + 1, 2);
             let own = leftover(3, SERVER_STARTED + 1, SERVER_SESSION);
-            *supervisor.leftovers.lock().unwrap() = vec![older, escaped, own];
+            let job = leftover(4, SERVER_STARTED + 1, LIVE_SESSION);
+            *supervisor.leftovers.lock().unwrap() = vec![older, escaped, own, job];
             let result = if silent {
                 let record = silent_record(&service);
                 crate::service::helper::activate_pending(&service, &candidate, &record, |_| Ok(()))
@@ -2026,15 +2036,10 @@ fn leftovers_hold_the_update_before_start_and_only_covered_ones_end() {
                 Err(CoreError::CleanupUnresolved),
                 "silent: {silent}"
             );
+            // A confirmed update covers its live Terminal Session's session, never a process that
+            // left one. That one escaped after the check before Stop.
             let ended = supervisor.ended.lock().unwrap().clone();
-            assert_eq!(
-                ended,
-                [if silent {
-                    vec![own]
-                } else {
-                    vec![escaped, own]
-                }]
-            );
+            assert_eq!(ended, [if silent { vec![own] } else { vec![own, job] }]);
             assert!(
                 supervisor.started.lock().unwrap().is_empty(),
                 "no Start is dispatched while processes remain"
@@ -2437,5 +2442,34 @@ fn uninstall_keeps_the_service_while_processes_remain_in_its_unit() {
         assert_eq!(service.uninstall(), Err(CoreError::CleanupUnresolved));
         let data = Directory::open(&service.paths.data, false).unwrap();
         assert!(Service::state(&data).unwrap().unwrap().installed);
+    });
+}
+
+/// A confirmation names the live Terminal Sessions. A process that left one, or outlived one,
+/// would survive the Stop and keep the service from starting again, so a confirmed update,
+/// Restart or Uninstall refuses before anything stops.
+#[test]
+fn confirmed_controls_refuse_before_stop_while_an_uncovered_process_runs() {
+    with_service(|service, previous, candidate, supervisor| {
+        set_running(&service, &supervisor);
+        supervisor.foreign.store(true, Ordering::SeqCst);
+        let approval = service.prepare_activation(&candidate).unwrap().unwrap();
+        assert_eq!(
+            service.activate(approval).map(drop),
+            Err(CoreError::CleanupUnresolved)
+        );
+        assert_eq!(
+            service.restart().map(drop),
+            Err(CoreError::CleanupUnresolved)
+        );
+        assert_eq!(
+            service.uninstall().map(drop),
+            Err(CoreError::CleanupUnresolved)
+        );
+        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+        assert!(supervisor.running.load(Ordering::SeqCst));
+        assert_eq!(*supervisor.approved.lock().unwrap(), previous.directory);
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        assert!(Service::state(&data).unwrap().unwrap().activation.is_none());
     });
 }

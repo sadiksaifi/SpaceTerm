@@ -278,9 +278,7 @@ impl Service {
         let _operation = data.lock("service.lock", false)?;
         data.verify_path(&self.paths.data)?;
         // Pairings go only once the service can go too.
-        if self.supervisor.occupied()? {
-            return Err(CoreError::CleanupUnresolved);
-        }
+        self.require_vacant()?;
         crate::direct::forget(&data)?;
         let installed = Self::state(&data)?.is_some();
         self.remove_locked(&data, installed, false)

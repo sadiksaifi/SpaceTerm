@@ -15,6 +15,8 @@ const MAX_TASKS: usize = 65_536;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct Task {
     pub(crate) pid: i32,
+    /// The process's parent.
+    pub(crate) parent: i32,
     /// The process's session ID.
     pub(crate) session: i32,
     /// When the process started, in clock ticks after boot. With `pid` it names one process.
@@ -28,6 +30,16 @@ pub(crate) fn confined_to(members: &[Task], core: i32, sessions: &[i32]) -> bool
     members
         .iter()
         .all(|task| task.session == core || sessions.contains(&task.session))
+}
+
+/// The sessions of the live Terminal Sessions in `members`: each shell leads its own session
+/// and is a child of the Core's process `core`.
+pub(crate) fn live_sessions(members: &[Task], core: i32) -> Vec<i32> {
+    members
+        .iter()
+        .filter(|task| task.pid == task.session && task.parent == core)
+        .map(|task| task.session)
+        .collect()
 }
 
 /// Refuses with [`CoreError::CleanupUnresolved`] unless this process's control group holds only
@@ -161,8 +173,9 @@ fn zombie(pid: i32) -> bool {
 /// The live process `pid`, or `None` once it exited. A zombie has exited.
 pub(crate) fn task(pid: i32) -> Result<Option<Task>, CoreError> {
     match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
-        Ok(text) => Ok(parse_stat(&text).map(|(session, start)| Task {
+        Ok(text) => Ok(parse_stat(&text).map(|(parent, session, start)| Task {
             pid,
+            parent,
             session,
             start,
         })),
@@ -176,18 +189,22 @@ pub(crate) fn task(pid: i32) -> Result<Option<Task>, CoreError> {
     }
 }
 
-/// The session and start time of a `/proc/PID/stat` line, or `None` for a zombie. The command
-/// name may hold spaces and parentheses, so the fields after it start at its last `)`.
-fn parse_stat(text: &str) -> Option<(i32, u64)> {
+/// The parent, session and start time of a `/proc/PID/stat` line, or `None` for a zombie. The
+/// command name may hold spaces and parentheses, so the fields after it start at its last `)`.
+fn parse_stat(text: &str) -> Option<(i32, i32, u64)> {
     let fields: Vec<&str> = text
         .get(text.rfind(')')? + 1..)?
         .split_whitespace()
         .collect();
-    // Fields counted from 1: 3 state, 6 session, 22 start time.
+    // Fields counted from 1: 3 state, 4 parent, 6 session, 22 start time.
     if matches!(*fields.first()?, "Z" | "X" | "x") {
         return None;
     }
-    Some((fields.get(3)?.parse().ok()?, fields.get(19)?.parse().ok()?))
+    Some((
+        fields.get(1)?.parse().ok()?,
+        fields.get(3)?.parse().ok()?,
+        fields.get(19)?.parse().ok()?,
+    ))
 }
 
 /// The control group of the live process `pid`, or `None` once it exited.
@@ -269,7 +286,7 @@ mod tests {
     #[test]
     fn stat_fields_follow_the_last_parenthesis_of_the_command_name() {
         let line = "4242 (a) b (c)) S 1 4242 4242 0 -1 4194560 100 0 0 0 1 2 0 0 20 0 1 0 987654 1000 10 0\n";
-        assert_eq!(parse_stat(line), Some((4242, 987654)));
+        assert_eq!(parse_stat(line), Some((1, 4242, 987654)));
         assert_eq!(
             parse_stat("7 (zsh) Z 1 7 7 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 5 0 0 0\n"),
             None
@@ -281,6 +298,7 @@ mod tests {
     fn only_the_core_and_live_terminal_sessions_may_share_the_group() {
         let task = |pid, session| Task {
             pid,
+            parent: if pid == session && pid != 100 { 100 } else { 1 },
             session,
             start: 1,
         };
@@ -298,6 +316,11 @@ mod tests {
         // A process that left a live shell's session through setsid.
         let escaped = [task(100, 100), task(200, 200), task(250, 250)];
         assert!(!confined_to(&escaped, 100, &[200]));
+        // The Core's live shells lead their sessions and are its children; an escaped session
+        // leader is not.
+        let mut detached = escaped;
+        detached[2].parent = 1;
+        assert_eq!(live_sessions(&detached, 100), [200]);
     }
 
     #[test]

@@ -132,12 +132,13 @@ struct Leftover {
     start: u64,
 }
 
-/// The running server's process: when it started, on the clock [`Leftover::start`] uses, and
-/// the session it leads.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+/// The running server's process: when it started, on the clock [`Leftover::start`] uses, the
+/// session it leads, and the sessions its live Terminal Sessions' shells lead.
+#[derive(Clone, Debug, Eq, PartialEq)]
 struct ServerProcess {
     start: u64,
     session: i32,
+    sessions: Vec<i32>,
 }
 
 /// Local owning-account authority. Construction only resolves account paths.
@@ -188,6 +189,13 @@ trait Supervisor: Send + Sync {
     /// leftovers, which never count as the server running.
     fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
         Ok(Vec::new())
+    }
+    /// Whether the running service holds a process outside the server's session and its live
+    /// Terminal Sessions' sessions, such as one that left a Terminal Session or outlived it.
+    /// A confirmation covers none of those. A service whose server doesn't run counts any
+    /// process left in it.
+    fn foreign_processes(&self) -> Result<bool, CoreError> {
+        Ok(false)
     }
     /// Whether any process remains in the service's control group. systemd refuses to start the
     /// unit while one does. Unlike [`Self::leftovers`], it can't miss a process that forked
@@ -944,6 +952,14 @@ impl Service {
         if action == control::Action::Restart && state.stopped {
             return Err(CoreError::Stopped);
         }
+        // A Restart must start again and an Uninstall must remove the service, and neither can
+        // while a process its confirmation doesn't cover remains. Stop alone ends nothing more.
+        if matches!(
+            action,
+            control::Action::Restart | control::Action::Uninstall
+        ) {
+            self.refuse_uncovered()?;
+        }
         if action == control::Action::Stop && state.stopped {
             match self.snapshot(&state) {
                 Ok(status) => {
@@ -962,9 +978,7 @@ impl Service {
             control::Action::Uninstall => {
                 // Processes left in the unit outlive its registration, which nothing could
                 // recover afterwards. The service stays until they are gone.
-                if self.supervisor.occupied()? {
-                    return Err(CoreError::CleanupUnresolved);
-                }
+                self.require_vacant()?;
                 state.removing = true;
                 data.write_json(c"service.json", &state)?;
                 self.supervisor.uninstall(&self.runtime(&state))?;
@@ -1029,11 +1043,12 @@ impl Service {
         })
     }
     /// Ends what the stopped `server` left in its service. Only processes that started no
-    /// earlier than the server can be its own. A `confirmed` Stop, Restart or Update covers all
-    /// of them, its Terminal Sessions' processes that left their session included. A silent
-    /// restart covers only the server's own session, such as a Git command it ran, because it
-    /// checked that no other process remained. What remains is reported, and blocks the next
-    /// Start under [`Self::require_startable`].
+    /// earlier than the server can be its own. A `confirmed` Stop, Restart or Update covers the
+    /// sessions its confirmation named, those of the live Terminal Sessions, and the server's
+    /// own session. A silent restart covers only the server's own session, such as a Git
+    /// command it ran. A process that left its Terminal Session's session, or outlived one, is
+    /// never covered. What remains is reported, and blocks the next Start under
+    /// [`Self::require_startable`].
     fn end_leftovers(&self, server: Option<ServerProcess>, confirmed: bool) {
         let Some(server) = server else {
             return;
@@ -1043,7 +1058,8 @@ impl Service {
                 .into_iter()
                 .filter(|leftover| {
                     leftover.start >= server.start
-                        && (confirmed || leftover.session == server.session)
+                        && (leftover.session == server.session
+                            || (confirmed && server.sessions.contains(&leftover.session)))
                 })
                 .collect();
             self.supervisor.end_leftovers(&covered)
@@ -1069,6 +1085,15 @@ impl Service {
         if self.supervisor.shutting_down() {
             return Err(CoreError::ServiceBusy);
         }
+        self.require_vacant()?;
+        if self.supervisor.shutting_down() {
+            return Err(CoreError::ServiceBusy);
+        }
+        Ok(())
+    }
+    /// Refuses with [`CoreError::CleanupUnresolved`] while processes remain in the service.
+    /// Processes still exiting get a moment.
+    fn require_vacant(&self) -> Result<(), CoreError> {
         let deadline = Instant::now() + Duration::from_secs(5);
         while self.supervisor.occupied()? {
             if Instant::now() >= deadline {
@@ -1076,8 +1101,14 @@ impl Service {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        if self.supervisor.shutting_down() {
-            return Err(CoreError::ServiceBusy);
+        Ok(())
+    }
+    /// Refuses with [`CoreError::CleanupUnresolved`], before anything stops, while the running
+    /// service holds processes its confirmation doesn't cover. They would outlive the Stop and
+    /// keep the service from starting again, or from going.
+    pub(crate) fn refuse_uncovered(&self) -> Result<(), CoreError> {
+        if self.supervisor.foreign_processes()? {
+            return Err(CoreError::CleanupUnresolved);
         }
         Ok(())
     }

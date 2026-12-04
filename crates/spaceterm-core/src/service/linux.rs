@@ -70,6 +70,14 @@ impl UserService {
         Ok(super::unit::systemd_unit(&self.identity, &self.executable(runtime)?).into_bytes())
     }
     fn manager(&self, program: &str, args: &[OsString]) -> Result<Vec<u8>, CoreError> {
+        self.manager_within(program, args, Duration::from_secs(20))
+    }
+    fn manager_within(
+        &self,
+        program: &str,
+        args: &[OsString],
+        limit: Duration,
+    ) -> Result<Vec<u8>, CoreError> {
         let mut command = Command::new(program);
         command
             .arg("--user")
@@ -79,7 +87,7 @@ impl UserService {
                 "DBUS_SESSION_BUS_ADDRESS",
                 format!("unix:path=/run/user/{}/bus", self.uid),
             );
-        execute(&mut command)
+        super::command::execute(&mut command, limit)
     }
     fn systemctl(&self, args: &[&str]) -> Result<Vec<u8>, CoreError> {
         let mut arguments = vec!["--no-pager".into(), "--no-ask-password".into()];
@@ -209,9 +217,15 @@ impl UserService {
             .map_err(|_| CoreError::StorageUnavailable)
     }
 }
-/// Whether the manager's `SystemState` reply says it is shutting down, or can't be read.
+/// Whether the manager's `SystemState` reply leaves a Start in doubt: it is stopping, offline,
+/// or says anything other than a state in which it accepts one, or can't be read.
 fn manager_stopping(reply: Result<Vec<u8>, CoreError>) -> bool {
-    reply.map_or(true, |state| state.trim_ascii() == b"stopping")
+    !reply.is_ok_and(|state| {
+        matches!(
+            state.trim_ascii(),
+            b"initializing" | b"starting" | b"running" | b"degraded" | b"maintenance"
+        )
+    })
 }
 
 /// How long each signal gives a confirmed operation's leftover processes to exit.
@@ -330,16 +344,44 @@ impl Supervisor for UserService {
     /// recorded that the manager may refuse.
     fn shutting_down(&self) -> bool {
         // A one-shot boot entry gets one chance, so a passing failure to reach the manager is
-        // retried briefly before the Start waits for the next one.
-        let mut reply = self.systemctl(&["show", "--property=SystemState", "--value"]);
-        for _ in 0..10 {
-            if reply.is_ok() {
-                break;
+        // retried, all within one short budget, before the Start waits for the next one.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let arguments: Vec<OsString> = [
+            "--no-pager",
+            "--no-ask-password",
+            "show",
+            "--property=SystemState",
+            "--value",
+        ]
+        .map(OsString::from)
+        .into();
+        loop {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                return true;
+            }
+            let reply = self.manager_within("/usr/bin/systemctl", &arguments, left);
+            if reply.is_ok() || Instant::now() + Duration::from_millis(300) >= deadline {
+                return manager_stopping(reply);
             }
             std::thread::sleep(Duration::from_millis(300));
-            reply = self.systemctl(&["show", "--property=SystemState", "--value"]);
         }
-        manager_stopping(reply)
+    }
+    fn foreign_processes(&self) -> Result<bool, CoreError> {
+        let Some(group) = self.group()? else {
+            return Ok(false);
+        };
+        let Some(core) = self.process()?.and_then(|pid| i32::try_from(pid).ok()) else {
+            return self.occupied();
+        };
+        let members = super::tasks::members(&group, true)?;
+        let session = members
+            .iter()
+            .find(|task| task.pid == core)
+            .ok_or(CoreError::CleanupUnresolved)?
+            .session;
+        let sessions = super::tasks::live_sessions(&members, core);
+        Ok(!super::tasks::confined_to(&members, session, &sessions))
     }
     fn arms_before_stop(&self) -> bool {
         true
@@ -528,9 +570,18 @@ impl Supervisor for UserService {
     fn server_process(&self) -> Option<ServerProcess> {
         let pid = i32::try_from(self.process().ok()??).ok()?;
         let task = super::tasks::task(pid).ok()??;
+        // Read now, before Stop ends them: the sessions a confirmation covers.
+        let sessions = self
+            .group()
+            .ok()
+            .flatten()
+            .and_then(|group| super::tasks::members(&group, false).ok())
+            .map(|members| super::tasks::live_sessions(&members, pid))
+            .unwrap_or_default();
         Some(ServerProcess {
             start: task.start,
             session: task.session,
+            sessions,
         })
     }
     /// cgroup v2 keeps `populated` for the whole subtree, so a process that forked while the
@@ -592,6 +643,7 @@ impl Supervisor for UserService {
             .iter()
             .map(|leftover| super::tasks::Task {
                 pid: leftover.pid,
+                parent: 0,
                 session: leftover.session,
                 start: leftover.start,
             })
@@ -717,6 +769,8 @@ mod tests {
             (Ok(b"degraded\n".to_vec()), false),
             (Ok(b"starting\n".to_vec()), false),
             (Ok(b"stopping\n".to_vec()), true),
+            (Ok(b"offline\n".to_vec()), true),
+            (Ok(b"\n".to_vec()), true),
             (Err(CoreError::ServiceUnavailable), true),
         ] {
             assert_eq!(manager_stopping(reply.clone()), stopping, "{reply:?}");
