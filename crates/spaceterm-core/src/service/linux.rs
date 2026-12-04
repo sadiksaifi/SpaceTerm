@@ -320,6 +320,18 @@ impl Supervisor for UserService {
         self.systemctl(&["daemon-reload"])?;
         Ok(())
     }
+    fn recovery_armed(&self) -> bool {
+        self.directory
+            .join(self.recovery_name())
+            .symlink_metadata()
+            .is_ok()
+            || self
+                .directory
+                .join("default.target.wants")
+                .join(self.recovery_name())
+                .symlink_metadata()
+                .is_ok()
+    }
     fn disarm_recovery(&self) -> Result<(), CoreError> {
         let link = self
             .directory
@@ -500,8 +512,15 @@ impl Supervisor for UserService {
                 Some("1") => Ok(true),
                 _ => Err(CoreError::ServiceUnavailable),
             },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            Err(_) => Err(CoreError::ServiceUnavailable),
+            // The group went away, which only the unified hierarchy can prove. On a legacy or
+            // hybrid hierarchy nothing here proves the unit empty, so it counts as occupied.
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && std::path::Path::new("/sys/fs/cgroup/cgroup.controllers").exists() =>
+            {
+                Ok(false)
+            }
+            Err(_) => Err(CoreError::CleanupUnresolved),
         }
     }
     fn stopping(&self) -> Result<bool, CoreError> {

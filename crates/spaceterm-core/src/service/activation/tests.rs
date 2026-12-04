@@ -195,6 +195,9 @@ impl Supervisor for SupervisorFixture {
         *self.recovery.lock().unwrap() = None;
         Ok(())
     }
+    fn recovery_armed(&self) -> bool {
+        self.recovery.lock().unwrap().is_some()
+    }
     fn replace(&self, previous: &Path, candidate: &Path) -> Result<(), CoreError> {
         self.replacements
             .lock()
@@ -2092,7 +2095,10 @@ fn a_helper_that_ended_before_stop_leaves_its_activation_to_its_owner() {
             false,
         );
         supervisor.running.store(true, Ordering::SeqCst);
-        let status = service.recover_dispatched_activation().unwrap().unwrap();
+        let status = service
+            .recover_dispatched_activation(&digest_of(&candidate))
+            .unwrap()
+            .unwrap();
         assert_eq!(status.phase, ActivationPhase::Activating);
         assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
     });
@@ -2173,6 +2179,7 @@ fn the_exit_hook_finishes_a_dispatched_update_its_helper_recorded_unresolved() {
         );
         let record = crate::service::operations::Record {
             state: crate::service::operations::State::Admitted,
+            candidate: Some(digest_of(&candidate)),
             ..silent_record(&service)
         };
         ledger.admit(record.clone()).unwrap();
@@ -2180,9 +2187,57 @@ fn the_exit_hook_finishes_a_dispatched_update_its_helper_recorded_unresolved() {
         ledger
             .mark(&record.id, crate::service::operations::State::Unresolved)
             .unwrap();
+        *supervisor.recovery.lock().unwrap() = Some(previous.directory.clone());
         crate::service::helper::settle_exited(&service, &record.id).unwrap();
         let status = service.activation_status().unwrap().unwrap();
         assert_eq!(status.phase, ActivationPhase::Completed { running: true });
         assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
+        // Stop turned automatic startup off. It comes back before the boot entry goes.
+        assert!(supervisor.automatic_start.load(Ordering::SeqCst));
+        assert_eq!(*supervisor.recovery.lock().unwrap(), None);
     });
+}
+
+/// A delayed exit hook of an earlier helper never resumes a later activation.
+#[test]
+fn an_exit_hook_leaves_an_activation_into_another_candidate_alone() {
+    with_service(|service, previous, candidate, supervisor| {
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        let status = service
+            .recover_dispatched_activation(&[9; 32])
+            .unwrap()
+            .unwrap();
+        assert_eq!(status.phase, ActivationPhase::Activating);
+        assert!(supervisor.started.lock().unwrap().is_empty());
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let step = Service::state(&data)
+            .unwrap()
+            .unwrap()
+            .activation
+            .unwrap()
+            .step;
+        assert_eq!(step, Step::StopDispatched);
+    });
+}
+
+/// The installation digest of `installation`, as a ledger record names its candidate.
+fn digest_of(installation: &RetainedInstallation) -> [u8; 32] {
+    let name = installation
+        .directory
+        .file_name()
+        .unwrap()
+        .to_str()
+        .unwrap();
+    let mut digest = [0; 32];
+    for (index, byte) in digest.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&name[index * 2..index * 2 + 2], 16).unwrap();
+    }
+    digest
 }

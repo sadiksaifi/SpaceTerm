@@ -211,6 +211,10 @@ trait Supervisor: Send + Sync {
     fn disarm_recovery(&self) -> Result<(), CoreError> {
         Ok(())
     }
+    /// Whether the boot recovery entry is armed.
+    fn recovery_armed(&self) -> bool {
+        false
+    }
     /// Replace only the admitted old definition or finish its exact already-published replacement.
     fn replace(&self, _previous: &Path, _candidate: &Path) -> Result<(), CoreError> {
         Err(CoreError::Unsupported)

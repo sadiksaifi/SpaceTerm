@@ -547,8 +547,10 @@ impl Service {
     /// Finishes an activation whose helper ended, only once its Stop was dispatched. An
     /// activation still at Admitted never stopped the server, and the Core that admitted it
     /// may have let new Terminal Sessions start since, so it is left to its owner.
+    /// Only the activation into `candidate`, the one that helper ran, is resumed.
     pub(crate) fn recover_dispatched_activation(
         &self,
+        candidate: &[u8; 32],
     ) -> Result<Option<ActivationStatus>, CoreError> {
         let Some((data, state)) = self.read()? else {
             return Ok(None);
@@ -557,10 +559,13 @@ impl Service {
             return Ok(None);
         }
         let _operation = data.lock("service.lock", false)?;
-        let admitted = Self::state(&data)?
+        let hex: String = candidate.iter().map(|v| format!("{v:02x}")).collect();
+        let resumable = Self::state(&data)?
             .and_then(|state| state.activation)
-            .is_some_and(|operation| operation.step == Step::Admitted);
-        if !admitted {
+            .is_some_and(|operation| {
+                operation.step != Step::Admitted && operation.candidate.digest == hex
+            });
+        if resumable {
             self.resume_activation(&data)?;
         }
         self.activation_status_locked(&data)
@@ -580,6 +585,18 @@ impl Service {
         let _operation = contention.operation_lock(&data)?;
         self.resume_activation(&data)?;
         self.activation_status_locked(&data)
+    }
+
+    /// Restores automatic startup before the boot recovery entry goes. Stop turned it off, and a
+    /// helper that ended between the Start and restoring it would otherwise leave the Machine
+    /// with neither entry at its next boot. Only an armed entry needs it, so settled
+    /// activations that every status reads cost nothing.
+    fn settle_startup(&self, state: &State) -> Result<(), CoreError> {
+        if self.supervisor.recovery_armed() {
+            self.supervisor
+                .set_automatic_start(state.automatic_start && !state.stopped)?;
+        }
+        Ok(())
     }
 
     /// Removes the boot recovery entry once no activation may still need it. An entry armed for
@@ -818,6 +835,7 @@ impl Service {
                     if operation.ready {
                         runtime::updates::record_completed(data, &operation.candidate.digest)?;
                         remove_snapshot(data)?;
+                        self.settle_startup(&state)?;
                         self.supervisor.disarm_recovery()?;
                         // No return is left, so the previous installation goes.
                         let _ = runtime::updates::retire_obsolete(self);
@@ -928,6 +946,7 @@ impl Service {
                 Step::Returned => {
                     self.repoint_cli_locked(&self.runtime(&state));
                     remove_snapshot(data)?;
+                    self.settle_startup(&state)?;
                     self.supervisor.disarm_recovery()?;
                     // A skipped candidate goes; one that stays pending stays.
                     let _ = runtime::updates::retire_obsolete(self);

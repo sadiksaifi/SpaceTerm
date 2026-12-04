@@ -98,11 +98,12 @@ pub(super) fn settle_exited(service: &Service, op: &OperationId) -> Result<(), C
     let ledger = Ledger::in_directory(Directory::open(&service.paths.data, false)?);
     // A helper that gave up on a slow Stop recorded its record unresolved, yet the activation it
     // dispatched Stop for still waits. The journal decides, not the record's state.
-    if ledger
+    if let Some(candidate) = ledger
         .resolve(op)?
-        .is_some_and(|record| record.action == Action::Update)
+        .filter(|record| record.action == Action::Update)
+        .and_then(|record| record.candidate)
     {
-        let _ = service.recover_dispatched_activation();
+        let _ = service.recover_dispatched_activation(&candidate);
     }
     settle_abandoned(service, Some(op))?;
     service.disarm_settled_recovery()
