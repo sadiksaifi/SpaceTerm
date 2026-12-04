@@ -329,7 +329,20 @@ impl Supervisor for UserService {
     /// `is-system-running`. A state that can't be read counts as shutting down, so no Start is
     /// recorded that the manager may refuse.
     fn shutting_down(&self) -> bool {
-        manager_stopping(self.systemctl(&["show", "--property=SystemState", "--value"]))
+        // A one-shot boot entry gets one chance, so a passing failure to reach the manager is
+        // retried briefly before the Start waits for the next one.
+        let mut reply = self.systemctl(&["show", "--property=SystemState", "--value"]);
+        for _ in 0..10 {
+            if reply.is_ok() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(300));
+            reply = self.systemctl(&["show", "--property=SystemState", "--value"]);
+        }
+        manager_stopping(reply)
+    }
+    fn arms_before_stop(&self) -> bool {
+        true
     }
     fn helpers_running(&self) -> bool {
         let pattern = format!("{}-service-*", self.identity);

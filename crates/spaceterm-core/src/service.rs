@@ -201,6 +201,11 @@ trait Supervisor: Send + Sync {
     fn end_leftovers(&self, _covered: &[Leftover]) -> Result<usize, CoreError> {
         Ok(0)
     }
+    /// Whether the boot recovery entry is armed before Stop, which needs an entry that honors
+    /// automatic startup. Otherwise it is armed once the server is quiescent.
+    fn arms_before_stop(&self) -> bool {
+        false
+    }
     /// Registers a boot entry that runs the recovery helper of `runtime`, the previous
     /// version, so a power loss during an activation is finished by that version rather than
     /// by a Pending Version that may not start. The entry acts at the next boot or login.
@@ -955,6 +960,11 @@ impl Service {
             control::Action::Stop => {}
             control::Action::Restart => self.start_locked(data, &mut state, true)?,
             control::Action::Uninstall => {
+                // Processes left in the unit outlive its registration, which nothing could
+                // recover afterwards. The service stays until they are gone.
+                if self.supervisor.occupied()? {
+                    return Err(CoreError::CleanupUnresolved);
+                }
                 state.removing = true;
                 data.write_json(c"service.json", &state)?;
                 self.supervisor.uninstall(&self.runtime(&state))?;

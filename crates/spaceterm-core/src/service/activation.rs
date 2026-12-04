@@ -450,14 +450,17 @@ impl Service {
             self.verify_choice(&approval.previous)?;
             self.verify_choice(&approval.candidate)?;
             runtime::verify(&approval.candidate.directory, &self.identity)?;
+            let arm = before_stop.is_some() && self.supervisor.arms_before_stop();
             if before_stop.is_some() {
                 self.supervisor.check(&self.runtime(&state), false)?;
+            }
+            if arm {
                 // The dispatch marker below lets only this helper Stop. Should it end after
                 // that Stop, the boot entry finishes the activation.
                 self.supervisor.arm_recovery(&approval.previous.directory)?;
             }
             if let Err(error) = grant() {
-                if before_stop.is_some() {
+                if arm {
                     let _ = self.supervisor.disarm_recovery();
                 }
                 return Err(error);
@@ -769,9 +772,11 @@ impl Service {
                     self.verify_choice(&previous)?;
                     self.verify_choice(&candidate)?;
                     self.supervisor.check(&self.runtime(&state), false)?;
-                    // The boot entry is armed before Stop, so a helper that ends or a reboot
-                    // anywhere between Stop and the candidate's start still finishes.
-                    self.supervisor.arm_recovery(&previous.directory)?;
+                    // On Linux the boot entry is armed before Stop, so a helper that ends or a
+                    // reboot anywhere between Stop and the candidate's start still finishes.
+                    if self.supervisor.arms_before_stop() {
+                        self.supervisor.arm_recovery(&previous.directory)?;
+                    }
                     // Durable dispatch marker precedes the native call. Interruption in this
                     // gap requires intervention if the old process remains live; never resend.
                     self.set_step(data, operation.id, Step::StopDispatched)?;

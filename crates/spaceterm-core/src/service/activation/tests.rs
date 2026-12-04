@@ -203,6 +203,9 @@ impl Supervisor for SupervisorFixture {
     fn shutting_down(&self) -> bool {
         self.shutting_down.load(Ordering::SeqCst)
     }
+    fn arms_before_stop(&self) -> bool {
+        true
+    }
     fn replace(&self, previous: &Path, candidate: &Path) -> Result<(), CoreError> {
         self.replacements
             .lock()
@@ -2418,5 +2421,21 @@ fn retirement_keeps_the_installation_a_live_helper_runs() {
         }
         runtime::updates::retire_obsolete(&service).unwrap();
         assert!(!previous.directory.exists());
+    });
+}
+
+/// Processes left in the unit would outlive its registration, which nothing could recover
+/// afterwards, so Uninstall keeps the service until they are gone.
+#[test]
+fn uninstall_keeps_the_service_while_processes_remain_in_its_unit() {
+    with_service(|service, _, _, supervisor| {
+        *supervisor.leftovers.lock().unwrap() = vec![Leftover {
+            pid: 7,
+            session: 7,
+            start: SERVER_STARTED - 1,
+        }];
+        assert_eq!(service.uninstall(), Err(CoreError::CleanupUnresolved));
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        assert!(Service::state(&data).unwrap().unwrap().installed);
     });
 }
