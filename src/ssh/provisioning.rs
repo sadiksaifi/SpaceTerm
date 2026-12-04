@@ -184,7 +184,7 @@ pub(crate) enum SetupFailure {
     Unavailable(UnavailableKind),
     Unconfirmed(SetupOperation),
     /// An update stopped SpaceTerm Core and setup couldn't finish it over SSH. `running` says
-    /// the stopped server still runs, so nothing was tried.
+    /// the server is still stopping, so nothing was tried.
     UpdateUnfinished {
         running: bool,
     },
@@ -1677,11 +1677,18 @@ mod recovery_tests {
     fn inspection_lists_each_leftover_once_and_refuses_anything_else() {
         assert_eq!(parse_inspection(b"running\n"), Ok(Inspection::Running));
         assert_eq!(
-            parse_inspection(b"stopped\nleftover 4242 987654\nleftover 4242 987654\nleftover 7 12\n"),
+            parse_inspection(
+                b"stopped\nleftover 4242 987654\nleftover 4242 987654\nleftover 7 12\n"
+            ),
             Ok(Inspection::Stopped(vec![(4242, 987654), (7, 12)]))
         );
-        assert_eq!(parse_inspection(b"stopped\n"), Ok(Inspection::Stopped(Vec::new())));
-        let refused = Err(SetupFailure::Unavailable(UnavailableKind::ServiceUnavailable));
+        assert_eq!(
+            parse_inspection(b"stopped\n"),
+            Ok(Inspection::Stopped(Vec::new()))
+        );
+        let refused = Err(SetupFailure::Unavailable(
+            UnavailableKind::ServiceUnavailable,
+        ));
         for reply in [
             &b""[..],
             b"running\nleftover 2 3\n",

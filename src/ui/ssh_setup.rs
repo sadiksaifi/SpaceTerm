@@ -299,7 +299,7 @@ pub(crate) fn problem(failure: &SetupFailure, name: &str) -> SetupProblem {
         SetupFailure::UpdateUnfinished { running } => SetupProblem {
             explanation: if *running {
                 format!(
-                    "SpaceTerm Core on {n} is still stopping for an update, so wait a moment and try again."
+                    "SpaceTerm Core on {n} is still stopping, so wait a moment and try again."
                 )
             } else {
                 format!(
@@ -480,7 +480,10 @@ mod connection_loss_tests {
     fn an_unfinished_update_names_the_way_back_only_once_the_server_stopped() {
         let stopping = problem(&SetupFailure::UpdateUnfinished { running: true }, "penguin");
         assert!(stopping.retry && stopping.footnote.is_none());
-        let stopped = problem(&SetupFailure::UpdateUnfinished { running: false }, "penguin");
+        let stopped = problem(
+            &SetupFailure::UpdateUnfinished { running: false },
+            "penguin",
+        );
         let identity = crate::application_identity::ApplicationIdentity::current().directory_name();
         let footnote = stopped.footnote.unwrap();
         assert!(stopped.retry);
