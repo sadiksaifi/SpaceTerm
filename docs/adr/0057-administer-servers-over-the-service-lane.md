@@ -24,7 +24,7 @@ The durable ledger records admission, launch, execution and the terminal outcome
 
 Service 1.4 reads, installs and uninstalls the Machine's Command Line Tool in one step each, with no preview, ledger record or helper, because each changes only the account's own `~/.local/bin` link and ends nothing. The running SpaceTerm Core answers them in-process through `Service::cli_launcher_settled`, which reads once no other writer holds the service lock, and the same `Service::link_cli` and `Service::unlink_cli` the desktop uses on its own computer under [ADR 0054](0054-use-one-headless-executable.md), so install follows the approved runtime, refuses without one, and leaves another program's entry in place. The desktop sends them only to a Core that selected 1.4 or later and otherwise says the Machine needs a newer SpaceTerm Core.
 
-Service 1.5 adds the `escaped_processes` code, in errors and in failed receipts, for a Restart, Update, Uninstall or Remove Machine that processes outside the Core's Terminal Sessions kept from stopping anything, under [ADR 0034](0034-confirm-server-update-restarts-and-explain-incompatibility.md). A connection that selected an earlier minor reads `operation_failed` instead.
+Service 1.5 adds the `escaped_processes` code, in errors and in failed receipts, for a Restart, Update, Uninstall or Remove Machine that processes outside the Core's Terminal Sessions kept from stopping anything, under [ADR 0034](0034-confirm-server-update-restarts-and-explain-incompatibility.md). A connection that selected an earlier minor reads `operation_failed` instead. The ledger keeps `operation_failed` as a failed record's code, which every released build reads, and the newer code in an optional `detail` they ignore.
 
 ## Network Access changes
 
