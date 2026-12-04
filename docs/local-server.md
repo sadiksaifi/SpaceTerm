@@ -45,14 +45,15 @@ Use `--json` to read the preview from `data.confirmation`, including `token`, `e
 
 An update that stopped SpaceTerm Core and never started it again leaves `spaceterm status` reporting `activation_unresolved`. Start Core resumes it: it starts the Pending Version, or returns to the version it ran before, and keeps the Machine ID, pairings, Workspace organization and startup policy. [ADR 0034](adr/0034-confirm-server-update-restarts-and-explain-incompatibility.md) owns the recovery.
 
-On Linux, processes that Terminal Sessions left running can stay in the stopped service. SpaceTerm Core 0.13.1 and earlier wait for them, so end them first. `systemctl --user kill` reaches only what remains in the stopped unit:
+On Linux, processes that Terminal Sessions left running can stay in the stopped service, and systemd won't start SpaceTerm Core again while they do. First check that the service itself is stopped. `systemctl --user kill` then reaches only what remains in it:
 
 ```sh
+systemctl --user is-active com.peblon.spaceterm.core.service   # inactive or failed
 systemctl --user kill com.peblon.spaceterm.core.service
 spaceterm start
 ```
 
-Preflight uses `com.peblon.spaceterm-preflight.core.service` and `spaceterm-preflight`. Restarting the computer also ends those processes; run `spaceterm start` afterwards. Add Machine offers the same recovery over SSH under [ADR 0029](adr/0029-enroll-remote-servers-through-add-server.md).
+Don't run `systemctl --user kill` while the service is active: that ends SpaceTerm Core itself. Preflight uses `com.peblon.spaceterm-preflight.core.service` and `spaceterm-preflight`. Restarting the computer also ends those processes; run `spaceterm start` afterwards. Add Machine offers the same recovery over SSH under [ADR 0029](adr/0029-enroll-remote-servers-through-add-server.md).
 
 ## Add a remote Machine
 
