@@ -1110,6 +1110,7 @@ esac
 [ -n "$helper" ] || say local
 listing=$(members | head -n 257)
 [ -z "$(printf '%s\n' "$listing" | grep '^unreadable')" ] || say local
+[ "$(printf '%s\n' "$listing" | grep -c .)" -le 256 ] || say local
 echo stopped
 printf 'unit %s %s\n' "$unit_sum" "$server"
 [ -z "$listing" ] || printf '%s\n' "$listing" | sed 's/^/leftover /'

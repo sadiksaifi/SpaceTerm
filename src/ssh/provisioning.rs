@@ -1126,8 +1126,9 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             Instant::now() + OBSERVATION,
         )
         .map_err(|error| self.process_failure(error))?;
+        // A probe that fails, as when the installation went away meanwhile, says nothing.
         if !output.exit.is_success() {
-            return Ok(Inspection::Local);
+            return Ok(Inspection::None);
         }
         parse_inspection(&output.stdout)
     }
