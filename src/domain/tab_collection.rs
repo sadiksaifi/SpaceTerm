@@ -26,6 +26,8 @@ pub(crate) struct ParkedTab<T> {
     /// The Tab parking selected in its place, when this Tab was the Active Tab, with the count
     /// of explicit selections at that moment.
     successor: Option<(TabId, u64)>,
+    /// The Tab this Tab was opened from, which a refusal that gives the selection back keeps.
+    opener: Option<Opener>,
 }
 
 impl<T> ParkedTab<T> {
@@ -306,6 +308,7 @@ impl<T> TabCollection<T> {
         let position = self.retained_position(id)?;
         let was_root = self.root_tab_id == id;
         let was_active = self.active_tab_id == id;
+        let opener = self.opener.filter(|opener| opener.opened == id);
         match self.take_tab(id)? {
             CloseTabOutcome::TabClosed { payload, .. } => {
                 self.parked_positions.insert(id, position);
@@ -313,6 +316,7 @@ impl<T> TabCollection<T> {
                     entry: TabEntry { id, payload },
                     was_root,
                     successor: was_active.then_some((self.active_tab_id, self.selections)),
+                    opener,
                 }))
             }
             CloseTabOutcome::CloseWorkspace { .. } => Ok(None),
@@ -338,6 +342,9 @@ impl<T> TabCollection<T> {
         let position = retained.saturating_sub(before).min(self.tabs.len());
         if parked.was_root {
             self.root_tab_id = parked.entry.id;
+        }
+        if reselect && let Some(opener) = parked.opener.filter(|opener| self.owns(opener.from)) {
+            self.opener = Some(opener);
         }
         self.activation_order.insert(0, parked.entry.id);
         self.tabs.insert(position, parked.entry);
@@ -661,6 +668,21 @@ mod tests {
             tabs.active_tab_id(),
             e,
             "activating another Tab first leaves the current rule: the Tab now in D's place"
+        );
+
+        let (mut tabs, c, d, _) = opened();
+        let parked = tabs.park_tab(d).unwrap().unwrap();
+        assert_eq!(tabs.active_tab_id(), c, "parking D selects C");
+        assert!(
+            tabs.restore_parked_tab(parked),
+            "a refusal gives D the selection back"
+        );
+        tabs.activate_tab(d).unwrap();
+        tabs.close_tab(d).unwrap();
+        assert_eq!(
+            tabs.active_tab_id(),
+            c,
+            "a refused close keeps the return to C"
         );
 
         let (mut tabs, c, d, e) = opened();
