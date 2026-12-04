@@ -10,8 +10,43 @@ env:
   MISE_LOCKED: 'true'
 
 jobs:
+  changes:
+    name: Select checks for changed files
+    runs-on: ubuntu-26.04
+    permissions:
+      pull-requests: read
+    outputs:
+      tag-policy: ${{ steps.filter.outputs.tag-policy }}
+      mobile: ${{ steps.filter.outputs.mobile }}
+    steps:
+      - id: filter
+        uses: dorny/paths-filter@v4
+        with:
+          filters: |
+            tag-policy:
+              - '.github/workflows/mobile-crates.yml'
+              - '.mise.toml'
+              - 'mise.lock'
+              - '.tagsmith.jsonc'
+              - 'mise-tasks/lib/**'
+            mobile:
+              - '.github/workflows/mobile-crates.yml'
+              - '.mise.toml'
+              - 'mise.lock'
+              - 'rust-toolchain.toml'
+              - 'Cargo.toml'
+              - '.gitmodules'
+              - 'third_party/ghostty'
+              - 'mise-tasks/check/mobile-consumer.py'
+              - 'mise-tasks/lib/spaceterm_tasks/__init__.py'
+              - 'crates/spaceterm-protocol/**'
+              - 'crates/spaceterm-client/**'
+              - 'crates/spaceterm-terminal-client/**'
+
   tag-policy:
     name: Check desktop and libspaceterm tag history
+    needs: changes
+    if: needs.changes.outputs.tag-policy == 'true'
     runs-on: ubuntu-26.04
     steps:
       - uses: actions/checkout@v7
@@ -30,6 +65,8 @@ jobs:
 
   external-consumer:
     name: Build external consumer (${{ matrix.target }})
+    needs: changes
+    if: needs.changes.outputs.mobile == 'true'
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     strategy:
@@ -76,3 +113,22 @@ jobs:
           git -c user.name='SpaceTerm CI' -c user.email='ci@example.invalid' \
             tag -a "$LIBSPACETERM_TEST_TAG" -m 'libspaceterm build test'
           mise run check:mobile-consumer "$RUST_TARGET" "$LIBSPACETERM_TEST_TAG"
+
+  # Skipped matrix jobs report one unexpanded check name, so require this job instead of the
+  # individual checks when branch rules need a Mobile crates result.
+  result:
+    name: Mobile crates result
+    needs: [changes, tag-policy, external-consumer]
+    if: always()
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Pass only when every selected check passed
+        env:
+          RESULTS: ${{ join(needs.*.result, ' ') }}
+        run: |
+          for result in $RESULTS; do
+            case "$result" in
+              success | skipped) ;;
+              *) exit 1 ;;
+            esac
+          done
