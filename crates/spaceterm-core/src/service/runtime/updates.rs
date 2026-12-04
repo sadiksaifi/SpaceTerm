@@ -480,6 +480,10 @@ struct Live {
     /// A silent restart that settled while this server kept running waits until then before
     /// the next one, so a helper that keeps failing does not fence the server every second.
     silent_after: Option<Instant>,
+    /// The last silent restart found a process in the Core's service outside the Core and its
+    /// live Terminal Sessions (ADR 0034). It waits [`SILENT_RETRY`] before it looks again, and
+    /// meanwhile the detailed facts promise no restart.
+    confined: bool,
     /// The server is shutting down, so no caller waits for the facts to change.
     stopped: bool,
     /// Retained installations may still wait for removal, because another service operation,
@@ -624,6 +628,7 @@ impl Updates {
                 quiet_since: None,
                 reserved: false,
                 silent_after: None,
+                confined: false,
                 stopped: false,
                 retire_pending: false,
                 unowned_pending: false,
@@ -856,6 +861,17 @@ impl Updates {
         let admitted = restarter.restart(candidate, fence);
         let mut live = self.shared.lock();
         live.reserved = false;
+        if request == Restart::Silent {
+            // A process left in the service may stay for days. Look again only after a while,
+            // instead of writing the attempt on every watch.
+            live.confined = matches!(
+                admitted,
+                Err(RestartRefusal::Core(CoreError::CleanupUnresolved))
+            );
+            if live.confined {
+                live.silent_after = Some(monotonic + SILENT_RETRY);
+            }
+        }
         if let Err(refusal) = &admitted {
             let refusal = *refusal;
             if request == Restart::Silent
@@ -1335,14 +1351,21 @@ impl Shared {
             live.operation,
             Some(Operation::Restarting { .. } | Operation::RestartingSameVersion)
         );
+        let continuation = finishes(
+            &live.record,
+            &self.protocols,
+            self.boot.as_deref(),
+            live.sessions,
+            now(),
+        );
         Detail {
-            continuation: finishes(
-                &live.record,
-                &self.protocols,
-                self.boot.as_deref(),
-                live.sessions,
-                now(),
-            ),
+            // A silent restart that waits for a process in the service to end can't say when.
+            continuation: match continuation {
+                Some(Continuation::Soon | Continuation::WhenNothingRuns) if live.confined => {
+                    Some(Continuation::Unknown)
+                }
+                continuation => continuation,
+            },
             working: live.working.min(live.sessions),
             restart: live.cause.filter(|_| restarting),
         }

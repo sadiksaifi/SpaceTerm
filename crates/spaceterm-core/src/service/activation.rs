@@ -504,14 +504,17 @@ impl Service {
                 let _ = self.supervisor.disarm_recovery();
                 return Err(error);
             }
-            if !approval.state.stopped
-                && let Err(error) = self
+            if !approval.state.stopped {
+                let server = self.supervisor.server_process();
+                if let Err(error) = self
                     .supervisor
                     .stop()
                     .and_then(|()| self.wait_running(false))
-            {
-                self.change(&data, activation_id, |operation| operation.failed = true)?;
-                return Err(error);
+                {
+                    self.change(&data, activation_id, |operation| operation.failed = true)?;
+                    return Err(error);
+                }
+                self.end_leftovers(server, false);
             }
         }
         self.resume_activation(&data)?;
@@ -539,6 +542,28 @@ impl Service {
     /// Finish an admitted exact target. Never resend destructive Stop or candidate Start dispatch.
     pub fn recover_activation(&self) -> Result<Option<ActivationStatus>, CoreError> {
         self.recover_activation_with(super::Contention::Wait)
+    }
+
+    /// Finishes an activation whose helper ended, only once its Stop was dispatched. An
+    /// activation still at Admitted never stopped the server, and the Core that admitted it
+    /// may have let new Terminal Sessions start since, so it is left to its owner.
+    pub(crate) fn recover_dispatched_activation(
+        &self,
+    ) -> Result<Option<ActivationStatus>, CoreError> {
+        let Some((data, state)) = self.read()? else {
+            return Ok(None);
+        };
+        if state.activation.is_none() {
+            return Ok(None);
+        }
+        let _operation = data.lock("service.lock", false)?;
+        let admitted = Self::state(&data)?
+            .and_then(|state| state.activation)
+            .is_some_and(|operation| operation.step == Step::Admitted);
+        if !admitted {
+            self.resume_activation(&data)?;
+        }
+        self.activation_status_locked(&data)
     }
 
     /// [`Self::recover_activation`], taking the service lock as `contention` says.
@@ -690,12 +715,12 @@ impl Service {
                     // gap requires intervention if the old process remains live; never resend.
                     self.set_step(data, operation.id, Step::StopDispatched)?;
                     if !state.stopped {
-                        let started = self.supervisor.process_start();
+                        let server = self.supervisor.server_process();
                         self.supervisor.stop()?;
                         self.wait_running(false)?;
                         // A person confirmed this update, and with it the end of every
                         // Terminal Session and what those sessions left behind.
-                        self.end_leftovers(started);
+                        self.end_leftovers(server, true);
                     }
                 }
                 Step::StopDispatched => {
@@ -753,6 +778,9 @@ impl Service {
                     }
                     self.supervisor.check(&self.runtime(&state), false)?;
                     self.supervisor.prepare_start()?;
+                    // systemd refuses to start the unit while processes remain in it. Nothing
+                    // records a dispatch that cannot start; recovery resumes here once they end.
+                    self.require_startable()?;
                     self.change(data, operation.id, |operation| {
                         operation.step = Step::StartDispatched;
                         operation.started_at = Some(unix_now());
@@ -879,6 +907,7 @@ impl Service {
                     }
                     self.supervisor.check(&self.runtime(&state), false)?;
                     self.supervisor.prepare_start()?;
+                    self.require_startable()?;
                     self.change(data, operation.id, |operation| {
                         operation.step = Step::ReturnStartDispatched;
                         operation.started_at = Some(unix_now());
@@ -954,8 +983,15 @@ impl Service {
         expected: Option<&Run>,
         unready_candidate: bool,
     ) -> Result<(), CoreError> {
-        if self.supervisor.running()? {
-            return Err(CoreError::ActivationUnresolved);
+        // A Stop already dispatched may still be draining the server, as when the helper that
+        // dispatched it ended. Watch it finish, within the service manager's timeout, and never
+        // send it again.
+        let stopping = Instant::now() + self.supervisor.stop_timeout();
+        while self.supervisor.running()? {
+            if !self.supervisor.stopping()? || Instant::now() >= stopping {
+                return Err(CoreError::ActivationUnresolved);
+            }
+            std::thread::sleep(Duration::from_millis(50));
         }
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {

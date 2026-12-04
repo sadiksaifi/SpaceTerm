@@ -3523,7 +3523,7 @@ mod idle_restart_tests {
                 Arc::new(move |leaders: &[i32]| {
                     confined.lock().unwrap().push(leaders.to_vec());
                     if escaped.load(Ordering::Acquire) {
-                        Err(CoreError::Changed)
+                        Err(CoreError::CleanupUnresolved)
                     } else {
                         Ok(())
                     }
@@ -3598,12 +3598,12 @@ mod idle_restart_tests {
                     Ok(())
                 })
         };
-        assert_eq!(no_sessions(&world), Err(CoreError::Changed));
+        assert_eq!(no_sessions(&world), Err(CoreError::CleanupUnresolved));
         assert_eq!(*world.confined.lock().unwrap(), [Vec::<i32>::new()]);
 
         let world = World::with_native(true, true, false);
         world.escaped.store(true, Ordering::Release);
-        assert_eq!(world.lease(), Err(CoreError::Changed));
+        assert_eq!(world.lease(), Err(CoreError::CleanupUnresolved));
         assert_eq!(world.frozen.load(Ordering::SeqCst), 0);
         world.escaped.store(false, Ordering::Release);
         world.lease().unwrap();
@@ -3611,7 +3611,10 @@ mod idle_restart_tests {
         assert_eq!(world.frozen.load(Ordering::SeqCst), 1);
         // The process escapes after the grant froze the session, before the helper's Stop.
         world.escaped.store(true, Ordering::Release);
-        assert_eq!(world.grant([5; 32], [6; 32]), Err(CoreError::Changed));
+        assert_eq!(
+            world.grant([5; 32], [6; 32]),
+            Err(CoreError::CleanupUnresolved)
+        );
         assert_eq!(world.frozen.load(Ordering::SeqCst), 0, "the refusal thaws");
         assert!(
             world

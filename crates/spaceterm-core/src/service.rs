@@ -125,7 +125,17 @@ struct Run {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Leftover {
     pid: i32,
+    /// The session the process is in.
+    session: i32,
     start: u64,
+}
+
+/// The running server's process: when it started, on the clock [`Leftover::start`] uses, and
+/// the session it leads.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ServerProcess {
+    start: u64,
+    session: i32,
 }
 
 /// Local owning-account authority. Construction only resolves account paths.
@@ -163,9 +173,14 @@ trait Supervisor: Send + Sync {
     fn process(&self) -> Result<Option<u32>, CoreError> {
         Ok(None)
     }
-    /// When the running server's process started, on the clock [`Leftover::start`] uses.
-    fn process_start(&self) -> Option<u64> {
+    /// The running server's process, as [`Self::end_leftovers`] covers what it started.
+    fn server_process(&self) -> Option<ServerProcess> {
         None
+    }
+    /// Whether a Stop of the server is in progress: it was dispatched and the server has not
+    /// exited yet.
+    fn stopping(&self) -> Result<bool, CoreError> {
+        Ok(false)
     }
     /// The processes in the service's control group. Once its server stopped, they are
     /// leftovers, which never count as the server running.
@@ -583,7 +598,21 @@ impl Service {
             .iter()
             .any(|record| !record.state.terminal())
         {
-            return Err(CoreError::ServiceBusy);
+            // An update whose helper ended, with no helper left to settle its record, is an
+            // interrupted update for its owner to finish, not an operation still running.
+            let abandoned = Self::state(&data)?.is_some_and(|state| {
+                state
+                    .activation
+                    .as_ref()
+                    .is_some_and(activation::Operation::pending)
+            }) && data
+                .try_observation_lock(operations::HELPER_LOCK)?
+                .is_some();
+            return Err(if abandoned {
+                CoreError::ActivationUnresolved
+            } else {
+                CoreError::ServiceBusy
+            });
         }
         let Some(state) = Self::state(&data)? else {
             return Ok((ServiceStatus::default(), None));
@@ -710,6 +739,7 @@ impl Service {
         }
         self.check_stopped(state)?;
         self.prove_quiescent()?;
+        self.require_startable()?;
         state.run = None;
         data.read()?; // Unavailable or missing identity is never replaced by service controls.
         runtime::verify(&self.runtime(state), &self.identity)?;
@@ -826,10 +856,10 @@ impl Service {
         }
         self.supervisor
             .check(&self.runtime(state), state.removing)?;
-        let started = self.supervisor.process_start();
+        let server = self.supervisor.server_process();
         self.supervisor.stop()?;
         self.wait_running(false)?;
-        self.end_leftovers(started);
+        self.end_leftovers(server, true);
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             *state = Self::state(data)?.ok_or(CoreError::StorageUnavailable)?;
@@ -968,19 +998,23 @@ impl Service {
             running,
         })
     }
-    /// Ends what the stopped server left in its service, which the confirmed Stop, Restart or
-    /// Update that stopped it covers: processes that started no earlier than the server whose
-    /// process started at `started`. Its Terminal Sessions' processes that left their session
-    /// are such leftovers. An older process is not the server's, so it stays. Leftovers never
-    /// hold the server's lock or endpoint, so what remains fails nothing; it is reported.
-    fn end_leftovers(&self, started: Option<u64>) {
-        let Some(started) = started else {
+    /// Ends what the stopped `server` left in its service. Only processes that started no
+    /// earlier than the server can be its own. A `confirmed` Stop, Restart or Update covers all
+    /// of them, its Terminal Sessions' processes that left their session included. A silent
+    /// restart covers only the server's own session, such as a Git command it ran, because it
+    /// checked that no other process remained. What remains is reported, and blocks the next
+    /// Start under [`Self::require_startable`].
+    fn end_leftovers(&self, server: Option<ServerProcess>, confirmed: bool) {
+        let Some(server) = server else {
             return;
         };
         let result = self.supervisor.leftovers().and_then(|leftovers| {
             let covered: Vec<_> = leftovers
                 .into_iter()
-                .filter(|leftover| leftover.start >= started)
+                .filter(|leftover| {
+                    leftover.start >= server.start
+                        && (confirmed || leftover.session == server.session)
+                })
                 .collect();
             self.supervisor.end_leftovers(&covered)
         });
@@ -994,6 +1028,20 @@ impl Service {
                  Terminal Sessions left."
             ),
         }
+    }
+    /// Refuses with [`CoreError::CleanupUnresolved`] while processes remain in the stopped
+    /// service. systemd refuses to start the server's unit while they do, so no Start is
+    /// dispatched, or recorded as dispatched, before they are gone. Processes still exiting
+    /// get a moment.
+    fn require_startable(&self) -> Result<(), CoreError> {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !self.supervisor.leftovers()?.is_empty() {
+            if Instant::now() >= deadline {
+                return Err(CoreError::CleanupUnresolved);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
     fn wait_running(&self, desired: bool) -> Result<(), CoreError> {
         let deadline = Instant::now()

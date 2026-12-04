@@ -1521,7 +1521,7 @@ fn protocol_major(installation: &RetainedInstallation) -> Option<u16> {
         .map(|v| v.protocols.work.major)
 }
 
-fn digest_bytes(text: &str) -> Result<[u8; 32], CoreError> {
+pub(super) fn digest_bytes(text: &str) -> Result<[u8; 32], CoreError> {
     if !runtime::digest_valid(text) {
         return Err(CoreError::CandidateMissing);
     }

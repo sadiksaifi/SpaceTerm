@@ -317,6 +317,12 @@ impl Supervisor for UserService {
             super::remove_entry(&link)?;
             std::os::unix::fs::symlink(&unit, &link).map_err(|_| CoreError::StorageUnavailable)?;
         }
+        // The entry must survive the power loss it exists for, before Stop is dispatched.
+        for directory in [&self.directory, &wants] {
+            std::fs::File::open(directory)
+                .and_then(|directory| directory.sync_all())
+                .map_err(|_| CoreError::StorageUnavailable)?;
+        }
         self.systemctl(&["daemon-reload"])?;
         Ok(())
     }
@@ -477,18 +483,26 @@ impl Supervisor for UserService {
             .ok()
             .filter(|pid| *pid > 0))
     }
-    fn process_start(&self) -> Option<u64> {
+    fn server_process(&self) -> Option<ServerProcess> {
         let pid = i32::try_from(self.process().ok()??).ok()?;
-        Some(super::tasks::task(pid).ok()??.start)
+        let task = super::tasks::task(pid).ok()??;
+        Some(ServerProcess {
+            start: task.start,
+            session: task.session,
+        })
+    }
+    fn stopping(&self) -> Result<bool, CoreError> {
+        Ok(property(&self.observation()?, "ActiveState")? == "deactivating")
     }
     fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
         let Some(group) = self.group()? else {
             return Ok(Vec::new());
         };
-        Ok(super::tasks::members(&group)?
+        Ok(super::tasks::members(&group, false)?
             .into_iter()
             .map(|task| Leftover {
                 pid: task.pid,
+                session: task.session,
                 start: task.start,
             })
             .collect())
@@ -510,7 +524,7 @@ impl Supervisor for UserService {
             .iter()
             .map(|leftover| super::tasks::Task {
                 pid: leftover.pid,
-                session: 0,
+                session: leftover.session,
                 start: leftover.start,
             })
             .collect();
@@ -532,7 +546,7 @@ impl Supervisor for UserService {
                 std::thread::sleep(Duration::from_millis(50));
             }
         }
-        Ok(super::tasks::members(&group)?.len())
+        Ok(super::tasks::members(&group, false)?.len())
     }
     fn enable_linger(&self, authorization: LingerAuthorization) -> Result<(), CoreError> {
         match self.linger() {
@@ -756,7 +770,7 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(50));
         }
-        let started = service.process_start().unwrap();
+        let started = service.server_process().unwrap().start;
         service
             .systemctl(&["--no-block", "stop", &service.name])
             .unwrap();

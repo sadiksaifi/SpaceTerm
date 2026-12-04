@@ -30,16 +30,20 @@ pub(crate) fn confined_to(members: &[Task], core: i32, sessions: &[i32]) -> bool
         .all(|task| task.session == core || sessions.contains(&task.session))
 }
 
-/// Refuses with [`CoreError::Changed`] unless this process's control group holds only the Core
-/// and the live Terminal Sessions whose session IDs are `sessions`. A group that cannot be read
-/// refuses the same way.
+/// Refuses with [`CoreError::CleanupUnresolved`] unless this process's control group holds only
+/// the Core and the live Terminal Sessions whose session IDs are `sessions`. A group that cannot
+/// be read whole, or a read that doesn't find this process in it, refuses the same way.
 pub(crate) fn confine(sessions: &[i32]) -> Result<(), CoreError> {
-    let group = own_group().map_err(|_| CoreError::Changed)?;
-    let members = members(&group).map_err(|_| CoreError::Changed)?;
-    // SAFETY: getsid has no preconditions.
-    let core = unsafe { libc::getsid(0) };
-    if core < 1 || !confined_to(&members, core, sessions) {
-        return Err(CoreError::Changed);
+    let refused = |_| CoreError::CleanupUnresolved;
+    let group = own_group().map_err(refused)?;
+    let members = members(&group, true).map_err(refused)?;
+    // SAFETY: getsid and getpid have no preconditions.
+    let (core, own) = unsafe { (libc::getsid(0), libc::getpid()) };
+    if core < 1
+        || !members.iter().any(|task| task.pid == own)
+        || !confined_to(&members, core, sessions)
+    {
+        return Err(CoreError::CleanupUnresolved);
     }
     Ok(())
 }
@@ -77,16 +81,25 @@ pub(crate) fn valid_group(path: &str) -> Option<&str> {
 }
 
 /// Every process in `group` and its descendant groups. A process that exits while it is read
-/// is left out. An absent group has no processes.
-pub(crate) fn members(group: &str) -> Result<Vec<Task>, CoreError> {
+/// is left out, but one the group still lists that can't be read, such as another account's
+/// process that `hidepid` hides, makes the read fail. An absent group has no processes unless
+/// `present` requires it.
+pub(crate) fn members(group: &str, present: bool) -> Result<Vec<Task>, CoreError> {
     let group = valid_group(group).ok_or(CoreError::ServiceUnavailable)?;
-    let mut pending = vec![std::path::PathBuf::from(format!("{ROOT}{group}"))];
+    let root = std::path::PathBuf::from(format!("{ROOT}{group}"));
+    let mut pending = vec![root.clone()];
     let mut tasks = Vec::new();
     while let Some(directory) = pending.pop() {
-        let procs = match std::fs::read_to_string(directory.join("cgroup.procs")) {
+        let listing = directory.join("cgroup.procs");
+        let procs = match std::fs::read_to_string(&listing) {
             Ok(procs) => procs,
             // A group the service manager removed meanwhile holds nothing.
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::NotFound
+                    && !(present && directory == root) =>
+            {
+                continue;
+            }
             Err(_) => return Err(CoreError::ServiceUnavailable),
         };
         for line in procs.lines() {
@@ -96,8 +109,12 @@ pub(crate) fn members(group: &str) -> Result<Vec<Task>, CoreError> {
                 .ok()
                 .filter(|pid| *pid > 0)
                 .ok_or(CoreError::ServiceUnavailable)?;
-            if let Some(task) = task(pid)? {
-                tasks.push(task);
+            match task(pid)? {
+                Some(task) => tasks.push(task),
+                None if listed(&listing, pid) && !zombie(pid) => {
+                    return Err(CoreError::ServiceUnavailable);
+                }
+                None => {}
             }
             if tasks.len() > MAX_TASKS {
                 return Err(CoreError::ServiceUnavailable);
@@ -120,6 +137,25 @@ pub(crate) fn members(group: &str) -> Result<Vec<Task>, CoreError> {
         }
     }
     Ok(tasks)
+}
+
+/// Whether the group listing at `path` lists `pid` now.
+fn listed(path: &std::path::Path, pid: i32) -> bool {
+    std::fs::read_to_string(path).map_or(true, |procs| {
+        procs
+            .lines()
+            .any(|line| line.trim().parse::<i32>() == Ok(pid))
+    })
+}
+
+/// Whether `pid` is readable and has exited without being reaped.
+fn zombie(pid: i32) -> bool {
+    std::fs::read_to_string(format!("/proc/{pid}/stat")).is_ok_and(|text| {
+        text.rfind(')')
+            .and_then(|end| text.get(end + 1..))
+            .and_then(|rest| rest.split_whitespace().next())
+            .is_some_and(|state| matches!(state, "Z" | "X" | "x"))
+    })
 }
 
 /// The live process `pid`, or `None` once it exited. A zombie has exited.
@@ -282,6 +318,10 @@ mod tests {
             .unwrap()
             .unwrap();
         assert!(present(&own, &group));
-        assert!(members(&group).unwrap().contains(&own));
+        assert!(members(&group, true).unwrap().contains(&own));
+        // A group that doesn't exist holds nothing, unless the caller requires it.
+        let absent = format!("{group}/spaceterm-absent");
+        assert_eq!(members(&absent, false), Ok(Vec::new()));
+        assert!(members(&absent, true).is_err());
     }
 }

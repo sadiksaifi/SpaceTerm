@@ -37,10 +37,10 @@ pub fn launch(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     let program = std::env::current_exe().map_err(|_| CoreError::RuntimeUnavailable)?;
     let mut argv = vec![program.clone().into_os_string()];
     argv.extend(arguments(identity, op));
-    // Should the helper end, however it ends, the recovery helper of the same runtime finishes
-    // any activation it left. One that settled leaves nothing to finish.
+    // However the helper ends, the same runtime then settles what it left of this operation.
     let mut recovery = vec![program.into_os_string()];
-    recovery.extend(recovery_arguments(identity));
+    recovery.extend(arguments(identity, op));
+    recovery.push("--exited".into());
     spawn_detached(
         &format!("{identity}-service-{}", op.short()),
         &argv,
@@ -76,7 +76,68 @@ pub fn recover(identity: &str) -> Result<(), CoreError> {
     };
     let service = Service::for_identity(identity)?;
     service.recover_activation()?;
+    settle_abandoned(&service, &paths, None)?;
     service.disarm_settled_recovery()
+}
+
+/// Settles what the helper of `op` left once it ended, however it ended. An activation it
+/// had dispatched Stop for goes on to start the Pending Version or return. One still at
+/// Admitted never stopped the server, and its Core may have let new Terminal Sessions start,
+/// so it stays for its owner. A helper that settled its record leaves nothing to do.
+pub fn exited(identity: &str, op: &OperationId) -> Result<(), CoreError> {
+    let paths = crate::host::Paths::for_identity(identity)?;
+    let data = Directory::open(&paths.data, false)?;
+    let Some(_helper) = data.try_lock(HELPER_LOCK)? else {
+        return Ok(());
+    };
+    let ledger = Ledger::in_directory(Directory::open(&paths.data, false)?);
+    if ledger
+        .resolve(op)?
+        .is_none_or(|record| record.state.terminal())
+    {
+        return Ok(());
+    }
+    let service = Service::for_identity(identity)?;
+    let _ = service.recover_dispatched_activation();
+    settle_abandoned(&service, &paths, Some(op))?;
+    service.disarm_settled_recovery()
+}
+
+/// Marks the records whose helper ended while running them, `only` that one when given. The
+/// caller holds the helper lock, so no helper still runs any of them. An update's record
+/// takes the outcome its activation proves; any other ends unresolved.
+fn settle_abandoned(
+    service: &Service,
+    paths: &crate::host::Paths,
+    only: Option<&OperationId>,
+) -> Result<(), CoreError> {
+    let mut ledger = Ledger::in_directory(Directory::open(&paths.data, false)?);
+    let status = service.activation_status().ok().flatten();
+    for record in ledger.records()? {
+        // The lane itself runs a Network Access change, without the helper lock.
+        if record.state != State::Running
+            || matches!(record.action, Action::Network(_))
+            || only.is_some_and(|op| record.id != *op)
+        {
+            continue;
+        }
+        let candidate = status.as_ref().and_then(|status| {
+            status
+                .candidate
+                .directory
+                .file_name()
+                .and_then(|name| name.to_str())
+                .and_then(|name| super::lane::digest_bytes(name).ok())
+        });
+        let state = match (&status, record.action) {
+            (Some(status), Action::Update) if candidate == record.candidate => {
+                activation_outcome(status.phase)
+            }
+            _ => State::Unresolved,
+        };
+        let _ = ledger.mark(&record.id, state);
+    }
+    Ok(())
 }
 
 /// The helper's own work: takes the helper lock, claims its record, runs the same control a local
@@ -256,8 +317,12 @@ fn spawn_detached(
         .args(["--user", "--collect", "--quiet", "--no-ask-password"])
         .arg(format!("--unit={unit}"));
     if let Some(after) = after {
-        // A runtime the activation retired meanwhile is absent, which "-" ignores.
-        command.arg(format!("--property=ExecStopPost=-{}", exec_line(after)?));
+        // A runtime the activation retired meanwhile is absent, which "-" ignores. The step
+        // may watch a Stop the helper dispatched finish, then a Pending Version's readiness
+        // deadline and a return, all inside the unit's stop timeout.
+        command
+            .arg(format!("--property=ExecStopPost=-{}", exec_line(after)?))
+            .arg("--property=TimeoutStopSec=15min");
     }
     command
         .arg("--")
