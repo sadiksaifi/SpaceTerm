@@ -795,22 +795,18 @@ impl LaneCore {
         // ready the new listener and changed nothing. Any other failure is a commit it could not
         // confirm.
         let state = match result {
-            Ok(()) if refused => State::Failed {
-                code: super::lane_codes::DISCONNECTS_EVERY_DEVICE.to_owned(),
-            },
+            Ok(()) if refused => {
+                State::failed(super::lane_codes::DISCONNECTS_EVERY_DEVICE.to_owned())
+            }
             Ok(()) => State::Done,
             Err(
                 failure @ CoreError::Direct(
                     crate::direct::DirectError::AddressUnavailable
                     | crate::direct::DirectError::PortInUse,
                 ),
-            ) => State::Failed {
-                code: super::lane_codes::code(&failure).to_owned(),
-            },
+            ) => State::failed(super::lane_codes::code(&failure).to_owned()),
             Err(_) if started => State::Unresolved,
-            Err(failure) => State::Failed {
-                code: super::lane_codes::code(&failure).to_owned(),
-            },
+            Err(failure) => State::failed(super::lane_codes::code(&failure).to_owned()),
         };
         // An outcome that could not be recorded stays `Running` for start-up recovery.
         let _ = self.ledger().and_then(|mut v| v.mark(id, state));
@@ -1063,7 +1059,11 @@ impl LaneCore {
             State::Launched => (LaneOperationState::Launched, None),
             State::Running => (LaneOperationState::Running, None),
             State::Done => (LaneOperationState::Done, None),
-            State::Failed { code } => (LaneOperationState::Failed, Some(code)),
+            // The receipt names the most exact code; an older connection reads it as the
+            // released one it projects to.
+            State::Failed { code, detail } => {
+                (LaneOperationState::Failed, Some(detail.unwrap_or(code)))
+            }
             State::NotPerformed(_) => (
                 LaneOperationState::NotPerformed,
                 Some("operation_failed".to_owned()),

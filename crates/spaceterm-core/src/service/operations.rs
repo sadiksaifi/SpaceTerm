@@ -61,15 +61,31 @@ pub enum State {
     Launched,
     Running,
     Done,
-    /// `code` is a code from the CLI output contract.
+    /// `code` is a code from the CLI output contract that every released build reads.
+    /// `detail` is a newer code that names the failure more exactly, which older builds ignore.
     Failed {
         code: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
     },
     NotPerformed(NotPerformed),
     Unresolved,
 }
 
 impl State {
+    /// A failure with the contract code `code`. A code no released build reads goes in
+    /// `detail`, beside one they do, so an older build reading the ledger still reads the record.
+    pub fn failed(code: String) -> Self {
+        if code == spaceterm_protocol::service::lane::ESCAPED_PROCESSES {
+            Self::Failed {
+                code: "operation_failed".to_owned(),
+                detail: Some(code),
+            }
+        } else {
+            Self::Failed { code, detail: None }
+        }
+    }
+
     pub fn terminal(&self) -> bool {
         matches!(
             self,
@@ -352,6 +368,41 @@ fn now() -> u64 {
 mod tests {
     use super::*;
 
+    /// A code no released build reads goes beside one they do, so a released build that reads
+    /// the ledger still reads the record, while a newer one reads the exact code.
+    #[test]
+    fn a_newer_failure_code_keeps_a_released_one_beside_it() {
+        let escaped = State::failed("escaped_processes".to_owned());
+        let json = serde_json::to_value(&escaped).unwrap();
+        assert_eq!(
+            json,
+            serde_json::json!({"Failed": {"code": "operation_failed", "detail": "escaped_processes"}})
+        );
+        #[derive(serde::Deserialize, Debug, PartialEq)]
+        enum Released {
+            Failed { code: String },
+        }
+        assert_eq!(
+            serde_json::from_value::<Released>(json.clone()).unwrap(),
+            Released::Failed {
+                code: "operation_failed".into()
+            }
+        );
+        assert_eq!(serde_json::from_value::<State>(json).unwrap(), escaped);
+        let busy = State::failed("service_busy".to_owned());
+        assert_eq!(
+            serde_json::to_value(&busy).unwrap(),
+            serde_json::json!({"Failed": {"code": "service_busy"}})
+        );
+        assert_eq!(
+            serde_json::from_value::<State>(
+                serde_json::json!({"Failed": {"code": "service_busy"}})
+            )
+            .unwrap(),
+            busy
+        );
+    }
+
     struct Fixture {
         root: std::path::PathBuf,
     }
@@ -540,17 +591,10 @@ mod tests {
         ledger.claim(&OperationId([4; 16])).unwrap();
         let journal = Facts {
             helper: false,
-            activation: Some(State::Failed {
-                code: "startup_failed".into(),
-            }),
+            activation: Some(State::failed("startup_failed".into())),
         };
         ledger.recover_at_start(&[4; 32], &journal).unwrap();
-        assert_eq!(
-            state(&ledger, 4),
-            State::Failed {
-                code: "startup_failed".into()
-            }
-        );
+        assert_eq!(state(&ledger, 4), State::failed("startup_failed".into()));
         ledger.admit(record(5, Action::Update, 4)).unwrap();
         ledger.claim(&OperationId([5; 16])).unwrap();
         ledger.recover_at_start(&[5; 32], &IDLE).unwrap();

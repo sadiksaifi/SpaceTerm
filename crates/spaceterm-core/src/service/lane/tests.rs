@@ -2119,12 +2119,7 @@ mod flow {
                     let mut ledger = old.ledger().unwrap();
                     ledger.claim(&op).unwrap();
                     ledger
-                        .mark(
-                            &op,
-                            State::Failed {
-                                code: "startup_failed".into(),
-                            },
-                        )
+                        .mark(&op, State::failed("startup_failed".into()))
                         .unwrap();
                 });
             }));
@@ -3106,9 +3101,7 @@ mod flow {
     fn an_acknowledgement_lost_after_the_core_forgot_the_receipt_keeps_its_outcome() {
         with_lane(|lane| {
             let pending = pending(&lane);
-            let failed = State::Failed {
-                code: "startup_failed".into(),
-            };
+            let failed = State::failed("startup_failed".into());
             let recovered = settled_leftover_as(&lane, &pending, failed.clone());
             let (route, cut) = cutting(&lane, true);
             let check = |id: &OperationId| {
@@ -3295,13 +3288,8 @@ mod flow {
             };
 
             let done = settled_leftover(&lane, &pending);
-            let refused = settled_leftover_as(
-                &lane,
-                &pending,
-                State::Failed {
-                    code: "address_unavailable".into(),
-                },
-            );
+            let refused =
+                settled_leftover_as(&lane, &pending, State::failed("address_unavailable".into()));
             let (_, settled) =
                 admin::open(&route, &pending, Instant::now() + REQUEST_LIMIT).unwrap();
             assert_eq!(settled.len(), 2);
@@ -3996,12 +3984,7 @@ fn a_restart_whose_helper_fails_before_stopping_the_server_ends_and_may_try_agai
         lane.lane
             .ledger()
             .unwrap()
-            .mark(
-                &records[0].id,
-                State::Failed {
-                    code: "service_busy".into(),
-                },
-            )
+            .mark(&records[0].id, State::failed("service_busy".into()))
             .unwrap();
         assert!(lane.lane.release_if_settled());
         assert_eq!(updates.facts().operation, None);

@@ -188,9 +188,7 @@ pub fn run(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     };
     let state = perform(identity, &record).unwrap_or_else(|error| match error {
         CoreError::ActivationUnresolved | CoreError::CleanupUnresolved => State::Unresolved,
-        error => State::Failed {
-            code: super::lane_codes::code(&error).to_owned(),
-        },
+        error => State::failed(super::lane_codes::code(&error).to_owned()),
     });
     ledger.mark(op, state)?;
     Ok(())
@@ -324,9 +322,7 @@ pub(crate) fn activation_outcome(phase: super::activation::ActivationPhase) -> S
     use super::activation::ActivationPhase;
     match phase {
         ActivationPhase::Completed { .. } => State::Done,
-        ActivationPhase::Returned { .. } => State::Failed {
-            code: "startup_failed".to_owned(),
-        },
+        ActivationPhase::Returned { .. } => State::failed("startup_failed".to_owned()),
         ActivationPhase::Activating | ActivationPhase::Uncertain => State::Unresolved,
     }
 }

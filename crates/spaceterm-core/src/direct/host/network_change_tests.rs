@@ -817,9 +817,7 @@ fn a_device_that_leaves_while_accepted_is_written_stops_a_change_that_would_stra
     .unwrap();
     assert_eq!(
         record.state,
-        crate::service::operations::State::Failed {
-            code: "disconnects_every_device".into()
-        }
+        crate::service::operations::State::failed("disconnects_every_device".into())
     );
 }
 
