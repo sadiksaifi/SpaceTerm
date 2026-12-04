@@ -941,9 +941,12 @@ impl Service {
     ) -> Result<ServiceStatus, CoreError> {
         let (data, _) = self.read()?.ok_or(CoreError::NotInstalled)?;
         let _operation = data.lock("service.lock", false)?;
+        // A Restart must start again and an Uninstall must remove the service, and neither can
+        // while a process its confirmation doesn't cover remains. Stop alone ends nothing more.
         let cover = if action == control::Action::Stop {
             Cover::Confirmed
         } else {
+            self.refuse_uncovered()?;
             Cover::Checked
         };
         self.apply_control_locked(&data, action, observed_running, cover)
@@ -980,14 +983,8 @@ impl Service {
         if action == control::Action::Restart && state.stopped {
             return Err(CoreError::Stopped);
         }
-        // A Restart must start again and an Uninstall must remove the service, and neither can
-        // while a process its confirmation doesn't cover remains. Stop alone ends nothing more.
-        if matches!(
-            action,
-            control::Action::Restart | control::Action::Uninstall
-        ) {
-            self.refuse_uncovered()?;
-        }
+        // A caller that passes `Cover::Checked` already refused, under the same service lock,
+        // while a process its confirmation doesn't cover remained.
         if action == control::Action::Stop && state.stopped {
             match self.snapshot(&state) {
                 Ok(status) => {

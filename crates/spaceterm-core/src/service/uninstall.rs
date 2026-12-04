@@ -239,7 +239,9 @@ impl Service {
                 return Err(CoreError::Changed.into());
             }
             // Nothing is forgotten, and the preview isn't spent, while a process its confirmation
-            // doesn't cover would keep the service from going.
+            // doesn't cover would keep the service from going. This is the removal's only such
+            // check: anything that starts after it descends from what the confirmation covers,
+            // so nothing after `forget` refuses for it.
             self.refuse_uncovered()?;
             // Before the preview is spent, so the same confirmation can retry a failed `forget`.
             forget()?;
