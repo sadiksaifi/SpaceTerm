@@ -204,6 +204,23 @@ mod tests {
             failure(&elsewhere, Anchor::Before(selector("id:0d0d0d"))),
             TargetError::Mismatch { .. }
         ));
+
+        // Two Workspaces named `api`: the anchor picks one, and the Tab opens there.
+        let mut named_twice = fixture();
+        named_twice.inventory.workspaces[1].name = "api".into();
+        let plan = tab::create(
+            &named_twice,
+            &args(Some("api"), None),
+            Some(&Anchor::After(selector("id:0d0d0d"))),
+            None,
+            CreateControl::Unclaimed,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan.mutation,
+            Mutation::CreateTab { workspace, position: Some(TabPosition::After(tab)), .. }
+                if workspace == id(2) && tab == id(13)
+        ));
     }
 
     #[test]

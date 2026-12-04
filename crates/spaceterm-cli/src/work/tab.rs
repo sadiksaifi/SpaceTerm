@@ -23,14 +23,10 @@ pub fn create(
         None => (None, args.clone()),
         Some(anchor) => {
             let (position, workspace) = place(snapshot, args, anchor, current)?;
-            // The anchor's Workspace is where the Tab opens, so an explicit Pane elsewhere is a
-            // scope mismatch.
-            let workspace = args
-                .workspace
-                .clone()
-                .unwrap_or_else(|| Selector::Id(IdPrefix::of(&workspace)));
+            // The anchor's Workspace, which `--workspace` already narrowed, is where the Tab
+            // opens, so an explicit Pane elsewhere is a scope mismatch.
             let args = ScopeArgs {
-                workspace: Some(workspace),
+                workspace: Some(Selector::Id(IdPrefix::of(&workspace))),
                 ..args.clone()
             };
             (Some(position), args)
