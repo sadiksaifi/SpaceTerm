@@ -945,22 +945,28 @@ done
     script
 }
 /// The script of one step of finishing an update that stopped SpaceTerm Core and never started
-/// it again. It runs only the approved installation's own recovery helper, which resumes the
-/// update or returns to the version it ran before, and never Stops a server again.
+/// it again. It runs the recovery helper of the runtime the activation started from, as the boot
+/// entry does, which resumes the update or returns to that version and never Stops a server
+/// again.
 ///
 /// It acts only on an update the approved installation recorded and never finished, and on
-/// Linux only on the unit SpaceTerm Core itself would accept: SpaceTerm's own definition with no
-/// drop-in, running an approved installation's server. Anything else reads `unrelated`.
-/// Processes that SpaceTerm Core's Terminal Sessions left in its stopped unit stay there, and
-/// systemd won't start the unit while they do. Inspect lists them as `leftover PID START` lines
-/// after `stopped`, or says `running` while the server itself runs. Finish checks it all again
-/// and signals through the unit's own control group, so no process outside it is reached, and
-/// only while every process in it is one the person agreed to end. It then runs the recovery
-/// helper.
+/// Linux only on a unit that runs one of that activation's installations and that no drop-in
+/// changes. Inspect reports the unit file's digest and server so the caller can compare them
+/// byte for byte with the unit SpaceTerm Core writes. Anything else reads `unrelated`, and a
+/// helper still at work reads `busy`. Processes that SpaceTerm Core's Terminal Sessions left in
+/// its stopped unit stay there, and systemd won't start the unit while they do. Inspect lists
+/// them as `leftover PID START` lines, or says `running` while the server itself runs.
+///
+/// Finish reads the unit digest the caller verified and the processes the person agreed to end,
+/// and checks it all again. It freezes the unit's control group, so nothing in it can fork or
+/// exit, confirms every process there is one of those, signals through the unit's group, and
+/// thaws it. A process anyone didn't agree to end is never signalled.
 #[cfg(feature = "desktop")]
 fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep) -> String {
     use crate::ssh::provisioning::RecoveryStep;
     let unit = quote(&format!("com.peblon.{identity}.core.service"));
+    let recovery_unit = quote(&format!("com.peblon.{identity}.core-recovery.service"));
+    let helpers = quote(&format!("{identity}-service-*"));
     let helper_unit = quote(&format!("{identity}-service-recovery"));
     let mut script = locate(identity, false);
     let identity = quote(identity);
@@ -969,6 +975,20 @@ fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep)
 unrelated() {{ echo unrelated; exit 0; }}
 step=$(grep -o '"step":"[a-z_]*"' "$policy" | head -n 1)
 [ -n "$step" ] && [ "$step" != '"step":"completed"' ] && [ "$step" != '"step":"returned"' ] || unrelated
+digest_of() {{ grep -o "\"$1\":{{\"digest\":\"[0-9a-f]*\"" "$policy" | head -n 1 | sed 's/.*"\([0-9a-f]*\)"$/\1/'; }}
+previous=$(digest_of previous)
+candidate=$(digest_of candidate)
+[ "${{#previous}}" = 64 ] && [ "${{#candidate}}" = 64 ] || unrelated
+[ -z "$(printf '%s%s' "$previous" "$candidate" | tr -d 0-9a-f)" ] || unrelated
+helper="$root/installations/$previous"
+rest=$executable
+while :; do
+[ ! -L "$helper" ] || unrelated
+[ -n "$rest" ] || break
+helper="$helper/${{rest%%/*}}"
+case "$rest" in */*) rest=${{rest#*/}};; *) rest=;; esac
+done
+[ -f "$helper" ] && [ -x "$helper" ] || unrelated
 members() {{
 [ -n "$group" ] && [ -d "/sys/fs/cgroup$group" ] || return 0
 find "/sys/fs/cgroup$group" -name cgroup.procs 2>/dev/null | while read -r f; do
@@ -985,59 +1005,77 @@ printf '%s\n' "$1" | while read -r p s; do
 [ -z "$p" ] || printf '%s\n' "$listed" | grep -qx "$p $s" || echo "$p"
 done
 }}
-group= running=
+group= running= busy= server= unit_sum=
 if [ "$(uname -s)" = Linux ]; then
 XDG_RUNTIME_DIR="/run/user/$uid"
 DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
 export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 show() {{ systemctl --user show "$unit" -p "$1" --value; }}
 [ "$(show LoadState)" = loaded ] || unrelated
-[ "$(show FragmentPath)" = "$HOME/.config/systemd/user/$unit" ] || unrelated
+unit_file="$HOME/.config/systemd/user/$unit"
+[ "$(show FragmentPath)" = "$unit_file" ] && [ -f "$unit_file" ] && [ ! -L "$unit_file" ] || unrelated
 [ -z "$(show DropInPaths)" ] && [ "$(show NeedDaemonReload)" = no ] || unrelated
 registered=$(show ExecStart | sed -n 's/^{{ path=\([^ ;]*\) ; argv\[\]=\([^;]*\) ; .*/\1|\2/p')
 server=${{registered%%|*}}
 argv=${{registered#*|}}
-installation=${{server#"$root/installations/"}}
-installation=${{installation%"/$executable"}}
-[ -n "$registered" ] && [ "$server" = "$root/installations/$installation/$executable" ] || unrelated
-[ "${{#installation}}" = 64 ] && [ -z "$(printf '%s' "$installation" | tr -d 0-9a-f)" ] || unrelated
+[ -n "$registered" ] || unrelated
+[ "$server" = "$root/installations/$previous/$executable" ] || [ "$server" = "$root/installations/$candidate/$executable" ] || unrelated
 [ "$argv" = "$server internal serve --service --identity "{identity} ] || unrelated
+unit_sum=$(sha256sum "$unit_file" | cut -d ' ' -f 1)
 group=$(show ControlGroup)
 [ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || unrelated
 active=$(show ActiveState)
 [ "$active" = inactive ] || [ "$active" = failed ] || running=1
 [ "$(show MainPID)" = 0 ] || running=1
+busy=$(systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,reloading {helpers} {recovery_unit} 2>/dev/null || :)
 fi
 "#
     ));
     match step {
         RecoveryStep::Inspect => script.push_str(
-            r#"if [ -n "$running" ]; then echo running; exit 0; fi
+            r#"[ -z "$busy" ] || { echo busy; exit 0; }
+[ -z "$running" ] || { echo running; exit 0; }
 listing=$(members | head -n 257)
 [ -z "$(printf '%s\n' "$listing" | grep '^unreadable')" ] || unrelated
 echo stopped
+[ -z "$unit_sum" ] || printf 'unit %s %s\n' "$unit_sum" "$server"
 [ -z "$listing" ] || printf '%s\n' "$listing" | sed 's/^/leftover /'
 "#,
         ),
         RecoveryStep::Finish => script.push_str(&format!(
-            r#"[ -z "$running" ] || exit 76
-listed=$(head -c 16384)
+            r#"[ -z "$busy" ] && [ -z "$running" ] || exit 76
+input=$(head -c 16384)
+expected=$(printf '%s\n' "$input" | sed -n 's/^unit \([0-9a-f]*\)$/\1/p')
+listed=$(printf '%s\n' "$input" | grep -v '^unit ' || :)
+[ "$expected" = "$unit_sum" ] || exit 76
+events="/sys/fs/cgroup$group/cgroup.events"
+freezer="/sys/fs/cgroup$group/cgroup.freeze"
+thaw() {{ if [ -n "$group" ] && [ -w "$freezer" ]; then echo 0 > "$freezer" 2>/dev/null || :; fi; }}
+trap thaw EXIT
 for signal in TERM KILL; do
-current=$(members)
-[ -n "$current" ] || break
-[ -z "$(outside "$current")" ] || break
-[ "$(show MainPID)" = 0 ] || exit 76
-systemctl --user kill --signal="$signal" "$unit" || :
+[ -n "$group" ] && [ -n "$(members)" ] || break
+echo 1 > "$freezer" 2>/dev/null || break
 tries=0
-while [ "$tries" -lt 25 ] && [ -n "$(members)" ]; do
+until grep -qx 'frozen 1' "$events" 2>/dev/null || [ "$tries" -ge 40 ]; do
+sleep 0.05
+tries=$((tries + 1))
+done
+if ! grep -qx 'frozen 1' "$events" 2>/dev/null; then thaw; break; fi
+current=$(members)
+if [ -n "$(outside "$current")" ] || [ "$(show MainPID)" != 0 ]; then thaw; break; fi
+systemctl --user kill --signal="$signal" "$unit" || :
+thaw
+tries=0
+while [ "$tries" -lt 25 ] && grep -qx 'populated 1' "$events" 2>/dev/null; do
 sleep 0.2
 tries=$((tries + 1))
 done
 done
+trap - EXIT
 if [ "$(uname -s)" = Linux ]; then
-systemd-run --user --wait --collect --quiet --unit={helper_unit} -- "$path" internal helper --identity {identity} || :
+systemd-run --user --wait --collect --quiet --unit={helper_unit} -- "$helper" internal helper --identity {identity} || :
 else
-"$path" internal helper --identity {identity} || :
+"$helper" internal helper --identity {identity} || :
 fi
 "#
         )),

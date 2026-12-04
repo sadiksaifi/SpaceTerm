@@ -49,6 +49,8 @@ const RECOVERY: Duration = Duration::from_secs(240);
 /// The exit status a CLI step reports for an outcome SpaceTerm couldn't confirm, such as an
 /// activation or a Stop's cleanup left unresolved. Discovery reads it as an interrupted update.
 const DISCOVERY_UNRESOLVED: i32 = 7;
+/// How long discovery reports busy before setup checks for an update whose helper ended.
+const BUSY_INSPECTION: Duration = Duration::from_secs(10);
 /// The most leftover processes recovery lists for the person to end.
 const MAX_LEFTOVERS: usize = 256;
 const MAX_DISCOVERY: usize = 16 * 1024;
@@ -1058,6 +1060,9 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         // Remove Machine loses its lane at shutdown, before its helper removes the runtime.
         // Re-enter discovery until that admitted work is settled; never offer the old runtime.
         let deadline = Instant::now() + Duration::from_secs(180);
+        // A released runtime reports busy while the record of a helper that ended stays
+        // unsettled. A stopped update with no helper left is an interrupted update.
+        let mut inspect_at = Instant::now() + BUSY_INSPECTION;
         loop {
             self.check_cancelled(cancellation)?;
             let output = self.read_output("ssh-discover", cancellation)?;
@@ -1074,6 +1079,12 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
                     UnavailableKind::ServiceUnavailable,
                 ));
             }
+            if Instant::now() >= inspect_at {
+                inspect_at = Instant::now() + BUSY_INSPECTION;
+                if matches!(self.inspect(cancellation)?, Inspection::Stopped { .. }) {
+                    return Ok(Discovery::Interrupted);
+                }
+            }
             std::thread::sleep(Duration::from_millis(50));
         }
     }
@@ -1081,12 +1092,8 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
     /// the stopped service holds, asks the person, then ends only the processes they agreed to
     /// end and runs the approved installation's recovery helper. A server that still runs is
     /// left alone, because recovery never Stops it again.
-    fn recover(
-        &self,
-        approvals: &dyn SetupApprovalHandler,
-        cancellation: &CancellationToken,
-        progress: &SetupProgress,
-    ) -> Result<(), SetupFailure> {
+    /// Reads what the stopped service holds, changing nothing.
+    fn inspect(&self, cancellation: &CancellationToken) -> Result<Inspection, SetupFailure> {
         let inspect = self.command(
             &self
                 .config
@@ -1104,16 +1111,32 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         )
         .map_err(|error| self.process_failure(error))?;
         if !output.exit.is_success() {
-            return Err(SetupFailure::UpdateUnfinished { running: false });
+            return Ok(Inspection::Unrelated);
         }
-        let leftovers = match parse_inspection(&output.stdout)? {
-            Inspection::Running => return Err(SetupFailure::UpdateUnfinished { running: true }),
+        parse_inspection(&output.stdout)
+    }
+    fn recover(
+        &self,
+        approvals: &dyn SetupApprovalHandler,
+        cancellation: &CancellationToken,
+        progress: &SetupProgress,
+    ) -> Result<(), SetupFailure> {
+        let (leftovers, unit) = match self.inspect(cancellation)? {
+            Inspection::Running | Inspection::Busy => {
+                return Err(SetupFailure::UpdateUnfinished { running: true });
+            }
             // Not an update SpaceTerm Core recorded, or not a unit it would accept: nothing
             // here is SpaceTerm's to end.
             Inspection::Unrelated => {
                 return Err(SetupFailure::UpdateUnfinished { running: false });
             }
-            Inspection::Stopped(leftovers) => leftovers,
+            Inspection::Stopped { leftovers, unit } => (leftovers, unit),
+        };
+        // Only the unit SpaceTerm Core writes, byte for byte, is SpaceTerm's to act on.
+        let unit = match unit {
+            Some((digest, server)) if digest == unit_digest(&server) => Some(digest),
+            Some(_) => return Err(SetupFailure::UpdateUnfinished { running: false }),
+            None => None,
         };
         self.approve(
             approvals,
@@ -1129,9 +1152,14 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
                 .bootstrap
                 .recovery(identity(), RecoveryStep::Finish),
         )?;
-        let input = leftovers
-            .iter()
-            .map(|(pid, start)| format!("{pid} {start}\n"))
+        let input = unit
+            .map(|digest| format!("unit {digest}\n"))
+            .into_iter()
+            .chain(
+                leftovers
+                    .iter()
+                    .map(|(pid, start)| format!("{pid} {start}\n")),
+            )
             .collect::<String>()
             .into_bytes();
         run_captured_effect(
@@ -1617,10 +1645,25 @@ fn parse_discovery(bytes: &[u8]) -> Result<Discovery, SetupFailure> {
 enum Inspection {
     /// The server itself still runs.
     Running,
+    /// A service helper or the recovery entry is still at work.
+    Busy,
     /// No unfinished update SpaceTerm Core recorded, or a service it wouldn't accept as its own.
     Unrelated,
-    /// The server stopped. These processes, by ID and start time, remain in its service.
-    Stopped(Vec<(u32, u64)>),
+    /// The server stopped. `leftovers` remain in its service by ID and start time. On Linux,
+    /// `unit` is the unit file's SHA-256 and the server it runs.
+    Stopped {
+        leftovers: Vec<(u32, u64)>,
+        unit: Option<(String, String)>,
+    },
+}
+
+/// The SHA-256 of the unit SpaceTerm Core writes to run `server`, in lowercase hex.
+fn unit_digest(server: &str) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(spaceterm_core::service::systemd_unit(identity(), server).as_bytes())
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
 }
 
 fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
@@ -1630,11 +1673,28 @@ fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
     match lines.next() {
         Some("running") if lines.next().is_none() => return Ok(Inspection::Running),
         Some("unrelated") if lines.next().is_none() => return Ok(Inspection::Unrelated),
+        Some("busy") if lines.next().is_none() => return Ok(Inspection::Busy),
         Some("stopped") => {}
         _ => return Err(unavailable),
     }
     let mut leftovers = Vec::new();
+    let mut unit = None;
     for line in lines {
+        if let Some(rest) = line.strip_prefix("unit ") {
+            let (digest, server) = rest.split_once(' ').ok_or_else(|| unavailable.clone())?;
+            if unit.is_some()
+                || !leftovers.is_empty()
+                || digest.len() != 64
+                || !digest
+                    .bytes()
+                    .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
+                || !server.starts_with('/')
+            {
+                return Err(unavailable);
+            }
+            unit = Some((digest.to_owned(), server.to_owned()));
+            continue;
+        }
         let fields: Vec<&str> = line.split(' ').collect();
         let ["leftover", pid, start] = fields.as_slice() else {
             return Err(unavailable);
@@ -1652,7 +1712,7 @@ fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
             return Err(unavailable);
         }
     }
-    Ok(Inspection::Stopped(leftovers))
+    Ok(Inspection::Stopped { leftovers, unit })
 }
 
 fn validate_discovery(discovery: &AccountDiscovery) -> Result<(), SetupFailure> {
@@ -1679,21 +1739,44 @@ mod unix_adapter_tests;
 
 #[cfg(test)]
 mod recovery_tests {
-    use super::{Inspection, SetupFailure, UnavailableKind, parse_inspection};
+    use super::{Inspection, SetupFailure, UnavailableKind, parse_inspection, unit_digest};
+
+    /// The digest names the unit SpaceTerm Core writes for exactly that server path.
+    #[test]
+    fn the_unit_digest_follows_the_unit_spaceterm_core_writes() {
+        use sha2::{Digest, Sha256};
+        let server = "/home/o/.local/share/spaceterm/core/installations/ab/bin/spaceterm";
+        let unit = spaceterm_core::service::systemd_unit(super::identity(), server);
+        let expected: String = Sha256::digest(unit.as_bytes())
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        assert_eq!(unit_digest(server), expected);
+        assert_ne!(unit_digest(&format!("{server}2")), expected);
+    }
 
     #[test]
     fn inspection_lists_each_leftover_once_and_refuses_anything_else() {
         assert_eq!(parse_inspection(b"running\n"), Ok(Inspection::Running));
         assert_eq!(parse_inspection(b"unrelated\n"), Ok(Inspection::Unrelated));
+        assert_eq!(parse_inspection(b"busy\n"), Ok(Inspection::Busy));
+        let sum = "a".repeat(64);
         assert_eq!(
             parse_inspection(
-                b"stopped\nleftover 4242 987654\nleftover 4242 987654\nleftover 7 12\n"
+                format!("stopped\nunit {sum} /home/o w/core/bin/spaceterm\nleftover 4242 987654\nleftover 4242 987654\nleftover 7 12\n")
+                    .as_bytes()
             ),
-            Ok(Inspection::Stopped(vec![(4242, 987654), (7, 12)]))
+            Ok(Inspection::Stopped {
+                leftovers: vec![(4242, 987654), (7, 12)],
+                unit: Some((sum.clone(), "/home/o w/core/bin/spaceterm".into())),
+            })
         );
         assert_eq!(
             parse_inspection(b"stopped\n"),
-            Ok(Inspection::Stopped(Vec::new()))
+            Ok(Inspection::Stopped {
+                leftovers: Vec::new(),
+                unit: None
+            })
         );
         let refused = Err(SetupFailure::Unavailable(
             UnavailableKind::ServiceUnavailable,
@@ -1706,6 +1789,8 @@ mod recovery_tests {
             b"stopped\nleftover 2\n",
             b"stopped\nleftover 2 3 4\n",
             b"stopped\nother 2 3\n",
+            b"stopped\nunit abc /x\n",
+            b"stopped\nleftover 2 3\nunit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /x\n",
         ] {
             assert_eq!(parse_inspection(reply), refused, "{reply:?}");
         }
