@@ -425,12 +425,15 @@ impl<A: SshProcessAdapter> NativeSshSetup<A> {
                         progress,
                     )? {
                         Recovery::Waiting => {
+                            // One deadline covers the wait and every discovery within it.
                             let until =
                                 *waiting.get_or_insert_with(|| Instant::now() + RECOVERY_WAIT);
                             if Instant::now() >= until {
                                 return Err(SetupFailure::UpdateUnfinished { running: true });
                             }
                             session.pause(&ssh_cancellation, BUSY_INSPECTION / 5)?;
+                            discovered = session.discover_until(&ssh_cancellation, until, true)?;
+                            continue;
                         }
                         Recovery::Acted => recovered = Some(true),
                         Recovery::Settled => recovered = Some(false),
@@ -1087,9 +1090,22 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             .map(|reply| reply.restored)
     }
     fn discover(&self, cancellation: &CancellationToken) -> Result<Discovery, SetupFailure> {
+        self.discover_until(
+            cancellation,
+            Instant::now() + Duration::from_secs(180),
+            false,
+        )
+    }
+    /// [`Self::discover`] until `deadline`. `interrupted` says setup already found an
+    /// interrupted update, so a discovery still busy at the deadline reports that update.
+    fn discover_until(
+        &self,
+        cancellation: &CancellationToken,
+        deadline: Instant,
+        interrupted: bool,
+    ) -> Result<Discovery, SetupFailure> {
         // Remove Machine loses its lane at shutdown, before its helper removes the runtime.
         // Re-enter discovery until that admitted work is settled; never offer the old runtime.
-        let deadline = Instant::now() + Duration::from_secs(180);
         // A released runtime reports busy while the record of a helper that ended stays
         // unsettled. A stopped update with no helper left is an interrupted update.
         let mut inspect_at = Instant::now() + BUSY_INSPECTION;
@@ -1110,7 +1126,7 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
             }
             // An interrupted update still stopping says what busy means here.
             if Instant::now() >= deadline {
-                return Err(if stopping {
+                return Err(if stopping || interrupted {
                     SetupFailure::UpdateUnfinished { running: true }
                 } else {
                     SetupFailure::Unavailable(UnavailableKind::ServiceUnavailable)

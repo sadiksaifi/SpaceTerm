@@ -989,12 +989,15 @@ fi
     ));
     if step == RecoveryStep::Finish {
         script.push_str(&format!(
-            r#"[ -n "$linux" ] || exit 76
+            r#"inspect=
+[ -n "$linux" ] || exit 76
 command -v flock >/dev/null || exit 76
 exec 9> "$XDG_RUNTIME_DIR/"{lock}
 flock -n 9 || exit 76
 "#
         ));
+    } else {
+        script.push_str("inspect=1\n");
     }
     script.push_str(&format!(
         r#"step=$(grep -o '"step":"[a-z_]*"' "$policy" | head -n 1)
@@ -1028,7 +1031,10 @@ group=
 cgroot=
 case "$(stat -f -c %T /sys/fs/cgroup 2>/dev/null)" in
 cgroup2fs) cgroot=/sys/fs/cgroup;;
-tmpfs) [ "$(stat -f -c %T /sys/fs/cgroup/unified 2>/dev/null)" != cgroup2fs ] || cgroot=/sys/fs/cgroup/unified;;
+tmpfs)
+if [ "$(stat -f -c %T /sys/fs/cgroup/unified 2>/dev/null)" = cgroup2fs ]; then cgroot=/sys/fs/cgroup/unified
+elif [ "$(stat -f -c %T /sys/fs/cgroup/systemd 2>/dev/null)" = cgroup2fs ]; then cgroot=/sys/fs/cgroup/systemd
+fi;;
 esac
 members() {{
 [ -n "$group" ] || return 0
@@ -1079,26 +1085,28 @@ fi
 [ -n "$rest" ] || [ "$owner" = "$uid" ] || return 1
 done
 }}
-show() {{ systemctl --user show "$unit" -p "$1" --value; }}
-load=$(show LoadState) || say local
-[ "$load" = loaded ] || say local
-unit_file="$HOME/.config/systemd/user/$unit"
-fragment=$(show FragmentPath) || say local
-[ "$fragment" = "$unit_file" ] && [ -f "$unit_file" ] || say local
-safe_path "${{unit_file%/*}}" && safe_path "$unit_file" || say local
-[ "$(stat -c '%h' "$unit_file")" = 1 ] || say local
-dropins=$(show DropInPaths) || say local
-reload=$(show NeedDaemonReload) || say local
-[ -z "$dropins" ] && [ "$reload" = no ] || say local
-server=$(sed -n 's/^ExecStart="\(.*\)" internal serve --service --identity [^ ]*$/\1/p' "$unit_file" | head -n 1)
-case "$server" in ''|*'\'*|*%*|*'$'*|*'"'*) say local;; esac
-[ "$server" = "$root/installations/$previous/$executable" ] || [ "$server" = "$root/installations/$candidate/$executable" ] || say local
-unit_sum=$(sha256sum "$unit_file" | cut -d ' ' -f 1)
-group=$(show ControlGroup) || say local
-[ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || say local
-active=$(show ActiveState) || say local
-main=$(show MainPID) || say local
 busy=$(systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,reloading {helpers} {recovery_unit} 2>/dev/null) || busy=unverified
+# A helper at work may be replacing the unit, so Inspect reads it as busy, not as a unit to refuse.
+unverified() {{ [ -z "$inspect" ] || [ -z "$busy" ] || say busy; say local; }}
+show() {{ systemctl --user show "$unit" -p "$1" --value; }}
+load=$(show LoadState) || unverified
+[ "$load" = loaded ] || unverified
+unit_file="$HOME/.config/systemd/user/$unit"
+fragment=$(show FragmentPath) || unverified
+[ "$fragment" = "$unit_file" ] && [ -f "$unit_file" ] || unverified
+safe_path "${{unit_file%/*}}" && safe_path "$unit_file" || unverified
+[ "$(stat -c '%h' "$unit_file")" = 1 ] || unverified
+dropins=$(show DropInPaths) || unverified
+reload=$(show NeedDaemonReload) || unverified
+[ -z "$dropins" ] && [ "$reload" = no ] || unverified
+server=$(sed -n 's/^ExecStart="\(.*\)" internal serve --service --identity [^ ]*$/\1/p' "$unit_file" | head -n 1)
+case "$server" in ''|*'\'*|*%*|*'$'*|*'"'*) unverified;; esac
+[ "$server" = "$root/installations/$previous/$executable" ] || [ "$server" = "$root/installations/$candidate/$executable" ] || unverified
+unit_sum=$(sha256sum "$unit_file" | cut -d ' ' -f 1)
+group=$(show ControlGroup) || unverified
+[ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || unverified
+active=$(show ActiveState) || unverified
+main=$(show MainPID) || unverified
 "#
     ));
     match step {
@@ -1258,4 +1266,50 @@ tar -xzf "$work/artifact.tar.gz" -C "$work/runtime"
         quote(action),
         quote(digest)
     )
+}
+
+#[cfg(test)]
+mod recovery_script_tests {
+    use super::recovery_script;
+    use crate::ssh::provisioning::RecoveryStep;
+
+    /// The recovery script picks the unified hierarchy as systemd does, from the file system
+    /// type `stat -f` reports at each of its candidate mounts.
+    #[test]
+    fn the_script_finds_the_unified_hierarchy_systemd_uses() {
+        let script = recovery_script("spaceterm", RecoveryStep::Inspect);
+        let start = script.find("\ncgroot=\n").expect("the hierarchy block") + 1;
+        let end = start + script[start..].find("\nesac\n").expect("its end") + "\nesac\n".len();
+        let block = &script[start..end];
+        for (mounts, expected) in [
+            ("/sys/fs/cgroup) echo cgroup2fs;;", "/sys/fs/cgroup"),
+            (
+                "/sys/fs/cgroup) echo tmpfs;; /sys/fs/cgroup/unified) echo cgroup2fs;;",
+                "/sys/fs/cgroup/unified",
+            ),
+            (
+                "/sys/fs/cgroup) echo tmpfs;; /sys/fs/cgroup/systemd) echo cgroup2fs;;",
+                "/sys/fs/cgroup/systemd",
+            ),
+            // A legacy layout can't freeze a group, so recovery finds no hierarchy to use.
+            (
+                "/sys/fs/cgroup) echo tmpfs;; /sys/fs/cgroup/systemd) echo cgroup;;",
+                "",
+            ),
+        ] {
+            let output = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg(format!(
+                    "stat() {{ case \"$4\" in {mounts} *) return 1;; esac; }}\n{block}printf '%s' \"$cgroot\""
+                ))
+                .output()
+                .unwrap();
+            assert!(output.status.success(), "{mounts}");
+            assert_eq!(
+                String::from_utf8_lossy(&output.stdout),
+                expected,
+                "{mounts}"
+            );
+        }
+    }
 }
