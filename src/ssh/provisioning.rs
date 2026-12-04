@@ -1087,7 +1087,10 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
                 match self.inspect(cancellation)? {
                     Inspection::Stopped { .. } => return Ok(Discovery::Interrupted),
                     Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
-                    _ => {}
+                    Inspection::Local => {
+                        return Err(SetupFailure::UpdateUnfinished { running: false });
+                    }
+                    Inspection::None | Inspection::Stopping | Inspection::Busy => {}
                 }
             }
             std::thread::sleep(Duration::from_millis(50));
@@ -1116,7 +1119,7 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         )
         .map_err(|error| self.process_failure(error))?;
         if !output.exit.is_success() {
-            return Ok(Inspection::Unrelated);
+            return Ok(Inspection::Local);
         }
         parse_inspection(&output.stdout)
     }
@@ -1127,23 +1130,26 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         progress: &SetupProgress,
     ) -> Result<(), SetupFailure> {
         let (leftovers, unit) = match self.inspect(cancellation)? {
-            Inspection::Running | Inspection::Busy => {
+            Inspection::Stopping | Inspection::Busy => {
                 return Err(SetupFailure::UpdateUnfinished { running: true });
             }
             Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
-            // Not an update SpaceTerm Core recorded, or not a unit it would accept: nothing
-            // here is SpaceTerm's to end.
-            Inspection::Unrelated => {
-                return Err(SetupFailure::UpdateUnfinished { running: false });
+            // Nothing here is SpaceTerm's to end or start over SSH.
+            Inspection::Local => return Err(SetupFailure::UpdateUnfinished { running: false }),
+            // Discovery's outcome was some other unconfirmed cleanup, not an update.
+            Inspection::None => {
+                return Err(SetupFailure::Unavailable(
+                    UnavailableKind::ServiceUnavailable,
+                ));
             }
             Inspection::Stopped { leftovers, unit } => (leftovers, unit),
         };
         // Only the unit SpaceTerm Core writes, byte for byte, is SpaceTerm's to act on.
-        let unit = match unit {
-            Some((digest, server)) if digest == unit_digest(&server) => Some(digest),
-            Some(_) => return Err(SetupFailure::UpdateUnfinished { running: false }),
-            None => None,
-        };
+        let (digest, server) = unit;
+        if digest != unit_digest(&server) {
+            return Err(SetupFailure::UpdateUnfinished { running: false });
+        }
+        let unit = Some(digest);
         self.approve(
             approvals,
             SetupOffer::Recovery {
@@ -1649,19 +1655,22 @@ fn parse_discovery(bytes: &[u8]) -> Result<Discovery, SetupFailure> {
 /// What the stopped service holds, as recovery's inspection reads it.
 #[derive(Debug, Eq, PartialEq)]
 enum Inspection {
-    /// The server itself still runs.
-    Running,
+    /// No unfinished update.
+    None,
+    /// An unfinished update that only the steps on that computer can finish.
+    Local,
+    /// The server is still stopping.
+    Stopping,
     /// A service helper or the recovery entry is still at work.
     Busy,
-    /// The update settled and SpaceTerm Core runs, with no helper at work.
+    /// The update settled and SpaceTerm Core runs, but a record of a helper that ended stays
+    /// unsettled.
     Unsettled,
-    /// No unfinished update SpaceTerm Core recorded, or a service it wouldn't accept as its own.
-    Unrelated,
-    /// The server stopped. `leftovers` remain in its service by ID and start time. On Linux,
-    /// `unit` is the unit file's SHA-256 and the server it runs.
+    /// The server stopped and the update can finish here. `leftovers` remain in its service by
+    /// ID and start time. `unit` is the unit file's SHA-256 and the server it runs.
     Stopped {
         leftovers: Vec<(u32, u64)>,
-        unit: Option<(String, String)>,
+        unit: (String, String),
     },
 }
 
@@ -1678,32 +1687,37 @@ fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
     let unavailable = SetupFailure::Unavailable(UnavailableKind::ServiceUnavailable);
     let text = std::str::from_utf8(bytes).map_err(|_| unavailable.clone())?;
     let mut lines = text.lines();
-    match lines.next() {
-        Some("running") if lines.next().is_none() => return Ok(Inspection::Running),
-        Some("unrelated") if lines.next().is_none() => return Ok(Inspection::Unrelated),
-        Some("busy") if lines.next().is_none() => return Ok(Inspection::Busy),
-        Some("unsettled") if lines.next().is_none() => return Ok(Inspection::Unsettled),
+    let state = lines.next();
+    let alone = |inspection| {
+        if lines.clone().next().is_none() {
+            Ok(inspection)
+        } else {
+            Err(unavailable.clone())
+        }
+    };
+    match state {
+        Some("none") => return alone(Inspection::None),
+        Some("local") => return alone(Inspection::Local),
+        Some("stopping") => return alone(Inspection::Stopping),
+        Some("busy") => return alone(Inspection::Busy),
+        Some("unsettled") => return alone(Inspection::Unsettled),
         Some("stopped") => {}
         _ => return Err(unavailable),
     }
-    let mut leftovers = Vec::new();
-    let mut unit = None;
-    for line in lines {
-        if let Some(rest) = line.strip_prefix("unit ") {
-            let (digest, server) = rest.split_once(' ').ok_or_else(|| unavailable.clone())?;
-            if unit.is_some()
-                || !leftovers.is_empty()
-                || digest.len() != 64
-                || !digest
+    let (digest, server) = lines
+        .next()
+        .and_then(|line| line.strip_prefix("unit "))
+        .and_then(|rest| rest.split_once(' '))
+        .filter(|(digest, server)| {
+            digest.len() == 64
+                && digest
                     .bytes()
                     .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f'))
-                || !server.starts_with('/')
-            {
-                return Err(unavailable);
-            }
-            unit = Some((digest.to_owned(), server.to_owned()));
-            continue;
-        }
+                && server.starts_with('/')
+        })
+        .ok_or_else(|| unavailable.clone())?;
+    let mut leftovers = Vec::new();
+    for line in lines {
         let fields: Vec<&str> = line.split(' ').collect();
         let ["leftover", pid, start] = fields.as_slice() else {
             return Err(unavailable);
@@ -1721,7 +1735,10 @@ fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
             return Err(unavailable);
         }
     }
-    Ok(Inspection::Stopped { leftovers, unit })
+    Ok(Inspection::Stopped {
+        leftovers,
+        unit: (digest.to_owned(), server.to_owned()),
+    })
 }
 
 fn validate_discovery(discovery: &AccountDiscovery) -> Result<(), SetupFailure> {
@@ -1766,10 +1783,15 @@ mod recovery_tests {
 
     #[test]
     fn inspection_lists_each_leftover_once_and_refuses_anything_else() {
-        assert_eq!(parse_inspection(b"running\n"), Ok(Inspection::Running));
-        assert_eq!(parse_inspection(b"unrelated\n"), Ok(Inspection::Unrelated));
-        assert_eq!(parse_inspection(b"busy\n"), Ok(Inspection::Busy));
-        assert_eq!(parse_inspection(b"unsettled\n"), Ok(Inspection::Unsettled));
+        for (reply, inspection) in [
+            (&b"none\n"[..], Inspection::None),
+            (b"local\n", Inspection::Local),
+            (b"stopping\n", Inspection::Stopping),
+            (b"busy\n", Inspection::Busy),
+            (b"unsettled\n", Inspection::Unsettled),
+        ] {
+            assert_eq!(parse_inspection(reply), Ok(inspection));
+        }
         let sum = "a".repeat(64);
         assert_eq!(
             parse_inspection(
@@ -1778,33 +1800,29 @@ mod recovery_tests {
             ),
             Ok(Inspection::Stopped {
                 leftovers: vec![(4242, 987654), (7, 12)],
-                unit: Some((sum.clone(), "/home/o w/core/bin/spaceterm".into())),
-            })
-        );
-        assert_eq!(
-            parse_inspection(b"stopped\n"),
-            Ok(Inspection::Stopped {
-                leftovers: Vec::new(),
-                unit: None
+                unit: (sum.clone(), "/home/o w/core/bin/spaceterm".into()),
             })
         );
         let refused = Err(SetupFailure::Unavailable(
             UnavailableKind::ServiceUnavailable,
         ));
+        let unit = format!("unit {sum} /x\n");
         for reply in [
-            &b""[..],
-            b"running\nleftover 2 3\n",
-            b"stopped\nleftover 1 3\n",
-            b"stopped\nleftover -2 3\n",
-            b"stopped\nleftover 2\n",
-            b"stopped\nleftover 2 3 4\n",
-            b"stopped\nother 2 3\n",
-            b"stopped\nunit abc /x\n",
-            b"stopped\nleftover 2 3\nunit aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa /x\n",
+            String::new(),
+            "running\n".into(),
+            "busy\nleftover 2 3\n".into(),
+            "stopped\n".into(),
+            "stopped\nleftover 2 3\n".into(),
+            "stopped\nunit abc /x\n".into(),
+            format!("stopped\n{unit}leftover 1 3\n"),
+            format!("stopped\n{unit}leftover -2 3\n"),
+            format!("stopped\n{unit}leftover 2\n"),
+            format!("stopped\n{unit}leftover 2 3 4\n"),
+            format!("stopped\n{unit}{unit}"),
         ] {
-            assert_eq!(parse_inspection(reply), refused, "{reply:?}");
+            assert_eq!(parse_inspection(reply.as_bytes()), refused, "{reply:?}");
         }
-        let many: String = std::iter::once("stopped\n".to_owned())
+        let many: String = std::iter::once(format!("stopped\n{unit}"))
             .chain((2..=258).map(|pid| format!("leftover {pid} 1\n")))
             .collect();
         assert_eq!(parse_inspection(many.as_bytes()), refused);

@@ -945,22 +945,26 @@ done
     script
 }
 /// The script of one step of finishing an update that stopped SpaceTerm Core and never started
-/// it again. It runs the recovery helper of the runtime the activation started from, as the boot
-/// entry does, which resumes the update or returns to that version and never Stops a server
-/// again.
+/// it again, on Linux. It runs the recovery helper of the runtime the activation started from,
+/// as the boot entry does, which resumes the update or returns to that version and never Stops
+/// a server again.
 ///
-/// It acts only on an update the approved installation recorded and never finished, and on
-/// Linux only on a unit that runs one of that activation's installations and that no drop-in
-/// changes. Inspect reports the unit file's digest and server so the caller can compare them
-/// byte for byte with the unit SpaceTerm Core writes. Anything else reads `unrelated`, and a
-/// helper still at work reads `busy`. Processes that SpaceTerm Core's Terminal Sessions left in
-/// its stopped unit stay there, and systemd won't start the unit while they do. Inspect lists
-/// them as `leftover PID START` lines, or says `running` while the server itself runs.
+/// Each step prints one state first. `none`: no unfinished update. `local`: an unfinished
+/// update this script won't act on, because the computer isn't Linux, the activation never
+/// dispatched its Stop, the server still runs without stopping, or the unit or its control
+/// group isn't one SpaceTerm Core would accept or can't be read whole. `stopping`: the server
+/// is still stopping. `busy`: a service helper or the recovery entry is at work. `unsettled`:
+/// the update settled and SpaceTerm Core runs, but a record of a helper that ended stays
+/// unsettled. `stopped`: the update can finish here; a `unit SHA256 SERVER` line follows, for
+/// the caller to compare byte for byte with the unit SpaceTerm Core writes, then a
+/// `leftover PID START` line for each process its ended Terminal Sessions left in the unit.
 ///
-/// Finish reads the unit digest the caller verified and the processes the person agreed to end,
-/// and checks it all again. It freezes the unit's control group, so nothing in it can fork or
-/// exit, confirms every process there is one of those, signals through the unit's group, and
-/// thaws it. A process anyone didn't agree to end is never signalled.
+/// Finish holds a lock that admits one Finish at a time before it observes anything, then
+/// checks it all again. It reads the unit digest the caller verified and the processes the
+/// person agreed to end. It freezes the unit's control group, so nothing there forks or exits,
+/// confirms every process there is one of those, signals each of them by process ID while the
+/// group stays frozen, and thaws it, on a hangup or termination too. A process anyone didn't
+/// agree to end, including one moved into the group, is never signalled.
 #[cfg(feature = "desktop")]
 fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep) -> String {
     use crate::ssh::provisioning::RecoveryStep;
@@ -968,20 +972,39 @@ fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep)
     let recovery_unit = quote(&format!("com.peblon.{identity}.core-recovery.service"));
     let helpers = quote(&format!("{identity}-service-*"));
     let helper_unit = quote(&format!("{identity}-service-recovery"));
-    let lock = format!("{identity}-core-recovery.lock");
+    let lock = quote(&format!("{identity}-core-recovery.lock"));
     let mut script = locate(identity, false);
     let identity = quote(identity);
     script.push_str(&format!(
         r#"unit={unit}
-unrelated() {{ echo unrelated; exit 0; }}
-step=$(grep -o '"step":"[a-z_]*"' "$policy" | head -n 1)
-settled=
-case "$step" in '') unrelated;; '"step":"completed"'|'"step":"returned"') settled=1;; esac
+say() {{ echo "$1"; exit 0; }}
+[ "$(uname -s)" = Linux ] || say local
+XDG_RUNTIME_DIR="/run/user/$uid"
+DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+"#
+    ));
+    if step == RecoveryStep::Finish {
+        script.push_str(&format!(
+            r#"command -v flock >/dev/null || exit 76
+exec 9> "$XDG_RUNTIME_DIR/"{lock}
+flock -n 9 || exit 76
+"#
+        ));
+    }
+    script.push_str(&format!(
+        r#"step=$(grep -o '"step":"[a-z_]*"' "$policy" | head -n 1)
+settled= admitted=
+case "$step" in
+'') say none;;
+'"step":"completed"'|'"step":"returned"') settled=1;;
+'"step":"admitted"') admitted=1;;
+esac
 digest_of() {{ grep -o "\"$1\":{{\"digest\":\"[0-9a-f]*\"" "$policy" | head -n 1 | sed 's/.*"\([0-9a-f]*\)"$/\1/'; }}
 previous=$(digest_of previous)
 candidate=$(digest_of candidate)
-[ "${{#previous}}" = 64 ] && [ "${{#candidate}}" = 64 ] || unrelated
-[ -z "$(printf '%s%s' "$previous" "$candidate" | tr -d 0-9a-f)" ] || unrelated
+[ "${{#previous}}" = 64 ] && [ "${{#candidate}}" = 64 ] || say local
+[ -z "$(printf '%s%s' "$previous" "$candidate" | tr -d 0-9a-f)" ] || say local
 helper="$root/installations/$previous"
 rest=$executable
 while :; do
@@ -991,6 +1014,7 @@ helper="$helper/${{rest%%/*}}"
 case "$rest" in */*) rest=${{rest#*/}};; *) rest=;; esac
 done
 [ -n "$helper" ] && [ -f "$helper" ] && [ -x "$helper" ] || helper=
+group=
 members() {{
 [ -n "$group" ] || return 0
 if [ ! -d "/sys/fs/cgroup$group" ]; then
@@ -1012,78 +1036,90 @@ elif grep -qx "$pid" "$f" 2>/dev/null; then echo "unreadable $pid"; fi
 done
 done
 }}
-outside() {{
-printf '%s\n' "$1" | while read -r p s; do
-[ -z "$p" ] || printf '%s\n' "$listed" | grep -qx "$p $s" || echo "$p"
-done
+present() {{
+line=$(cat "/proc/$1/stat" 2>/dev/null) || return 1
+cg=$(grep '^0::' "/proc/$1/cgroup" 2>/dev/null) || return 1
+case "$cg" in "0::$group"|"0::$group/"*) ;; *) return 1;; esac
+set -- "$2" ${{line##*) }}
+[ "$#" -ge 21 ] && [ "$2" != Z ] || return 1
+expected=$1
+shift 20
+[ "$1" = "$expected" ]
 }}
-group= running= busy= server= unit_sum=
-if [ "$(uname -s)" = Linux ]; then
-XDG_RUNTIME_DIR="/run/user/$uid"
-DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
-export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
+private() {{
+[ ! -L "$1" ] || return 1
+set -- $(stat -c '%u %h %a' "$1") || return 1
+[ "$1" = "$uid" ] || return 1
+case "$3" in *[2367]?|*[2367]) return 1;; esac
+}}
 show() {{ systemctl --user show "$unit" -p "$1" --value; }}
-[ "$(show LoadState)" = loaded ] || unrelated
+[ "$(show LoadState)" = loaded ] || say local
 unit_file="$HOME/.config/systemd/user/$unit"
-[ "$(show FragmentPath)" = "$unit_file" ] && [ -f "$unit_file" ] && [ ! -L "$unit_file" ] || unrelated
-[ "$(stat -c '%u:%h' "$unit_file")" = "$uid:1" ] || unrelated
-set -- $(stat -c '%u %a' "${{unit_file%/*}}")
-[ "$1" = "$uid" ] || unrelated
-case "$2" in *[2367]?|*[2367]) unrelated;; esac
-[ -z "$(show DropInPaths)" ] && [ "$(show NeedDaemonReload)" = no ] || unrelated
+[ "$(show FragmentPath)" = "$unit_file" ] && [ -f "$unit_file" ] || say local
+for path in "$HOME/.config" "$HOME/.config/systemd" "$HOME/.config/systemd/user" "$unit_file"; do
+private "$path" || say local
+done
+[ "$(stat -c '%h' "$unit_file")" = 1 ] || say local
+[ -z "$(show DropInPaths)" ] && [ "$(show NeedDaemonReload)" = no ] || say local
 registered=$(show ExecStart | sed -n 's/^{{ path=\([^ ;]*\) ; argv\[\]=\([^;]*\) ; .*/\1|\2/p')
 server=${{registered%%|*}}
 argv=${{registered#*|}}
-[ -n "$registered" ] || unrelated
-[ "$server" = "$root/installations/$previous/$executable" ] || [ "$server" = "$root/installations/$candidate/$executable" ] || unrelated
-[ "$argv" = "$server internal serve --service --identity "{identity} ] || unrelated
+[ -n "$registered" ] || say local
+[ "$server" = "$root/installations/$previous/$executable" ] || [ "$server" = "$root/installations/$candidate/$executable" ] || say local
+[ "$argv" = "$server internal serve --service --identity "{identity} ] || say local
 unit_sum=$(sha256sum "$unit_file" | cut -d ' ' -f 1)
 group=$(show ControlGroup)
-[ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || unrelated
+[ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || say local
 active=$(show ActiveState)
-[ "$active" = inactive ] || [ "$active" = failed ] || running=1
-[ "$(show MainPID)" = 0 ] || running=1
+main=$(show MainPID)
 busy=$(systemctl --user list-units --plain --no-legend --state=active,activating,deactivating,reloading {helpers} {recovery_unit} 2>/dev/null || :)
-fi
 "#
     ));
     match step {
         RecoveryStep::Inspect => script.push_str(
             r#"if [ -n "$settled" ]; then
-if [ -z "$busy" ] && [ -n "$running" ]; then echo unsettled; exit 0; fi
-unrelated
+if [ -z "$busy" ] && [ "$active" = active ] && grep -q '"state":"Running"' "$root/service-operations.json" 2>/dev/null; then say unsettled; fi
+say none
 fi
-[ -z "$busy" ] || { echo busy; exit 0; }
-[ -z "$running" ] || { echo running; exit 0; }
+[ -z "$busy" ] || say busy
+[ -z "$admitted" ] || say local
+case "$active" in
+inactive|failed) ;;
+deactivating) say stopping;;
+*) say local;;
+esac
+[ "$main" = 0 ] || say stopping
+[ -n "$helper" ] || say local
 listing=$(members | head -n 257)
-[ -z "$(printf '%s\n' "$listing" | grep '^unreadable')" ] || unrelated
+[ -z "$(printf '%s\n' "$listing" | grep '^unreadable')" ] || say local
 echo stopped
-[ -z "$unit_sum" ] || printf 'unit %s %s\n' "$unit_sum" "$server"
+printf 'unit %s %s\n' "$unit_sum" "$server"
 [ -z "$listing" ] || printf '%s\n' "$listing" | sed 's/^/leftover /'
 "#,
         ),
         RecoveryStep::Finish => script.push_str(&format!(
-            r#"[ -z "$settled" ] && [ -z "$busy" ] && [ -z "$running" ] && [ -n "$helper" ] || exit 76
+            r#"[ -z "$settled$admitted$busy" ] && [ "$main" = 0 ] && [ -n "$helper" ] || exit 76
+[ "$active" = inactive ] || [ "$active" = failed ] || exit 76
 input=$(head -c 16384)
 expected=$(printf '%s\n' "$input" | sed -n 's/^unit \([0-9a-f]*\)$/\1/p')
 listed=$(printf '%s\n' "$input" | grep -v '^unit ' || :)
-[ "$expected" = "$unit_sum" ] || exit 76
+[ -n "$expected" ] && [ "$expected" = "$unit_sum" ] || exit 76
+outside() {{
+printf '%s\n' "$1" | while read -r p s; do
+[ -z "$p" ] || printf '%s\n' "$listed" | grep -qx "$p $s" || echo "$p"
+done
+}}
 events="/sys/fs/cgroup$group/cgroup.events"
 freezer="/sys/fs/cgroup$group/cgroup.freeze"
-if [ "$(uname -s)" = Linux ]; then
-command -v flock >/dev/null || exit 76
-exec 9> "$XDG_RUNTIME_DIR/{lock}"
-flock -n 9 || exit 76
-fi
 thaw() {{
-[ -n "$group" ] && [ -e "$freezer" ] || return 0
-echo 0 > "$freezer" 2>/dev/null || :
+[ -n "$group" ] && [ -d "/sys/fs/cgroup$group" ] || return 0
+echo 0 > "$freezer" 2>/dev/null || return 1
 tries=0
-until ! grep -qx 'frozen 1' "$events" 2>/dev/null || [ "$tries" -ge 40 ]; do
+until grep -qx 'frozen 0' "$events" 2>/dev/null || [ "$tries" -ge 40 ]; do
 sleep 0.05
 tries=$((tries + 1))
 done
-! grep -qx 'frozen 1' "$events" 2>/dev/null
+grep -qx 'frozen 0' "$events" 2>/dev/null || [ ! -d "/sys/fs/cgroup$group" ]
 }}
 trap 'thaw; exit 1' HUP INT TERM
 trap thaw EXIT
@@ -1096,10 +1132,12 @@ until grep -qx 'frozen 1' "$events" 2>/dev/null || [ "$tries" -ge 40 ]; do
 sleep 0.05
 tries=$((tries + 1))
 done
-if ! grep -qx 'frozen 1' "$events" 2>/dev/null; then thaw; break; fi
+if ! grep -qx 'frozen 1' "$events" 2>/dev/null; then thaw || exit 76; break; fi
 current=$(members)
 if [ -n "$(outside "$current")" ] || [ "$(show MainPID)" != 0 ]; then thaw || exit 76; break; fi
-systemctl --user kill --signal="$signal" "$unit" || :
+printf '%s\n' "$current" | while read -r p s; do
+if [ -n "$p" ] && present "$p" "$s"; then kill -s "$signal" "$p" 2>/dev/null || :; fi
+done
 thaw || exit 76
 tries=0
 while [ "$tries" -lt 25 ] && grep -qx 'populated 1' "$events" 2>/dev/null; do
@@ -1108,11 +1146,7 @@ tries=$((tries + 1))
 done
 done
 trap - EXIT
-if [ "$(uname -s)" = Linux ]; then
 systemd-run --user --wait --collect --quiet --unit={helper_unit} -- "$helper" internal helper --identity {identity} || :
-else
-"$helper" internal helper --identity {identity} || :
-fi
 "#
         )),
     }
