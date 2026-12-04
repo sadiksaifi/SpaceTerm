@@ -948,83 +948,93 @@ done
 /// it again. It runs only the approved installation's own recovery helper, which resumes the
 /// update or returns to the version it ran before, and never Stops a server again.
 ///
-/// On Linux, processes that SpaceTerm Core's Terminal Sessions left in its stopped service stay
-/// there. SpaceTerm Core releases before 0.13.2 count them as the server still running, so their
-/// recovery waits for them. Inspect lists them as `leftover PID START` lines after `stopped`, or
-/// says `running` when the server itself still runs. Finish reads the listed processes the
-/// person agreed to end, checks the service and each process again, ends only those, then runs
-/// the recovery helper. A process that was not listed stays.
+/// It acts only on an update the approved installation recorded and never finished, and on
+/// Linux only on the unit SpaceTerm Core itself would accept: SpaceTerm's own definition with no
+/// drop-in, running an approved installation's server. Anything else reads `unrelated`.
+/// Processes that SpaceTerm Core's Terminal Sessions left in its stopped unit stay there, and
+/// systemd won't start the unit while they do. Inspect lists them as `leftover PID START` lines
+/// after `stopped`, or says `running` while the server itself runs. Finish checks it all again
+/// and signals through the unit's own control group, so no process outside it is reached, and
+/// only while every process in it is one the person agreed to end. It then runs the recovery
+/// helper.
 #[cfg(feature = "desktop")]
 fn recovery_script(identity: &str, step: crate::ssh::provisioning::RecoveryStep) -> String {
     use crate::ssh::provisioning::RecoveryStep;
-    let unit_name = format!("com.peblon.{identity}.core.service");
-    let unit = quote(&unit_name);
+    let unit = quote(&format!("com.peblon.{identity}.core.service"));
     let helper_unit = quote(&format!("{identity}-service-recovery"));
     let mut script = locate(identity, false);
     let identity = quote(identity);
     script.push_str(&format!(
         r#"unit={unit}
-present() {{
-p=$1; s=$2
-line=$(cat "/proc/$p/stat" 2>/dev/null) || return 1
-cg=$(grep '^0::' "/proc/$p/cgroup" 2>/dev/null) || return 1
-case "$cg" in "0::$group"|"0::$group/"*) ;; *) return 1;; esac
+unrelated() {{ echo unrelated; exit 0; }}
+step=$(grep -o '"step":"[a-z_]*"' "$policy" | head -n 1)
+[ -n "$step" ] && [ "$step" != '"step":"completed"' ] && [ "$step" != '"step":"returned"' ] || unrelated
+members() {{
+[ -n "$group" ] && [ -d "/sys/fs/cgroup$group" ] || return 0
+find "/sys/fs/cgroup$group" -name cgroup.procs 2>/dev/null | while read -r f; do
+while read -r pid; do
+if line=$(cat "/proc/$pid/stat" 2>/dev/null); then
 set -- ${{line##*) }}
-[ "$#" -ge 20 ] && [ "$1" != Z ] || return 1
-shift 19
-[ "$1" = "$s" ]
+if [ "$#" -lt 20 ]; then echo "unreadable $pid"; elif [ "$1" != Z ]; then shift 19; echo "$pid $1"; fi
+elif grep -qx "$pid" "$f" 2>/dev/null; then echo "unreadable $pid"; fi
+done < "$f"
+done
 }}
+outside() {{
+printf '%s\n' "$1" | while read -r p s; do
+[ -z "$p" ] || printf '%s\n' "$listed" | grep -qx "$p $s" || echo "$p"
+done
+}}
+group= running=
 if [ "$(uname -s)" = Linux ]; then
+XDG_RUNTIME_DIR="/run/user/$uid"
+DBUS_SESSION_BUS_ADDRESS="unix:path=$XDG_RUNTIME_DIR/bus"
+export XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS
 show() {{ systemctl --user show "$unit" -p "$1" --value; }}
-load=$(show LoadState); active=$(show ActiveState); main=$(show MainPID); group=$(show ControlGroup)
-case "$group" in ''|/*) ;; *) exit 76;; esac
-case "$group" in */../*|*/..|*/./*|*/.) exit 76;; esac
-running=
-[ "$load" = loaded ] || [ "$load" = not-found ] || exit 76
-if [ "$load" = loaded ]; then
-[ "$(show FragmentPath)" = "$HOME/.config/systemd/user/{unit_name}" ] || exit 76
-case "$active" in inactive|failed) ;; *) running=1;; esac
-[ "$main" = 0 ] || running=1
+[ "$(show LoadState)" = loaded ] || unrelated
+[ "$(show FragmentPath)" = "$HOME/.config/systemd/user/$unit" ] || unrelated
+[ -z "$(show DropInPaths)" ] && [ "$(show NeedDaemonReload)" = no ] || unrelated
+registered=$(show ExecStart | sed -n 's/^{{ path=\([^ ;]*\) ; argv\[\]=\([^;]*\) ; .*/\1|\2/p')
+server=${{registered%%|*}}
+argv=${{registered#*|}}
+installation=${{server#"$root/installations/"}}
+installation=${{installation%"/$executable"}}
+[ -n "$registered" ] && [ "$server" = "$root/installations/$installation/$executable" ] || unrelated
+[ "${{#installation}}" = 64 ] && [ -z "$(printf '%s' "$installation" | tr -d 0-9a-f)" ] || unrelated
+[ "$argv" = "$server internal serve --service --identity "{identity} ] || unrelated
+group=$(show ControlGroup)
+[ -z "$group" ] || [ -z "$(printf '%s' "$group" | grep -e '^[^/]' -e '/\.\.*/' -e '/\.\.*$' -e '//')" ] || unrelated
+active=$(show ActiveState)
+[ "$active" = inactive ] || [ "$active" = failed ] || running=1
+[ "$(show MainPID)" = 0 ] || running=1
 fi
-"#,
+"#
     ));
     match step {
         RecoveryStep::Inspect => script.push_str(
             r#"if [ -n "$running" ]; then echo running; exit 0; fi
+listing=$(members | head -n 257)
+[ -z "$(printf '%s\n' "$listing" | grep '^unreadable')" ] || unrelated
 echo stopped
-if [ -n "$group" ] && [ -d "/sys/fs/cgroup$group" ]; then
-find "/sys/fs/cgroup$group" -name cgroup.procs -exec cat {} + 2>/dev/null | head -n 256 | while read -r pid; do
-case "$pid" in ''|*[!0-9]*) continue;; esac
-line=$(cat "/proc/$pid/stat" 2>/dev/null) || continue
-set -- ${line##*) }
-[ "$#" -ge 20 ] && [ "$1" != Z ] || continue
-shift 19
-echo "leftover $pid $1"
-done
-fi
-else
-echo stopped
-fi
+[ -z "$listing" ] || printf '%s\n' "$listing" | sed 's/^/leftover /'
 "#,
         ),
         RecoveryStep::Finish => script.push_str(&format!(
             r#"[ -z "$running" ] || exit 76
 listed=$(head -c 16384)
-if [ -n "$group" ]; then
 for signal in TERM KILL; do
-printf '%s\n' "$listed" | while read -r p s; do
-case "$p:$s" in *[!0-9:]*|:*|*:) continue;; esac
-if present "$p" "$s"; then kill -s "$signal" "$p" 2>/dev/null || :; fi
-done
+current=$(members)
+[ -n "$current" ] || break
+[ -z "$(outside "$current")" ] || break
+[ "$(show MainPID)" = 0 ] || exit 76
+systemctl --user kill --signal="$signal" "$unit" || :
 tries=0
-while [ "$tries" -lt 25 ]; do
-left=$(printf '%s\n' "$listed" | while read -r p s; do case "$p:$s" in *[!0-9:]*|:*|*:) continue;; esac; if present "$p" "$s"; then echo "$p"; fi; done)
-[ -n "$left" ] || break
+while [ "$tries" -lt 25 ] && [ -n "$(members)" ]; do
 sleep 0.2
 tries=$((tries + 1))
 done
 done
-fi
+if [ "$(uname -s)" = Linux ]; then
 systemd-run --user --wait --collect --quiet --unit={helper_unit} -- "$path" internal helper --identity {identity} || :
 else
 "$path" internal helper --identity {identity} || :

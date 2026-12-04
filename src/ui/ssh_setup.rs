@@ -311,7 +311,7 @@ pub(crate) fn problem(failure: &SetupFailure, name: &str) -> SetupProblem {
                 let identity =
                     crate::application_identity::ApplicationIdentity::current().directory_name();
                 format!(
-                    "On {n}, run {identity} start. On Linux, first run systemctl --user kill com.peblon.{identity}.core.service to end what its Terminal Sessions left running."
+                    "On {n}, run {identity} start. On Linux, if systemctl --user is-active com.peblon.{identity}.core.service says inactive or failed, first end what its Terminal Sessions left with systemctl --user kill com.peblon.{identity}.core.service."
                 )
                 .into()
             }),

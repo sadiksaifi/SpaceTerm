@@ -1108,6 +1108,11 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         }
         let leftovers = match parse_inspection(&output.stdout)? {
             Inspection::Running => return Err(SetupFailure::UpdateUnfinished { running: true }),
+            // Not an update SpaceTerm Core recorded, or not a unit it would accept: nothing
+            // here is SpaceTerm's to end.
+            Inspection::Unrelated => {
+                return Err(SetupFailure::UpdateUnfinished { running: false });
+            }
             Inspection::Stopped(leftovers) => leftovers,
         };
         self.approve(
@@ -1612,6 +1617,8 @@ fn parse_discovery(bytes: &[u8]) -> Result<Discovery, SetupFailure> {
 enum Inspection {
     /// The server itself still runs.
     Running,
+    /// No unfinished update SpaceTerm Core recorded, or a service it wouldn't accept as its own.
+    Unrelated,
     /// The server stopped. These processes, by ID and start time, remain in its service.
     Stopped(Vec<(u32, u64)>),
 }
@@ -1622,6 +1629,7 @@ fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
     let mut lines = text.lines();
     match lines.next() {
         Some("running") if lines.next().is_none() => return Ok(Inspection::Running),
+        Some("unrelated") if lines.next().is_none() => return Ok(Inspection::Unrelated),
         Some("stopped") => {}
         _ => return Err(unavailable),
     }
@@ -1676,6 +1684,7 @@ mod recovery_tests {
     #[test]
     fn inspection_lists_each_leftover_once_and_refuses_anything_else() {
         assert_eq!(parse_inspection(b"running\n"), Ok(Inspection::Running));
+        assert_eq!(parse_inspection(b"unrelated\n"), Ok(Inspection::Unrelated));
         assert_eq!(
             parse_inspection(
                 b"stopped\nleftover 4242 987654\nleftover 4242 987654\nleftover 7 12\n"
