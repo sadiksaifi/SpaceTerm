@@ -2088,15 +2088,31 @@ mod core_workspaces {
         }
 
         /// Asks the server for another Tab in this Workspace at `position`, or after its last
-        /// Tab.
+        /// Tab. A position beside a Tab the presentation no longer has, such as a provisional
+        /// Tab whose creation was just refused, falls back to after the last Tab.
         pub(crate) fn create_tab(
             &self,
             source: Id,
             position: Option<spaceterm_core::hierarchy::TabPosition>,
         ) -> WorkspaceSubmission {
+            use spaceterm_core::hierarchy::TabPosition;
+
             let Some(inventory) = self.edits.presentation_inventory() else {
                 return WorkspaceSubmission::Refused(WorkspaceRefusalReason::Value);
             };
+            let position = position
+                .map(|position| match position {
+                    TabPosition::Before(tab) => TabPosition::Before(self.edits.canonical(tab)),
+                    TabPosition::After(tab) => TabPosition::After(self.edits.canonical(tab)),
+                    TabPosition::Index(_) => position,
+                })
+                .filter(|position| {
+                    inventory
+                        .workspaces
+                        .iter()
+                        .find(|w| w.id == self.workspace())
+                        .is_some_and(|w| w.insertion_index(Some(*position)).is_ok())
+                });
             match spaceterm_core::organize::new_tab(
                 &inventory,
                 self.workspace(),
