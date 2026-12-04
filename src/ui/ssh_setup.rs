@@ -319,17 +319,20 @@ pub(crate) fn problem(failure: &SetupFailure, name: &str) -> SetupProblem {
         },
         // Only a start with no helper left settles the record, and it ends Terminal Sessions,
         // so the person runs it on that computer.
+        // Only a start with no helper left settles the record. A restart of the service could
+        // leave processes its Terminal Sessions started in the stopped unit, which systemd won't
+        // start again, so the safe way is a restart of the computer.
         SetupFailure::OperationUnsettled => {
             let identity =
                 crate::application_identity::ApplicationIdentity::current().directory_name();
             SetupProblem {
                 explanation: format!(
-                    "SpaceTerm Core on {n} is running but still lists an earlier operation as unfinished, so restart it on {n}, then try again."
+                    "SpaceTerm Core on {n} is running but still lists an earlier operation as unfinished, so restart {n}, then try again."
                 )
                 .into(),
                 footnote: Some(
                     format!(
-                        "On {n}, run systemctl --user restart com.peblon.{identity}.core.service. It ends that Machine\u{2019}s Terminal Sessions."
+                        "Restarting {n} ends its Terminal Sessions and any other work on it. Afterwards, run {identity} start on {n}."
                     )
                     .into(),
                 ),
@@ -511,6 +514,11 @@ mod connection_loss_tests {
             !footnote.contains("systemctl"),
             "a unit setup couldn't verify is never one to signal"
         );
+        // A restart of the service could leave processes in its unit that block its start.
+        let unsettled = problem(&SetupFailure::OperationUnsettled, "penguin");
+        let footnote = unsettled.footnote.unwrap();
+        assert!(!footnote.contains("systemctl"));
+        assert!(footnote.contains(&format!("run {identity} start")));
     }
 
     #[test]

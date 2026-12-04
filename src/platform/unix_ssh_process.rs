@@ -1098,11 +1098,12 @@ busy=$(systemctl --user list-units --plain --no-legend --state=active,activating
 if [ -z "$busy" ] && [ "$active" = active ] && sed 's/{"id":/\n{"id":/g' "$root/service-operations.json" 2>/dev/null | grep '"action":"Update"' | grep -q '"state":"Running"'; then say unsettled; fi
 say none
 fi
-[ -z "$busy" ] || say busy
 [ -z "$admitted" ] || say local
+# A dispatched Stop still draining reads as stopping, whether or not its helper still runs.
+[ "$active" != deactivating ] || say stopping
+[ -z "$busy" ] || say busy
 case "$active" in
 inactive|failed) ;;
-deactivating) say stopping;;
 *) say local;;
 esac
 [ "$main" = 0 ] || say stopping
