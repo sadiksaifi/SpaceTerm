@@ -51,6 +51,9 @@ const RECOVERY: Duration = Duration::from_secs(240);
 const DISCOVERY_UNRESOLVED: i32 = 7;
 /// How long discovery reports busy before setup checks for an update whose helper ended.
 const BUSY_INSPECTION: Duration = Duration::from_secs(10);
+/// How long setup waits for an interrupted update that a helper still works on, or whose
+/// server still stops, to settle before it offers to finish it.
+const RECOVERY_WAIT: Duration = Duration::from_secs(180);
 /// The most leftover processes recovery lists for the person to end.
 const MAX_LEFTOVERS: usize = 256;
 const MAX_DISCOVERY: usize = 16 * 1024;
@@ -190,6 +193,9 @@ pub(crate) enum SetupFailure {
     UpdateUnfinished {
         running: bool,
     },
+    /// An update was confirmed, but its helper ended before it stopped SpaceTerm Core. Finishing
+    /// it on that computer can stop SpaceTerm Core and end its Terminal Sessions.
+    UpdateAdmitted,
     /// SpaceTerm Core runs, but its record of an earlier operation whose helper ended stays
     /// unsettled, so it reports itself busy. A start of SpaceTerm Core with no helper left settles it.
     OperationUnsettled,
@@ -405,17 +411,30 @@ impl<A: SshProcessAdapter> NativeSshSetup<A> {
         let mut discovered = session.discover(&ssh_cancellation)?;
         // Whether setup offered to finish an interrupted update, and whether it acted.
         let mut recovered = None;
+        let mut waiting = None;
         let discovery = loop {
             match discovered {
                 Discovery::Existing(discovery) => break discovery,
                 // An update stopped SpaceTerm Core there and never started it again. Setup
-                // offers to finish it once, then reads the computer again.
+                // offers to finish it once, then reads the computer again. While a helper or
+                // its exit hook still works on it, or its server still stops, setup waits.
                 Discovery::Interrupted if recovered.is_none() => {
-                    recovered = Some(session.recover(
+                    match session.recover(
                         request.approvals.as_ref(),
                         &ssh_cancellation,
                         progress,
-                    )?);
+                    )? {
+                        Recovery::Waiting => {
+                            let until =
+                                *waiting.get_or_insert_with(|| Instant::now() + RECOVERY_WAIT);
+                            if Instant::now() >= until {
+                                return Err(SetupFailure::UpdateUnfinished { running: true });
+                            }
+                            session.pause(&ssh_cancellation, BUSY_INSPECTION / 5)?;
+                        }
+                        Recovery::Acted => recovered = Some(true),
+                        Recovery::Settled => recovered = Some(false),
+                    }
                     discovered = session.discover(&ssh_cancellation)?;
                 }
                 Discovery::Interrupted => {
@@ -1102,6 +1121,7 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
                 match self.inspect(cancellation)? {
                     Inspection::Stopped { .. } => return Ok(Discovery::Interrupted),
                     Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
+                    Inspection::Admitted => return Err(SetupFailure::UpdateAdmitted),
                     Inspection::Local => {
                         return Err(SetupFailure::UpdateUnfinished { running: false });
                     }
@@ -1139,23 +1159,23 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
     /// Finishes an update that stopped SpaceTerm Core and never started it again. It reads what
     /// the stopped service holds, asks the person, then ends only the processes they agreed to
     /// end and runs the approved installation's recovery helper. A server that still runs is
-    /// left alone, because recovery never Stops it again. Reports whether it ran anything.
+    /// left alone, because recovery never Stops it again. Reports whether it ran anything, or
+    /// whether the update is still settling.
     fn recover(
         &self,
         approvals: &dyn SetupApprovalHandler,
         cancellation: &CancellationToken,
         progress: &SetupProgress,
-    ) -> Result<bool, SetupFailure> {
+    ) -> Result<Recovery, SetupFailure> {
         let (leftovers, unit) = match self.inspect(cancellation)? {
-            Inspection::Stopping | Inspection::Busy => {
-                return Err(SetupFailure::UpdateUnfinished { running: true });
-            }
+            Inspection::Stopping | Inspection::Busy => return Ok(Recovery::Waiting),
             Inspection::Unsettled => return Err(SetupFailure::OperationUnsettled),
+            Inspection::Admitted => return Err(SetupFailure::UpdateAdmitted),
             // Nothing here is SpaceTerm's to end or start over SSH.
             Inspection::Local => return Err(SetupFailure::UpdateUnfinished { running: false }),
             // The update settled after discovery read it, as when another client finished it,
             // so discovery reads the computer again.
-            Inspection::None => return Ok(false),
+            Inspection::None => return Ok(Recovery::Settled),
             Inspection::Stopped { leftovers, unit } => (leftovers, unit),
         };
         // Only the unit SpaceTerm Core writes, byte for byte, is SpaceTerm's to act on.
@@ -1206,7 +1226,16 @@ impl<A: SshProcessAdapter> SetupSession<'_, A> {
         })?;
         // Whether it finished is what discovery reads next, whatever the helper reported.
         self.completed_effect.set(Some(SetupOperation::Recovery));
-        Ok(true)
+        Ok(Recovery::Acted)
+    }
+    /// Waits `delay` unless setup is cancelled meanwhile.
+    fn pause(&self, cancellation: &CancellationToken, delay: Duration) -> Result<(), SetupFailure> {
+        let until = Instant::now() + delay;
+        while Instant::now() < until {
+            self.check_cancelled(cancellation)?;
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        Ok(())
     }
     /// Reads what the computer is, changing nothing.
     fn preflight(&self, cancellation: &CancellationToken) -> Result<Preflight, SetupFailure> {
@@ -1483,7 +1512,6 @@ pub(crate) trait SshCoreBootstrap: Send + Sync {
         digest: &str,
     ) -> String;
 }
-
 /// Signed server packages captured by host composition.
 #[derive(Clone)]
 pub(crate) struct CoreArtifactCatalog {
@@ -1666,11 +1694,24 @@ fn parse_discovery(bytes: &[u8]) -> Result<Discovery, SetupFailure> {
     }
     Ok(Discovery::Existing(Box::new(discovery)))
 }
+/// What setup's recovery did with an interrupted update.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Recovery {
+    /// It ended what the person agreed to and ran the recovery helper.
+    Acted,
+    /// The update settled before the person was asked.
+    Settled,
+    /// A helper or its exit hook still works on the update, or its server still stops.
+    Waiting,
+}
+
 /// What the stopped service holds, as recovery's inspection reads it.
 #[derive(Debug, Eq, PartialEq)]
 enum Inspection {
     /// No unfinished update.
     None,
+    /// A confirmed update whose helper ended before it stopped the server.
+    Admitted,
     /// An unfinished update that only the steps on that computer can finish.
     Local,
     /// The server is still stopping.
@@ -1711,6 +1752,7 @@ fn parse_inspection(bytes: &[u8]) -> Result<Inspection, SetupFailure> {
     };
     match state {
         Some("none") => return alone(Inspection::None),
+        Some("admitted") => return alone(Inspection::Admitted),
         Some("local") => return alone(Inspection::Local),
         Some("stopping") => return alone(Inspection::Stopping),
         Some("busy") => return alone(Inspection::Busy),
@@ -1799,6 +1841,7 @@ mod recovery_tests {
     fn inspection_lists_each_leftover_once_and_refuses_anything_else() {
         for (reply, inspection) in [
             (&b"none\n"[..], Inspection::None),
+            (&b"admitted\n"[..], Inspection::Admitted),
             (b"local\n", Inspection::Local),
             (b"stopping\n", Inspection::Stopping),
             (b"busy\n", Inspection::Busy),

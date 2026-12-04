@@ -317,8 +317,25 @@ pub(crate) fn problem(failure: &SetupFailure, name: &str) -> SetupProblem {
             }),
             retry: true,
         },
-        // Only a start with no helper left settles the record, and it ends Terminal Sessions,
-        // so the person runs it on that computer.
+        // A start on that computer finishes it. A released SpaceTerm Core stops itself to do so
+        // even while it runs, ending its Terminal Sessions, so the person is told first.
+        SetupFailure::UpdateAdmitted => {
+            let identity =
+                crate::application_identity::ApplicationIdentity::current().directory_name();
+            SetupProblem {
+                explanation: format!(
+                    "An update of SpaceTerm Core on {n} was confirmed but didn\u{2019}t finish, so finish it on {n}, then try again."
+                )
+                .into(),
+                footnote: Some(
+                    format!(
+                        "On {n}, run {identity} start. Finishing the update can stop SpaceTerm Core and end the Terminal Sessions running there, so save their work first."
+                    )
+                    .into(),
+                ),
+                retry: true,
+            }
+        }
         // Only a start with no helper left settles the record. A restart of the service could
         // leave processes its Terminal Sessions started in the stopped unit, which systemd won't
         // start again, so the safe way is a restart of the computer.
@@ -514,6 +531,12 @@ mod connection_loss_tests {
             !footnote.contains("systemctl"),
             "a unit setup couldn't verify is never one to signal"
         );
+        // Finishing an update that never stopped the server warns that it can end sessions.
+        let admitted = problem(&SetupFailure::UpdateAdmitted, "penguin");
+        let footnote = admitted.footnote.unwrap();
+        assert!(admitted.retry);
+        assert!(footnote.contains(&format!("run {identity} start")));
+        assert!(footnote.contains("end the Terminal Sessions"));
         // A restart of the service could leave processes in its unit that block its start.
         let unsettled = problem(&SetupFailure::OperationUnsettled, "penguin");
         let footnote = unsettled.footnote.unwrap();

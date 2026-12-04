@@ -1108,7 +1108,7 @@ if [ -z "$busy" ] && [ "$active" = active ] && sed 's/{"id":/\n{"id":/g' "$root/
 say none
 fi
 # A helper still at work may not have dispatched its Stop yet.
-if [ -n "$admitted" ]; then [ -z "$busy" ] || say busy; say local; fi
+if [ -n "$admitted" ]; then [ -z "$busy" ] || say busy; say admitted; fi
 # A dispatched Stop still draining reads as stopping, whether or not its helper still runs.
 [ "$active" != deactivating ] || say stopping
 [ -z "$busy" ] || say busy
