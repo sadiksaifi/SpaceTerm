@@ -3882,7 +3882,8 @@ impl TabManager {
                     .is_some_and(|core| !workspace.tabs.iter().any(|tab| tab.id == core))
             })
             .collect();
-        self.tabs.forget_opener_among(&absent);
+        // A Tab leaving in this change, even one parked until Core answers, is no return.
+        self.tabs.set_departing(&absent);
         let active = self.tabs.active_tab_id();
         let keyboard_tab = absent.iter().copied().find(|&tab_id| {
             self.tabs
@@ -3939,6 +3940,7 @@ impl TabManager {
             // Pane without selecting it. Typing anywhere else stays where it is.
             moves_keyboard |= !own && held_keyboard;
         }
+        self.tabs.set_departing(&[]);
         // The person's close opens the Tab that takes its place, which selects its Focused Pane
         // and so starts a retained shell there.
         if opens_successor && self.active && !self.close_workspace_requested {

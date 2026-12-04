@@ -57,6 +57,8 @@ pub(crate) struct TabCollection<T> {
     /// The Active Tab a person opened and the Tab that was active when they did. Closing it
     /// before activating another Tab returns there.
     opener: Option<Opener>,
+    /// Tabs one change removes together, which a close never returns to.
+    departing: Vec<TabId>,
     next_tab_id: u64,
 }
 
@@ -80,6 +82,7 @@ impl<T> TabCollection<T> {
             activation_order: vec![initial_tab_id],
             selections: 0,
             opener: None,
+            departing: Vec::new(),
             next_tab_id: 2,
         }
     }
@@ -157,15 +160,11 @@ impl<T> TabCollection<T> {
             .then_some(Opener { opened, from });
     }
 
-    /// Forgets the return to a Tab that is leaving with others in one change, so closing the
-    /// opened Tab in that change follows the current close rule instead.
-    pub(crate) fn forget_opener_among(&mut self, leaving: &[TabId]) {
-        if self
-            .opener
-            .is_some_and(|opener| leaving.contains(&opener.from))
-        {
-            self.opener = None;
-        }
+    /// Names the Tabs one change removes together, until the next call. Closing an opened Tab
+    /// never returns to one of them, while the return itself survives in case a refusal brings
+    /// that Tab back.
+    pub(crate) fn set_departing(&mut self, departing: &[TabId]) {
+        self.departing = departing.to_vec();
     }
 
     fn owns(&self, tab_id: TabId) -> bool {
@@ -293,9 +292,11 @@ impl<T> TabCollection<T> {
         if self.root_tab_id == tab_id {
             self.root_tab_id = self.tabs[0].id;
         }
-        let opener = self
-            .opener
-            .filter(|opener| opener.opened == tab_id && self.owns(opener.from));
+        let opener = self.opener.filter(|opener| {
+            opener.opened == tab_id
+                && self.owns(opener.from)
+                && !self.departing.contains(&opener.from)
+        });
         if self.opener.is_some_and(|opener| opener.opened == tab_id) {
             self.opener = None;
         }
@@ -694,6 +695,29 @@ mod tests {
             tabs.active_tab_id(),
             c,
             "a refused close keeps the return to C"
+        );
+
+        let (mut tabs, c, d, e) = opened();
+        tabs.set_departing(&[d, c]);
+        tabs.close_tab(d).unwrap();
+        assert_eq!(
+            tabs.active_tab_id(),
+            e,
+            "C leaving in the same change is no return"
+        );
+        tabs.close_tab(c).unwrap();
+        tabs.set_departing(&[]);
+
+        let (mut tabs, c, d, _) = opened();
+        tabs.set_departing(&[c]);
+        let parked = tabs.park_tab(c).unwrap().unwrap();
+        tabs.set_departing(&[]);
+        tabs.restore_parked_tab(parked);
+        tabs.close_tab(d).unwrap();
+        assert_eq!(
+            tabs.active_tab_id(),
+            c,
+            "a refused close of C keeps the return to it"
         );
 
         let (mut tabs, c, d, e) = opened();
