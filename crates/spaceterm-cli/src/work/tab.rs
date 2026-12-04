@@ -23,8 +23,8 @@ pub fn create(
         None => (None, args.clone()),
         Some(anchor) => {
             let (position, workspace) = place(snapshot, args, anchor, current)?;
-            // The anchor's Workspace, which `--workspace` already narrowed, is where the Tab
-            // opens, so an explicit Pane elsewhere is a scope mismatch.
+            // The Workspace the anchor and any `--workspace` or `--pane` agree on is where the
+            // Tab opens.
             let args = ScopeArgs {
                 workspace: Some(Selector::Id(IdPrefix::of(&workspace))),
                 ..args.clone()
@@ -52,7 +52,8 @@ pub fn create(
     Ok(Planned { target, mutation })
 }
 
-/// The anchor Tab, matched exactly as `tab close --tab` matches, and its Workspace.
+/// The anchor Tab, matched exactly as `tab close --tab` matches, and its Workspace. An explicit
+/// source Pane narrows the anchor to its own Workspace, but may be in another of its Tabs.
 fn place(
     snapshot: &Snapshot,
     args: &ScopeArgs,
@@ -62,8 +63,15 @@ fn place(
     let selector = match anchor {
         Anchor::After(selector) | Anchor::Before(selector) => selector,
     };
+    let workspace = if args.pane.is_some() {
+        let source = scope::resolve(snapshot, args, current, Want::Workspace, Effect::Mutating)?;
+        let workspace = source.workspace.ok_or(WorkError::Code(Code::NotFound))?;
+        Some(Selector::Id(IdPrefix::of(&workspace)))
+    } else {
+        args.workspace.clone()
+    };
     let scope = ScopeArgs {
-        workspace: args.workspace.clone(),
+        workspace,
         tab: Some(selector.clone()),
         pane: None,
     };

@@ -205,6 +205,44 @@ mod tests {
             TargetError::Mismatch { .. }
         ));
 
+        // An explicit Pane narrows an anchor that names Tabs in several Workspaces.
+        let mut repeated = fixture();
+        let mut logs = repeated.inventory.workspaces[0].tabs[1].clone();
+        logs.id = id(14);
+        logs.root_pane = id(24);
+        logs.panes[0].id = id(24);
+        repeated.inventory.workspaces[1].tabs.push(logs);
+        let plan = tab::create(
+            &repeated,
+            &ScopeArgs {
+                pane: Some(selector("id:171717")),
+                ..args(None, None)
+            },
+            Some(&Anchor::After(selector("id:0c0c0c"))),
+            None,
+            CreateControl::Unclaimed,
+        );
+        assert!(
+            matches!(plan, Err(WorkError::Target(TargetError::Mismatch { .. }))),
+            "an anchor outside the Pane's Workspace"
+        );
+        let plan = tab::create(
+            &repeated,
+            &ScopeArgs {
+                pane: Some(selector("id:171717")),
+                ..args(None, None)
+            },
+            Some(&Anchor::After(selector("cargo test"))),
+            None,
+            CreateControl::Unclaimed,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan.mutation,
+            Mutation::CreateTab { workspace, source: Some(source), position: Some(TabPosition::After(tab)), .. }
+                if workspace == id(2) && source == id(23) && tab == id(14)
+        ));
+
         // Two Workspaces named `api`: the anchor picks one, and the Tab opens there.
         let mut named_twice = fixture();
         named_twice.inventory.workspaces[1].name = "api".into();
