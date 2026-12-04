@@ -120,6 +120,7 @@ mod tests {
             Mutation::CreateTab {
                 workspace: id(1),
                 source: Some(id(22)),
+                position: None,
                 control: CreateControl::Creator,
             }
         );

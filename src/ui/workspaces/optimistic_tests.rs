@@ -346,6 +346,7 @@ fn a_queued_direct_close_keeps_its_original_control_fence_and_requires_review_af
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         });
         core.finish(true, true);
@@ -474,6 +475,7 @@ fn combined_pending_tab_closes_retain_the_workspace_until_the_final_close_is_rev
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     core.finish(true, true);
@@ -572,6 +574,7 @@ fn optimistic_rapid_identical_actions_keep_distinct_core_identities_and_results(
     let mutation = Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     };
     let first = source.submit_waiting(mutation.clone()).unwrap();
@@ -684,6 +687,7 @@ fn optimistic_creations_start_where_core_starts_them() {
             Mutation::CreateTab {
                 workspace,
                 source: Some(tab.root_pane),
+                position: None,
                 control,
             }
         };
@@ -962,6 +966,7 @@ fn optimistic_split_of_a_pending_tab_dispatches_only_after_its_real_parent_exist
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Submitted
@@ -1120,6 +1125,7 @@ fn an_accepted_move_or_merge_never_reopens_what_its_interaction_already_opened()
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     core.finish(true, true);
@@ -1169,6 +1175,7 @@ fn optimistic_refusal_removes_dependents_and_preserves_unrelated_later_work() {
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     let projected = source.presentation_inventory().unwrap();
@@ -1289,6 +1296,7 @@ fn unread_conflict_reviews_keep_the_connected_queue_bounded() {
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Submitted,
@@ -1338,6 +1346,7 @@ fn optimistic_lost_ack_binds_committed_membership_and_keeps_the_original() {
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     model.poll();
@@ -1359,6 +1368,7 @@ fn optimistic_lost_ack_binds_committed_membership_and_keeps_the_original() {
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     assert_eq!(
@@ -1390,6 +1400,7 @@ fn optimistic_queue_is_bounded_and_offline_submissions_never_enter_it() {
             source.submit(Mutation::CreateTab {
                 workspace,
                 source: None,
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             }),
             WorkspaceSubmission::Submitted
@@ -1399,6 +1410,7 @@ fn optimistic_queue_is_bounded_and_offline_submissions_never_enter_it() {
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Refused(WorkspaceRefusalReason::Pending)
@@ -1409,6 +1421,7 @@ fn optimistic_queue_is_bounded_and_offline_submissions_never_enter_it() {
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Refused(WorkspaceRefusalReason::Offline)
@@ -1610,6 +1623,7 @@ fn optimistic_tab_created_after_commit_before_ack_keeps_its_bound_source(cx: &mu
         Mutation::CreateTab {
             workspace: harness.core.inventory().workspaces[0].id,
             source: Some(bound_source),
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
         "binding may retire the view alias only after queued intent owns its canonical source"

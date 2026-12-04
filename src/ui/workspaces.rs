@@ -2087,8 +2087,13 @@ mod core_workspaces {
             })
         }
 
-        /// Asks the server for another Tab in this Workspace.
-        pub(crate) fn create_tab(&self, source: Id) -> WorkspaceSubmission {
+        /// Asks the server for another Tab in this Workspace at `position`, or after its last
+        /// Tab.
+        pub(crate) fn create_tab(
+            &self,
+            source: Id,
+            position: Option<spaceterm_core::hierarchy::TabPosition>,
+        ) -> WorkspaceSubmission {
             let Some(inventory) = self.edits.presentation_inventory() else {
                 return WorkspaceSubmission::Refused(WorkspaceRefusalReason::Value);
             };
@@ -2096,6 +2101,7 @@ mod core_workspaces {
                 &inventory,
                 self.workspace(),
                 Some(self.edits.canonical(source)),
+                position,
                 spaceterm_core::hierarchy::CreateControl::Creator,
             ) {
                 Ok(mutation) => self.edits.submit(mutation),
@@ -5382,6 +5388,7 @@ mod restart_tests {
             let mutation = Mutation::CreateTab {
                 workspace: [1; 32],
                 source: Some([3; 32]),
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             };
             assert!(binding.accepts_edits());
@@ -5522,6 +5529,7 @@ mod restart_tests {
         let create = Mutation::CreateTab {
             workspace: [1; 32],
             source: Some([3; 32]),
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         };
         assert_eq!(
@@ -5559,6 +5567,7 @@ mod restart_tests {
         let create = Mutation::CreateTab {
             workspace: [1; 32],
             source: Some([3; 32]),
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         };
         assert_eq!(
@@ -5636,6 +5645,7 @@ mod restart_tests {
             let mutation = Mutation::CreateTab {
                 workspace: [1; 32],
                 source: Some([3; 32]),
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             };
             pending

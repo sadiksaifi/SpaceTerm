@@ -9,7 +9,7 @@
 //! ```ignore
 //! let mut editor = Editor::open(&state, RouteKey::Local, agent.as_ref(), &connection, &link,
 //!     &mut |agent| MachineConnection::for_cli(identity, CliRoute::Local, agent.cloned()), deadline)?;
-//! let applied = editor.mutate(Mutation::CreateTab { workspace, source, control }, deadline)?;
+//! let applied = editor.mutate(Mutation::CreateTab { workspace, source, position, control }, deadline)?;
 //! // applied.target is the new Tab; editor.recovered() fills data.recovered_operations.
 //! ```
 //!

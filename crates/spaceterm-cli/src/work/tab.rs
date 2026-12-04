@@ -10,7 +10,7 @@ pub fn create(
 ) -> Result<Planned, WorkError> {
     let mut target = scope::resolve(snapshot, args, current, Want::Workspace, Effect::Mutating)?;
     let workspace = target.workspace.ok_or(WorkError::Code(Code::NotFound))?;
-    let mutation = organize::new_tab(&snapshot.inventory, workspace, target.pane, control)
+    let mutation = organize::new_tab(&snapshot.inventory, workspace, target.pane, None, control)
         .map_err(|e| WorkError::Code(organize_error(e)))?;
     if let Mutation::CreateTab {
         source: Some(source),

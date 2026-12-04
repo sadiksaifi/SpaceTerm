@@ -274,6 +274,7 @@ fn edit() -> Operation {
         mutation: crate::hierarchy::Mutation::CreateTab {
             workspace: [1; 32],
             source: None,
+            position: None,
             control: crate::hierarchy::CreateControl::Creator,
         },
     }

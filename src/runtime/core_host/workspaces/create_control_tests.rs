@@ -30,6 +30,7 @@ fn create_tab(
             mutation: Mutation::CreateTab {
                 workspace,
                 source: None,
+                position: None,
                 control,
             },
         },

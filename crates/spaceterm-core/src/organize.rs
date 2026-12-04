@@ -1,5 +1,5 @@
 //! Shared organization plans, so the desktop and the CLI create and close work identically.
-use crate::hierarchy::{Axis, CreateControl, Id, Inventory, Mutation, Workspace};
+use crate::hierarchy::{Axis, CreateControl, Id, Inventory, Mutation, TabPosition, Workspace};
 use crate::repository;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
@@ -36,12 +36,14 @@ pub fn workspace_listing<'a>(
     repos.directory_worktrees(directory)
 }
 
-/// The mutation that opens a new Tab in `workspace`, beside the Pane `source` when that Pane is
-/// in the Workspace, else beside its Root Tab's Root Pane.
+/// The mutation that opens a new Tab in `workspace` at `position`, or after its last Tab. The
+/// Tab starts beside the Pane `source` when that Pane is in the Workspace, else beside its Root
+/// Tab's Root Pane. SpaceTerm Core judges `position` when it applies the mutation.
 pub fn new_tab(
     inv: &Inventory,
     workspace: Id,
     source: Option<Id>,
+    position: Option<TabPosition>,
     control: CreateControl,
 ) -> Result<Mutation, OrganizeError> {
     let w = inv
@@ -66,6 +68,7 @@ pub fn new_tab(
     Ok(Mutation::CreateTab {
         workspace,
         source: Some(source),
+        position,
         control,
     })
 }
@@ -163,8 +166,14 @@ mod tests {
         for (pin, expected) in [(None, "/repo/source"), (Some("/pinned"), "/pinned")] {
             let mut state = state(pin);
             let workspace = state.inventory.workspaces[0].id;
-            let mutation =
-                new_tab(&state.inventory, workspace, None, CreateControl::Unclaimed).unwrap();
+            let mutation = new_tab(
+                &state.inventory,
+                workspace,
+                None,
+                None,
+                CreateControl::Unclaimed,
+            )
+            .unwrap();
             let Outcome::Accepted { target } = state
                 .apply([1; 32], 2, mutation, Path::new("/home/account"), |_| true)
                 .unwrap()
@@ -207,12 +216,14 @@ mod tests {
                 &state.inventory,
                 workspace.id,
                 Some([99; 32]),
+                None,
                 CreateControl::Unclaimed
             )
             .unwrap(),
             Mutation::CreateTab {
                 workspace: workspace.id,
                 source: Some(workspace.tabs[0].root_pane),
+                position: None,
                 control: CreateControl::Unclaimed,
             }
         );

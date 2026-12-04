@@ -692,12 +692,26 @@ fn close_references(target: CloseTarget) -> Vec<Id> {
     }
 }
 
+/// The Tab a relative position names.
+const fn anchor(position: TabPosition) -> Option<Id> {
+    match position {
+        TabPosition::Before(anchor) | TabPosition::After(anchor) => Some(anchor),
+        TabPosition::Index(_) => None,
+    }
+}
+
 fn references(mutation: &Mutation) -> Vec<Id> {
     match mutation {
         Mutation::CreateWorkspace { .. } => vec![],
         Mutation::CreateTab {
-            workspace, source, ..
-        } => std::iter::once(*workspace).chain(*source).collect(),
+            workspace,
+            source,
+            position,
+            ..
+        } => std::iter::once(*workspace)
+            .chain(*source)
+            .chain(position.and_then(anchor))
+            .collect(),
         Mutation::SplitPane {
             workspace,
             tab,
@@ -724,9 +738,7 @@ fn references(mutation: &Mutation) -> Vec<Id> {
             position,
         } => {
             let mut ids = vec![*workspace, *tab];
-            if let TabPosition::Before(anchor) | TabPosition::After(anchor) = position {
-                ids.push(*anchor);
-            }
+            ids.extend(anchor(*position));
             ids
         }
         Mutation::MergeTab {
@@ -747,11 +759,17 @@ fn references(mutation: &Mutation) -> Vec<Id> {
 fn remap(mutation: &mut Mutation, id: impl Fn(Id) -> Id) {
     match mutation {
         Mutation::CreateTab {
-            workspace, source, ..
+            workspace,
+            source,
+            position,
+            ..
         } => {
             *workspace = id(*workspace);
             if let Some(source) = source {
                 *source = id(*source);
+            }
+            if let Some(TabPosition::Before(anchor) | TabPosition::After(anchor)) = position {
+                *anchor = id(*anchor);
             }
         }
         Mutation::SplitPane {
@@ -998,8 +1016,14 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
             workspace.group.clone_from(group);
             workspace.group_version = *version + 1;
         }
-        Mutation::CreateTab { source, .. } => {
+        Mutation::CreateTab {
+            source, position, ..
+        } => {
             let Some(ids) = creation else {
+                return;
+            };
+            // A refusal leaves the presentation as the server will.
+            let Ok(index) = workspace.insertion_index(*position) else {
                 return;
             };
             let source_tab = source.and_then(|id| {
@@ -1012,11 +1036,14 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
                 source_tab.and_then(|t| t.panes.iter().find(|p| Some(p.id) == *source));
             let directory = launch_directory(workspace, source_pane);
             let pane = ids.pane.expect("a Tab projection has a Pane");
-            workspace.tabs.push(Tab {
-                id: ids.tab.expect("a Tab projection has an identity"),
-                root_pane: pane,
-                panes: vec![new_pane(pane, None, Side::Right, directory)],
-            });
+            workspace.tabs.insert(
+                index,
+                Tab {
+                    id: ids.tab.expect("a Tab projection has an identity"),
+                    root_pane: pane,
+                    panes: vec![new_pane(pane, None, Side::Right, directory)],
+                },
+            );
         }
         // A refusal leaves the presentation as the server will.
         Mutation::MovePane {

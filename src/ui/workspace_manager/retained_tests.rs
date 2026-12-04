@@ -210,6 +210,7 @@ impl MultiMachineHarness {
             binding.edits().submit(Mutation::CreateTab {
                 workspace: [core; 32],
                 source: Some([core + 50; 32]),
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             })
         })

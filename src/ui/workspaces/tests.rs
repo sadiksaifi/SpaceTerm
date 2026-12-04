@@ -244,6 +244,7 @@ fn new_tab_should_present_provisionally_while_the_core_validates_it(cx: &mut Tes
         vec![Mutation::CreateTab {
             workspace: WORKSPACE,
             source: Some(ROOT_PANE),
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
         "New Tab should ask the server"
@@ -268,6 +269,7 @@ fn command_t_should_ask_the_core_for_a_tab_beside_the_active_one(cx: &mut TestAp
         vec![Mutation::CreateTab {
             workspace: WORKSPACE,
             source: Some(ROOT_PANE),
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }],
     );
@@ -1891,6 +1893,7 @@ mod edits {
         let missing_tab = Mutation::CreateTab {
             workspace: [9; 32],
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         };
         edits.submit_for_recovery(missing_tab.clone());
@@ -1946,6 +1949,7 @@ mod edits {
         edits.submit_for_recovery(Mutation::CreateTab {
             workspace: WORKSPACE,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         });
         edits.answer(Outcome::Accepted { target: SECOND_TAB });

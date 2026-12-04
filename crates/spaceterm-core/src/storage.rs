@@ -1230,6 +1230,7 @@ mod tests {
         let creation = crate::hierarchy::Mutation::CreateTab {
             workspace: shared.inventory.workspaces[0].id,
             source: None,
+            position: None,
             control: crate::hierarchy::CreateControl::Creator,
         };
         let accepted = shared

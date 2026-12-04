@@ -4041,7 +4041,7 @@ impl TabManager {
         let Some(source) = active.core_pane(active.focused_pane_id()) else {
             return;
         };
-        let submission = binding.create_tab(source);
+        let submission = binding.create_tab(source, None);
         self.present_tab_submission(submission, "Couldn\u{2019}t Create Tab", None, window, cx);
     }
 

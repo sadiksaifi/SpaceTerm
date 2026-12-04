@@ -578,6 +578,7 @@ impl State {
             Mutation::CreateTab {
                 workspace,
                 source,
+                position,
                 control,
             } => {
                 if self.tab_count() >= MAX_TABS || self.pane_count() >= MAX_PANES {
@@ -603,6 +604,10 @@ impl State {
                 let Some(source) = source else {
                     return Ok(Outcome::Missing);
                 };
+                let index = match w.insertion_index(*position) {
+                    Ok(index) => index,
+                    Err(outcome) => return Ok(outcome),
+                };
                 let start = w.pinned_directory.clone().unwrap_or_else(|| {
                     source
                         .confirmed_directory
@@ -615,23 +620,26 @@ impl State {
                 }
                 let id = new_id()?;
                 let pane = new_id()?;
-                w.tabs.push(Tab {
-                    id,
-                    root_pane: pane,
-                    panes: vec![Pane {
-                        id: pane,
-                        source: None,
-                        side: Side::Right,
-                        starting_directory: start,
-                        current_directory: None,
-                        repository_directory: None,
-                        presentation: None,
-                        observers: Default::default(),
-                        activity: None,
-                        confirmed_directory: None,
-                        creator,
-                    }],
-                });
+                w.tabs.insert(
+                    index,
+                    Tab {
+                        id,
+                        root_pane: pane,
+                        panes: vec![Pane {
+                            id: pane,
+                            source: None,
+                            side: Side::Right,
+                            starting_directory: start,
+                            current_directory: None,
+                            repository_directory: None,
+                            presentation: None,
+                            observers: Default::default(),
+                            activity: None,
+                            confirmed_directory: None,
+                            creator,
+                        }],
+                    },
+                );
                 id
             }
             Mutation::SplitPane {
@@ -1189,6 +1197,7 @@ mod tests {
                     Mutation::CreateTab {
                         workspace,
                         source: None,
+                        position: None,
                         control: CreateControl::Creator,
                     },
                     directory,
@@ -1238,6 +1247,64 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_is_created_at_its_position_or_refused_without_change() {
+        let directory = Path::new("/tmp");
+        let mut state = State::first(directory).unwrap();
+        let workspace = state.inventory.workspaces[0].id;
+        let mut sequence = 0;
+        let mut create = |state: &mut State, position| {
+            sequence += 1;
+            state
+                .apply(
+                    [1; 32],
+                    sequence,
+                    Mutation::CreateTab {
+                        workspace,
+                        source: None,
+                        position,
+                        control: CreateControl::Creator,
+                    },
+                    directory,
+                    |_| true,
+                )
+                .unwrap()
+        };
+        let order = |state: &State| {
+            state.inventory.workspaces[0]
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>()
+        };
+        let created = |outcome| match outcome {
+            Outcome::Accepted { target } => target,
+            outcome => panic!("expected a new Tab, got {outcome:?}"),
+        };
+        let a = order(&state)[0];
+        let b = created(create(&mut state, None));
+        let c = created(create(&mut state, None));
+        let d = created(create(&mut state, None));
+
+        let after_c = created(create(&mut state, Some(TabPosition::After(c))));
+        assert_eq!(order(&state), [a, b, c, after_c, d]);
+        let before_a = created(create(&mut state, Some(TabPosition::Before(a))));
+        assert_eq!(order(&state), [before_a, a, b, c, after_c, d]);
+        let last = created(create(&mut state, Some(TabPosition::Index(6))));
+        assert_eq!(order(&state), [before_a, a, b, c, after_c, d, last]);
+
+        let before = order(&state);
+        assert_eq!(
+            create(&mut state, Some(TabPosition::Index(8))),
+            Outcome::Invalid
+        );
+        assert_eq!(
+            create(&mut state, Some(TabPosition::After([0xee; 32]))),
+            Outcome::Missing
+        );
+        assert_eq!(order(&state), before, "a refused position creates nothing");
+    }
+
+    #[test]
     fn reordering_tabs_keeps_approvals_for_the_same_panes_and_sessions() {
         let directory = Path::new("/tmp");
         let mut state = State::first(directory).unwrap();
@@ -1250,6 +1317,7 @@ mod tests {
                 Mutation::CreateTab {
                     workspace,
                     source: None,
+                    position: None,
                     control: CreateControl::Creator,
                 },
                 directory,
@@ -1321,6 +1389,7 @@ mod tests {
             Mutation::CreateTab {
                 workspace,
                 source: None,
+                position: None,
                 control: CreateControl::Creator,
             },
         ];
@@ -1857,6 +1926,7 @@ mod tests {
                 Mutation::CreateTab {
                     workspace: pinned,
                     source: None,
+                    position: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -1993,6 +2063,7 @@ mod tests {
         let create = Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: CreateControl::Creator,
         };
         assert_eq!(
@@ -2079,6 +2150,7 @@ mod tests {
                 Mutation::CreateTab {
                     workspace,
                     source: Some(source),
+                    position: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -2109,6 +2181,7 @@ mod tests {
                 Mutation::CreateTab {
                     workspace,
                     source: Some(source),
+                    position: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -2147,6 +2220,7 @@ mod tests {
                 Mutation::CreateTab {
                     workspace,
                     source: None,
+                    position: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2220,6 +2294,7 @@ mod tests {
                 Mutation::CreateTab {
                     workspace,
                     source: None,
+                    position: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2717,6 +2792,7 @@ mod tests {
                     Mutation::CreateTab {
                         workspace,
                         source: None,
+                        position: None,
                         control: CreateControl::Creator,
                     },
                     "/tmp".as_ref(),
@@ -2901,6 +2977,7 @@ mod tests {
             Mutation::CreateTab {
                 workspace,
                 source: None,
+                position: None,
                 control: CreateControl::Creator,
             },
         ) else {
@@ -3172,6 +3249,7 @@ mod tests {
                     Mutation::CreateTab {
                         workspace,
                         source: None,
+                        position: None,
                         control,
                     },
                     "/tmp".as_ref(),
