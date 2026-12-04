@@ -53,7 +53,7 @@ systemctl --user kill com.peblon.spaceterm.core.service
 spaceterm start
 ```
 
-Don't run `systemctl --user kill` while the service is active: that ends SpaceTerm Core itself. Preflight uses `com.peblon.spaceterm-preflight.core.service` and `spaceterm-preflight`. Restarting the computer also ends those processes; run `spaceterm start` afterwards. Add Machine offers the same recovery over SSH under [ADR 0029](adr/0029-enroll-remote-servers-through-add-server.md).
+Don't run `systemctl --user kill` while the service is active: that ends SpaceTerm Core itself. If the service stays active while `spaceterm status` reports `activation_unresolved`, the update's helper ended before it stopped SpaceTerm Core. Stop it with `systemctl --user stop com.peblon.spaceterm.core.service`, which ends its Terminal Sessions, then run `spaceterm start`. Preflight uses `com.peblon.spaceterm-preflight.core.service` and `spaceterm-preflight`. Restarting the computer also ends those processes; run `spaceterm start` afterwards. Add Machine offers the same recovery over SSH under [ADR 0029](adr/0029-enroll-remote-servers-through-add-server.md).
 
 ## Add a remote Machine
 
