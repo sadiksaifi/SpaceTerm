@@ -2648,3 +2648,75 @@ fn confirmed_panes_bind_once_their_subscriptions_open(split: bool, cx: &mut Test
         }
     }
 }
+
+#[test]
+fn a_tab_created_beside_a_provisional_tab_waits_for_it_and_follows_its_answer() {
+    use spaceterm_core::hierarchy::{CreateControl, TabPosition};
+    for accepted in [true, false] {
+        let core = DelayedCore::new();
+        let (source, mut model) = model(&core);
+        let inventory = core.inventory();
+        let workspace = inventory.workspaces[0].id;
+        let root_pane = inventory.workspaces[0].tabs[0].root_pane;
+        // A source Pane SpaceTerm Core does not have refuses the first creation.
+        let first_source = if accepted { root_pane } else { [99; 32] };
+        source.submit(Mutation::CreateTab {
+            workspace,
+            source: Some(first_source),
+            position: None,
+            control: CreateControl::Creator,
+        });
+        let provisional = source.presentation_inventory().unwrap().workspaces[0].tabs[1].id;
+        source.submit(Mutation::CreateTab {
+            workspace,
+            source: Some(root_pane),
+            position: Some(TabPosition::After(provisional)),
+            control: CreateControl::Creator,
+        });
+        let rename = Mutation::RenameWorkspace {
+            workspace,
+            version: 0,
+            name: "Later".into(),
+        };
+        source.submit(rename.clone());
+        assert_eq!(
+            core.dispatched().len(),
+            1,
+            "the creation beside a provisional Tab waits for that Tab's answer"
+        );
+
+        let first = core.finish(true, true);
+        model.poll();
+        if accepted {
+            let Outcome::Accepted { target } = first.outcome else {
+                panic!("the first Tab is created");
+            };
+            assert!(
+                matches!(
+                    core.dispatched().last(),
+                    Some(Mutation::CreateTab { position: Some(TabPosition::After(anchor)), .. })
+                        if *anchor == target
+                ),
+                "the dependent creation names the Tab SpaceTerm Core created"
+            );
+            let Outcome::Accepted { target: second } = core.finish(true, true).outcome else {
+                panic!("the second Tab is created beside the first");
+            };
+            model.poll();
+            let order = core.inventory().workspaces[0]
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>();
+            assert_eq!(order[1..], [target, second]);
+        } else {
+            assert_eq!(first.outcome, Outcome::Missing);
+            assert_eq!(
+                core.dispatched().last(),
+                Some(&rename),
+                "the refused anchor drops its dependent creation and later work proceeds"
+            );
+            assert_eq!(core.dispatched().len(), 2);
+        }
+    }
+}
