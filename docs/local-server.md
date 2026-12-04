@@ -45,13 +45,14 @@ Use `--json` to read the preview from `data.confirmation`, including `token`, `e
 
 An update that stopped SpaceTerm Core and never started it again leaves `spaceterm status` reporting `activation_unresolved`. Start Core resumes it: it starts the Pending Version, or returns to the version it ran before, and keeps the Machine ID, pairings, Workspace organization and startup policy. [ADR 0034](adr/0034-confirm-server-update-restarts-and-explain-incompatibility.md) owns the recovery.
 
-On Linux, processes that Terminal Sessions left running can stay in the stopped service, and systemd won't start SpaceTerm Core again while they do. This ends them only while the service itself is stopped, then starts SpaceTerm Core:
+On Linux, processes that Terminal Sessions left running can stay in the stopped service, and systemd won't start SpaceTerm Core again while they do. This lists them first, ends exactly those only if the service itself is still stopped, then starts SpaceTerm Core. A Core that starts meanwhile is never among them:
 
 ```sh
 unit=com.peblon.spaceterm.core.service
+left=$(cat "/sys/fs/cgroup$(systemctl --user show -p ControlGroup --value "$unit")/cgroup.procs" 2>/dev/null)
 case "$(systemctl --user show -p ActiveState --value "$unit"):$(systemctl --user show -p MainPID --value "$unit")" in
-inactive:0|failed:0) systemctl --user kill "$unit" && spaceterm start ;;
-*) echo "SpaceTerm Core's service is still active." ;;
+inactive:0|failed:0) [ -z "$left" ] || kill $left; sleep 2; spaceterm start ;;
+*) echo "SpaceTerm Core's service is active, so nothing was ended." ;;
 esac
 ```
 
