@@ -41,22 +41,19 @@ impl UserService {
                 .executable(),
         );
         let executable = executable.to_str().ok_or(CoreError::RuntimeUnavailable)?;
-        // Unit strings have C escapes, percent specifiers, and (in ExecStart) dollar expansion.
-        let mut quoted = String::new();
-        for byte in executable.bytes() {
-            match byte {
-                b'%' => quoted.push_str("%%"),
-                b'$' => quoted.push_str("$$"),
-                b'\\' => quoted.push_str("\\\\"),
-                b'"' => quoted.push_str("\\\""),
-                0x20..=0x7e => quoted.push(char::from(byte)),
-                value => {
-                    use std::fmt::Write;
-                    let _ = write!(quoted, "\\x{value:02x}");
-                }
-            }
-        }
-        Ok(quoted)
+        Ok(super::unit::quote(executable))
+    }
+    /// The executable of `runtime`, unquoted.
+    fn executable(&self, runtime: &Path) -> Result<String, CoreError> {
+        let executable = runtime.join(
+            super::runtime::Layout::host(&self.identity)
+                .ok_or(CoreError::RuntimeUnavailable)?
+                .executable(),
+        );
+        executable
+            .to_str()
+            .map(str::to_owned)
+            .ok_or(CoreError::RuntimeUnavailable)
     }
     /// The recovery entry's unit name, beside the server's.
     fn recovery_name(&self) -> String {
@@ -70,10 +67,7 @@ impl UserService {
         Ok(format!("[Unit]\nDescription=SpaceTerm Core update recovery ({})\n\n[Service]\nType=oneshot\nExecStart=\"{quoted}\" internal helper --identity {}\nTimeoutStartSec=infinity\nUMask=0077\n\n[Install]\nWantedBy=default.target\n", self.identity, self.identity).into_bytes())
     }
     fn contents(&self, runtime: &Path) -> Result<Vec<u8>, CoreError> {
-        let quoted = self.exec(runtime)?;
-        // Only the main process gets SIGTERM. It closes admissions, drains started Git writes,
-        // and shuts down its Terminal Sessions before exiting. No manager SIGKILL bypasses that.
-        Ok(format!("[Unit]\nDescription=SpaceTerm Core ({})\nStartLimitIntervalSec=60\nStartLimitBurst=3\n\n[Service]\nType=exec\nExecStart=\"{quoted}\" internal serve --service --identity {}\nRestart=on-failure\nRestartSec=2\nTimeoutStopSec=infinity\nKillMode=mixed\nSendSIGKILL=no\nUMask=0077\n\n[Install]\nWantedBy=default.target\n", self.identity, self.identity).into_bytes())
+        Ok(super::unit::systemd_unit(&self.identity, &self.executable(runtime)?).into_bytes())
     }
     fn manager(&self, program: &str, args: &[OsString]) -> Result<Vec<u8>, CoreError> {
         let mut command = Command::new(program);
@@ -490,6 +484,25 @@ impl Supervisor for UserService {
             start: task.start,
             session: task.session,
         })
+    }
+    /// cgroup v2 keeps `populated` for the whole subtree, so a process that forked while the
+    /// group was listed still counts.
+    fn occupied(&self) -> Result<bool, CoreError> {
+        let Some(group) = self.group()? else {
+            return Ok(false);
+        };
+        match std::fs::read_to_string(format!("/sys/fs/cgroup{group}/cgroup.events")) {
+            Ok(events) => match events
+                .lines()
+                .find_map(|line| line.strip_prefix("populated "))
+            {
+                Some("0") => Ok(false),
+                Some("1") => Ok(true),
+                _ => Err(CoreError::ServiceUnavailable),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(_) => Err(CoreError::ServiceUnavailable),
+        }
     }
     fn stopping(&self) -> Result<bool, CoreError> {
         Ok(property(&self.observation()?, "ActiveState")? == "deactivating")

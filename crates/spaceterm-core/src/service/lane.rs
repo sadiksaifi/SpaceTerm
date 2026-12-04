@@ -400,10 +400,17 @@ impl LaneCore {
                     if boot != hex(&self.boot) {
                         return Err(CoreError::Changed);
                     }
-                    self.host
-                        .grant_stop(id, candidate, self.boot, &mut |idle| {
-                            self.updates()?.permits_automatic_stop(candidate, idle)
-                        })?;
+                    let granted = self.host.grant_stop(id, candidate, self.boot, &mut |idle| {
+                        self.updates()?.permits_automatic_stop(candidate, idle)
+                    });
+                    // A process that left its Terminal Session after admission refuses the final
+                    // grant. The silent restart then waits as it does when admission finds one.
+                    if granted == Err(CoreError::CleanupUnresolved)
+                        && let Ok(updates) = self.updates()
+                    {
+                        updates.confined();
+                    }
+                    granted?;
                     Ok(LaneReply::StopGranted {})
                 })()
             }

@@ -946,6 +946,18 @@ impl Updates {
         admitted
     }
 
+    /// A process in the Core's service outside the Core and its live Terminal Sessions refused a
+    /// silent restart's final grant. Like a refused admission, the next silent restart waits
+    /// [`SILENT_RETRY`], and meanwhile the detailed facts promise no restart.
+    pub(crate) fn confined(&self) {
+        {
+            let mut live = self.shared.lock();
+            live.confined = true;
+            live.silent_after = Some(Instant::now() + SILENT_RETRY);
+        }
+        self.refresh();
+    }
+
     /// Every admitted service operation settled while this server still runs, so a restart or
     /// Stop it owned did not stop it. That operation ends, and a silent restart may try again
     /// after [`SILENT_RETRY`].
@@ -976,7 +988,11 @@ impl Updates {
             })
         {
             live.record = record;
-            live.silent_after = Some(Instant::now() + retry);
+            let after = Instant::now() + retry;
+            live.silent_after = Some(
+                live.silent_after
+                    .map_or(after, |earlier| earlier.max(after)),
+            );
         }
         drop(live);
         self.refresh();

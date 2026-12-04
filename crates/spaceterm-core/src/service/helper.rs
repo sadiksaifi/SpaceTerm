@@ -76,7 +76,7 @@ pub fn recover(identity: &str) -> Result<(), CoreError> {
     };
     let service = Service::for_identity(identity)?;
     service.recover_activation()?;
-    settle_abandoned(&service, &paths, None)?;
+    settle_abandoned(&service, None)?;
     service.disarm_settled_recovery()
 }
 
@@ -90,28 +90,29 @@ pub fn exited(identity: &str, op: &OperationId) -> Result<(), CoreError> {
     let Some(_helper) = data.try_lock(HELPER_LOCK)? else {
         return Ok(());
     };
-    let ledger = Ledger::in_directory(Directory::open(&paths.data, false)?);
+    settle_exited(&Service::for_identity(identity)?, op)
+}
+
+/// [`exited`], once the caller holds the helper lock.
+pub(super) fn settle_exited(service: &Service, op: &OperationId) -> Result<(), CoreError> {
+    let ledger = Ledger::in_directory(Directory::open(&service.paths.data, false)?);
+    // A helper that gave up on a slow Stop recorded its record unresolved, yet the activation it
+    // dispatched Stop for still waits. The journal decides, not the record's state.
     if ledger
         .resolve(op)?
-        .is_none_or(|record| record.state.terminal())
+        .is_some_and(|record| record.action == Action::Update)
     {
-        return Ok(());
+        let _ = service.recover_dispatched_activation();
     }
-    let service = Service::for_identity(identity)?;
-    let _ = service.recover_dispatched_activation();
-    settle_abandoned(&service, &paths, Some(op))?;
+    settle_abandoned(service, Some(op))?;
     service.disarm_settled_recovery()
 }
 
 /// Marks the records whose helper ended while running them, `only` that one when given. The
 /// caller holds the helper lock, so no helper still runs any of them. An update's record
 /// takes the outcome its activation proves; any other ends unresolved.
-fn settle_abandoned(
-    service: &Service,
-    paths: &crate::host::Paths,
-    only: Option<&OperationId>,
-) -> Result<(), CoreError> {
-    let mut ledger = Ledger::in_directory(Directory::open(&paths.data, false)?);
+fn settle_abandoned(service: &Service, only: Option<&OperationId>) -> Result<(), CoreError> {
+    let mut ledger = Ledger::in_directory(Directory::open(&service.paths.data, false)?);
     let status = service.activation_status().ok().flatten();
     for record in ledger.records()? {
         // The lane itself runs a Network Access change, without the helper lock.
@@ -336,8 +337,9 @@ fn spawn_detached(
     super::command::execute(&mut command, Duration::from_secs(20)).map(drop)
 }
 
-/// `argv` as one systemd command line: each word quoted, with C escapes, percent specifiers
-/// and dollar expansion escaped.
+/// `argv` as one `systemd-run --property` command line: each word quoted with C escapes. The
+/// manager takes a transient unit's command over D-Bus, so neither percent specifiers nor
+/// dollar signs in a word are expanded, and neither is escaped.
 #[cfg(target_os = "linux")]
 fn exec_line(argv: &[OsString]) -> Result<String, CoreError> {
     use std::fmt::Write;
@@ -350,8 +352,6 @@ fn exec_line(argv: &[OsString]) -> Result<String, CoreError> {
         line.push('"');
         for &byte in word.as_bytes() {
             match byte {
-                b'%' => line.push_str("%%"),
-                b'$' => line.push_str("$$"),
                 b'\\' => line.push_str("\\\\"),
                 b'"' => line.push_str("\\\""),
                 0x20..=0x7e => line.push(char::from(byte)),
@@ -505,7 +505,7 @@ mod tests {
         );
         assert_eq!(
             exec_line(&[OsString::from("/a%b$c\"d\\e\u{e9}")]).unwrap(),
-            "\"/a%%b$$c\\\"d\\\\e\\xc3\\xa9\""
+            "\"/a%b$c\\\"d\\\\e\\xc3\\xa9\""
         );
     }
 

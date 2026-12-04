@@ -177,6 +177,9 @@ impl Supervisor for SupervisorFixture {
     fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
         Ok(self.leftovers.lock().unwrap().clone())
     }
+    fn occupied(&self) -> Result<bool, CoreError> {
+        Ok(!self.leftovers.lock().unwrap().is_empty())
+    }
     fn end_leftovers(&self, covered: &[Leftover]) -> Result<usize, CoreError> {
         assert!(!self.running()?, "only a stopped server's leftovers end");
         self.ended.lock().unwrap().push(covered.to_vec());
@@ -2142,5 +2145,44 @@ fn discovery_reports_an_update_whose_helper_ended_as_interrupted() {
             service.setup_observation().map(drop),
             Err(CoreError::ActivationUnresolved)
         );
+    });
+}
+
+/// A helper that gave up on a Stop slower than its timeout recorded its operation unresolved,
+/// yet the activation it dispatched Stop for still waits. Its exit hook goes on from the journal,
+/// not from the record's state.
+#[test]
+fn the_exit_hook_finishes_a_dispatched_update_its_helper_recorded_unresolved() {
+    with_service(|service, previous, candidate, supervisor| {
+        supervisor
+            .ready
+            .lock()
+            .unwrap()
+            .push(candidate.directory.clone());
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::StopDispatched,
+            false,
+        );
+        *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+        let mut ledger = crate::service::operations::Ledger::in_directory(
+            Directory::open(&service.paths.data, false).unwrap(),
+        );
+        let record = crate::service::operations::Record {
+            state: crate::service::operations::State::Admitted,
+            ..silent_record(&service)
+        };
+        ledger.admit(record.clone()).unwrap();
+        ledger.claim(&record.id).unwrap().unwrap();
+        ledger
+            .mark(&record.id, crate::service::operations::State::Unresolved)
+            .unwrap();
+        crate::service::helper::settle_exited(&service, &record.id).unwrap();
+        let status = service.activation_status().unwrap().unwrap();
+        assert_eq!(status.phase, ActivationPhase::Completed { running: true });
+        assert_eq!(supervisor.stops.load(Ordering::SeqCst), 0);
     });
 }

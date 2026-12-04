@@ -15,7 +15,9 @@ mod runtime;
 #[cfg(target_os = "linux")]
 pub(crate) mod tasks;
 pub mod tokens;
+mod unit;
 pub use runtime::updates;
+pub use unit::systemd_unit;
 mod uninstall;
 pub use runtime::{
     CandidateFiles, CandidateMetadata, CliLauncher, CliLink, Layout, bundle_identifier,
@@ -186,6 +188,12 @@ trait Supervisor: Send + Sync {
     /// leftovers, which never count as the server running.
     fn leftovers(&self) -> Result<Vec<Leftover>, CoreError> {
         Ok(Vec::new())
+    }
+    /// Whether any process remains in the service's control group. systemd refuses to start the
+    /// unit while one does. Unlike [`Self::leftovers`], it can't miss a process that forked
+    /// while the group was read.
+    fn occupied(&self) -> Result<bool, CoreError> {
+        Ok(false)
     }
     /// Ends the `covered` leftovers within a bound, first asking each to exit and then forcing
     /// it, and returns how many processes remain in the service's control group, covered or
@@ -1035,7 +1043,7 @@ impl Service {
     /// get a moment.
     fn require_startable(&self) -> Result<(), CoreError> {
         let deadline = Instant::now() + Duration::from_secs(5);
-        while !self.supervisor.leftovers()?.is_empty() {
+        while self.supervisor.occupied()? {
             if Instant::now() >= deadline {
                 return Err(CoreError::CleanupUnresolved);
             }

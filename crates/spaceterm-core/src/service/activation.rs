@@ -988,7 +988,12 @@ impl Service {
         // send it again.
         let stopping = Instant::now() + self.supervisor.stop_timeout();
         while self.supervisor.running()? {
-            if !self.supervisor.stopping()? || Instant::now() >= stopping {
+            // The Stop may finish between the two reads, so a server that no longer runs is
+            // read once more before recovery gives up.
+            if !self.supervisor.stopping()? && self.supervisor.running()? {
+                return Err(CoreError::ActivationUnresolved);
+            }
+            if Instant::now() >= stopping {
                 return Err(CoreError::ActivationUnresolved);
             }
             std::thread::sleep(Duration::from_millis(50));

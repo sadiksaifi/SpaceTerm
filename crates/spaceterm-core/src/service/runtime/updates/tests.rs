@@ -1111,6 +1111,37 @@ fn a_process_left_in_the_service_defers_the_silent_restart_without_retrying_each
     });
 }
 
+/// A process that escaped after admission refuses the helper's final grant instead. The
+/// silent restart waits the same way.
+#[test]
+fn a_refused_final_grant_defers_the_silent_restart_like_a_refused_admission() {
+    with_fixture_trust(|| {
+        let machine = machine("1.0.0");
+        let updates = Updates::open(machine.service.clone()).unwrap();
+        let admitted = Arc::new(Admitted::default());
+        let restarter: Arc<dyn Restarter> = admitted.clone();
+        updates
+            .run(Arc::downgrade(&restarter), Arc::new(|_| Vec::new()), || {
+                None
+            })
+            .unwrap();
+        install(
+            &updates,
+            &machine,
+            "1.1.0",
+            Protocols::CURRENT,
+            Source::Feed,
+        )
+        .unwrap();
+        updates.confined();
+        assert_eq!(updates.detailed().continuation, Some(Continuation::Unknown));
+        let start = Instant::now();
+        updates.observe(sessions(0), start);
+        updates.observe(sessions(0), start + SILENT_GRACE);
+        assert!(admitted.0.lock().unwrap().is_empty());
+    });
+}
+
 #[test]
 fn a_restart_without_a_pending_version_shows_that_the_version_stays() {
     with_fixture_trust(|| {
