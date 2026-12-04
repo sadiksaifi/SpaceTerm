@@ -1314,10 +1314,11 @@ pub(in crate::service) fn retire_obsolete(service: &Service) -> Result<bool, Cor
     let (data, state) = service.read()?.ok_or(CoreError::NotInstalled)?;
     let pending = load(&data)?.pending.map(|pending| pending.digest);
     prune(service, &state, &[pending.as_deref()])?;
-    Ok(!state
-        .activation
-        .as_ref()
-        .is_some_and(super::super::activation::Operation::retains_previous))
+    Ok(!service.supervisor.recovery_armed()
+        && !state
+            .activation
+            .as_ref()
+            .is_some_and(super::super::activation::Operation::retains_previous))
 }
 
 impl Shared {
@@ -1653,10 +1654,12 @@ fn verification(archive: &Path, error: CoreError) -> InstallError {
 /// unregistered from Launch Services before it goes, so System Settings never names a bundle
 /// that no longer exists.
 fn prune(service: &Service, state: &State, keep: &[Option<&str>]) -> Result<(), CoreError> {
+    // An armed boot entry runs the previous installation, so it stays while the entry does.
+    let armed = service.supervisor.recovery_armed();
     let rollback = state
         .activation
         .as_ref()
-        .filter(|operation| operation.retains_previous())
+        .filter(|operation| operation.retains_previous() || armed)
         .map(super::super::activation::Operation::installations);
     let kept = |text: &str| {
         text == state.installation

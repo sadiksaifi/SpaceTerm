@@ -38,8 +38,6 @@ pub struct ActivationStatus {
     pub candidate: RetainedInstallation,
     pub stopped: bool,
     pub phase: ActivationPhase,
-    /// Unix seconds when this activation last dispatched a Start, if it did.
-    pub started_at: Option<u64>,
 }
 
 /// One approval binds the selected service, artifact, boot and observed installation/run policy.
@@ -589,6 +587,30 @@ impl Service {
         self.activation_status_locked(&data)
     }
 
+    /// Starts the approved Core once the activation settled, as an ordinary start that never
+    /// reverses Stop. A power loss after the candidate became ready, before its automatic
+    /// startup came back, leaves only the boot entry to run at the next boot, which restores
+    /// startup but starts nothing by itself. With `boot`, only automatic startup asks for it.
+    pub(crate) fn start_settled(&self, boot: bool) -> Result<(), CoreError> {
+        let Some((data, _)) = self.read()? else {
+            return Ok(());
+        };
+        let _operation = data.lock("service.lock", false)?;
+        let mut state = Self::state(&data)?.ok_or(CoreError::NotInstalled)?;
+        if state
+            .activation
+            .as_ref()
+            .is_some_and(|operation| operation.pending() || operation.retains_previous())
+            || !state.installed
+            || state.stopped
+            || (boot && !state.automatic_start)
+            || self.supervisor.running()?
+        {
+            return Ok(());
+        }
+        self.start_observed_locked(&data, &mut state, false, None)
+    }
+
     /// Restores automatic startup before the boot recovery entry goes. Stop turned it off, and a
     /// helper that ended between the Start and restoring it would otherwise leave the Machine
     /// with neither entry at its next boot. Only an armed entry needs it, so settled
@@ -688,7 +710,6 @@ impl Service {
             candidate: operation.candidate.installation(self),
             stopped: state.stopped,
             phase,
-            started_at: operation.started_at,
         }))
     }
 

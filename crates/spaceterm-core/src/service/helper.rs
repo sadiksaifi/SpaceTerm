@@ -77,7 +77,8 @@ pub fn recover(identity: &str) -> Result<(), CoreError> {
     let service = Service::for_identity(identity)?;
     service.recover_activation()?;
     settle_abandoned(&service, None)?;
-    service.disarm_settled_recovery()
+    service.disarm_settled_recovery()?;
+    service.start_settled(true)
 }
 
 /// Settles what the helper of `op` left once it ended, however it ended. An activation it
@@ -106,15 +107,17 @@ pub(super) fn settle_exited(service: &Service, op: &OperationId) -> Result<(), C
         let _ = service.recover_dispatched_activation(&candidate);
     }
     settle_abandoned(service, Some(op))?;
-    service.disarm_settled_recovery()
+    service.disarm_settled_recovery()?;
+    service.start_settled(false)
 }
 
 /// Marks the records whose helper ended while running them, `only` that one when given. The
-/// caller holds the helper lock, so no helper still runs any of them. An update's record
-/// takes the outcome its activation proves; any other ends unresolved.
+/// caller holds the helper lock, so no helper still runs any of them. Nothing ties a record to
+/// one activation: a retry into the same candidate whose helper ended before it journaled finds
+/// the earlier attempt. So each ends unresolved, an outcome the person resolves, and the update
+/// facts follow the journal either way.
 fn settle_abandoned(service: &Service, only: Option<&OperationId>) -> Result<(), CoreError> {
     let mut ledger = Ledger::in_directory(Directory::open(&service.paths.data, false)?);
-    let status = service.activation_status().ok().flatten();
     for record in ledger.records()? {
         // The lane itself runs a Network Access change, without the helper lock.
         if record.state != State::Running
@@ -123,27 +126,7 @@ fn settle_abandoned(service: &Service, only: Option<&OperationId>) -> Result<(),
         {
             continue;
         }
-        let candidate = status.as_ref().and_then(|status| {
-            status
-                .candidate
-                .directory
-                .file_name()
-                .and_then(|name| name.to_str())
-                .and_then(|name| super::lane::digest_bytes(name).ok())
-        });
-        // A retry into the same candidate whose helper ended before it journaled its own
-        // activation finds the earlier one. Only an activation that started after this helper
-        // claimed its record can be its own.
-        let own = status
-            .as_ref()
-            .is_some_and(|status| status.started_at.is_some_and(|at| at >= record.updated_at));
-        let state = match (&status, record.action) {
-            (Some(status), Action::Update) if candidate == record.candidate && own => {
-                activation_outcome(status.phase)
-            }
-            _ => State::Unresolved,
-        };
-        let _ = ledger.mark(&record.id, state);
+        let _ = ledger.mark(&record.id, State::Unresolved);
     }
     Ok(())
 }

@@ -2241,3 +2241,73 @@ fn digest_of(installation: &RetainedInstallation) -> [u8; 32] {
     }
     digest
 }
+
+/// A power loss after the candidate became ready, before automatic startup came back, leaves
+/// only the boot entry. Its recovery starts the approved Core as an ordinary start, unless
+/// automatic startup is off.
+#[test]
+fn boot_recovery_starts_a_settled_core_only_when_automatic_startup_asks() {
+    for automatic in [true, false] {
+        with_service(|service, previous, candidate, supervisor| {
+            supervisor
+                .ready
+                .lock()
+                .unwrap()
+                .push(candidate.directory.clone());
+            *supervisor.paths.lock().unwrap() = Some(service.paths.clone());
+            interrupted(
+                &service,
+                &previous,
+                &candidate,
+                &supervisor,
+                Step::Completed,
+                false,
+            );
+            let data = Directory::open(&service.paths.data, false).unwrap();
+            let mut state = Service::state(&data).unwrap().unwrap();
+            state.automatic_start = automatic;
+            let operation = state.activation.as_mut().unwrap();
+            operation.ready = true;
+            data.write_json(c"service.json", &state).unwrap();
+            service.recover_activation().unwrap();
+            assert!(!supervisor.running.load(Ordering::SeqCst));
+            // The fixture's server publishes no endpoint, so only the dispatch is observed.
+            let _ = service.start_settled(true);
+            assert_eq!(
+                *supervisor.started.lock().unwrap(),
+                if automatic {
+                    vec![candidate.directory.clone()]
+                } else {
+                    Vec::new()
+                },
+                "automatic: {automatic}"
+            );
+        });
+    }
+}
+
+/// While the boot entry stays armed, as when restoring automatic startup failed, the running
+/// candidate keeps the installation that entry runs.
+#[test]
+fn an_armed_boot_entry_keeps_the_installation_it_runs() {
+    with_service(|service, previous, candidate, supervisor| {
+        interrupted(
+            &service,
+            &previous,
+            &candidate,
+            &supervisor,
+            Step::Completed,
+            false,
+        );
+        let data = Directory::open(&service.paths.data, false).unwrap();
+        let mut state = Service::state(&data).unwrap().unwrap();
+        state.activation.as_mut().unwrap().ready = true;
+        data.write_json(c"service.json", &state).unwrap();
+        *supervisor.recovery.lock().unwrap() = Some(previous.directory.clone());
+        assert_eq!(runtime::updates::retire_obsolete(&service), Ok(false));
+        assert!(previous.directory.exists());
+        *supervisor.recovery.lock().unwrap() = None;
+        assert_eq!(runtime::updates::retire_obsolete(&service), Ok(true));
+        assert!(!previous.directory.exists());
+    });
+}
