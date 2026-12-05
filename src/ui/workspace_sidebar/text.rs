@@ -157,7 +157,9 @@ pub(super) fn detail(
                         crate::ui::tab_view::head_glyph_width(*glyph, &appearance, measure),
                         appearance.spacing(BRANCH_GLYPH_GAP),
                     ),
-                    SidebarBadge::PullRequest { .. } | SidebarBadge::Missing => (px(0.0), px(0.0)),
+                    SidebarBadge::PullRequest { .. } | SidebarBadge::Missing { .. } => {
+                        (px(0.0), px(0.0))
+                    }
                 };
                 spaceterm_ui::reserve_measured_width(
                     px(0.0),
@@ -250,7 +252,7 @@ fn render_repository(
             .child(crate::ui::tab_view::render_head_glyph(*glyph, appearance))
             .child(div().min_w_0().truncate().child(text.clone()))
             .into_any_element(),
-        SidebarBadge::Missing => div()
+        SidebarBadge::Missing { .. } => div()
             .id(("workspace-row-missing", id))
             .debug_selector(move || format!("workspace-row-missing-{id}"))
             .min_w_0()
