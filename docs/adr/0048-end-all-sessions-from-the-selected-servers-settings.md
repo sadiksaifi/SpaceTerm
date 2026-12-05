@@ -2,7 +2,7 @@
 
 Offer "End All…" in the Terminal Sessions row of This Mac or This Computer in Settings > Machines, disabled when no Terminal Sessions are running. Paired connections cannot invoke this Machine-wide action. Confirmation names the selected Machine and states that its live Terminal Sessions end for every client and their terminal output and Scrollback are cleared, while SpaceTerm Core and its saved Workspace, Tab, and Pane organization remain. Repository files and Git Worktree directories remain on disk.
 
-End All Sessions preserves each Pane's control grant, including a disconnected client's grant. An unclaimed Pane remains unclaimed. Invoking the action gives its client no additional control; acquisition and takeover still follow [ADR 0022](0022-give-one-client-control-of-each-pane.md).
+End All Sessions preserves each Pane's Active Client grant, including a disconnected client's grant. A Pane without one keeps none. Invoking the action makes its client Active nowhere; [ADR 0069](0069-let-every-client-use-every-pane-and-size-it-by-its-active-client.md) still decides the Active Client.
 
 SpaceTerm Core discards each ended Session's terminal output and Scrollback. Each affected Pane then presents Session Ended under [ADR 0053](0053-keep-a-pane-whose-shell-exits-unsuccessfully.md). A disconnected client clears its frozen terminal screen when reconciliation confirms that the Session ended. A fresh shell uses the directory policy in [ADR 0044](0044-restore-panes-in-their-last-confirmed-directory.md).
 
