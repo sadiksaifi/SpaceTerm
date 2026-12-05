@@ -135,6 +135,25 @@ impl DelayedCore {
         self.1.publish();
     }
 
+    /// SpaceTerm Core shares its Tab order with this client, as work admission establishes.
+    fn share_tab_order(&self) {
+        self.0.borrow_mut().snapshot.shared_tab_order = true;
+        self.1.publish();
+    }
+
+    /// Another client moves `tab` to `index`, and the server publishes the result.
+    fn move_tab_elsewhere(&self, tab: Id, index: u16) {
+        let mut delivery = self.0.borrow_mut();
+        delivery.core.inventory.revision += 1;
+        delivery.core.inventory.workspaces[0]
+            .reorder_tab(tab, spaceterm_core::hierarchy::TabPosition::Index(index))
+            .unwrap();
+        let inventory = live_inventory(&delivery.core);
+        delivery.core.inventory.close.clone_from(&inventory.close);
+        delivery.snapshot.inventory = Some(inventory);
+        self.1.publish();
+    }
+
     fn rename_elsewhere(&self, workspace: Id, name: &str) {
         let mut delivery = self.0.borrow_mut();
         let sequence = delivery.core.next_sequence(OTHER_DEVICE);
@@ -2393,6 +2412,44 @@ fn an_awaited_close_returning_to_an_offscreen_opener_scrolls_it_into_view(cx: &m
     assert!(
         opener.left() >= strip.left() && opener.right() <= strip.right(),
         "the opener {opener:?} must be in view in {strip:?}"
+    );
+}
+
+/// When the same reconciliation carries an awaited close that returns to an opener and another
+/// client's move of that opener, the opener comes into view where the move puts it.
+#[gpui::test]
+fn an_awaited_close_returning_to_an_opener_moved_in_the_same_change_scrolls_to_its_new_place(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = window_harness(cx);
+    harness.core.share_tab_order();
+    project_window(&harness, cx);
+    for _ in 0..20 {
+        click("create-tab-button", cx);
+        harness.core.finish(true, true);
+        project_window(&harness, cx);
+    }
+    cx.dispatch_action(crate::ui::ActivateTab1);
+    cx.run_until_parked();
+    let opener = harness.core.inventory().workspaces[0].tabs[0].id;
+    click("create-tab-button", cx);
+    harness.core.finish(true, true);
+    project_window(&harness, cx);
+    let opened = local_view(&harness, cx).0;
+
+    close_own_tab(&harness, opened, cx);
+    harness.core.move_tab_elsewhere(opener, 18);
+    project_window(&harness, cx);
+
+    let order = harness
+        .manager
+        .read_with(cx, |manager, _| manager.tab_ids());
+    assert_eq!(order.iter().position(|id| *id == TabId::new(1)), Some(18));
+    let strip = cx.debug_bounds("tab-items").unwrap();
+    let returned = cx.debug_bounds("tab-item-1-active").unwrap();
+    assert!(
+        returned.left() >= strip.left() && returned.right() <= strip.right(),
+        "the opener {returned:?} must be in view in {strip:?}"
     );
 }
 

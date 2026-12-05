@@ -54,8 +54,8 @@ pub(crate) struct TabCollection<T> {
     /// How many times a person explicitly selected a Tab, including the Tab already selected.
     /// A Tab parking selects is an automatic handoff until a person claims it.
     selections: u64,
-    /// The Active Tab a person opened and the Tab that was active when they did. Closing it
-    /// before activating another Tab returns there.
+    /// The Active Tab a person opened and the Tab they opened it from: the Tab that was active,
+    /// or the Tab whose menu they used. Closing it before activating another Tab returns there.
     opener: Option<Opener>,
     /// Tabs one change removes together, which a close never returns to.
     departing: Vec<TabId>,

@@ -1774,7 +1774,15 @@ impl TabManager {
         cx: &mut Context<Self>,
     ) {
         match command {
-            TabMenuCommand::NewTab => self.request_tab(tab_id, window, cx),
+            TabMenuCommand::NewTab => {
+                if !self
+                    .tabs
+                    .tab(tab_id)
+                    .is_some_and(|view| view.read(cx).closing())
+                {
+                    self.request_tab(tab_id, window, cx);
+                }
+            }
             TabMenuCommand::SplitRight => self.split_tab(tab_id, SplitAxis::Horizontal, window, cx),
             TabMenuCommand::SplitDown => self.split_tab(tab_id, SplitAxis::Vertical, window, cx),
             TabMenuCommand::MoveLeft => self.step_tab(tab_id, TabStep::Previous, window, cx),
@@ -2547,6 +2555,7 @@ impl TabManager {
             previous_inactive_tab = (!active).then_some(tab_id);
             let identity = view.read(cx).tab_identity();
             let tab_focus = view.read(cx).tab_focus().clone();
+            let closing = view.read(cx).closing();
             let title = if identity.pending {
                 super::tab_view::STARTING_NAME
             } else if identity.activity.is_empty() {
@@ -2636,6 +2645,7 @@ impl TabManager {
                         face,
                         tab_menu_entries(
                             active,
+                            closing,
                             index == 0,
                             index == last_index,
                             strip,
@@ -3800,9 +3810,15 @@ impl TabManager {
             };
             changed |= view.update(cx, |view, cx| view.reconcile(tab, window, cx));
         }
+        let active = self.tabs.active_tab_id();
         changed |= self.remove_absent_tabs(workspace, removal, close_keyboard, window, cx);
         if self.binding.shared_order() {
             changed |= self.align_shared_order(workspace);
+        }
+        // A Tab taking the place of a removed Active Tab, such as its opener at the far end of
+        // the strip, comes into view where the published order puts it.
+        if self.tabs.active_tab_id() != active {
+            self.scroll_active_tab_into_view();
         }
         let retired = self
             .parked_tabs
@@ -3926,11 +3942,6 @@ impl TabManager {
                             .active_tab()
                             .update(cx, |view, cx| view.activate_without_focus(cx));
                         moves_keyboard |= held_keyboard;
-                    }
-                    // The Tab taking its place, such as the opener at the far end of the strip,
-                    // comes into view as a direct close's does.
-                    if was_active {
-                        self.scroll_active_tab_into_view();
                     }
                     self.sync_terminal_focus_blocker(cx);
                 }
@@ -4588,6 +4599,7 @@ impl TabManager {
 
 fn tab_menu_entries(
     active: bool,
+    closing: bool,
     first: bool,
     last: bool,
     binding: WorkspaceStripControls,
@@ -4612,7 +4624,8 @@ fn tab_menu_entries(
         .icon(|foreground, size| {
             Icon::new(IconName::SquarePlus, size, foreground).into_any_element()
         })
-        .disabled(!child_launch_available)
+        // A Tab this client is closing opens nothing beside or from it.
+        .disabled(!child_launch_available || closing)
         .debug_selector("tab-menu-row-new-tab"),
         MenuEntry::separator(),
         with_shortcut(
