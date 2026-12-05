@@ -459,7 +459,8 @@ impl ClaimWorker<'_> {
                             match &reply {
                                 Reply::Attached { lease } => {
                                     state.prepared(lease.session, std::time::Instant::now());
-                                    while !state.settle_background(pane_id, std::time::Instant::now())
+                                    while !state
+                                        .settle_background(pane_id, std::time::Instant::now())
                                     {
                                         if !alive.load(Ordering::Acquire)
                                             || attachment

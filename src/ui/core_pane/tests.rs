@@ -659,7 +659,8 @@ fn a_start_failure_published_after_the_pane_returned_repaints_it() {
 #[test]
 fn an_announced_restart_keeps_one_deadline_through_failed_statuses() {
     use crate::terminal::core_session::restart::RECONNECT_LIMIT;
-    for failed in [CorePaneStatus::Failed(CoreError::Protocol)] {
+    {
+        let failed = CorePaneStatus::Failed(CoreError::Protocol);
         let connection = Connection::new(CorePaneStatus::Connected);
         let mut view = CorePaneView::new(connection.clone());
         connection.announce(Some("0.11.2"));

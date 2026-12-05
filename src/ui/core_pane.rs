@@ -1794,9 +1794,7 @@ mod connection {
                     self.status,
                     CorePaneStatus::Reconnecting | CorePaneStatus::Failed(_)
                 );
-            !self.core_stopped()
-                && !self.check_pending
-                && (interrupted || self.unknown_shown)
+            !self.core_stopped() && !self.check_pending && (interrupted || self.unknown_shown)
         }
 
         /// Whether the interruption notice offers Retry. The unconfirmed-start screen offers its own

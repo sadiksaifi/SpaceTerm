@@ -2511,11 +2511,7 @@ mod tests {
                 text: "kept".into(),
             })
         );
-        assert!(
-            handle
-                .state
-                .connection_failed(CoreError::ServiceBusy)
-        );
+        assert!(handle.state.connection_failed(CoreError::ServiceBusy));
         assert_eq!(
             *handle.state.status.lock().unwrap(),
             CorePaneStatus::Reconnecting

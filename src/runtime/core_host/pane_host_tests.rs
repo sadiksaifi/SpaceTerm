@@ -976,8 +976,15 @@ fn interactive_input_uses_controlling_size_and_terminal_visible_appearance() {
 
 /// An explicit selection of `host`'s Pane by `device` over `connection`.
 fn select(host: &mut CorePaneHost, device: u8, connection: u8) -> Reply {
-    host.select([device; 32], [connection; 32], true, true, Some(size()), None)
-        .unwrap_or_else(Reply::Refused)
+    host.select(
+        [device; 32],
+        [connection; 32],
+        true,
+        true,
+        Some(size()),
+        None,
+    )
+    .unwrap_or_else(Reply::Refused)
 }
 
 #[test]
@@ -1267,11 +1274,9 @@ fn simultaneous_selections_both_bind_and_the_last_one_is_active() {
     });
     start.wait();
     let replies = workers.map(|worker| worker.join().unwrap());
-    assert!(
-        replies
-            .iter()
-            .all(|reply| matches!(reply, Reply::Attached { lease } if lease.session == original.session))
-    );
+    assert!(replies.iter().all(
+        |reply| matches!(reply, Reply::Attached { lease } if lease.session == original.session)
+    ));
     let last = *order.lock().unwrap().last().unwrap();
     let mut host = host.lock().unwrap();
     assert_eq!(host.pane.as_ref().unwrap().device, Some([last; 32]));
@@ -1313,7 +1318,8 @@ fn reconnect_keeps_running_work_and_fences_the_old_connection() {
 fn reconnect_and_stale_generations_cannot_start_or_mutate_a_replacement() {
     let mut host = host();
     host.identity = Some(identity(host.directory.clone()));
-    let passive = |host: &mut CorePaneHost| host.select([1; 32], [2; 32], false, false, Some(size()), None);
+    let passive =
+        |host: &mut CorePaneHost| host.select([1; 32], [2; 32], false, false, Some(size()), None);
     assert!(matches!(passive(&mut host), Ok(Reply::Restored { .. })));
     assert!(host.pane.is_none(), "a passive selection starts no Session");
     let old = attach(&mut host, 2, true);

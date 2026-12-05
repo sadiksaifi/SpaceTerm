@@ -56,6 +56,14 @@ enum Selection {
     Start,
 }
 
+/// Who a claim binds: the client, its connection, and the Workspace Attachment it claims under
+/// when it names one.
+struct Claimant {
+    device: Id,
+    connection: Id,
+    attachment: Option<u64>,
+}
+
 impl Selection {
     fn of(explicit: bool) -> Self {
         if explicit {
@@ -528,18 +536,21 @@ impl WorkspaceHost {
         }
         Ok(host)
     }
-    /// Binds `device` to Pane `id`. A passive selection resumes an Active Client only under the
-    /// Workspace Attachment that `attachment` names, when it names one.
+    /// Binds `claimant` to Pane `id`. A passive selection resumes an Active Client only under
+    /// the Workspace Attachment the claimant names, when it names one.
     fn select(
         &mut self,
-        device: Id,
-        connection: Id,
+        claimant: Claimant,
         id: Id,
         selection: Selection,
-        attachment: Option<u64>,
         size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Reply, Refusal> {
+        let Claimant {
+            device,
+            connection,
+            attachment,
+        } = claimant;
         if let Some(size) = size {
             size.validate().map_err(|_| Refusal::Unsupported)?;
         }
@@ -555,9 +566,8 @@ impl WorkspaceHost {
         };
         let resume = host.pane.as_ref().is_some_and(|pane| {
             pane.device == Some(device)
-                && attachment.is_none_or(|generation| {
-                    pane.attachment_generation == Some(generation)
-                })
+                && attachment
+                    .is_none_or(|generation| pane.attachment_generation == Some(generation))
         });
         let mut reply = host.select(device, connection, explicit, resume, size, style)?;
         // The creator's reservation carries into the Session it started without becoming
@@ -603,11 +613,13 @@ impl WorkspaceHost {
             || creator.is_some_and(|owner| owner != device)
         {
             return self.select(
-                device,
-                connection,
+                Claimant {
+                    device,
+                    connection,
+                    attachment,
+                },
                 id,
                 Selection::Observe,
-                attachment,
                 size,
                 style,
             );
@@ -633,11 +645,13 @@ impl WorkspaceHost {
         let id = target.pane;
         if self.pane_host(id)?.pane.is_some() {
             return self.select(
-                device,
-                connection,
+                Claimant {
+                    device,
+                    connection,
+                    attachment: None,
+                },
                 id,
                 Selection::Observe,
-                None,
                 size,
                 style,
             );
@@ -868,11 +882,13 @@ impl WorkspaceHost {
                         self.repair_directory(device, connection, target, replacement, size, style)?
                     }
                     AttachmentClaim::Select { explicit } => self.select(
-                        device,
-                        connection,
+                        Claimant {
+                            device,
+                            connection,
+                            attachment: generation,
+                        },
                         id,
                         Selection::of(explicit),
-                        generation,
                         size,
                         style,
                     )?,
@@ -882,20 +898,16 @@ impl WorkspaceHost {
                         }
                         let host = self.pane_host(id)?;
                         if host.pane.is_none() && host.dormant.is_some() {
-                            host.start_ended(
-                                device,
-                                connection,
-                                generation,
-                                size,
-                                style,
-                            )?
+                            host.start_ended(device, connection, generation, size, style)?
                         } else {
                             self.select(
-                                device,
-                                connection,
+                                Claimant {
+                                    device,
+                                    connection,
+                                    attachment: generation,
+                                },
                                 id,
                                 Selection::Start,
-                                generation,
                                 size,
                                 style,
                             )?
@@ -988,11 +1000,13 @@ impl WorkspaceHost {
                 size,
                 style,
             } => self.select(
-                device,
-                connection,
+                Claimant {
+                    device,
+                    connection,
+                    attachment: None,
+                },
                 pane,
                 Selection::of(explicit),
-                None,
                 Some(size),
                 style,
             ),
@@ -1014,11 +1028,13 @@ impl WorkspaceHost {
                     return host.start_ended(device, connection, None, Some(size), style);
                 }
                 self.select(
-                    device,
-                    connection,
+                    Claimant {
+                        device,
+                        connection,
+                        attachment: None,
+                    },
                     pane,
                     Selection::Start,
-                    None,
                     Some(size),
                     style,
                 )
@@ -1049,11 +1065,7 @@ impl WorkspaceHost {
                 let host = self
                     .panes
                     .values_mut()
-                    .find(|h| {
-                        h.pane
-                            .as_ref()
-                            .is_some_and(|p| p.target == target)
-                    })
+                    .find(|h| h.pane.as_ref().is_some_and(|p| p.target == target))
                     .ok_or_else(|| {
                         if kept
                             || self.state.session_ends().is_some_and(|ends| {
@@ -1311,11 +1323,11 @@ impl HostCommands for WorkspaceHost {
     }
     fn observe(&mut self, device: Id, lease: &Lease) -> super::publish::Observed {
         let target = PaneTarget::from(*lease);
-        let Some(host) = self.panes.values_mut().find(|host| {
-            host.pane
-                .as_ref()
-                .is_some_and(|pane| pane.target == target)
-        }) else {
+        let Some(host) = self
+            .panes
+            .values_mut()
+            .find(|host| host.pane.as_ref().is_some_and(|pane| pane.target == target))
+        else {
             // A Pane removed, closed, ended by End All Sessions or kept after its shell exited
             // no longer has this lease.
             let event = if self
@@ -1369,11 +1381,7 @@ impl HostCommands for WorkspaceHost {
         let target = PaneTarget::from(*lease);
         self.panes
             .values_mut()
-            .find(|host| {
-                host.pane
-                    .as_ref()
-                    .is_some_and(|pane| pane.target == target)
-            })
+            .find(|host| host.pane.as_ref().is_some_and(|pane| pane.target == target))
             .ok_or(Refusal::Missing)?
             .scrollback_page(device, connection, lease, read, reply)
     }
@@ -2375,7 +2383,10 @@ mod tests {
             host.request(
                 [3; 32],
                 [3; 32],
-                Request::Resize { lease: cli, size: wide }
+                Request::Resize {
+                    lease: cli,
+                    size: wide
+                }
             ),
             Reply::Refused(Refusal::Unsupported)
         ));

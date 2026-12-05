@@ -100,9 +100,9 @@ impl CorePaneHost {
                 );
                 Ok(Reply::Unchanged)
             }
-            Request::GraphicsChunk { image, offset, .. } => {
-                Ok(Reply::GraphicsChunk(pane.graphics_chunk(index, image, offset)))
-            }
+            Request::GraphicsChunk { image, offset, .. } => Ok(Reply::GraphicsChunk(
+                pane.graphics_chunk(index, image, offset),
+            )),
             Request::CompleteClipboard {
                 generation,
                 id,

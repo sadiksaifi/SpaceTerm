@@ -563,10 +563,11 @@ impl OwnedPane {
         if self.owns_input(index) {
             return;
         }
-        if let Some(owner) = self
-            .input_owner
-            .and_then(|control| self.bindings.iter_mut().find(|b| b.lease.control == control))
-            && let Some(id) = owner.pending_paste.take()
+        if let Some(owner) = self.input_owner.and_then(|control| {
+            self.bindings
+                .iter_mut()
+                .find(|b| b.lease.control == control)
+        }) && let Some(id) = owner.pending_paste.take()
         {
             self.runtime
                 .resolve_paste(PasteConfirmationId::new(id), PasteDecision::Cancel);
@@ -574,7 +575,10 @@ impl OwnedPane {
         self.runtime.cancel_application_pointer();
         let (focused, control) = {
             let binding = &self.bindings[index];
-            (binding.focus == FocusTarget::Terminal, binding.lease.control)
+            (
+                binding.focus == FocusTarget::Terminal,
+                binding.lease.control,
+            )
         };
         self.runtime_focus(focused);
         self.input_owner = Some(control);

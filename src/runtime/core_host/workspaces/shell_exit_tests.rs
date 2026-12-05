@@ -439,7 +439,11 @@ fn a_selection_racing_a_shell_exit_leads_to_session_ended() {
             }
         ));
     }
-    assert_eq!(session(&mut host, pane), None, "the selection started nothing");
+    assert_eq!(
+        session(&mut host, pane),
+        None,
+        "the selection started nothing"
+    );
     host.shutdown().unwrap();
 }
 
@@ -458,7 +462,7 @@ fn every_bound_client_receives_the_final_screen_of_a_zero_exit() {
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             host.tick(Instant::now());
-            if let crate::runtime::Observed::Gone { last, event } =
+            if let crate::runtime::core_host::Observed::Gone { last, event } =
                 HostCommands::observe(&mut host, [device; 32], &lease)
             {
                 assert!(matches!(event, PaneEvent::Ended));

@@ -444,7 +444,10 @@ fn copy_with_a_selection_is_local_and_without_one_forwards_through_the_fenced_in
         ),
         "selecting makes this client Active and sends nothing else"
     );
-    assert!(adapter.input.try_recv().is_err(), "selecting sends no input");
+    assert!(
+        adapter.input.try_recv().is_err(),
+        "selecting sends no input"
+    );
     let copied = adapter.handle.copy_or_forward(modifiers).unwrap().unwrap();
     assert_eq!(copied.plain_text, copy.plain_text);
     assert!(
