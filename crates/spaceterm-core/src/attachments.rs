@@ -19,6 +19,10 @@ struct Choices {
     /// Workspaces Core data generation 3 split from an attached Workspace stay presented
     /// (ADR 0067). A new client owes nothing.
     adopt_split_parts: bool,
+    /// The Workspaces this client's last reconciled inventory held, or `None` before its first.
+    /// A Workspace that later appears in a Group this client presents is attached, so the
+    /// Group shows every member, Worktrees the Core adopted included (ADR 0068).
+    seen: Option<Vec<Id>>,
 }
 /// Whether `value` is a `attachments.json` this build reads.
 #[cfg(feature = "client")]
@@ -37,8 +41,13 @@ fn valid_choices(choices: &Choices) -> bool {
         .chain(&choices.pending)
         .map(|a| a.generation)
         .collect();
+    let seen: std::collections::BTreeSet<_> = choices.seen.iter().flatten().collect();
     unique.len() == choices.attached.len()
         && unique.len() <= MAX_WORKSPACES
+        && choices
+            .seen
+            .as_ref()
+            .is_none_or(|all| all.len() <= MAX_WORKSPACES && seen.len() == all.len())
         && choices.pending.len() <= MAX_WORKSPACES
         && (choices.initialized || *choices == Choices::default())
         && generations.len() == choices.attached.len() + choices.pending.len()
@@ -191,8 +200,10 @@ impl Attachments {
         self.reconcile(inventory)?;
         Ok(true)
     }
-    /// Forget attachments to Workspaces the server no longer has. It attaches nothing, except
-    /// the split parts a client that predates Workspace Groups adopts once.
+    /// Forget attachments to Workspaces the server no longer has. It attaches a Workspace that
+    /// appeared since the last reconciled inventory in a Group with an attached member, and the
+    /// split parts a client that predates Workspace Groups adopts once. A detached Workspace stays
+    /// detached.
     pub fn reconcile(&self, inventory: &Inventory) -> Result<(), CoreError> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = state.choices.clone();
@@ -210,6 +221,30 @@ impl Attachments {
                 }
             }
             next.adopt_split_parts = false;
+        }
+        if next.initialized {
+            if let Some(seen) = next.seen.take() {
+                let presented: std::collections::BTreeSet<Id> = inventory
+                    .workspaces
+                    .iter()
+                    .filter(|w| next.attached.iter().any(|a| a.workspace == w.id))
+                    .filter_map(|w| w.group.as_ref().map(|g| g.id))
+                    .collect();
+                for workspace in &inventory.workspaces {
+                    if !seen.contains(&workspace.id)
+                        && workspace
+                            .group
+                            .as_ref()
+                            .is_some_and(|g| presented.contains(&g.id))
+                    {
+                        next.attach(workspace.id)?;
+                    }
+                }
+            }
+            // Sorted, so a reordered inventory writes nothing.
+            let mut seen: Vec<Id> = inventory.workspaces.iter().map(|w| w.id).collect();
+            seen.sort_unstable();
+            next.seen = Some(seen);
         }
         state.save(next)?;
         state.catalog = inventory
@@ -597,9 +632,61 @@ mod tests {
             "a detached part stays detached"
         );
         assert!(
-            !attachments.is_attached([9; 32]),
-            "a later member another client made is not attached"
+            attachments.is_attached([9; 32]),
+            "a later member of a presented Group is attached"
         );
+    }
+
+    #[test]
+    fn a_workspace_that_appears_in_a_presented_group_is_attached_once() {
+        let attachments = Attachments::memory();
+        let before = [(1, Some(7), None), (4, Some(8), None), (6, None, None)];
+        attachments
+            .initialize(&grouped(&before), Some([1; 32]))
+            .unwrap();
+        // The Core adopted Worktrees into Groups 7 and 8, and someone made an ungrouped one.
+        let mut after = before.to_vec();
+        after.extend([(2, Some(7), None), (5, Some(8), None), (9, None, None)]);
+        attachments.reconcile(&grouped(&after)).unwrap();
+        let attached: Vec<_> = [1, 2, 4, 5, 6, 9]
+            .into_iter()
+            .filter(|id| attachments.is_attached([*id; 32]))
+            .collect();
+        assert_eq!(attached, [1, 2], "only Group 7 has an attached member");
+
+        attachments.detach([2; 32]).unwrap();
+        attachments.reconcile(&grouped(&after)).unwrap();
+        assert!(
+            !attachments.is_attached([2; 32]),
+            "a detached member stays detached"
+        );
+    }
+
+    #[test]
+    fn a_relaunched_client_attaches_nothing_at_its_first_inventory() {
+        let attachments = Attachments::memory();
+        attachments
+            .0
+            .lock()
+            .unwrap()
+            .choices
+            .attach([1; 32])
+            .unwrap();
+        attachments
+            .reconcile(&grouped(&[(1, Some(7), None), (2, Some(7), None)]))
+            .unwrap();
+        assert!(
+            !attachments.is_attached([2; 32]),
+            "it never saw what came before"
+        );
+        attachments
+            .reconcile(&grouped(&[
+                (1, Some(7), None),
+                (2, Some(7), None),
+                (3, Some(7), None),
+            ]))
+            .unwrap();
+        assert!(attachments.is_attached([3; 32]));
     }
 
     #[test]

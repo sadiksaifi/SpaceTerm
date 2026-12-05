@@ -85,6 +85,27 @@ pub const WORKSPACE_GROUPS: &[super::Step] = &[
     },
 ];
 
+/// The step that carries these records to the format of Core data generation 4, under
+/// [ADR 0068](../../../../docs/adr/0068-adopt-every-worktree-of-a-presented-repository.md):
+/// the CLI state's generation 3 and the desktop state's generation 4.
+#[cfg(feature = "client")]
+pub const WORKTREE_ADOPTION: &[super::Step] = &[super::Step::File {
+    name: "attachments.json",
+    apply: see_nothing_yet,
+}];
+
+/// Attachment choices now remember the Workspaces the client's last inventory held. Choices
+/// written before remember none, so the next inventory attaches nothing new.
+#[cfg(feature = "client")]
+fn see_nothing_yet(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
+    record
+        .get_mut("choices")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or(super::Unmigratable)?
+        .insert("seen".into(), serde_json::Value::Null);
+    Ok(())
+}
+
 /// The Workspace order now keeps which Groups this client collapsed. An order from before Groups
 /// collapsed none.
 #[cfg(feature = "client")]
