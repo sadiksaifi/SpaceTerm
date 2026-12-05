@@ -123,6 +123,10 @@ pub enum RepositoryReadError {
     OutputTooLarge,
     #[error("the repository read returned an invalid response")]
     InvalidResponse,
+    /// The directory itself no longer exists, or a file replaced it. Work 2.1 and later; a Core
+    /// sends [`Self::Unavailable`] in its place to an earlier minor.
+    #[error("the directory is missing")]
+    DirectoryMissing,
 }
 
 /// A GitHub repository named by a remote URL: the Pull Request lookup's `--repo` target.

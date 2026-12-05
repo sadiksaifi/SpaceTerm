@@ -163,6 +163,8 @@ pub(crate) const STATE: Registry = Registry {
         &[],
         // Generation 3 keeps each Workspace's Group in retained copies (ADR 0067).
         migration::client_files::WORKSPACE_GROUPS,
+        // Generation 4 remembers the Workspaces each attachment record saw (ADR 0068).
+        migration::client_files::WORKTREE_ADOPTION,
     ],
     files: &[STATE_RULES, migration::client_files::RULES],
 };

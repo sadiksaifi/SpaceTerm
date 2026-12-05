@@ -557,6 +557,41 @@ fn inventory() -> hierarchy::Inventory {
     }
 }
 
+#[test]
+fn a_peer_before_work_2_1_reads_a_missing_directory_as_unavailable() {
+    use crate::repository::RepositoryReadError;
+    use crate::version::ProtocolVersion;
+    let mut inventory = inventory();
+    let facts = &mut inventory.repositories.as_mut().unwrap().directories[0];
+    facts.failure = Some(RepositoryReadError::DirectoryMissing);
+    facts.repository.as_mut().unwrap().changes = Err(RepositoryReadError::DirectoryMissing);
+    let revision = InventoryRevision {
+        inventory,
+        next_sequence: 1,
+    };
+    let read = |work: ProtocolVersion| {
+        let facts = revision
+            .clone()
+            .for_work(work)
+            .inventory
+            .repositories
+            .unwrap()
+            .directories[0]
+            .clone();
+        (facts.failure, facts.repository.unwrap().changes.err())
+    };
+    let missing = Some(RepositoryReadError::DirectoryMissing);
+    let unavailable = Some(RepositoryReadError::Unavailable);
+    assert_eq!(
+        read(ProtocolVersion { major: 2, minor: 1 }),
+        (missing, missing)
+    );
+    assert_eq!(
+        read(ProtocolVersion { major: 2, minor: 0 }),
+        (unavailable, unavailable)
+    );
+}
+
 fn decoded_inventory(frames: &[Vec<u8>]) -> hierarchy::Inventory {
     let mut assembler = Assembler::default();
     let mut decoded = None;

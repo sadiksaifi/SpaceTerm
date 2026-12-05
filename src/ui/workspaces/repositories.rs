@@ -15,7 +15,9 @@ use std::sync::Arc;
 use std::time::Instant;
 
 use spaceterm_core::hierarchy::{Pane, Workspace};
-use spaceterm_core::repository::{ChangeCounting, DirectoryFacts, Snapshot, WorktreeInventory};
+use spaceterm_core::repository::{
+    ChangeCounting, DirectoryFacts, RepositoryReadError, Snapshot, WorktreeInventory,
+};
 
 use crate::repository_status::{
     ChangeState, Freshness, PullRequest, RemoteMachineKey, RepositoryKey, RepositoryMachine,
@@ -104,6 +106,11 @@ impl CoreRepositories {
         workspace: &Workspace,
     ) -> Option<spaceterm_core::repository::PinnedWorktree<'_>> {
         self.snapshot.as_ref()?.pinned_worktree(workspace)
+    }
+
+    /// What is missing of a Workspace's Pinned Directory. See [`pin_missing`].
+    pub(crate) fn pin_missing(&self, workspace: &Workspace) -> Option<bool> {
+        pin_missing(self.snapshot.as_ref()?, workspace)
     }
 
     /// Whether the server's git has placed a Workspace's Pinned Directory, so
@@ -198,6 +205,58 @@ fn pull_request_key(
 }
 
 /// The protected Repository Source Directory a server Pane reports.
+/// Whether git on the server removed the Worktree that held a Workspace's Pinned Directory:
+/// the pin's latest read failed, and a current listing of its repository from a directory whose
+/// read succeeded names that Worktree missing, or no longer names it. A failed read alone says
+/// nothing, since git can fail in a directory that still exists.
+pub(crate) fn pinned_worktree_missing(snapshot: &Snapshot, workspace: &Workspace) -> bool {
+    let Some((pin, read)) = workspace.pinned_directory.as_deref().and_then(|pin| {
+        let facts = snapshot
+            .facts(pin)
+            .filter(|facts| facts.failure.is_some())?;
+        Some((pin, facts.worktrees.as_ref()?))
+    }) else {
+        return false;
+    };
+    let Some(root) = read
+        .current
+        .and_then(|current| read.worktrees.get(current))
+        .map(|tree| &tree.root)
+    else {
+        return false;
+    };
+    snapshot
+        .directory_worktrees(pin)
+        .filter(|listing| !std::ptr::eq(*listing, read))
+        .is_some_and(|listing| {
+            listing
+                .worktrees
+                .iter()
+                .find(|tree| tree.root == *root)
+                .is_none_or(|tree| tree.missing)
+        })
+}
+
+/// What is missing of a Workspace's Pinned Directory, if anything. `Some(true)`: the Worktree it
+/// was in is gone, because [`pinned_worktree_missing`] says so, or the server found the pin gone
+/// and the pin was that Worktree's root. `Some(false)`: the server found the pin gone and nothing
+/// says its Worktree went with it, as for a deleted directory inside a Worktree that remains, or
+/// after a server restart. The sidebar and a Pane's screen both read this.
+pub(crate) fn pin_missing(snapshot: &Snapshot, workspace: &Workspace) -> Option<bool> {
+    if pinned_worktree_missing(snapshot, workspace) {
+        return Some(true);
+    }
+    let pin = workspace.pinned_directory.as_deref()?;
+    let facts = snapshot.facts(pin)?;
+    (facts.failure == Some(RepositoryReadError::DirectoryMissing)).then(|| {
+        facts
+            .worktrees
+            .as_ref()
+            .and_then(|read| read.worktrees.get(read.current?))
+            .is_some_and(|tree| tree.root == pin)
+    })
+}
+
 pub(crate) fn pane_directory(pane: &Pane) -> &Path {
     pane.repository_directory()
 }
@@ -635,6 +694,80 @@ mod tests {
             [PathBuf::from("/srv/app"), PathBuf::from("/srv/app-gone")],
             "with no surviving sibling, the last listing stays"
         );
+    }
+
+    #[test]
+    fn a_pin_whose_worktree_git_removed_or_marks_missing_should_present_it_missing() {
+        // The pin's last successful read placed it in the listed Worktree `/srv/app-gone`.
+        let failed = DirectoryFacts {
+            failure: Some(RepositoryReadError::Unavailable),
+            ..listing("/srv/app-gone", "/srv/app", &["/srv/app", "/srv/app-gone"])
+        };
+        let mut failed = failed;
+        failed.worktrees.as_mut().unwrap().current = Some(1);
+        let pinned = workspace_in(Some("/srv/app-gone"));
+        let missing = |directories: Vec<DirectoryFacts>| {
+            let mut repositories = CoreRepositories::default();
+            repositories.accept(Some(&snapshot(1, directories)), Instant::now());
+            repositories.pin_missing(&pinned) == Some(true)
+        };
+        let main = |listed: &[&str]| listing("/srv/app", "/srv/app", listed);
+
+        assert!(
+            missing(vec![failed.clone(), main(&["/srv/app"])]),
+            "removed"
+        );
+        let mut marked = main(&["/srv/app", "/srv/app-gone"]);
+        marked.worktrees.as_mut().unwrap().worktrees[1].missing = true;
+        assert!(missing(vec![failed.clone(), marked]), "prunable");
+        assert!(
+            !missing(vec![failed.clone(), main(&["/srv/app", "/srv/app-gone"])]),
+            "git still has it, so the read failed for another reason"
+        );
+        assert!(
+            !missing(vec![failed.clone()]),
+            "no current listing says anything"
+        );
+        let mut read = failed;
+        read.failure = None;
+        assert!(
+            !missing(vec![read, main(&["/srv/app"])]),
+            "the pin still reads"
+        );
+    }
+
+    #[test]
+    fn a_pin_the_server_found_gone_should_present_what_it_was_in() {
+        let pinned = workspace_in(Some("/srv/app-gone"));
+        let missing = |facts: DirectoryFacts| {
+            let mut repositories = CoreRepositories::default();
+            repositories.accept(Some(&snapshot(1, vec![facts])), Instant::now());
+            repositories.pin_missing(&pinned)
+        };
+        // Its last read placed it in a linked Worktree, as for a bare repository's only one.
+        let mut placed = listing("/srv/app-gone", "/srv/app.git", &["/srv/app-gone"]);
+        placed.worktrees.as_mut().unwrap().current = Some(0);
+        placed.failure = Some(RepositoryReadError::DirectoryMissing);
+        assert_eq!(missing(placed.clone()), Some(true));
+        // After a server restart, nothing says it was in a Worktree.
+        let restarted = DirectoryFacts {
+            directory: "/srv/app-gone".into(),
+            repository: None,
+            worktrees: None,
+            failure: Some(RepositoryReadError::DirectoryMissing),
+        };
+        assert_eq!(missing(restarted), Some(false));
+        // A directory gone inside a Worktree that remains is a missing directory.
+        let inside = workspace_in(Some("/srv/app-gone/src"));
+        let mut nested = listing("/srv/app-gone/src", "/srv/app.git", &["/srv/app-gone"]);
+        nested.worktrees.as_mut().unwrap().current = Some(0);
+        nested.failure = Some(RepositoryReadError::DirectoryMissing);
+        let mut repositories = CoreRepositories::default();
+        repositories.accept(Some(&snapshot(1, vec![nested])), Instant::now());
+        assert_eq!(repositories.pin_missing(&inside), Some(false));
+        // An ordinary failed read says nothing.
+        placed.failure = Some(RepositoryReadError::Unavailable);
+        assert_eq!(missing(placed), None);
     }
 
     /// A Workspace whose Root Pane starts in `/srv/app-gone`, beside a Tab in another repository.

@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 
 pub use spaceterm_protocol::hierarchy::*;
 
+mod adoption;
 mod groups;
 
 const MAX_OUTCOMES: usize = 32;
@@ -39,6 +40,8 @@ pub struct State {
     creator_boot: Option<Id>,
     /// Durable cleanup intent names original Sessions, never future replacements.
     session_ends: Option<CloseInventory>,
+    /// The Worktrees this Core has presented and the repositories it grouped (ADR 0068).
+    adoption: adoption::Adoption,
     /// The Terminal Sessions in which the host verified running work as it admits the next
     /// edit. It is never retained: each admission reads it afresh.
     #[serde(skip)]
@@ -60,6 +63,7 @@ impl State {
             sequence_floor: 0,
             creator_boot: None,
             session_ends: None,
+            adoption: Default::default(),
             working: Default::default(),
         }
     }
@@ -153,6 +157,7 @@ impl State {
             sequence_floor: 0,
             creator_boot: None,
             session_ends: None,
+            adoption: Default::default(),
             working: Default::default(),
         };
         state.validate()?;
@@ -263,6 +268,17 @@ impl State {
         path: PathBuf,
         named_at: u64,
     ) -> Result<Id, Refusal> {
+        self.add_pinned_worktree(creator, Some(source), root, path, named_at)
+    }
+    /// [`Self::add_worktree_workspace`], whose Workspace joins no Group without a `source`.
+    fn add_pinned_worktree(
+        &mut self,
+        creator: Option<Id>,
+        source: Option<Id>,
+        root: &Path,
+        path: PathBuf,
+        named_at: u64,
+    ) -> Result<Id, Refusal> {
         if self.full() {
             return Err(Refusal::Capacity);
         }
@@ -272,7 +288,7 @@ impl State {
             .inventory
             .workspaces
             .iter_mut()
-            .find(|w| w.id == source)
+            .find(|w| Some(w.id) == source)
         {
             Some(source) => {
                 if source.group.is_none() {
@@ -1075,6 +1091,7 @@ impl State {
             || self.devices.len() > MAX_DEVICES
             || self.sequence_floor == u64::MAX
             || self.devices.iter().map(|d| d.pending.len()).sum::<usize>() > MAX_OUTCOMES
+            || !self.valid_adoption()
         {
             return Err(invalid());
         }

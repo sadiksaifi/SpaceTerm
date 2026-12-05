@@ -90,6 +90,9 @@ pub struct WorkspaceHost {
     /// Revoked devices whose records wait for their Worktree write to settle before they are
     /// forgotten.
     forgetting: BTreeSet<Id>,
+    /// The git reading, organization revision and unheld readings adoption last ran on. It runs
+    /// again only when one changes.
+    adopted_on: Option<(Id, u64, u64, usize)>,
     /// The host's wake, and the deadline the host last received from a tick.
     ticker: Option<Arc<dyn spaceterm_core::connection::Wake>>,
     armed: Option<Instant>,
@@ -179,6 +182,7 @@ impl WorkspaceHost {
             preview_clear: None,
             waiting: Vec::new(),
             forgetting: BTreeSet::new(),
+            adopted_on: None,
             ticker: None,
             armed: None,
             rung: false,
@@ -305,6 +309,8 @@ impl WorkspaceHost {
         self.state.begin_boot(self.prototype.boot);
         self.fresh_panes.retain(|id| self.state.pane(*id).is_some());
         self.organization_prepared = record.is_some();
+        // A restored revision can repeat one adoption already ran on, whose result was lost.
+        self.adopted_on = None;
     }
     /// Applies runtime changes to the state and ends the processes durable deletions name. It
     /// runs on the tick, never on a request's path.
@@ -375,6 +381,20 @@ impl WorkspaceHost {
         }
         self.repositories.commands(commands, &next);
         self.repositories.update(&mut next);
+        // New Worktree's checkout appears to git before its Workspace does, and Remove Worktree
+        // closes Workspaces before git removes the checkout, so adoption waits for both.
+        let facts = self.repositories.facts();
+        let unheld = self.repositories.unheld();
+        let on = (
+            facts.boot,
+            facts.revision,
+            next.inventory.revision,
+            unheld.len(),
+        );
+        if self.adopted_on != Some(on) && next.pending_worktrees().is_empty() {
+            next.adopt_worktrees(facts, unheld, worktrees::unix_millis());
+            self.adopted_on = Some(on);
+        }
         if next != self.state {
             let revision = self.commit(next)?;
             self.retain_later(revision);

@@ -85,6 +85,75 @@ pub const WORKSPACE_GROUPS: &[super::Step] = &[
     },
 ];
 
+/// The step that carries these records to the format of Core data generation 4, under
+/// [ADR 0068](../../../../docs/adr/0068-adopt-every-worktree-of-a-presented-repository.md):
+/// the CLI state's generation 3 and the desktop state's generation 4.
+#[cfg(feature = "client")]
+pub const WORKTREE_ADOPTION: &[super::Step] = &[super::Step::Root(see_retained_inventory)];
+
+/// Attachment choices now remember the Workspaces the client's last inventory held. A client
+/// that chose its attachments starts from the retained copy of its last inventory beside them,
+/// for the same server and client, so a Workspace adopted before its next connection is new to
+/// it. Without a usable copy it remembers none, and its next inventory attaches nothing new.
+#[cfg(feature = "client")]
+fn see_retained_inventory(migration: &mut super::Migration<'_>) -> Result<(), super::Unmigratable> {
+    let records: Vec<String> = migration
+        .files
+        .keys()
+        .filter(|path| path.rsplit('/').next() == Some("attachments.json"))
+        .cloned()
+        .collect();
+    for path in records {
+        let sibling = match path.rsplit_once('/') {
+            Some((directory, _)) => format!("{directory}/inventory.json"),
+            None => "inventory.json".to_owned(),
+        };
+        let record = migration.files.get(&path).ok_or(super::Unmigratable)?;
+        let initialized = record
+            .pointer("/choices/initialized")
+            .and_then(serde_json::Value::as_bool)
+            .ok_or(super::Unmigratable)?;
+        let seen = migration
+            .files
+            .get(&sibling)
+            .filter(|_| initialized)
+            .and_then(|inventory| retained_workspaces(record, inventory))
+            .map_or(serde_json::Value::Null, |ids| serde_json::json!(ids));
+        migration
+            .files
+            .get_mut(&path)
+            .and_then(|record| record.get_mut("choices"))
+            .and_then(serde_json::Value::as_object_mut)
+            .ok_or(super::Unmigratable)?
+            .insert("seen".into(), seen);
+    }
+    Ok(())
+}
+
+/// The Workspaces of a retained inventory written for the same server and client as
+/// `attachments`, sorted, when it is usable.
+#[cfg(feature = "client")]
+fn retained_workspaces(
+    attachments: &serde_json::Value,
+    inventory: &serde_json::Value,
+) -> Option<Vec<crate::hierarchy::Id>> {
+    let same = |field: &str| {
+        attachments.get(field).is_some() && attachments.get(field) == inventory.get(field)
+    };
+    if !same("core") || !same("client") {
+        return None;
+    }
+    let mut ids = inventory
+        .pointer("/inventory/workspaces")?
+        .as_array()?
+        .iter()
+        .map(|workspace| serde_json::from_value(workspace.get("id")?.clone()).ok())
+        .collect::<Option<Vec<crate::hierarchy::Id>>>()?;
+    ids.sort_unstable();
+    ids.dedup();
+    (ids.len() <= crate::hierarchy::MAX_WORKSPACES).then_some(ids)
+}
+
 /// The Workspace order now keeps which Groups this client collapsed. An order from before Groups
 /// collapsed none.
 #[cfg(feature = "client")]
@@ -344,8 +413,74 @@ mod tests {
             });
             let migrated = apply("attachments.json", record);
             assert_eq!(migrated["choices"]["adopt_split_parts"], initialized);
+            let mut migration = super::super::Migration {
+                files: [("attachments.json".to_owned(), migrated)].into(),
+                credentials: &mut super::super::NoCredentials,
+                created: Vec::new(),
+                retired: Vec::new(),
+            };
+            see_retained_inventory(&mut migration).unwrap();
+            let mut migrated = migration.files.remove("attachments.json").unwrap();
             assert!(crate::attachments::readable(&migrated));
+            assert_eq!(
+                migrated["choices"]["seen"],
+                Value::Null,
+                "no retained inventory"
+            );
+            migrated["choices"].as_object_mut().unwrap().remove("seen");
+            assert!(
+                !crate::attachments::readable(&migrated),
+                "a record without the field is from before it"
+            );
         }
+    }
+
+    #[test]
+    fn a_client_that_chose_starts_from_its_retained_inventory() {
+        let attachments = |initialized: bool| {
+            json!({
+                "version": 1,
+                "core": id(7),
+                "client": id(8),
+                "choices": {
+                    "initialized": initialized,
+                    "next_generation": 0,
+                    "attached": [],
+                    "pending": [],
+                    "adopt_split_parts": false,
+                },
+            })
+        };
+        let inventory = |core: u8| {
+            json!({
+                "version": 1,
+                "core": id(core),
+                "client": id(8),
+                "inventory": { "revision": 4, "workspaces": [{ "id": id(3) }, { "id": id(2) }] },
+            })
+        };
+        let seen = |initialized: bool, core: u8| {
+            let mut migration = super::super::Migration {
+                files: [
+                    (
+                        "routes/a/attachments.json".to_owned(),
+                        attachments(initialized),
+                    ),
+                    ("routes/a/inventory.json".to_owned(), inventory(core)),
+                ]
+                .into(),
+                credentials: &mut super::super::NoCredentials,
+                created: Vec::new(),
+                retired: Vec::new(),
+            };
+            see_retained_inventory(&mut migration).unwrap();
+            let record = migration.files.remove("routes/a/attachments.json").unwrap();
+            assert!(crate::attachments::readable(&record));
+            record["choices"]["seen"].clone()
+        };
+        assert_eq!(seen(true, 7), json!([id(2), id(3)]));
+        assert_eq!(seen(true, 9), Value::Null, "another server's copy");
+        assert_eq!(seen(false, 7), Value::Null, "a client that never chose");
     }
 
     #[test]

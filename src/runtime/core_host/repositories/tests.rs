@@ -141,6 +141,7 @@ impl Reading {
             results,
             inputs,
             sent_sources,
+            sent_pins: Sources::new(),
         });
         Self {
             repositories,
@@ -176,7 +177,7 @@ impl Reading {
 }
 
 #[test]
-fn a_directory_deleted_during_discovery_reads_as_unavailable() {
+fn a_directory_deleted_during_discovery_reads_as_missing() {
     struct DeleteDuringDiscovery {
         directory: PathBuf,
         deleted: AtomicBool,
@@ -243,7 +244,7 @@ fn a_directory_deleted_during_discovery_reads_as_unavailable() {
         !tree.exists(),
         "the real child must delete the fixture directory"
     );
-    assert_eq!(facts.failure, Some(RepositoryReadError::Unavailable));
+    assert_eq!(facts.failure, Some(RepositoryReadError::DirectoryMissing));
 }
 
 /// Polls until `predicate` holds, and fails with `what` once the read looks stuck.

@@ -357,7 +357,10 @@ impl WorkspaceHost {
                         .map(|record| &record.mutation)
                     {
                         // Reserve capacity before Git starts, without publishing a speculative
-                        // Workspace.
+                        // Workspace, and room to remember the Worktree (ADR 0068).
+                        if !next.has_room_for_new_worktree() {
+                            return Err(Outcome::Limit);
+                        }
                         next.clone()
                             .add_worktree_workspace(Some(device), *workspace, root, path.clone(), 0)
                             .map_err(created_outcome)?;
@@ -448,9 +451,21 @@ impl WorkspaceHost {
                 {
                     let creator = control.creator(device, &self.inventory());
                     match path {
-                        Some(path) => next
-                            .add_worktree_workspace(creator, workspace, &root, path, unix_millis())
-                            .map_or_else(created_outcome, |target| Outcome::Accepted { target }),
+                        // Remembered with its Workspace, so killing that Workspace before git
+                        // lists the Worktree never brings an adopted one back (ADR 0068).
+                        Some(path) => match next.add_worktree_workspace(
+                            creator,
+                            workspace,
+                            &root,
+                            path.clone(),
+                            unix_millis(),
+                        ) {
+                            Ok(target) => {
+                                next.record_new_worktree(&root, &path);
+                                Outcome::Accepted { target }
+                            }
+                            Err(refusal) => created_outcome(refusal),
+                        },
                         None => Outcome::WorktreeFailed(Error::Interrupted),
                     }
                 } else {
@@ -489,7 +504,7 @@ fn created_outcome(refusal: Refusal) -> Outcome {
 }
 
 /// Now, in Unix milliseconds, as a Group's naming time.
-fn unix_millis() -> u64 {
+pub(super) fn unix_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {

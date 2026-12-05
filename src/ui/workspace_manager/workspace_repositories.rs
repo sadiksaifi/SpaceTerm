@@ -166,8 +166,24 @@ mod core_repositories {
             workspace_id: WorkspaceId,
             cx: &App,
         ) -> Option<SidebarBadge> {
-            let (_, directory) = self.workspace_row_source(workspace_id)?;
+            let (workspace, directory) = self.workspace_row_source(workspace_id)?;
+            if let Some(worktree) = self.pin_missing(workspace_id, workspace) {
+                return Some(SidebarBadge::Missing { worktree });
+            }
             SidebarBadge::from_view(&self.repository_view(workspace_id, directory, cx))
+        }
+
+        /// What the owning server found missing of a Workspace's Pinned Directory. See
+        /// [`crate::ui::workspaces::repositories::CoreRepositories::pin_missing`].
+        fn pin_missing(
+            &self,
+            workspace_id: WorkspaceId,
+            workspace: &CoreWorkspace,
+        ) -> Option<bool> {
+            self.binding
+                .owning(workspace_id)?
+                .repositories()
+                .pin_missing(workspace)
         }
 
         /// The collapsed title-bar chip's tooltip line for a Workspace.
@@ -176,7 +192,10 @@ mod core_repositories {
             workspace_id: WorkspaceId,
             cx: &App,
         ) -> Option<String> {
-            let (_, directory) = self.workspace_row_source(workspace_id)?;
+            let (workspace, directory) = self.workspace_row_source(workspace_id)?;
+            if let Some(worktree) = self.pin_missing(workspace_id, workspace) {
+                return Some(SidebarBadge::Missing { worktree }.text().to_owned());
+            }
             chip_tooltip_line(&self.repository_view(workspace_id, directory, cx))
         }
 

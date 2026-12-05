@@ -371,9 +371,11 @@ mod tests {
 
     fn migrated(mut organization: Value) -> Value {
         split(&mut organization, NOW).unwrap();
+        // Later generations carry the split file on to the format this build reads.
+        super::super::remember_no_worktrees(&mut organization).unwrap();
         assert!(
             crate::organization::readable(&organization),
-            "generation 3 reads the migrated file strictly"
+            "the current generation reads the migrated file strictly"
         );
         organization
     }
@@ -779,6 +781,7 @@ mod tests {
                         "attached": [{ "workspace": id(1), "generation": 1 }],
                         "pending": [],
                         "adopt_split_parts": true,
+                        "seen": null,
                     },
                 }),
             )

@@ -59,9 +59,29 @@ pub const REGISTRY: Registry = Registry {
             name: crate::organization::FILE,
             apply: worktree_workspaces::step,
         }],
+        // Generation 4 remembers the Worktrees the Core presented (ADR 0068).
+        &[super::Step::File {
+            name: crate::organization::FILE,
+            apply: remember_no_worktrees,
+        }],
     ],
     files: &[RULES],
 };
+
+/// Organization now remembers the Worktrees the Core presented and the repositories it grouped.
+/// Organization written before adoption remembers none, so the Core adopts every Worktree its
+/// pinned repositories list.
+fn remember_no_worktrees(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
+    record
+        .get_mut("shared")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or(super::Unmigratable)?
+        .insert(
+            "adoption".into(),
+            serde_json::json!({ "worktrees": [], "grouped": [] }),
+        );
+    Ok(())
+}
 
 /// The Core data root whose directory is `data`.
 pub fn store(data: &Path) -> DirectoryStore {
@@ -157,7 +177,9 @@ mod tests {
         let mut organization: serde_json::Value =
             serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
         worktree_workspaces::step(&mut organization).unwrap();
-        assert!(crate::organization::readable(&organization));
+        let mut current = organization.clone();
+        remember_no_worktrees(&mut current).unwrap();
+        assert!(crate::organization::readable(&current));
         let workspaces = organization["shared"]["inventory"]["workspaces"]
             .as_array()
             .unwrap();

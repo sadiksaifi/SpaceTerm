@@ -7,7 +7,7 @@ A Workspace that listed several Worktrees took one sidebar row and one position 
 - A Tab belongs to its Workspace only. A shell changing directory never moves a Tab or a Workspace between repositories or Worktrees.
 - New Worktree creates a Workspace pinned to the new Worktree. Its SpaceTerm Core gives it the Group of the Workspace it was created from. When that Workspace is in no Group, the Core forms a Group named after the repository and puts both Workspaces in it.
 - Remove Worktree deletes the Worktree's directory and kills every Workspace pinned at or inside it, after Close Confirmation names each of them. The Main Worktree cannot be removed.
-- A Worktree appears in the sidebar only as a Workspace. New Workspace on a Worktree's directory opens it.
+- A Worktree appears in the sidebar only as a Workspace. New Workspace on a Worktree's directory opens it. [ADR 0068](0068-adopt-every-worktree-of-a-presented-repository.md) gives every Worktree of a presented repository its Workspace, however it was made.
 - A Workspace's automatic name is its Pinned Directory's name, else its Root Pane's directory's name. A Main Worktree kept in a directory named `.bare` or `.git` takes its parent's name.
 
 ## Workspace Groups

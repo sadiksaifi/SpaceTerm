@@ -336,7 +336,7 @@ _Avoid_: shell token, session secret
 **Pull Request**: The open GitHub pull request whose head is a repository's current branch, found through the local GitHub CLI.
 _Avoid_: PR, merge request
 
-**Worktree**: One of a git repository's working trees. SpaceTerm presents each one as a Workspace pinned to its directory.
+**Worktree**: One of a git repository's working trees. SpaceTerm presents each one as a Workspace pinned to its directory, however it was made.
 _Avoid_: checkout, working copy
 
 **Main Worktree**: The Worktree git lists first, which holds the repository's own working tree. It cannot be removed.

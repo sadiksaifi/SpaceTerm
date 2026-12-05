@@ -119,6 +119,8 @@ fn machine_width(available: Pixels, name: Pixels, machine: Pixels) -> Option<Pix
 pub(super) struct RowRepository {
     pub(super) badge: SidebarBadge,
     pub(super) pull_request_paint: PullRequestPaint,
+    /// The warning color a missing Worktree or directory is drawn in.
+    pub(super) missing: crate::appearance::Color,
     /// Whether a Pull Request number is a link. A row that is closing or has left draws it as
     /// plain text, with no handler, tooltip or accessible role.
     pub(super) interactive: bool,
@@ -157,7 +159,9 @@ pub(super) fn detail(
                         crate::ui::tab_view::head_glyph_width(*glyph, &appearance, measure),
                         appearance.spacing(BRANCH_GLYPH_GAP),
                     ),
-                    SidebarBadge::PullRequest { .. } => (px(0.0), px(0.0)),
+                    SidebarBadge::PullRequest { .. } | SidebarBadge::Missing { .. } => {
+                        (px(0.0), px(0.0))
+                    }
                 };
                 spaceterm_ui::reserve_measured_width(
                     px(0.0),
@@ -249,6 +253,14 @@ fn render_repository(
             .text_color(secondary)
             .child(crate::ui::tab_view::render_head_glyph(*glyph, appearance))
             .child(div().min_w_0().truncate().child(text.clone()))
+            .into_any_element(),
+        SidebarBadge::Missing { .. } => div()
+            .id(("workspace-row-missing", id))
+            .debug_selector(move || format!("workspace-row-missing-{id}"))
+            .min_w_0()
+            .truncate()
+            .text_color(gpui_color(repository.missing))
+            .child(repository.badge.text().to_owned())
             .into_any_element(),
         SidebarBadge::PullRequest {
             text,
@@ -364,6 +376,7 @@ mod tests {
                     pull_request_paint: appearance
                         .colors
                         .pull_request(appearance.colors.panel_background),
+                    missing: appearance.colors.warning,
                     interactive: true,
                 }),
                 None,

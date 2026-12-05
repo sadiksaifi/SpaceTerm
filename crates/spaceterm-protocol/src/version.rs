@@ -12,8 +12,11 @@ pub struct ProtocolVersion {
 
 /// This build's work protocol version. Work 2.0 gives each Worktree its own Workspace and adds
 /// Workspace Groups under ADR 0067, and creates a Tab at a position under ADR 0042. It carries
-/// everything work 1.7 had and replaces work 1 in place.
-pub const WORK: ProtocolVersion = ProtocolVersion { major: 2, minor: 0 };
+/// everything work 1.7 had and replaces work 1 in place. Work 2.1 appends the
+/// `DirectoryMissing` repository read failure of [`MINOR_DIRECTORY_MISSING`] under ADR 0068.
+pub const WORK: ProtocolVersion = ProtocolVersion { major: 2, minor: 1 };
+/// The work minor that adds [`crate::repository::RepositoryReadError::DirectoryMissing`].
+pub const MINOR_DIRECTORY_MISSING: u16 = 1;
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
 
