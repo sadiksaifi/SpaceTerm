@@ -143,11 +143,18 @@ impl CorePaneHost {
         style: Option<PresentationStyle>,
         directory: ValidatedLocalDirectory,
     ) -> Result<Lease, Refusal> {
-        let grant = self.dormant.map(|dormant| (dormant.device, dormant.control_epoch));
+        let grant = self.dormant.map(|dormant| {
+            (
+                dormant.device,
+                dormant.attachment_generation,
+                dormant.control_epoch,
+            )
+        });
         let pane = self.start_session(size.unwrap_or(DEFAULT_SIZE), style, directory)?;
         // A restarted Session keeps the ended Pane's grant, so its epoch only moves on.
-        if let Some((device, epoch)) = grant {
+        if let Some((device, attachment, epoch)) = grant {
             pane.device = device;
+            pane.attachment_generation = attachment;
             pane.control_epoch = epoch;
         }
         let lease = pane.bind(device, connection, size, None)?;
@@ -205,6 +212,7 @@ impl CorePaneHost {
             active: None,
             input_owner: None,
             serial: 0,
+            effect_authority: (false, false),
             runtime,
             subscription,
             screen: None,
@@ -368,6 +376,10 @@ impl CorePaneHost {
             return Ok(());
         };
         if pane.ended {
+            // A zero exit closed the Pane; its runtime stays until its channels see the end.
+            if pane.end.is_none() && !pane.bindings.is_empty() {
+                return Err(Refusal::Missing);
+            }
             self.pane = None;
         } else if pane.failed {
             return Err(Refusal::Failed);
@@ -499,8 +511,8 @@ impl OwnedPane {
         if binding.semantics {
             self.accessibility.start();
         }
-        self.runtime
-            .client_effect_focus(Some(binding.focus == FocusTarget::Terminal));
+        let focused = binding.focus == FocusTarget::Terminal;
+        self.set_effect_focus(Some(focused));
         let resized = size != self.size;
         if resized {
             self.runtime.resize(geometry(size));
@@ -510,14 +522,30 @@ impl OwnedPane {
         Ok(resized)
     }
 
+    /// Sets the Terminal Session's input focus for the binding that owns input. It also moves
+    /// the clipboard authority, which [`Self::sync_effect_focus`] restores.
+    fn runtime_focus(&mut self, focused: bool) {
+        self.runtime.focus(focused);
+        self.effect_authority.1 = focused;
+    }
+
+    /// Sets the clipboard authority to `focus`, which cancels any pending clipboard request.
+    fn set_effect_focus(&mut self, focus: Option<bool>) {
+        self.runtime.client_effect_focus(focus);
+        self.effect_authority = (focus.is_some(), focus == Some(true));
+    }
+
     /// Native effects follow the Active Client's own Terminal Input Focus, never the focus of a
-    /// binding that only owns input, such as the CLI's.
-    fn sync_effect_focus(&self) {
+    /// binding that only owns input, such as the CLI's. Another client's focus change leaves an
+    /// unchanged authority alone, so the Active Client's pending clipboard request survives it.
+    fn sync_effect_focus(&mut self) {
         let focus = self
             .active
             .and_then(|active| self.bindings.iter().find(|b| b.lease.control == active))
             .map(|active| active.focus == FocusTarget::Terminal);
-        self.runtime.client_effect_focus(focus);
+        if (focus.is_some(), focus == Some(true)) != self.effect_authority {
+            self.set_effect_focus(focus);
+        }
     }
 
     /// The binding at `index` focused the Pane or wrote input to it: the Terminal Session follows
@@ -544,9 +572,12 @@ impl OwnedPane {
                 .resolve_paste(PasteConfirmationId::new(id), PasteDecision::Cancel);
         }
         self.runtime.cancel_application_pointer();
-        let binding = &self.bindings[index];
-        self.runtime.focus(binding.focus == FocusTarget::Terminal);
-        self.input_owner = Some(binding.lease.control);
+        let (focused, control) = {
+            let binding = &self.bindings[index];
+            (binding.focus == FocusTarget::Terminal, binding.lease.control)
+        };
+        self.runtime_focus(focused);
+        self.input_owner = Some(control);
         self.sync_effect_focus();
     }
 
@@ -570,7 +601,7 @@ impl OwnedPane {
             self.effects.clear();
             self.accessibility.end();
             self.runtime.release_core_accessibility();
-            self.runtime.client_effect_focus(None);
+            self.set_effect_focus(None);
         }
         if self.input_owner == Some(control) {
             self.runtime.cancel_application_pointer();
@@ -579,8 +610,7 @@ impl OwnedPane {
                 .and_then(|active| self.bindings.iter().find(|b| b.lease.control == active))
                 .map(|active| (active.lease.control, active.focus));
             self.input_owner = focus.map(|(control, _)| control);
-            self.runtime
-                .focus(focus.is_some_and(|(_, focus)| focus == FocusTarget::Terminal));
+            self.runtime_focus(focus.is_some_and(|(_, focus)| focus == FocusTarget::Terminal));
             self.sync_effect_focus();
         }
         self.apply_presentable();
@@ -654,9 +684,9 @@ impl OwnedPane {
         self.apply_presentable();
         self.accessibility.end();
         self.runtime.release_core_accessibility();
-        self.runtime.client_effect_focus(None);
+        self.set_effect_focus(None);
         self.effects.clear();
-        self.runtime.focus(false);
+        self.runtime_focus(false);
     }
 
     /// Ends the input state of the binding at `index` after its Input failed in the Terminal
@@ -671,7 +701,7 @@ impl OwnedPane {
         }
         if self.owns_input(index) {
             self.runtime.cancel_application_pointer();
-            self.runtime.focus(false);
+            self.runtime_focus(false);
         }
         if self.is_active(index) {
             self.effects.clear();
@@ -725,6 +755,7 @@ impl OwnedPane {
         if let FocusTarget::PasteConfirmation { id } = target {
             self.runtime
                 .focus_paste_confirmation(PasteConfirmationId::new(id));
+            self.effect_authority.1 = false;
         } else {
             // Even a new Terminal generation cancels approvals from a preceding local focus.
             if let Some(id) = self.bindings[index].pending_paste.take() {
@@ -733,16 +764,20 @@ impl OwnedPane {
             }
             if owner {
                 self.runtime.cancel_application_pointer();
-                self.runtime.focus(target == FocusTarget::Terminal);
+                self.runtime_focus(target == FocusTarget::Terminal);
             }
         }
         let binding = &mut self.bindings[index];
         binding.focus_generation = generation;
         binding.focus = target;
+        // The Active Client's own focus change cancels its pending effects, as any new focus
+        // generation does; another client's change leaves them alone.
         if self.is_active(index) {
             self.effects.clear();
+            self.set_effect_focus(Some(target == FocusTarget::Terminal));
+        } else {
+            self.sync_effect_focus();
         }
-        self.sync_effect_focus();
         Ok(Reply::Unchanged)
     }
 

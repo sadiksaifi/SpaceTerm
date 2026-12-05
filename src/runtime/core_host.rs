@@ -420,6 +420,10 @@ struct OwnedPane {
     input_owner: Option<[u8; 32]>,
     /// The Pane-wide serial of the last Input any binding wrote.
     serial: u32,
+    /// What the Terminal Session's clipboard authority holds: whether a client is connected for
+    /// effects, and whether its terminal is focused. Changing it cancels pending clipboard
+    /// requests, so the host changes it only when it differs from the Active Client's focus.
+    effect_authority: (bool, bool),
     runtime: TerminalRuntime,
     subscription: TerminalSubscription,
     screen: Option<Arc<ScreenSnapshot>>,

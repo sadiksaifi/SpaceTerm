@@ -74,8 +74,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     laptop.await_output("BACKHOME")?;
     println!("sharing-first typed again and sized the Pane back to 80 columns.");
 
-    laptop.close()?;
-    drop(desk);
+    // Only the Active Client closes its Pane directly; the desk typed last.
+    drop(laptop);
+    desk.close()?;
     cleanup.cleanup()?;
     support::done(&b, spaceterm_core::protocol::Operation::Shutdown)?;
     let _ = core.kill();
