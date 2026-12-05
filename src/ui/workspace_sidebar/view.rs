@@ -698,6 +698,15 @@ impl WorkspaceSidebar {
                         repository.map(|badge| text::RowRepository {
                             badge,
                             pull_request_paint,
+                            // A missing directory is a problem, so it warns as a Workspace
+                            // problem does, readable on the row's surface.
+                            missing: under_pointer(workspace_row_status_paint(
+                                row_colors.warning,
+                                highlighted,
+                                4.5,
+                                &row_colors,
+                            ))
+                            .normal,
                             // A row outside the list opens no Pull Request.
                             interactive: !detached,
                         }),

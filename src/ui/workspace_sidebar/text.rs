@@ -119,6 +119,8 @@ fn machine_width(available: Pixels, name: Pixels, machine: Pixels) -> Option<Pix
 pub(super) struct RowRepository {
     pub(super) badge: SidebarBadge,
     pub(super) pull_request_paint: PullRequestPaint,
+    /// The warning color a missing Worktree or directory is drawn in.
+    pub(super) missing: crate::appearance::Color,
     /// Whether a Pull Request number is a link. A row that is closing or has left draws it as
     /// plain text, with no handler, tooltip or accessible role.
     pub(super) interactive: bool,
@@ -257,7 +259,7 @@ fn render_repository(
             .debug_selector(move || format!("workspace-row-missing-{id}"))
             .min_w_0()
             .truncate()
-            .text_color(secondary)
+            .text_color(gpui_color(repository.missing))
             .child(repository.badge.text().to_owned())
             .into_any_element(),
         SidebarBadge::PullRequest {
@@ -374,6 +376,7 @@ mod tests {
                     pull_request_paint: appearance
                         .colors
                         .pull_request(appearance.colors.panel_background),
+                    missing: appearance.colors.warning,
                     interactive: true,
                 }),
                 None,
