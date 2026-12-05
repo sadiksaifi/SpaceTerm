@@ -781,6 +781,7 @@ mod tests {
                         "attached": [{ "workspace": id(1), "generation": 1 }],
                         "pending": [],
                         "adopt_split_parts": true,
+                        "seen": null,
                     },
                 }),
             )

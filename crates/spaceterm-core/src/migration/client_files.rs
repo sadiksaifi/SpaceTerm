@@ -363,9 +363,16 @@ mod tests {
                     "pending": [],
                 },
             });
-            let migrated = apply("attachments.json", record);
+            let mut migrated = apply("attachments.json", record);
             assert_eq!(migrated["choices"]["adopt_split_parts"], initialized);
+            see_nothing_yet(&mut migrated).unwrap();
             assert!(crate::attachments::readable(&migrated));
+            assert_eq!(migrated["choices"]["seen"], Value::Null);
+            migrated["choices"].as_object_mut().unwrap().remove("seen");
+            assert!(
+                !crate::attachments::readable(&migrated),
+                "a record without the field is from before it"
+            );
         }
     }
 
