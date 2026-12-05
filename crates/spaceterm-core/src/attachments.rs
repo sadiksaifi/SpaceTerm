@@ -189,10 +189,20 @@ impl Attachments {
         inventory: &Inventory,
         workspace: Option<Id>,
     ) -> Result<bool, CoreError> {
+        self.initialize_with(inventory, workspace, &std::collections::BTreeSet::new())
+    }
+    /// [`Self::initialize`], where `elsewhere` names the Groups this client presents through
+    /// attached Workspaces on its other Machines (see [`Self::reconcile_with`]).
+    pub fn initialize_with(
+        &self,
+        inventory: &Inventory,
+        workspace: Option<Id>,
+        elsewhere: &std::collections::BTreeSet<Id>,
+    ) -> Result<bool, CoreError> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.choices.initialized {
             drop(state);
-            self.reconcile(inventory)?;
+            self.reconcile_with(inventory, elsewhere)?;
             return Ok(false);
         }
         let mut next = state.choices.clone();
@@ -205,14 +215,24 @@ impl Attachments {
         next.initialized = true;
         state.save(next)?;
         drop(state);
-        self.reconcile(inventory)?;
+        self.reconcile_with(inventory, elsewhere)?;
         Ok(true)
     }
     /// Forget attachments to Workspaces the server no longer has. It attaches a Workspace that
     /// appeared since the last reconciled inventory where it joins what this client presents, and
     /// the split parts a client that predates Workspace Groups adopts once. A detached Workspace
     /// stays detached.
-    pub fn reconcile(&self, inventory: &Inventory) -> Result<(), CoreError> {
+    pub fn reconcile(&self, inventory: &Inventory) -> Result<bool, CoreError> {
+        self.reconcile_with(inventory, &std::collections::BTreeSet::new())
+    }
+    /// [`Self::reconcile`], where a Group in `elsewhere` also counts as presented: this client
+    /// has an attached member of it on another Machine, so a Group spanning Machines shows its
+    /// new members on this one too. Returns whether it attached a Workspace.
+    pub fn reconcile_with(
+        &self,
+        inventory: &Inventory,
+        elsewhere: &std::collections::BTreeSet<Id>,
+    ) -> Result<bool, CoreError> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = state.choices.clone();
         next.attached
@@ -230,20 +250,33 @@ impl Attachments {
             }
             next.adopt_split_parts = false;
         }
+        let mut attached = false;
         if next.initialized {
+            // A new pinned Workspace whose pin git has not placed yet stays unseen, so it is
+            // decided once the repository facts that would attach it arrive.
+            let mut undecided = Vec::new();
             if let Some(seen) = next.seen.take() {
-                let joining: Vec<Id> = inventory
+                let new: Vec<&crate::hierarchy::Workspace> = inventory
                     .workspaces
                     .iter()
-                    .filter(|w| !seen.contains(&w.id) && joins_presented(w, inventory, &next))
-                    .map(|w| w.id)
+                    .filter(|w| !seen.contains(&w.id))
                     .collect();
-                for workspace in joining {
-                    next.attach(workspace)?;
+                for workspace in new {
+                    if joins_presented(workspace, inventory, &next, elsewhere) {
+                        next.attach(workspace.id)?;
+                        attached = true;
+                    } else if !placed(workspace, inventory) {
+                        undecided.push(workspace.id);
+                    }
                 }
             }
             // Sorted, so a reordered inventory writes nothing.
-            let mut seen: Vec<Id> = inventory.workspaces.iter().map(|w| w.id).collect();
+            let mut seen: Vec<Id> = inventory
+                .workspaces
+                .iter()
+                .map(|w| w.id)
+                .filter(|id| !undecided.contains(id))
+                .collect();
             seen.sort_unstable();
             next.seen = Some(seen);
         }
@@ -257,7 +290,7 @@ impl Attachments {
                     .flat_map(move |t| t.panes.iter().map(move |p| (p.id, w.id)))
             })
             .collect();
-        Ok(())
+        Ok(attached)
     }
     pub fn changeable(&self) -> bool {
         !self.0.lock().unwrap_or_else(|e| e.into_inner()).blocked
@@ -451,13 +484,14 @@ pub struct PaneClaim {
     pub style: Option<crate::pane::PresentationStyle>,
 }
 
-/// Whether `workspace` joins what `choices` present: a Group with an attached member, or a
-/// repository with one, where a current listing of that repository names its Pinned Directory as
+/// Whether `workspace` joins what `choices` present: a Group with an attached member, on this
+/// Machine or in `elsewhere`, or a repository with one, where a current listing of that repository names its Pinned Directory as
 /// a Worktree, as a Worktree the Core adopted is pinned (ADR 0068).
 fn joins_presented(
     workspace: &crate::hierarchy::Workspace,
     inventory: &Inventory,
     choices: &Choices,
+    elsewhere: &std::collections::BTreeSet<Id>,
 ) -> bool {
     let attached = || {
         inventory
@@ -465,11 +499,10 @@ fn joins_presented(
             .iter()
             .filter(|w| choices.attached.iter().any(|a| a.workspace == w.id))
     };
-    if workspace
-        .group
-        .as_ref()
-        .is_some_and(|group| attached().any(|w| w.group.as_ref().map(|g| g.id) == Some(group.id)))
-    {
+    if workspace.group.as_ref().is_some_and(|group| {
+        elsewhere.contains(&group.id)
+            || attached().any(|w| w.group.as_ref().map(|g| g.id) == Some(group.id))
+    }) {
         return true;
     }
     let (Some(pin), Some(snapshot)) = (
@@ -489,6 +522,21 @@ fn joins_presented(
         .filter_map(|facts| facts.worktrees.as_ref())
         .filter(|listing| repositories.contains(listing.main_root.as_path()))
         .any(|listing| listing.worktrees.iter().any(|tree| tree.root == pin))
+}
+
+/// Whether git on the Workspace's Core has placed its Pinned Directory, so the repository facts
+/// that decide [`joins_presented`] have arrived. A Workspace without a pin has nothing to wait for.
+fn placed(workspace: &crate::hierarchy::Workspace, inventory: &Inventory) -> bool {
+    let Some(pin) = workspace.pinned_directory.as_deref() else {
+        return true;
+    };
+    inventory
+        .repositories
+        .as_ref()
+        .and_then(|snapshot| snapshot.facts(pin))
+        .is_some_and(|facts| {
+            facts.failure.is_some() || facts.repository.is_none() || facts.worktrees.is_some()
+        })
 }
 
 impl Choices {
@@ -755,6 +803,69 @@ mod tests {
         );
         assert!(!attachments.is_attached([3; 32]), "not new");
         assert!(!attachments.is_attached([4; 32]), "no Worktree of it");
+    }
+
+    #[test]
+    fn a_new_workspace_whose_pin_git_has_not_placed_is_decided_when_it_is() {
+        use crate::repository::{
+            DirectoryFacts, GitToolStatus, Snapshot, WorktreeHead, WorktreeInventory,
+            WorktreeRecord,
+        };
+        let mut before = grouped(&[(1, None, None)]);
+        before.workspaces[0].pinned_directory = Some("/srv/app".into());
+        let attachments = Attachments::memory();
+        attachments.initialize(&before, Some([1; 32])).unwrap();
+        // The Core restarted: the adopted Workspace arrives before any git facts.
+        let mut after = grouped(&[(1, None, None), (2, None, None)]);
+        after.workspaces[0].pinned_directory = Some("/srv/app".into());
+        after.workspaces[1].pinned_directory = Some("/srv/app-feature".into());
+        attachments.reconcile(&after).unwrap();
+        assert!(!attachments.is_attached([2; 32]));
+        let listing = WorktreeInventory {
+            main_root: "/srv/app".into(),
+            current: Some(0),
+            worktrees: ["/srv/app", "/srv/app-feature"]
+                .into_iter()
+                .map(|root| WorktreeRecord {
+                    root: root.into(),
+                    head: WorktreeHead::Branch("main".into()),
+                    locked: false,
+                    missing: false,
+                })
+                .collect(),
+        };
+        let read = |directory: &str| DirectoryFacts {
+            directory: directory.into(),
+            repository: None,
+            worktrees: Some(listing.clone()),
+            failure: None,
+        };
+        after.repositories = Some(Snapshot {
+            boot: [1; 32],
+            revision: 1,
+            git: GitToolStatus::Unknown,
+            directories: vec![read("/srv/app"), read("/srv/app-feature")],
+        });
+        attachments.reconcile(&after).unwrap();
+        assert!(attachments.is_attached([2; 32]));
+    }
+
+    #[test]
+    fn a_new_member_of_a_group_presented_on_another_machine_is_attached() {
+        let attachments = Attachments::memory();
+        // Nothing of this Machine is attached; Group 7 is presented on another Machine.
+        attachments
+            .initialize(&grouped(&[(1, Some(8), None)]), None)
+            .unwrap();
+        let after = grouped(&[(1, Some(8), None), (2, Some(7), None), (3, Some(9), None)]);
+        let elsewhere = std::collections::BTreeSet::from([[7; 32]]);
+        assert!(attachments.reconcile_with(&after, &elsewhere).unwrap());
+        assert!(attachments.is_attached([2; 32]));
+        assert!(!attachments.is_attached([3; 32]));
+        assert!(
+            !attachments.reconcile_with(&after, &elsewhere).unwrap(),
+            "attached once"
+        );
     }
 
     #[test]

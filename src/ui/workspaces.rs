@@ -2189,6 +2189,8 @@ mod core_workspaces {
         review: Option<WorkspaceCloseReview>,
         stale_closes: VecDeque<StaleClose>,
         attachments: spaceterm_core::attachments::Attachments,
+        /// The reading of git the attachments last reconciled with.
+        attachment_facts: Option<(Id, u64)>,
         retained_views: Option<crate::ui::client_view_state::RetainedClientViews>,
         /// This client's saved arrangement as it stands now: as read or last saved, with each
         /// Tab view moved to the Workspace the live inventory holds its Tab in.
@@ -2295,6 +2297,7 @@ mod core_workspaces {
                 review: None,
                 stale_closes: VecDeque::new(),
                 attachments: spaceterm_core::attachments::Attachments::memory(),
+                attachment_facts: None,
                 retained_views: None,
                 saved_views: None,
                 last_saved_view: None,
@@ -3198,6 +3201,17 @@ mod core_workspaces {
             self.workspaces.get(&workspace)
         }
 
+        /// The Workspace Groups this client presents on this Machine: those of its attached
+        /// Workspaces in the inventory the server published last.
+        pub(crate) fn presented_groups(&self) -> BTreeSet<Id> {
+            self.latest
+                .iter()
+                .flat_map(|inventory| &inventory.workspaces)
+                .filter(|workspace| self.attachments.is_attached(workspace.id))
+                .filter_map(|workspace| workspace.group.as_ref().map(|group| group.id))
+                .collect()
+        }
+
         pub(crate) fn contains_workspace(&self, workspace: WorkspaceId) -> bool {
             self.workspaces.contains_key(&workspace)
         }
@@ -3312,7 +3326,15 @@ mod core_workspaces {
         /// it rejected, because that draft is a person's work; only an answer this process asked
         /// for reports an acceptance the window may act on, so a publication from another client
         /// never moves the Active Workspace, Tab, or Pane.
+        #[cfg(test)]
         pub(crate) fn poll(&mut self) -> WorkspacePoll {
+            self.poll_with(&BTreeSet::new())
+        }
+
+        /// [`Self::poll`], where `elsewhere` names the Workspace Groups this client presents
+        /// through attached Workspaces on its other Machines, so a Group that spans Machines
+        /// shows a new member here too (ADR 0068).
+        pub(crate) fn poll_with(&mut self, elsewhere: &BTreeSet<Id>) -> WorkspacePoll {
             if let Some(core) = self.sessions.opener.connection() {
                 *self.edits.machine.borrow_mut() = Some(core);
             }
@@ -3382,7 +3404,10 @@ mod core_workspaces {
                 // A new client's first view presents the server's first Workspace. Retained
                 // choices, including a deliberately empty view, always win.
                 let initial = inventory.workspaces.first().map(|workspace| workspace.id);
-                match self.attachments.initialize(inventory, initial) {
+                match self
+                    .attachments
+                    .initialize_with(inventory, initial, elsewhere)
+                {
                     Ok(true) => poll.initial = initial,
                     Ok(false) => {}
                     Err(error) => {
@@ -3391,7 +3416,23 @@ mod core_workspaces {
                     }
                 }
                 self.revision = Some(revision(inventory));
+                self.attachment_facts = facts_revision(inventory);
                 poll.changed = true;
+            } else if let Some(inventory) = snapshot
+                .inventory
+                .as_ref()
+                .filter(|inventory| self.attachment_facts != facts_revision(inventory))
+                .filter(|_| !standing_in)
+            {
+                // Git facts that arrive after a new Workspace can still attach it.
+                self.attachment_facts = facts_revision(inventory);
+                match self.attachments.reconcile_with(inventory, elsewhere) {
+                    Ok(attached) => poll.changed |= attached,
+                    Err(error) => {
+                        self.attachment_error = Some(error);
+                        return poll;
+                    }
+                }
             }
             let completed = self.edits.pending.borrow_mut().take_completions();
             for completion in completed {
@@ -4296,6 +4337,14 @@ mod core_workspaces {
             };
             workspace == affected && confirmation.removes_workspace
         }
+    }
+
+    /// The reading of git an inventory carries, by its server boot and revision.
+    fn facts_revision(inventory: &Inventory) -> Option<(Id, u64)> {
+        inventory
+            .repositories
+            .as_ref()
+            .map(|snapshot| (snapshot.boot, snapshot.revision))
     }
 
     /// What one authoritative reading and its pending presentation changed.

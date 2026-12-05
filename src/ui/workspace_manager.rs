@@ -3053,10 +3053,17 @@ impl WorkspaceManager {
         // Binding a provisional Pane may replace its focus handle during reconciliation. Read
         // keyboard ownership first, so that replacement cannot erase the initiating close intent.
         let keyboard_before_reconciliation = window.focused(cx);
+        // A Group that spans Machines shows a new member here when another Machine presents it.
+        let elsewhere: std::collections::BTreeSet<_> = self
+            .binding
+            .iter()
+            .filter(|(other, _)| *other != key)
+            .flat_map(|(_, workspaces)| workspaces.presented_groups())
+            .collect();
         let Some(poll) = self
             .binding
             .get_mut(key)
-            .map(super::workspaces::Workspaces::poll)
+            .map(|workspaces| workspaces.poll_with(&elsewhere))
         else {
             return;
         };
