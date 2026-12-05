@@ -14,7 +14,7 @@ pub struct Generations {
 
 /// SpaceTerm Core's data root.
 #[rustfmt::skip]
-pub const CORE_DATA: Generations = Generations { oldest: 1, current: 3 };
+pub const CORE_DATA: Generations = Generations { oldest: 1, current: 4 };
 /// The CLI's state root, `clients/cli` under SpaceTerm Core's data root.
 #[rustfmt::skip]
 pub const CLI_STATE: Generations = Generations { oldest: 1, current: 2 };

@@ -375,6 +375,11 @@ impl WorkspaceHost {
         }
         self.repositories.commands(commands, &next);
         self.repositories.update(&mut next);
+        // New Worktree's checkout appears to git before its Workspace does, and Remove Worktree
+        // closes Workspaces before git removes the checkout, so adoption waits for both.
+        if next.pending_worktrees().is_empty() {
+            next.adopt_worktrees(self.repositories.facts(), worktrees::unix_millis());
+        }
         if next != self.state {
             let revision = self.commit(next)?;
             self.retain_later(revision);

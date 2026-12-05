@@ -205,6 +205,10 @@ impl CoreRepositories {
     pub(super) fn snapshot(&self) -> Snapshot {
         self.snapshot.clone()
     }
+    /// The latest reading of git, without copying it.
+    pub(super) fn facts(&self) -> &Snapshot {
+        &self.snapshot
+    }
     pub(super) fn update(&mut self, state: &mut State) {
         let mut sources = Sources::new();
         for workspace in &state.inventory.workspaces {

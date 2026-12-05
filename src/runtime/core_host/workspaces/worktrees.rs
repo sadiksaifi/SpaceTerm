@@ -489,7 +489,7 @@ fn created_outcome(refusal: Refusal) -> Outcome {
 }
 
 /// Now, in Unix milliseconds, as a Group's naming time.
-fn unix_millis() -> u64 {
+pub(super) fn unix_millis() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |since| {

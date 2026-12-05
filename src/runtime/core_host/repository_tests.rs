@@ -725,8 +725,16 @@ fn removal_revalidates_other_workspace_sessions_and_kills_the_workspaces_pinned_
             .all(|p| p.session.is_none())
     );
     let inventory = workspace_inventory(&mut host);
-    let survivors: Vec<_> = inventory.workspaces.iter().map(|w| w.id).collect();
-    assert_eq!(survivors, [unpinned]);
+    let survivors: Vec<_> = inventory
+        .workspaces
+        .iter()
+        .map(|w| (w.id, w.pinned_directory.as_deref()))
+        .collect();
+    // The Core adopted the Main Worktree when the repository was first presented, and it stays.
+    let [(first, None), (_, Some(main))] = survivors.as_slice() else {
+        panic!("unexpected survivors: {survivors:?}")
+    };
+    assert_eq!((*first, *main), (unpinned, git.0.as_path()));
     host.shutdown().unwrap();
 }
 
@@ -1206,6 +1214,78 @@ fn a_created_worktree_gets_a_workspace_pinned_to_gits_physical_directory_in_a_gr
     assert_eq!(
         Some(group.name.as_str()),
         git.0.file_name().and_then(|n| n.to_str())
+    );
+    host.shutdown().unwrap();
+}
+
+/// Waits until the owning server publishes an inventory that satisfies `predicate`.
+fn await_inventory(
+    host: &mut WorkspaceHost,
+    predicate: impl Fn(&spaceterm_core::hierarchy::Inventory) -> bool,
+) -> spaceterm_core::hierarchy::Inventory {
+    let until = Instant::now() + Duration::from_secs(12);
+    loop {
+        let inventory = workspace_inventory(host);
+        if predicate(&inventory) {
+            return inventory;
+        }
+        assert!(Instant::now() < until, "the inventory never settled");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_worktree_git_made_outside_spaceterm_gets_its_own_workspace_in_the_repositorys_group() {
+    let git = GitFixture::new();
+    let mut prototype = host();
+    prototype.directory = git.0.clone();
+    let mut host = WorkspaceHost::new(prototype);
+    let main = create_workspace(&mut host, 1);
+    pin_workspace(&mut host, 2, main, &git.0);
+    git_facts(&mut host, &git.0, |facts| {
+        facts.failure.is_none() && facts.worktrees.is_some()
+    });
+    // Outside the default Worktree location, as any tool may put it.
+    let elsewhere = git.0.join("elsewhere").join("feature");
+    git.git(&[
+        "worktree",
+        "add",
+        "-b",
+        "feature",
+        elsewhere.to_str().unwrap(),
+    ]);
+    let inventory = await_inventory(&mut host, |inventory| inventory.workspaces.len() == 2);
+    let [source, adopted] = inventory.workspaces.as_slice() else {
+        panic!("the Worktree has its own Workspace")
+    };
+    assert_eq!(source.id, main);
+    assert_eq!(adopted.pinned_directory.as_ref(), Some(&elsewhere));
+    assert_eq!(adopted.tabs.len(), 1);
+    assert_eq!(adopted.tabs[0].panes.len(), 1);
+    assert_eq!(adopted.tabs[0].panes[0].starting_directory, elsewhere);
+    assert_eq!(adopted.name, "feature");
+    let group = source.group.as_ref().expect("the source forms a Group");
+    assert_eq!(adopted.group.as_ref(), Some(group));
+
+    // git removing the Worktree keeps its Workspace, and making it again adopts nothing more.
+    git.git(&["worktree", "remove", elsewhere.to_str().unwrap()]);
+    git_facts(&mut host, &git.0, |facts| {
+        facts
+            .worktrees
+            .as_ref()
+            .is_some_and(|list| list.worktrees.len() == 1)
+    });
+    git.git(&["worktree", "add", elsewhere.to_str().unwrap(), "feature"]);
+    git_facts(&mut host, &git.0, |facts| {
+        facts
+            .worktrees
+            .as_ref()
+            .is_some_and(|list| list.worktrees.len() == 2)
+    });
+    let after = await_inventory(&mut host, |inventory| inventory.workspaces.len() >= 2);
+    assert_eq!(
+        after.workspaces.iter().map(|w| w.id).collect::<Vec<_>>(),
+        [main, adopted.id]
     );
     host.shutdown().unwrap();
 }
