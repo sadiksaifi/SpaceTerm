@@ -338,7 +338,17 @@ impl CorePaneHost {
                 Ok(()) => PaneEvent::Ended,
                 Err(_) => PaneEvent::Failed,
             };
-            self.pane = None;
+            // A zero exit closes the Pane. Each bound channel receives its final screen once, so
+            // the ended runtime stays until the last of them has observed it.
+            match &mut self.pane {
+                Some(pane) if matches!(event, PaneEvent::Ended) => {
+                    pane.unbind(lease.control);
+                    if pane.bindings.is_empty() {
+                        self.pane = None;
+                    }
+                }
+                _ => self.pane = None,
+            }
             return Observed::Gone {
                 last: observation
                     .screen

@@ -101,7 +101,7 @@ impl CorePaneHost {
                 Ok(Reply::Unchanged)
             }
             Request::GraphicsChunk { image, offset, .. } => {
-                Ok(Reply::GraphicsChunk(pane.graphics_chunk(image, offset)))
+                Ok(Reply::GraphicsChunk(pane.graphics_chunk(index, image, offset)))
             }
             Request::CompleteClipboard {
                 generation,
@@ -182,6 +182,9 @@ impl CorePaneHost {
                 }
                 Ok(Reply::Unchanged)
             }
+            // A channel closes its Pane directly only for its Active Client. Any other client
+            // closes through Close Confirmation (ADR 0023).
+            Request::Close { .. } if !active => Err(Refusal::Stale),
             Request::Close { .. } => {
                 pane.runtime
                     .shutdown_and_wait(Duration::from_secs(5))

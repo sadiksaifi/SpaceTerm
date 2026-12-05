@@ -1373,3 +1373,46 @@ fn reconnect_and_stale_generations_cannot_start_or_mutate_a_replacement() {
         "a closed Pane never starts again"
     );
 }
+
+/// A paste dialog's focus that arrives after another client took input changes nothing that
+/// client shares, and only the Active Client closes its Pane directly.
+#[test]
+fn a_stale_paste_focus_keeps_another_clients_paste_and_only_the_active_client_closes() {
+    let mut host = host();
+    let first = attach(&mut host, 1, true);
+    capture(&mut host, first, 2, "");
+    focus(&mut host, first, 1, FocusTarget::Terminal);
+    let abandoned = unsafe_paste(&mut host, first, 1);
+    let second = attach(&mut host, 2, false);
+    focus(&mut host, second, 1, FocusTarget::Terminal);
+    let waiting = unsafe_paste(&mut host, second, 1);
+    assert!(matches!(
+        host.request(
+            [1; 32],
+            first.connection,
+            Request::Focus {
+                lease: first,
+                generation: 1,
+                target: FocusTarget::PasteConfirmation { id: abandoned },
+            }
+        ),
+        Reply::Refused(Refusal::Stale)
+    ));
+    assert!(matches!(
+        host.request([1; 32], first.connection, Request::Close { lease: first }),
+        Reply::Refused(Refusal::Stale)
+    ));
+    assert!(matches!(
+        input(
+            &mut host,
+            second,
+            1,
+            InteractiveInput::ResolvePaste {
+                id: waiting,
+                confirm: true
+            }
+        ),
+        Reply::Paste(PasteOutcome::Written)
+    ));
+    host.shutdown().unwrap();
+}

@@ -442,3 +442,68 @@ fn a_selection_racing_a_shell_exit_leads_to_session_ended() {
     assert_eq!(session(&mut host, pane), None, "the selection started nothing");
     host.shutdown().unwrap();
 }
+
+/// A zero exit closes the Pane, and every client bound to it still receives its final screen.
+#[test]
+fn every_bound_client_receives_the_final_screen_of_a_zero_exit() {
+    let mut host = WorkspaceHost::new(host());
+    host.prepare_initial_organization().unwrap();
+    let pane = workspace_inventory(&mut host).workspaces[0].tabs[0].root_pane;
+    let desk = start(&mut host, 1, pane);
+    let Reply::Attached { lease: laptop } = select(&mut host, 2, pane, false) else {
+        panic!("the second client binds");
+    };
+    command(&mut host, 1, desk, "printf 'BYE\\n'; exit 0");
+    for (device, lease) in [(1, desk), (2, laptop)] {
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            host.tick(Instant::now());
+            if let crate::runtime::Observed::Gone { last, event } =
+                HostCommands::observe(&mut host, [device; 32], &lease)
+            {
+                assert!(matches!(event, PaneEvent::Ended));
+                assert!(last.is_some(), "client {device} received the final screen");
+                break;
+            }
+            assert!(Instant::now() < deadline, "the shell did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    host.shutdown().unwrap();
+}
+
+/// A client without a size, such as the CLI, starts an ended Session without taking the
+/// Active Client grant.
+#[test]
+fn a_start_session_without_a_size_keeps_the_active_client() {
+    let mut host = WorkspaceHost::new(host());
+    host.prepare_initial_organization().unwrap();
+    let inventory = workspace_inventory(&mut host);
+    let workspace = inventory.workspaces[0].id;
+    let pane = inventory.workspaces[0].tabs[0].root_pane;
+    let old = start(&mut host, 1, pane);
+    exit_with(&mut host, 1, old, "exit 3");
+    let core = host.prototype.boot;
+    let Reply::Attached { lease } = host.request(
+        [9; 32],
+        [9; 32],
+        Request::ClaimPane {
+            attachment: spaceterm_core::attachments::Attachment {
+                workspace,
+                generation: 1,
+            },
+            pane,
+            claim: AttachmentClaim::Start { core },
+            size: None,
+            style: None,
+        },
+    ) else {
+        panic!("Start Session without a size starts the Session");
+    };
+    assert_ne!(lease.session, old.session);
+    assert_eq!(
+        workspace_inventory(&mut host).close.unwrap().controls[0].owner,
+        [1; 32]
+    );
+    host.shutdown().unwrap();
+}

@@ -890,11 +890,11 @@ fn clearing_scrollback_keeps_the_epoch() {
     assert_eq!(after.oldest, after.total);
 }
 
-/// Typed input refuses a run; a Take Over mid-run ends it with `controlled`; a link lost
+/// Typed input refuses a run; another client's input mid-run leaves it running; a link lost
 /// between admission and finish is settled by `RunStatus`, and the command runs once.
 #[test]
 #[ignore = "starts a server and shells; run mise run cli:io:test"]
-fn runs_refuse_typed_input_and_survive_take_over_and_lost_links() {
+fn runs_refuse_typed_input_and_survive_other_input_and_lost_links() {
     let mut core = Core::start();
     let link = core.connect(1);
     let spare = core.connect(1);
@@ -1172,7 +1172,7 @@ fn stale_session_fences_leave_control_and_ended_sessions_unchanged() {
     let sent = send::send(
         &agent,
         &target,
-        &send_args(&["x", "--take-over", "--session", "eeeeeeee"]),
+        &send_args(&["x", "--session", "eeeeeeee"]),
         &mut std::io::empty(),
         Deadline::after(Some(Duration::from_secs(5))),
     );

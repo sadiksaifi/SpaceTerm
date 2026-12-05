@@ -1,5 +1,4 @@
-//! Terminal input and output for agents: `pane read`, `pane run`, `pane send` and
-//! `pane release`.
+//! Terminal input and output for agents: `pane read`, `pane run` and `pane send`.
 //!
 //! Each command acts on one Pane that targeting already resolved, over one link to its server.
 //! `read` observes and never claims. `run` and `send` claim with the running size and keep

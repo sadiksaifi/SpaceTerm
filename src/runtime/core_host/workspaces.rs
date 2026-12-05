@@ -590,10 +590,12 @@ impl WorkspaceHost {
         connection: Id,
         id: Id,
         attachment: Option<u64>,
-        size: PaneSize,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Reply, Refusal> {
-        size.validate().map_err(|_| Refusal::Unsupported)?;
+        if let Some(size) = size {
+            size.validate().map_err(|_| Refusal::Unsupported)?;
+        }
         let creator = self.state.pane(id).ok_or(Refusal::Missing)?.2.creator;
         let host = self.pane_host(id)?;
         if host.pane.is_some()
@@ -606,7 +608,7 @@ impl WorkspaceHost {
                 id,
                 Selection::Observe,
                 attachment,
-                Some(size),
+                size,
                 style,
             );
         }
@@ -903,7 +905,6 @@ impl WorkspaceHost {
                         if core != self.prototype.boot {
                             return Err(Refusal::Stale);
                         }
-                        let size = size.unwrap_or(DEFAULT_SIZE);
                         self.prepare(device, connection, id, generation, size, style)?
                     }
                 };

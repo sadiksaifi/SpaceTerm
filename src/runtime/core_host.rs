@@ -401,6 +401,8 @@ struct Binding {
     /// Whether the client demands terminal semantics, which only the Active Client receives.
     semantics: bool,
     serials: pane_host::Serials,
+    /// The image this client is fetching, pinned so each client finishes a coherent frame.
+    graphics_transfer: Option<(ActiveScreenSnapshot, Arc<crate::terminal::ImageSnapshot>)>,
 }
 struct OwnedPane {
     /// The Active Client. It stays while that client is disconnected, so no other client becomes
@@ -421,7 +423,6 @@ struct OwnedPane {
     runtime: TerminalRuntime,
     subscription: TerminalSubscription,
     screen: Option<Arc<ScreenSnapshot>>,
-    graphics_transfer: Option<(ActiveScreenSnapshot, Arc<crate::terminal::ImageSnapshot>)>,
     /// Whether an observer shows this Pane, which also makes its Terminal Session publish.
     observed: bool,
     ended: bool,
