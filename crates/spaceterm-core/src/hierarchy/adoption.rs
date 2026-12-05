@@ -36,23 +36,21 @@ pub(super) struct Adoption {
 struct KnownWorktree {
     repository: PathBuf,
     root: PathBuf,
-    /// Whether a listing has named it since it was remembered. New Worktree remembers its
-    /// Worktree before git's next listing names it, and an older listing must not forget it.
-    confirmed: bool,
 }
 
 impl State {
     /// Gives a Workspace to each Worktree of a presented repository that this Core has not
     /// presented before. A repository is presented while a Workspace is pinned in it and the latest
     /// read of that pin succeeded. `snapshot` is this Core's latest reading of git, and
-    /// `unpublished` names the directories whose latest reading it could not hold. Returns the
+    /// `unheld` names the directories whose held reading may be older than git's. Returns the
     /// Workspaces made.
     ///
     /// Every listing of the repository whose read succeeded and is held decides together,
     /// because a directory can report a listing older than another's. A Worktree is adopted only
-    /// while every one names it present, and a remembered Worktree is forgotten only once a
-    /// listing has named it and none names it present now, so a Worktree removed, or seen
-    /// missing, and then made again at its path is adopted again.
+    /// while every one names it present, and a remembered Worktree is forgotten only once held
+    /// listings exist and none names it present, so a Worktree removed, or seen missing, and then
+    /// made again at its path is adopted again. A Worktree write makes every held reading stale
+    /// until it is read again, so no listing older than the write decides.
     ///
     /// Each new Workspace is pinned at its Worktree with one Tab and one Root Pane. It joins the
     /// Group of the first pinned Workspace of the repository that has one. When none has, it forms
@@ -65,7 +63,7 @@ impl State {
     pub fn adopt_worktrees(
         &mut self,
         snapshot: &Snapshot,
-        unpublished: &BTreeSet<PathBuf>,
+        unheld: &BTreeSet<PathBuf>,
         named_at: u64,
     ) -> Vec<Id> {
         let facts: BTreeMap<&Path, &DirectoryFacts> = snapshot
@@ -93,29 +91,25 @@ impl State {
         let repositories: Vec<Repository> = self
             .presented_repositories(&facts)
             .into_iter()
-            .map(|(main, sources)| Repository::read(snapshot, unpublished, main, sources))
+            .map(|(main, sources)| Repository::read(snapshot, unheld, main, sources))
             .collect();
         for repository in &repositories {
             let main = &repository.main;
-            for known in &mut self.adoption.worktrees {
-                if known.repository == *main && repository.names_present_anywhere(&known.root) {
-                    known.confirmed = true;
-                }
+            // Without a held listing nothing says a Worktree went away.
+            if !repository.listings.is_empty() {
+                self.adoption.worktrees.retain(|known| {
+                    known.repository != *main || repository.names_present_anywhere(&known.root)
+                });
             }
-            self.adoption.worktrees.retain(|known| {
-                known.repository != *main
-                    || !known.confirmed
-                    || repository.names_present_anywhere(&known.root)
-            });
             for root in repository.present_anywhere() {
                 if presented.contains(root) {
-                    self.remember(main, root, true, MAX_KNOWN_WORKTREES - NEW_WORKTREE_RESERVE);
+                    self.remember(main, root, MAX_KNOWN_WORKTREES - NEW_WORKTREE_RESERVE);
                 }
             }
         }
         let unread = self.inventory.workspaces.iter().any(|workspace| {
             workspace.pinned_directory.as_deref().is_some_and(|pin| {
-                !unpublished.contains(pin)
+                !unheld.contains(pin)
                     && !facts.get(pin).is_some_and(|facts| {
                         facts.failure.is_some()
                             || facts.repository.is_none()
@@ -151,7 +145,7 @@ impl State {
                 };
                 match self.add_pinned_worktree(None, source, main, root.to_owned(), named_at) {
                     Ok(id) => {
-                        self.remember(main, root, true, MAX_KNOWN_WORKTREES);
+                        self.remember(main, root, MAX_KNOWN_WORKTREES);
                         if source.is_some() {
                             self.grouped(main);
                         }
@@ -169,8 +163,14 @@ impl State {
     /// `repository`, in the same change that makes its Workspace: it is never adopted again while
     /// git lists it, and its repository counts as grouped.
     pub fn record_new_worktree(&mut self, repository: &Path, root: &Path) {
-        self.remember(repository, root, false, MAX_KNOWN_WORKTREES);
+        self.remember(repository, root, MAX_KNOWN_WORKTREES);
         self.grouped(repository);
+    }
+
+    /// Whether New Worktree can record one more Worktree. Its write waits for room, so a
+    /// Worktree the person made always keeps its choice.
+    pub fn has_room_for_new_worktree(&self) -> bool {
+        self.adoption.worktrees.len() < MAX_KNOWN_WORKTREES
     }
 
     /// Each repository a Workspace's pin presents, by its Main Worktree, with those Workspaces in
@@ -210,14 +210,13 @@ impl State {
 
     /// Remembers a Worktree while the record holds fewer than `room`. No remembered choice is ever
     /// dropped to make room.
-    fn remember(&mut self, repository: &Path, root: &Path, confirmed: bool, room: usize) {
+    fn remember(&mut self, repository: &Path, root: &Path, room: usize) {
         if self.knows(repository, root) || self.adoption.worktrees.len() >= room {
             return;
         }
         self.adoption.worktrees.push(KnownWorktree {
             repository: repository.to_owned(),
             root: root.to_owned(),
-            confirmed,
         });
     }
 
@@ -285,14 +284,14 @@ struct Repository {
 impl Repository {
     fn read(
         snapshot: &Snapshot,
-        unpublished: &BTreeSet<PathBuf>,
+        unheld: &BTreeSet<PathBuf>,
         main: PathBuf,
         sources: Vec<Id>,
     ) -> Self {
         let mut held: Vec<(&Path, &WorktreeInventory)> = snapshot
             .directories
             .iter()
-            .filter(|facts| facts.failure.is_none() && !unpublished.contains(&facts.directory))
+            .filter(|facts| facts.failure.is_none() && !unheld.contains(&facts.directory))
             .filter_map(|facts| Some((facts.directory.as_path(), facts.worktrees.as_ref()?)))
             .filter(|(_, listing)| listing.main_root == main)
             .collect();
@@ -695,23 +694,64 @@ mod tests {
     fn an_older_listing_never_forgets_what_new_worktree_just_made() {
         let mut state = presented();
         let source = state.inventory.workspaces[0].id;
-        // New Worktree made FEATURE; the held listing predates it.
+        // New Worktree made FEATURE. The held listing predates the write, so it is unheld.
         let made = state
             .add_worktree_workspace(None, source, MAIN.as_ref(), FEATURE.into(), 1)
             .unwrap();
         state.record_new_worktree(MAIN.as_ref(), FEATURE.as_ref());
-        observe(&mut state, vec![read(MAIN, 0, vec![tree(MAIN)])]);
-        assert!(adopt(&mut state, 2).is_empty());
+        let stale = Snapshot {
+            boot: [1; 32],
+            revision: 1,
+            git: GitToolStatus::Unknown,
+            directories: vec![read(MAIN, 0, vec![tree(MAIN)])],
+        };
+        let unheld = BTreeSet::from([PathBuf::from(MAIN)]);
+        assert!(state.adopt_worktrees(&stale, &unheld, 2).is_empty());
         // The person kills it before git lists it.
         state.inventory.workspaces.retain(|w| w.id != made);
         state.names.retain(|n| n.workspace != made);
-        observe(&mut state, vec![read(MAIN, 0, vec![tree(MAIN)])]);
-        assert!(adopt(&mut state, 3).is_empty());
+        assert!(state.adopt_worktrees(&stale, &unheld, 3).is_empty());
         observe(
             &mut state,
             vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
         );
         assert!(adopt(&mut state, 4).is_empty(), "killed stays killed");
+    }
+
+    #[test]
+    fn a_new_worktree_removed_before_any_listing_is_adopted_when_made_again() {
+        let mut state = presented();
+        let source = state.inventory.workspaces[0].id;
+        let made = state
+            .add_worktree_workspace(None, source, MAIN.as_ref(), FEATURE.into(), 1)
+            .unwrap();
+        state.record_new_worktree(MAIN.as_ref(), FEATURE.as_ref());
+        state.inventory.workspaces.retain(|w| w.id != made);
+        state.names.retain(|n| n.workspace != made);
+        // A listing read after the write no longer names it: it was removed.
+        observe(&mut state, vec![read(MAIN, 0, vec![tree(MAIN)])]);
+        assert!(adopt(&mut state, 2).is_empty());
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        assert_eq!(adopt(&mut state, 3).len(), 1);
+    }
+
+    #[test]
+    fn without_a_held_listing_nothing_is_forgotten() {
+        let mut state = presented();
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        let feature = adopt(&mut state, 1)[0];
+        state.inventory.workspaces.retain(|w| w.id != feature);
+        state.names.retain(|n| n.workspace != feature);
+        let snapshot = state.inventory.repositories.take().unwrap();
+        let unheld = BTreeSet::from([PathBuf::from(MAIN)]);
+        state.adopt_worktrees(&snapshot, &unheld, 2);
+        assert!(state.knows(MAIN.as_ref(), FEATURE.as_ref()));
     }
 
     #[test]
@@ -795,11 +835,11 @@ mod tests {
             git: GitToolStatus::Unknown,
             directories: vec![held, stale],
         };
-        let unpublished = BTreeSet::from([
+        let unheld = BTreeSet::from([
             PathBuf::from("/private/tmp/notes"),
             PathBuf::from("/private/tmp/api/docs"),
         ]);
-        let adopted = state.adopt_worktrees(&snapshot, &unpublished, 2);
+        let adopted = state.adopt_worktrees(&snapshot, &unheld, 2);
         assert_eq!(adopted.len(), 1);
         assert!(state.workspace(other).is_some());
     }
@@ -811,7 +851,6 @@ mod tests {
             state.remember(
                 "/private/tmp/other".as_ref(),
                 format!("/private/tmp/o/{n}").as_ref(),
-                true,
                 MAX_KNOWN_WORKTREES,
             );
         }

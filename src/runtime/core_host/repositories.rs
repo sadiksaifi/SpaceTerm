@@ -64,6 +64,8 @@ impl Ring {
 enum Input {
     /// The directories subscribers see now.
     Sources(Sources),
+    /// The Pinned Directories among them, each watched while it exists.
+    Pins(Sources),
     /// Read these directories and their repositories' changes again.
     Reread(Sources),
     /// The watch set saw paths change. They wait in the supervisor's `Changed`.
@@ -80,6 +82,7 @@ struct Worker {
     results: mpsc::Receiver<(GitToolStatus, DirectoryFacts)>,
     inputs: mpsc::Sender<Input>,
     sent_sources: Sources,
+    sent_pins: Sources,
 }
 pub(super) struct CoreRepositories {
     subscribers: BTreeSet<Id>,
@@ -93,9 +96,12 @@ pub(super) struct CoreRepositories {
     commands: BTreeMap<Id, u64>,
     ring: Ring,
     watcher: Arc<dyn WatchSets>,
-    /// The directories whose latest reading the snapshot could not hold, so what it shows for
-    /// them may be older. Adoption decides nothing from them.
-    unpublished: BTreeSet<PathBuf>,
+    /// The directories whose latest reading the snapshot could not hold, or that a Worktree
+    /// write has made stale since, so what it shows for them may be older. Adoption decides
+    /// nothing from them.
+    unheld: BTreeSet<PathBuf>,
+    /// The Pinned Directories among the sources.
+    pins: Sources,
 }
 impl CoreRepositories {
     pub(super) fn new(boot: Id) -> Self {
@@ -113,7 +119,8 @@ impl CoreRepositories {
             commands: BTreeMap::new(),
             ring: Ring::default(),
             watcher: crate::platform::core_watch_sets(),
-            unpublished: BTreeSet::new(),
+            unheld: BTreeSet::new(),
+            pins: Sources::new(),
         }
     }
     /// The host's wake. Readers ring it when they have results or end.
@@ -127,7 +134,15 @@ impl Drop for CoreRepositories {
     }
 }
 impl CoreRepositories {
+    /// Reads every source again after a Worktree write. What the snapshot holds now predates the
+    /// write, so adoption decides nothing from it until each directory is read again.
     pub(super) fn refresh(&mut self) {
+        self.unheld.extend(
+            self.snapshot
+                .directories
+                .iter()
+                .map(|facts| facts.directory.clone()),
+        );
         self.stop();
     }
     pub(super) fn subscribe(&mut self, connection: Id) {
@@ -213,11 +228,18 @@ impl CoreRepositories {
     pub(super) fn facts(&self) -> &Snapshot {
         &self.snapshot
     }
-    /// The directories whose latest reading [`Self::facts`] could not hold.
-    pub(super) fn unpublished(&self) -> &BTreeSet<PathBuf> {
-        &self.unpublished
+    /// The directories whose latest reading [`Self::facts`] could not hold, or which a Worktree
+    /// write made stale and that have not been read since.
+    pub(super) fn unheld(&self) -> &BTreeSet<PathBuf> {
+        &self.unheld
     }
     pub(super) fn update(&mut self, state: &mut State) {
+        self.pins = state
+            .inventory
+            .workspaces
+            .iter()
+            .filter_map(|workspace| workspace.pinned_directory.clone())
+            .collect();
         let mut sources = Sources::new();
         for workspace in &state.inventory.workspaces {
             for tab in &workspace.tabs {
@@ -250,7 +272,7 @@ impl CoreRepositories {
         }
         if sources != self.sources {
             self.sources = sources;
-            self.unpublished
+            self.unheld
                 .retain(|directory| self.sources.contains(directory));
             self.snapshot
                 .directories
@@ -268,6 +290,11 @@ impl CoreRepositories {
                     .is_ok()
             {
                 worker.sent_sources.clone_from(&self.sources);
+            }
+            if worker.sent_pins != self.pins
+                && worker.inputs.send(Input::Pins(self.pins.clone())).is_ok()
+            {
+                worker.sent_pins.clone_from(&self.pins);
             }
             let finished = worker.handle.is_finished();
             for (git, mut facts) in worker.results.try_iter() {
@@ -310,6 +337,8 @@ impl CoreRepositories {
                 if old.is_some_and(|old| self.snapshot.directories[old] == facts)
                     && self.snapshot.git == git
                 {
+                    // The held reading is current again.
+                    self.unheld.remove(&facts.directory);
                     continue;
                 }
                 // Reject oversized publications before the authenticated transport allocates a frame.
@@ -324,9 +353,9 @@ impl CoreRepositories {
                 if serde_json::to_vec(&next).is_ok_and(|bytes| bytes.len() <= MAX_SNAPSHOT_BYTES) {
                     next.revision = next.revision.saturating_add(1);
                     self.snapshot = next;
-                    self.unpublished.remove(&directory);
+                    self.unheld.remove(&directory);
                 } else {
-                    self.unpublished.insert(directory);
+                    self.unheld.insert(directory);
                 }
             }
             if finished {
@@ -363,6 +392,7 @@ impl CoreRepositories {
                     results,
                     inputs,
                     sent_sources,
+                    sent_pins: Sources::new(),
                 });
             }
         }
@@ -561,9 +591,7 @@ impl GitDirectories {
     /// repository follows, so a surviving checkout lists it missing. A change inside a checkout
     /// that still exists concerns no read.
     fn vanished(&self, path: &Path) -> bool {
-        self.own != self.common
-            && path.starts_with(&self.root)
-            && std::fs::symlink_metadata(&self.root).is_err()
+        self.own != self.common && path.starts_with(&self.root) && !self.root.is_dir()
     }
     /// Whether a change at `path` can change facts read from this repository.
     fn concerns(&self, path: &Path) -> bool {
@@ -762,6 +790,7 @@ fn read_sources(sources: Sources, readers: Option<Readers>, status: GitToolStatu
             watching: BTreeMap::new(),
             unwatchable: BTreeMap::new(),
             changed,
+            pins: Sources::new(),
         };
         supervisor.set_sources(sources);
         supervisor.run(&receiver);
@@ -790,6 +819,9 @@ struct ReadSupervisor {
     /// Directories whose watch failed. They are not tried again while they stay requested.
     unwatchable: BTreeMap<PathBuf, bool>,
     changed: Arc<Mutex<Changed>>,
+    /// The Pinned Directories among the sources, each watched alone while it exists, so one
+    /// deleted outside git is read at once.
+    pins: Sources,
 }
 
 impl ReadSupervisor {
@@ -852,6 +884,14 @@ impl ReadSupervisor {
             if let Some(git) = &read.git {
                 git.watched(&mut requested);
             }
+        }
+        // Only while it exists, as for a linked Worktree's root.
+        for pin in self
+            .pins
+            .iter()
+            .filter(|pin| self.directories.contains_key(*pin) && pin.is_dir())
+        {
+            requested.entry(pin.clone()).or_insert(false);
         }
         let Some(watch) = &mut self.watch else {
             return;
@@ -952,6 +992,11 @@ impl ReadSupervisor {
                     self.set_sources(sources);
                     true
                 }
+                Input::Pins(pins) => {
+                    self.pins = pins.into_iter().take(MAX_DIRECTORIES).collect();
+                    self.rewatch();
+                    true
+                }
                 Input::Reread(directories) => {
                     // A change seen in one Worktree can change what its repository lists for
                     // the others, such as a Worktree deleted outside git.
@@ -986,13 +1031,23 @@ impl ReadSupervisor {
                         .filter(|git| paths.iter().any(|path| git.vanished(path)))
                         .map(|git| git.common.clone())
                         .collect();
+                    // A Pinned Directory deleted, or replaced by a file, outside git.
+                    let gone: BTreeSet<PathBuf> = self
+                        .pins
+                        .iter()
+                        .filter(|pin| {
+                            paths.iter().any(|path| path.starts_with(pin)) && !pin.is_dir()
+                        })
+                        .cloned()
+                        .collect();
                     self.reread(
-                        |_, read| {
-                            read.git.as_ref().is_some_and(|git| {
-                                unknown
-                                    || vanished.contains(&git.common)
-                                    || paths.iter().any(|path| git.concerns(path))
-                            })
+                        |directory, read| {
+                            gone.contains(directory)
+                                || read.git.as_ref().is_some_and(|git| {
+                                    unknown
+                                        || vanished.contains(&git.common)
+                                        || paths.iter().any(|path| git.concerns(path))
+                                })
                         },
                         |finished| finished.map_or(now, |finished| (finished + SETTLE).max(now)),
                     );

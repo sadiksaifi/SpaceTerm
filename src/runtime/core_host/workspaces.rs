@@ -309,6 +309,8 @@ impl WorkspaceHost {
         self.state.begin_boot(self.prototype.boot);
         self.fresh_panes.retain(|id| self.state.pane(*id).is_some());
         self.organization_prepared = record.is_some();
+        // A restored revision can repeat one adoption already ran on, whose result was lost.
+        self.adopted_on = None;
     }
     /// Applies runtime changes to the state and ends the processes durable deletions name. It
     /// runs on the tick, never on a request's path.
@@ -382,15 +384,15 @@ impl WorkspaceHost {
         // New Worktree's checkout appears to git before its Workspace does, and Remove Worktree
         // closes Workspaces before git removes the checkout, so adoption waits for both.
         let facts = self.repositories.facts();
-        let unpublished = self.repositories.unpublished();
+        let unheld = self.repositories.unheld();
         let on = (
             facts.boot,
             facts.revision,
             next.inventory.revision,
-            unpublished.len(),
+            unheld.len(),
         );
         if self.adopted_on != Some(on) && next.pending_worktrees().is_empty() {
-            next.adopt_worktrees(facts, unpublished, worktrees::unix_millis());
+            next.adopt_worktrees(facts, unheld, worktrees::unix_millis());
             self.adopted_on = Some(on);
         }
         if next != self.state {

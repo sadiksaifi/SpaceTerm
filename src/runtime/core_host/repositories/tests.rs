@@ -141,6 +141,7 @@ impl Reading {
             results,
             inputs,
             sent_sources,
+            sent_pins: Sources::new(),
         });
         Self {
             repositories,

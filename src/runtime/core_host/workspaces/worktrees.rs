@@ -357,7 +357,10 @@ impl WorkspaceHost {
                         .map(|record| &record.mutation)
                     {
                         // Reserve capacity before Git starts, without publishing a speculative
-                        // Workspace.
+                        // Workspace, and room to remember the Worktree (ADR 0068).
+                        if !next.has_room_for_new_worktree() {
+                            return Err(Outcome::Limit);
+                        }
                         next.clone()
                             .add_worktree_workspace(Some(device), *workspace, root, path.clone(), 0)
                             .map_err(created_outcome)?;

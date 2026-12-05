@@ -1343,6 +1343,28 @@ fn deleting_a_linked_checkout_outside_git_is_read_without_another_trigger() {
 }
 
 #[test]
+fn deleting_a_pinned_directory_outside_git_is_read_without_another_trigger() {
+    let git = GitFixture::new();
+    let pinned = git.0.join("docs");
+    std::fs::create_dir(&pinned).unwrap();
+    let mut prototype = host();
+    prototype.directory = git.0.clone();
+    let mut host = WorkspaceHost::new(prototype);
+    let workspace = create_workspace(&mut host, 1);
+    pin_workspace(&mut host, 2, workspace, &pinned);
+    git_facts(&mut host, &pinned, |facts| facts.failure.is_none());
+    // Reads settle, then no Pane is focused and no git directory changes.
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = workspace_inventory(&mut host);
+    std::thread::sleep(Duration::from_secs(3));
+    std::fs::remove_dir(&pinned).unwrap();
+    git_facts(&mut host, &pinned, |facts| {
+        facts.failure == Some(spaceterm_core::repository::RepositoryReadError::DirectoryMissing)
+    });
+    host.shutdown().unwrap();
+}
+
+#[test]
 fn creations_git_refuses_should_answer_why_without_creating_anything() {
     use spaceterm_core::{
         hierarchy::Outcome,
