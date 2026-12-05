@@ -535,6 +535,19 @@ impl GitDirectories {
         if worktrees.is_dir() {
             into.entry(worktrees).or_insert(false);
         }
+        // Deleting a linked Worktree's checkout outside git changes no git directory, so its
+        // root itself is watched, alone. See [`Self::vanished`].
+        if self.own != self.common {
+            into.entry(self.root.clone()).or_insert(false);
+        }
+    }
+    /// Whether a change at `path` removed this linked Worktree's checkout. Every read of its
+    /// repository follows, so a surviving checkout lists it missing. A change inside a checkout
+    /// that still exists concerns no read.
+    fn vanished(&self, path: &Path) -> bool {
+        self.own != self.common
+            && path.starts_with(&self.root)
+            && std::fs::symlink_metadata(&self.root).is_err()
     }
     /// Whether a change at `path` can change facts read from this repository.
     fn concerns(&self, path: &Path) -> bool {
@@ -950,10 +963,19 @@ impl ReadSupervisor {
                         &mut *self.changed.lock().unwrap_or_else(|e| e.into_inner()),
                     );
                     let now = Instant::now();
+                    let vanished: BTreeSet<PathBuf> = self
+                        .directories
+                        .values()
+                        .filter_map(|read| read.git.as_ref())
+                        .filter(|git| paths.iter().any(|path| git.vanished(path)))
+                        .map(|git| git.common.clone())
+                        .collect();
                     self.reread(
                         |_, read| {
                             read.git.as_ref().is_some_and(|git| {
-                                unknown || paths.iter().any(|path| git.concerns(path))
+                                unknown
+                                    || vanished.contains(&git.common)
+                                    || paths.iter().any(|path| git.concerns(path))
                             })
                         },
                         |finished| finished.map_or(now, |finished| (finished + SETTLE).max(now)),

@@ -1291,6 +1291,38 @@ fn a_worktree_git_made_outside_spaceterm_gets_its_own_workspace_in_the_repositor
 }
 
 #[test]
+fn deleting_a_linked_checkout_outside_git_is_read_without_another_trigger() {
+    let git = GitFixture::new();
+    // Outside the Main Worktree, whose own reads would otherwise notice it.
+    let outside = GitFixture(git.0.with_extension("outside"));
+    std::fs::create_dir(&outside.0).unwrap();
+    let tree = outside.0.join("linked");
+    git.git(&["worktree", "add", "-b", "linked", tree.to_str().unwrap()]);
+    let mut prototype = host();
+    prototype.directory = git.0.clone();
+    let mut host = WorkspaceHost::new(prototype);
+    let main = create_workspace(&mut host, 1);
+    pin_workspace(&mut host, 2, main, &git.0);
+    // Adoption gives the linked Worktree its Workspace, whose pin git then reads.
+    git_facts(&mut host, &tree, |facts| {
+        facts.failure.is_none() && facts.worktrees.is_some()
+    });
+    // Reads settle, then no Pane is focused and no git directory changes.
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = workspace_inventory(&mut host);
+    std::thread::sleep(Duration::from_secs(3));
+    std::fs::remove_dir_all(&tree).unwrap();
+    git_facts(&mut host, &git.0, |facts| {
+        facts.worktrees.as_ref().is_some_and(|list| {
+            list.worktrees
+                .iter()
+                .any(|record| record.root == tree && record.missing)
+        })
+    });
+    host.shutdown().unwrap();
+}
+
+#[test]
 fn creations_git_refuses_should_answer_why_without_creating_anything() {
     use spaceterm_core::{
         hierarchy::Outcome,
