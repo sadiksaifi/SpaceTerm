@@ -4,7 +4,7 @@ The SpaceTerm Core orders and validates shared mutations against its authoritati
 
 Independent Tab creation requests create distinct Tabs. A mutation targeting a killed Workspace fails without recreating it, and Worktree removal revalidates Git state and the affected terminal work before acting under [ADR 0019](0019-create-and-remove-worktrees-by-running-git.md). Shared state changes do not depend on which client has the affected Tab focused.
 
-Eligible connected interactions present optimistically throughout the client. After required Close Confirmation, a Pane or Tab disappears immediately, without loading, Takeover or reconnect presentation. A bounded ordered pending model preserves distinct rapid actions and dependencies, including a split in a pending new Tab. Pending presentation grants no terminal input authority, fabricates no output, and asserts no confirmed Core outcome. Connection establishment and other work with meaningful progress retain their loading presentation.
+Eligible connected interactions present optimistically throughout the client. After required Close Confirmation, a Pane or Tab disappears immediately, without loading or reconnect presentation. A bounded ordered pending model preserves distinct rapid actions and dependencies, including a split in a pending new Tab. Pending presentation grants no terminal input authority, fabricates no output, and asserts no confirmed Core outcome. Connection establishment and other work with meaningful progress retain their loading presentation.
 
 A direct close that names a live Terminal Session follows previously queued line submissions on the shared connection. Its Pane and Tab stay visible while SpaceTerm Core checks whether the close needs confirmation.
 

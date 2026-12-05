@@ -874,38 +874,3 @@ fn semantic_messages_are_encoded_one_per_turn() {
     }
     assert!(take(&outbox).is_none());
 }
-
-/// A peer that negotiated work 2.0 reads a missing directory as an unavailable one, and a work
-/// 2.1 peer reads it as missing (ADR 0068).
-#[test]
-fn an_inventory_carries_a_missing_directory_only_to_a_peer_that_reads_it() {
-    use crate::repository::{DirectoryFacts, GitToolStatus, RepositoryReadError, Snapshot};
-    let read = |work| {
-        let outbox = Outbox::new(Arc::new(|| {}), work);
-        let mut inventory = crate::hierarchy::State::empty().inventory;
-        inventory.repositories = Some(Snapshot {
-            boot: [1; 32],
-            revision: 1,
-            git: GitToolStatus::Unknown,
-            directories: vec![DirectoryFacts {
-                directory: "/srv/gone".into(),
-                repository: None,
-                worktrees: None,
-                failure: Some(RepositoryReadError::DirectoryMissing),
-            }],
-        });
-        outbox
-            .inventory(InventoryRevision {
-                inventory,
-                next_sequence: 1,
-            })
-            .unwrap();
-        let Some(CoreMessage::Inventory(revision)) = drain(&outbox).into_iter().next() else {
-            panic!("expected an inventory")
-        };
-        revision.inventory.repositories.unwrap().directories[0].failure
-    };
-    let work = |minor| crate::protocol::version::ProtocolVersion { major: 2, minor };
-    assert_eq!(read(work(0)), Some(RepositoryReadError::Unavailable));
-    assert_eq!(read(work(1)), Some(RepositoryReadError::DirectoryMissing));
-}

@@ -39,7 +39,7 @@ fn clipboard_reads_reply_to_the_originating_pty_and_do_not_block_screen_queries(
 }
 
 #[test]
-fn clipboard_completions_cannot_cross_focus_loss_takeover_or_disconnect() {
+fn clipboard_completions_cannot_cross_focus_loss_another_active_client_or_disconnect() {
     for invalidate in 0..3 {
         let mut host = host();
         let lease = attach(&mut host, 1, true);
@@ -58,16 +58,8 @@ fn clipboard_completions_cannot_cross_focus_loss_takeover_or_disconnect() {
             }
             1 => {
                 assert!(matches!(
-                    host.request(
-                        [2; 32],
-                        [2; 32],
-                        Request::TakeOver {
-                            target: lease.into(),
-                            size: size(),
-                            style: None
-                        }
-                    ),
-                    Reply::Attached { .. }
+                    host.select([2; 32], [2; 32], true, false, Some(size()), None),
+                    Ok(Reply::Attached { .. })
                 ));
             }
             _ => host.disconnected(lease.connection),
@@ -86,15 +78,9 @@ fn clipboard_completions_cannot_cross_focus_loss_takeover_or_disconnect() {
             Reply::Refused(Refusal::Stale)
         ));
         let current = if invalidate == 1 {
-            let Reply::Attached { lease } = host.request(
-                [1; 32],
-                [3; 32],
-                Request::TakeOver {
-                    target: lease.into(),
-                    size: size(),
-                    style: None,
-                },
-            ) else {
+            let Ok(Reply::Attached { lease }) =
+                host.select([1; 32], [3; 32], true, false, Some(size()), None)
+            else {
                 panic!()
             };
             lease
@@ -172,9 +158,57 @@ fn stale_native_events_and_absent_clients_never_acquire_a_later_grant() {
     assert!(matches!(
         host.observe([2; 32], &lease),
         Observed::Gone {
-            event: PaneEvent::Takeover(_),
+            event: PaneEvent::Failed,
             ..
         }
     ));
+    host.shutdown().unwrap();
+}
+
+/// Another client's focus change leaves the Active Client's pending clipboard read in place.
+#[test]
+fn another_clients_focus_change_keeps_the_active_clients_clipboard_read() {
+    let mut host = host();
+    let lease = attach(&mut host, 1, true);
+    focus(&mut host, lease, 1, FocusTarget::Terminal);
+    native_command(
+        &mut host,
+        lease,
+        1,
+        "set +m; stty raw -echo; printf '\\033[2J\\033[H\\033]52;c;?\\007'; dd bs=1 count=12 2>/dev/null | od -An -tx1 | tr -d ' \\n'; printf '\\r\\n'",
+    );
+    let [request] = effects(&mut host, lease, 1).try_into().unwrap();
+    let Ok(Reply::Attached { lease: other }) =
+        host.select([2; 32], [2; 32], false, false, Some(size()), None)
+    else {
+        panic!("another client binds");
+    };
+    // The other client's window loses focus, which moves no Active Client.
+    assert!(matches!(
+        host.request(
+            [2; 32],
+            [2; 32],
+            Request::Focus {
+                lease: other,
+                generation: 1,
+                target: FocusTarget::Unfocused,
+            }
+        ),
+        Reply::Unchanged
+    ));
+    assert!(matches!(
+        host.request(
+            [1; 32],
+            lease.connection,
+            Request::CompleteClipboard {
+                lease,
+                generation: 1,
+                id: request.id,
+                completion: Completion::Text("abc".into())
+            }
+        ),
+        Reply::Unchanged
+    ));
+    await_text(&mut host, lease, "1b5d35323b633b59574a6a07");
     host.shutdown().unwrap();
 }

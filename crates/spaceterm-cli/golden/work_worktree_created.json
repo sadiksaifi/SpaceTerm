@@ -1,7 +1,6 @@
 {
   "command": "worktree.create",
   "data": {
-    "control": "self",
     "directory": "/server/canonical/feature-new",
     "group": {
       "id": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
@@ -38,7 +37,7 @@
     "name": "fixture",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v2",
+  "schema": "spaceterm.cli.v3",
   "status": "ok",
   "warnings": []
 }

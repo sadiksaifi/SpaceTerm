@@ -49,10 +49,6 @@ pub(crate) enum CorePaneStatus {
     Connecting,
     Restored,
     Connected,
-    Takeover,
-    TakeoverReconnecting,
-    TakeoverFailed(CoreError),
-    TakingOver,
     Reconnecting,
     SessionEnded(pane::SessionEnd),
     Ended,
@@ -99,8 +95,6 @@ pub(crate) struct CorePaneState {
     retaining_input: Arc<AtomicBool>,
     /// Admission settles before a hidden Pane receives its input-enabling screen.
     admission: Mutex<Admission>,
-    /// Who controlled the Pane when the server last offered Take Over.
-    controller: Mutex<Option<pane::control::Controller>>,
     /// Why the Pane's Session ended, as the server last said, while nobody started a new one.
     session_end: Mutex<Option<pane::SessionEnd>>,
     retry: AtomicBool,
@@ -121,7 +115,8 @@ pub(crate) struct CorePaneState {
     /// a turn until the shell it started shows it is ready, fails or is cancelled.
     background: Mutex<Reservation>,
     created_start: Arc<AtomicBool>,
-    take_over: AtomicBool,
+    /// When a local interaction last asked SpaceTerm Core to make this client Active.
+    activated: Mutex<Option<std::time::Instant>>,
     start_restored: Arc<AtomicBool>,
     connection_recovery: Arc<Mutex<recovery::Recovery>>,
     /// Where this presentation leaves its view for the next one when its window closes.
@@ -163,7 +158,6 @@ impl CorePaneState {
             unsent_notice: Mutex::default(),
             retaining_input: Arc::default(),
             admission: Mutex::new(Admission::Pending),
-            controller: Mutex::default(),
             session_end: Mutex::default(),
             retry: AtomicBool::new(false),
             selected: Arc::default(),
@@ -174,7 +168,7 @@ impl CorePaneState {
             startup_quiet: AtomicBool::new(false),
             background: Mutex::new(Reservation::Idle),
             created_start: Arc::default(),
-            take_over: AtomicBool::new(false),
+            activated: Mutex::default(),
             start_restored: Arc::default(),
             connection_recovery: Arc::default(),
             retained_view: Arc::default(),
@@ -227,7 +221,7 @@ impl CorePaneState {
         *self.retained_view.lock().unwrap_or_else(|e| e.into_inner()) = Some(view);
     }
     /// Sends `hint` a data-free signal whenever the status, connection generation, directory
-    /// progress, controller, dormancy or start confirmation may have changed, so a view reads
+    /// progress, dormancy or start confirmation may have changed, so a view reads
     /// them on change instead of on a timer.
     pub(crate) fn observe(&self, hint: async_channel::Sender<()>) {
         self.changes.observe(hint);
@@ -242,13 +236,6 @@ impl CorePaneState {
     fn admission(&self, admission: Admission) {
         *self.admission.lock().unwrap_or_else(|e| e.into_inner()) = admission;
         self.changed();
-    }
-    /// Who controlled the Pane when the server last offered Take Over, if it ever did.
-    pub(crate) fn controller(&self) -> Option<pane::control::Controller> {
-        self.controller
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
     pub(crate) fn session_end(&self) -> Option<pane::SessionEnd> {
         *self.session_end.lock().unwrap_or_else(|e| e.into_inner())
@@ -280,7 +267,7 @@ impl CorePaneState {
     pub(crate) fn connection_generation(&self) -> u64 {
         self.connected_epoch.load(Ordering::Acquire)
     }
-    /// A bound creation requests one start under the creator's existing control grant.
+    /// A bound creation requests one start under the creator's existing Active Client grant.
     pub(crate) fn start_created(&self) {
         if !self.start_unconfirmed() {
             self.created_start.store(true, Ordering::Release);
@@ -580,13 +567,10 @@ impl CorePaneState {
     /// Asks this Pane's worker, which stopped reconnecting after a failure that needs the
     /// person, to connect once more, at most once per Core run, while the route reaches that
     /// run. A retained Pane whose worker gave up while its Core was replaced then still waits
-    /// for its background turn instead of staying unstarted. A Pane another client controlled
-    /// when its Core stopped connects again the same way, and only offers Take Over again.
-    /// Returns whether it asked.
+    /// for its background turn instead of staying unstarted. Returns whether it asked.
     pub(crate) fn rearm_background(&self) -> bool {
         let parked = match self.status() {
             CorePaneStatus::Failed(error) => error != CoreError::DirectoryUnavailable,
-            CorePaneStatus::TakeoverFailed(error) => error == CoreError::Stopped,
             _ => false,
         };
         if !parked {
@@ -613,7 +597,7 @@ impl CorePaneState {
                 || *self.admission.lock().unwrap_or_else(|e| e.into_inner()) != Admission::Granted)
             && matches!(
                 *status,
-                CorePaneStatus::Connecting | CorePaneStatus::Restored | CorePaneStatus::Takeover
+                CorePaneStatus::Connecting | CorePaneStatus::Restored
             )
         {
             self.selected.store(true, Ordering::Release);
@@ -706,7 +690,6 @@ impl CorePaneState {
                     | CorePaneStatus::SessionEnded(_)
                     | CorePaneStatus::Failed(CoreError::DirectoryUnavailable)
                     | CorePaneStatus::Reconnecting
-                    | CorePaneStatus::TakeoverReconnecting
             )
             && !self.directory_busy.swap(true, Ordering::AcqRel)
         {
@@ -758,35 +741,6 @@ impl CorePaneState {
             self.wake.notify();
             self.changed();
         }
-    }
-    pub(crate) fn take_over(&self) {
-        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-        if *status == CorePaneStatus::Takeover && !self.start_unconfirmed() {
-            // This action supersedes earlier selection; a later eligible selection stays queued.
-            self.selected.store(false, Ordering::Release);
-            *status = CorePaneStatus::TakingOver;
-            self.take_over.store(true, Ordering::Release);
-            self.retry.store(true, Ordering::Release);
-            self.wake.notify();
-            self.changed();
-        }
-    }
-    /// The server offered Take Over and named who controls the Pane. Every offer replaces the
-    /// last one, so the Takeover Screen follows control as it moves. A Take Over in progress
-    /// stays in progress until the server answers it.
-    fn offered_take_over(
-        &self,
-        controller: pane::control::Controller,
-        session_ended: Option<pane::SessionEnd>,
-    ) {
-        let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-        self.set_session_end(session_ended);
-        *self.controller.lock().unwrap_or_else(|e| e.into_inner()) = Some(controller);
-        if *status != CorePaneStatus::TakingOver {
-            *status = CorePaneStatus::Takeover;
-        }
-        drop(status);
-        self.changed();
     }
     fn invalidate(&self) -> u64 {
         self.reading
@@ -862,7 +816,7 @@ impl CorePaneState {
             .unwrap_or_else(|e| e.into_inner())
             .restart_expired(std::time::Instant::now())
     }
-    fn connection_failed(&self, error: CoreError, has_takeover: bool) -> bool {
+    fn connection_failed(&self, error: CoreError) -> bool {
         self.retaining_input.store(true, Ordering::Release);
         // An admitted server update refuses connections only until it resolves, so the Pane
         // keeps reconnecting on its backoff in every client, whoever started the update.
@@ -872,7 +826,6 @@ impl CorePaneState {
                 | CoreError::Protocol
                 | CoreError::NotRunning
                 | CoreError::StaleControl
-                | CoreError::Controlled
                 | CoreError::ActivationUnresolved
                 | CoreError::ServiceBusy
                 | CoreError::Direct(DirectError::Transport)
@@ -913,8 +866,7 @@ impl CorePaneState {
         };
         {
             let mut status = self.status.lock().unwrap_or_else(|e| e.into_inner());
-            // Take Over is scoped to the old control target. Unsent starts keep their intent.
-            self.take_over.store(false, Ordering::Release);
+            // Unsent starts keep their intent.
             if !retryable {
                 self.start_restored.store(false, Ordering::Release);
                 self.created_start.store(false, Ordering::Release);
@@ -927,10 +879,6 @@ impl CorePaneState {
             }
             *status = if error == CoreError::DirectoryUnavailable {
                 CorePaneStatus::Failed(error)
-            } else if has_takeover && retryable {
-                CorePaneStatus::TakeoverReconnecting
-            } else if has_takeover {
-                CorePaneStatus::TakeoverFailed(error)
             } else if retryable {
                 CorePaneStatus::Reconnecting
             } else {
@@ -959,9 +907,7 @@ impl CorePaneState {
         if matches!(
             *status,
             CorePaneStatus::Reconnecting
-                | CorePaneStatus::TakeoverReconnecting
                 | CorePaneStatus::Failed(CoreError::Direct(DirectError::Transport))
-                | CorePaneStatus::TakeoverFailed(CoreError::Direct(DirectError::Transport))
         ) && self
             .connection_recovery
             .lock()
@@ -987,12 +933,6 @@ impl CorePaneState {
         let mut reservation = self.reservation();
         match (*reservation, &status) {
             (_, CorePaneStatus::Restored | CorePaneStatus::Connecting) => {}
-            (
-                Reservation::Starting {
-                    session: Some(_), ..
-                },
-                CorePaneStatus::Takeover | CorePaneStatus::TakingOver,
-            ) => {}
             _ => *reservation = Reservation::Idle,
         }
         drop(reservation);
@@ -1022,11 +962,9 @@ impl CorePaneState {
         }
         {
             let mut interaction = self.interaction.lock().unwrap_or_else(|e| e.into_inner());
-            let mapping = Some(screen).filter(|mapping| {
-                interaction
-                    .requested_size
-                    .is_none_or(|size| size == mapping.size)
-            });
+            // A screen another client's size shaped maps as it is, so pointer input reaches the
+            // cells this client shows.
+            let mapping = Some(screen);
             let same_geometry = interaction
                 .screen
                 .zip(mapping)
@@ -1166,6 +1104,9 @@ enum Input {
     ),
     Resize(PaneSize),
     Style(pane::PresentationStyle),
+    /// An interaction that stays in this client, such as scrolling its Scrollback Cache, makes
+    /// it the Pane's Active Client.
+    Activate,
 }
 impl Input {
     fn eligible(&self, target: pane::FocusTarget) -> bool {
@@ -1190,7 +1131,7 @@ impl Input {
                             id: pending.wire_id,
                         })
             }
-            Self::Resize(_) | Self::Style(_) => true,
+            Self::Resize(_) | Self::Style(_) | Self::Activate => true,
         }
     }
 }
@@ -1231,7 +1172,6 @@ struct Interaction {
     target: pane::FocusTarget,
     screen: Option<ScreenMapping>,
     pointer_geometry_start: Option<PresentationGeneration>,
-    requested_size: Option<PaneSize>,
     application_pointer_active: bool,
     pending: Option<PendingPaste>,
     resolving: Option<ResolvingPaste>,
@@ -1247,7 +1187,6 @@ impl Default for Interaction {
             target: pane::FocusTarget::Unfocused,
             screen: None,
             pointer_geometry_start: None,
-            requested_size: None,
             application_pointer_active: false,
             pending: None,
             resolving: None,
@@ -1368,7 +1307,28 @@ impl PresentationHandle {
     fn send(&self, input: Input) {
         submit_input(&self.state, &self.input, input);
     }
+    /// Makes this client the Pane's Active Client for an interaction that stays local, such as
+    /// scrolling its Scrollback Cache or selecting text. A gesture asks at most once a second;
+    /// focus and input reaching SpaceTerm Core make the client Active on their own.
+    fn activate(&self) {
+        let now = std::time::Instant::now();
+        {
+            let mut activated = self
+                .state
+                .activated
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if activated.is_some_and(|last| now < last + ACTIVATE_INTERVAL) {
+                return;
+            }
+            *activated = Some(now);
+        }
+        self.send(Input::Activate);
+    }
 }
+
+/// How often local scrolling or selecting asks SpaceTerm Core to make this client Active.
+const ACTIVATE_INTERVAL: Duration = Duration::from_secs(1);
 
 fn pane_size(geometry: TerminalGeometry) -> PaneSize {
     let grid = geometry.grid();
@@ -1488,18 +1448,6 @@ impl TerminalSessionHandle for PresentationHandle {
     fn resize(&self, geometry: TerminalGeometry) {
         let size = pane_size(geometry);
         *self.geometry.lock().unwrap_or_else(|e| e.into_inner()) = geometry;
-        {
-            let mut interaction = self
-                .state
-                .interaction
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            interaction.requested_size = Some(size);
-            interaction.screen = interaction.screen.filter(|mapping| mapping.size == size);
-            if interaction.screen.is_none() {
-                interaction.pointer_geometry_start = None;
-            }
-        }
         *self.size.lock().unwrap_or_else(|e| e.into_inner()) = size;
         self.send(Input::Resize(size));
     }

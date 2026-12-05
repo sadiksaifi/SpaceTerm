@@ -1,5 +1,4 @@
-//! Terminal input and output for agents: `pane read`, `pane run`, `pane send` and
-//! `pane release`.
+//! Terminal input and output for agents: `pane read`, `pane run` and `pane send`.
 //!
 //! Each command acts on one Pane that targeting already resolved, over one link to its server.
 //! `read` observes and never claims. `run` and `send` claim with the running size and keep
@@ -16,8 +15,8 @@ pub mod start;
 mod tests;
 
 use crate::contract::{
-    Code, ControlledDetails, ControlledReason, Details, Failure, SessionDetails, SessionStateName,
-    TargetStep, Warning, from_core_error, from_fatal,
+    Code, Details, Failure, SessionDetails, SessionStateName, TargetStep, Warning, from_core_error,
+    from_fatal,
 };
 use spaceterm_core::connection::link::{CoreLink, LinkError, RequestError};
 use spaceterm_core::hierarchy::Id;
@@ -161,13 +160,6 @@ pub(crate) fn request_failure(error: RequestError) -> Failure {
 
 pub(crate) fn session_failure(code: Code, state: SessionStateName) -> Failure {
     Failure::with(code, Details::Session(SessionDetails { state }))
-}
-
-pub(crate) fn controlled(reason: ControlledReason) -> Failure {
-    Failure::with(
-        Code::Controlled,
-        Details::Controlled(ControlledDetails { reason }),
-    )
 }
 
 /// Sends one request and waits for its reply until `deadline`.

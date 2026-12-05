@@ -512,7 +512,6 @@ fn failure(error: CoreError) -> (&'static str, &'static str, bool) {
         ),
         // Terminal Session refusals reach this row only through a check, which another check
         // answers afresh.
-        CoreError::Controlled => ("In use", "settings-local-server-state-controlled", true),
         CoreError::SessionUnavailable | CoreError::StaleControl => (
             "Unavailable",
             "settings-local-server-state-session-unavailable",

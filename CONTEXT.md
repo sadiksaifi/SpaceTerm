@@ -105,11 +105,11 @@ _Avoid_: Update {Machine}
 
 **Unconfirmed Outcome**: An Original Operation whose dispatch SpaceTerm Core admitted and whose result could not be validated. Only resolving that same Original Operation settles it.
 
-**Client Identity**: A stable nonsecret identifier distinguishing one SpaceTerm Client's views, attachments, Pane control and operations.
+**Client Identity**: A stable nonsecret identifier distinguishing one SpaceTerm Client's views, attachments, Pane bindings and operations.
 
 **Agent Name**: A reusable name supplied at admission to derive an agent's Client Identity from its base Client Identity.
 
-**Client Name**: The person-readable name a SpaceTerm Client supplies when it connects, such as its computer's name, which other clients see while it controls or observes a Pane. It grants no authority.
+**Client Name**: The person-readable name a SpaceTerm Client supplies when it connects, such as its computer's name. It grants no authority.
 
 **Account-local Connection**: A connection authorized by the operating system as belonging to the account that owns SpaceTerm Core.
 
@@ -143,13 +143,9 @@ _Avoid_: Update {Machine}
 
 **Client View State**: A SpaceTerm Client's presentation choices for Core-owned work, including Workspace display order, Pane Layouts and Split ratios, Active Workspace, Active Tab, Focused Pane, Zoomed Pane, Selection, Terminal Find, and scroll position.
 
-**Controlling Client**: The SpaceTerm Client with authority to supply terminal input and terminal dimensions to a Pane.
+**Active Client**: The SpaceTerm Client whose focus last landed on a Pane or that last sent it input. The Pane's Terminal Session takes its size, and native effects go to it. Any client may use any Pane; none asks to become Active.
 
-**Observation**: A channel that reads a Pane's terminal presentation and Scrollback without control or native effects.
-
-**Take Over**: The action that replaces a Pane's Controlling Client.
-
-**Takeover Screen**: The Pane presentation shown to a desktop SpaceTerm Client that is not a Pane's Controlling Client, unless the Pane's Terminal Session ended. It names the Controlling Client, or says that no client controls the Pane.
+**Observation**: A channel that reads a Pane's terminal presentation and Scrollback without binding the Pane, writing input or receiving native effects.
 
 ## Settings
 

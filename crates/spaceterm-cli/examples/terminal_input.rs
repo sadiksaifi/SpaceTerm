@@ -233,24 +233,18 @@ fn main() -> Result<(), Box<dyn Error>> {
     let transferred = unsafe_paste(&resumed, 1)?;
     let b = connect(&second)?;
     let taken = attached(
-        support::claim(
-            &b,
-            pane,
-            AttachmentClaim::TakeOver {
-                target: resumed.lease().into(),
-            },
-            size(),
-        )?,
-        "takeover failed",
+        support::claim(&b, pane, AttachmentClaim::Select { explicit: true }, size())?,
+        "another client's selection failed",
     )?;
     let lease = taken.lease();
     assert_eq!(lease.session, resumed.lease().session);
     assert_ne!(lease.control, resumed.lease().control);
-    assert_eq!(
-        resumed.resolve_paste(1, transferred, true).err(),
-        Some(CoreError::StaleControl)
-    );
+    // The other client's focus moves input to it, which cancels this client's pending paste.
     taken.focus(1, FocusTarget::Terminal)?;
+    assert_eq!(
+        resumed.resolve_paste(1, transferred, true)?,
+        PasteOutcome::Stale
+    );
     assert_eq!(
         taken.resolve_paste(1, transferred, true)?,
         PasteOutcome::Stale
@@ -335,7 +329,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     support::done(&b, Operation::Shutdown)?;
     let _ = core.kill();
     println!(
-        "Protocol {major}: account-local clients verified PTY keys/IME, focus reports, paste approval/focus/reconnect/takeover fences, pointer/wheel, measured resize, controlling appearance, clipboard replies/refusal, Permission Requests and background attention."
+        "Protocol {major}: account-local clients verified PTY keys/IME, focus reports, paste approval/focus/reconnect/other-client fences, pointer/wheel, measured resize, controlling appearance, clipboard replies/refusal, Permission Requests and background attention."
     );
     Ok(())
 }

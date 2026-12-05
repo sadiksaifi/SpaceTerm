@@ -47,12 +47,21 @@ const PRESENTATION_INTERVAL: Duration = Duration::from_millis(100);
 /// What a claim asks of a Pane. Only `Start` starts a Session that ended in this server run.
 #[derive(Clone, Copy)]
 enum Selection {
-    /// Observes the Pane, which never acquires or starts it.
+    /// Binds the Pane without making the client Active, and never starts it. A client that is
+    /// already Active resumes.
     Observe,
-    /// Selects the Pane, which acquires it and starts a shell on first use.
+    /// Selects the Pane, which makes the client Active and starts a shell on first use.
     Select,
     /// Start Session.
     Start,
+}
+
+/// Who a claim binds: the client, its connection, and the Workspace Attachment it claims under
+/// when it names one.
+struct Claimant {
+    device: Id,
+    connection: Id,
+    attachment: Option<u64>,
 }
 
 impl Selection {
@@ -72,9 +81,7 @@ pub struct WorkspaceHost {
     repositories: super::repositories::CoreRepositories,
     state: State,
     panes: BTreeMap<Id, CorePaneHost>,
-    /// Distinct observer clients of each running Terminal Session, never retained.
-    observers: BTreeMap<Id, super::Observers>,
-    /// Pane identities introduced in this server run, independent of their control grants.
+    /// Pane identities introduced in this server run, independent of their Active Client grants.
     fresh_panes: BTreeSet<Id>,
     /// Retains organization off the lock. Absent until [`HostCommands::restore`].
     journal: Option<Arc<Journal>>,
@@ -174,7 +181,6 @@ impl WorkspaceHost {
             repositories,
             state,
             panes: BTreeMap::new(),
-            observers: BTreeMap::new(),
             fresh_panes: BTreeSet::new(),
             journal: None,
             sync,
@@ -414,7 +420,7 @@ impl WorkspaceHost {
                     .map(Box::new),
             );
         }
-        // Keep an exited runtime until its controller has observed its final screen, and a
+        // Keep an exited runtime until its clients have observed its final screen, and a
         // deleted Pane's process until its deletion is retained and the process stopped. An
         // exited shell's Pane leaves the state at once, but its host stays while a channel is
         // bound to it, so that channel still receives the final screen.
@@ -422,7 +428,9 @@ impl WorkspaceHost {
             if self.state.pane(*id).is_some() {
                 h.pane.is_some() || h.directory_unavailable || h.dormant.is_some()
             } else {
-                h.pane.as_ref().is_some_and(|p| !p.ended || p.connected)
+                h.pane
+                    .as_ref()
+                    .is_some_and(|p| !p.ended || !p.bindings.is_empty())
             }
         });
         self.attachment_generations.retain(|(_, workspace), _| {
@@ -436,11 +444,6 @@ impl WorkspaceHost {
     }
     fn inventory(&self) -> Inventory {
         let mut inventory = self.state.inventory.clone();
-        let names = self
-            .prototype
-            .names
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         for pane in inventory
             .workspaces
             .iter_mut()
@@ -452,26 +455,7 @@ impl WorkspaceHost {
                     .get(&pane.id)
                     .map_or_else(Default::default, CorePaneHost::close_activity),
             );
-            let observers = self
-                .panes
-                .get(&pane.id)
-                .and_then(|host| host.pane.as_ref())
-                .and_then(|live| self.observers.get(&live.lease.session));
-            pane.observers = observers.map_or_else(Default::default, |observers| {
-                let shown = observers
-                    .clients
-                    .iter()
-                    .take(spaceterm_core::hierarchy::MAX_OBSERVER_NAMES)
-                    .map(|client| names.name(*client))
-                    .collect::<Vec<_>>();
-                spaceterm_core::hierarchy::PaneObservers {
-                    others: u32::try_from(observers.clients.len() - shown.len())
-                        .unwrap_or(u32::MAX),
-                    names: shown,
-                }
-            });
         }
-        drop(names);
         let sessions = inventory
             .workspaces
             .iter()
@@ -483,7 +467,7 @@ impl WorkspaceHost {
                     .panes
                     .get(&pane.id)
                     .and_then(|host| host.pane.as_ref())
-                    .map(|pane| pane.lease.session),
+                    .map(|pane| pane.target.session),
             })
             .collect();
         inventory.repositories = Some(self.repositories.snapshot());
@@ -499,7 +483,7 @@ impl WorkspaceHost {
                     let host = self.panes.get(&pane.id);
                     let (owner, epoch, session) =
                         if let Some(live) = host.and_then(|h| h.pane.as_ref()) {
-                            (live.device, live.control_epoch, Some(live.lease.session))
+                            (live.device, live.control_epoch, Some(live.target.session))
                         } else if let Some(dormant) = host.and_then(|h| h.dormant) {
                             (dormant.device, dormant.control_epoch, None)
                         } else {
@@ -536,7 +520,6 @@ impl WorkspaceHost {
                 failed_directory_session: None,
                 dormant: None,
                 preview_cleared: None,
-                names: Arc::clone(&self.prototype.names),
                 notifier: self.prototype.notifier.clone(),
                 close_activity_demand: self.prototype.close_activity_demand,
                 session_context: self.prototype.session_context.clone(),
@@ -553,18 +536,26 @@ impl WorkspaceHost {
         }
         Ok(host)
     }
+    /// Binds `claimant` to Pane `id`. A passive selection resumes an Active Client only under
+    /// the Workspace Attachment the claimant names, when it names one.
     fn select(
         &mut self,
-        device: Id,
-        connection: Id,
+        claimant: Claimant,
         id: Id,
         selection: Selection,
-        size: PaneSize,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Reply, Refusal> {
-        size.validate().map_err(|_| Refusal::Unsupported)?;
-        let creator = self.state.pane(id).ok_or(Refusal::Missing)?.2.creator;
+        let Claimant {
+            device,
+            connection,
+            attachment,
+        } = claimant;
+        if let Some(size) = size {
+            size.validate().map_err(|_| Refusal::Unsupported)?;
+        }
         let fresh = self.fresh_panes.contains(&id);
+        let creator = self.state.pane(id).ok_or(Refusal::Missing)?.2.creator;
         let host = self.pane_host(id)?;
         // A Session that ended in this run keeps its Pane on Session Ended until someone chooses
         // Start Session. Selecting the Pane or opening its Tab only observes it.
@@ -573,37 +564,21 @@ impl WorkspaceHost {
             Selection::Select => host.dormant.is_none(),
             Selection::Start => true,
         };
-        if !explicit
-            && let Some(dormant) = host.dormant
-            && dormant.device != Some(device)
+        let resume = host.pane.as_ref().is_some_and(|pane| {
+            pane.device == Some(device)
+                && attachment
+                    .is_none_or(|generation| pane.attachment_generation == Some(generation))
+        });
+        let mut reply = host.select(device, connection, explicit, resume, size, style)?;
+        // The creator's reservation carries into the Session it started without becoming
+        // Active, such as an agent's, so its own idle Panes still close without confirmation.
+        if matches!(reply, Reply::Attached { .. })
+            && let Some(pane) = &mut host.pane
+            && pane.device.is_none()
+            && pane.control_epoch == 1
         {
-            return Ok(host.takeover(
-                PaneTarget {
-                    core: host.boot,
-                    session: id,
-                },
-                dormant.device,
-                device,
-            ));
+            pane.device = creator;
         }
-        if host.pane.is_none()
-            && host.dormant.is_none()
-            && creator.is_some_and(|owner| owner != device)
-        {
-            let target = PaneTarget {
-                core: host.boot,
-                session: id,
-            };
-            return Ok(host.takeover(target, creator, device));
-        }
-        // Passive subscriptions may resume existing grants, but cannot acquire or start work.
-        if !explicit
-            && let Some(pane) = &host.pane
-            && pane.device != Some(device)
-        {
-            return Ok(host.takeover(pane.lease.into(), pane.device, device));
-        }
-        let mut reply = host.select(device, connection, explicit, size, style)?;
         if let Reply::Restored {
             fresh: reply_fresh,
             session_ended,
@@ -614,30 +589,43 @@ impl WorkspaceHost {
         }
         Ok(reply)
     }
-    /// Starts the first Session of a retained Pane in the background, with no client holding
-    /// its control, so a client prepares the Panes the person is likely to use without taking
-    /// them (ADR 0022). Only an unclaimed Pane with nothing running and no ended Session in this
-    /// run starts; anything else is observed as a plain selection observes it. A Pane another
+    /// Starts the first Session of a retained Pane in the background and binds the client
+    /// without making it Active, so a client prepares the Panes the person is likely to use
+    /// without resizing them (ADR 0069). Only a Pane with nothing running and no ended Session
+    /// in this run starts; anything else is bound as a passive selection binds it. A Pane another
     /// client created stays theirs to start.
     fn prepare(
         &mut self,
         device: Id,
         connection: Id,
         id: Id,
-        size: PaneSize,
+        attachment: Option<u64>,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Reply, Refusal> {
-        size.validate().map_err(|_| Refusal::Unsupported)?;
+        if let Some(size) = size {
+            size.validate().map_err(|_| Refusal::Unsupported)?;
+        }
         let creator = self.state.pane(id).ok_or(Refusal::Missing)?.2.creator;
         let host = self.pane_host(id)?;
         if host.pane.is_some()
             || host.dormant.is_some()
             || creator.is_some_and(|owner| owner != device)
         {
-            return self.select(device, connection, id, Selection::Observe, size, style);
+            return self.select(
+                Claimant {
+                    device,
+                    connection,
+                    attachment,
+                },
+                id,
+                Selection::Observe,
+                size,
+                style,
+            );
         }
-        let lease = host.start_unclaimed(connection, size, style)?;
-        Ok(host.takeover(lease.into(), None, device))
+        let lease = host.start_unclaimed(device, connection, size, style)?;
+        Ok(Reply::Attached { lease })
     }
     fn repair_directory(
         &mut self,
@@ -645,23 +633,30 @@ impl WorkspaceHost {
         connection: Id,
         target: pane::directories::Target,
         replacement: Option<std::path::PathBuf>,
-        size: PaneSize,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Reply, Refusal> {
-        size.validate().map_err(|_| Refusal::Unsupported)?;
+        if let Some(size) = size {
+            size.validate().map_err(|_| Refusal::Unsupported)?;
+        }
         if target.boot != self.prototype.boot {
             return Err(Refusal::Stale);
         }
         let id = target.pane;
         if self.pane_host(id)?.pane.is_some() {
-            return self.select(device, connection, id, Selection::Observe, size, style);
+            return self.select(
+                Claimant {
+                    device,
+                    connection,
+                    attachment: None,
+                },
+                id,
+                Selection::Observe,
+                size,
+                style,
+            );
         }
-        let (_, _, pane) = self.state.pane(id).ok_or(Refusal::Missing)?;
         let host = self.panes.get(&id).ok_or(Refusal::Missing)?;
-        let controller = host.dormant.map_or(pane.creator, |dormant| dormant.device);
-        if controller.is_some_and(|controller| controller != device) {
-            return self.select(device, connection, id, Selection::Observe, size, style);
-        }
         if target.original
             != host
                 .identity
@@ -748,7 +743,7 @@ impl WorkspaceHost {
             revision,
         })
     }
-    /// Sends `Effect::Reveal` for work created for an origin Pane's Controlling Client, on the
+    /// Sends `Effect::Reveal` for work created for an origin Pane's Active Client, on the
     /// origin Pane's channel only. The client decides whether to show it.
     fn reveal(&mut self, record: &RetainedOutcome) {
         let Some(CreateControl::OriginController { pane: origin }) =
@@ -762,7 +757,7 @@ impl WorkspaceHost {
         let Some(placement) = self.state.inventory.placement(target) else {
             return;
         };
-        // The created Pane's controller is the origin's, revalidated at commit.
+        // The created Pane's Active Client is the origin's, revalidated at commit.
         let Some(controller) = self
             .state
             .pane(placement.pane)
@@ -852,7 +847,7 @@ impl WorkspaceHost {
                 replacement,
                 size,
                 style,
-            } => self.repair_directory(device, connection, target, replacement, size, style),
+            } => self.repair_directory(device, connection, target, replacement, Some(size), style),
             Request::ClaimPane {
                 attachment,
                 pane: id,
@@ -860,7 +855,9 @@ impl WorkspaceHost {
                 size,
                 style,
             } => {
-                size.validate().map_err(|_| Refusal::Unsupported)?;
+                if let Some(size) = size {
+                    size.validate().map_err(|_| Refusal::Unsupported)?;
+                }
                 let workspace = self.state.pane(id).ok_or(Refusal::Missing)?.0.id;
                 if workspace != attachment.workspace || attachment.generation == 0 {
                     return Err(Refusal::Stale);
@@ -873,30 +870,7 @@ impl WorkspaceHost {
                     return Err(Refusal::Stale);
                 }
                 generations.0 = attachment.generation;
-                let host = self.pane_host(id)?;
-                if matches!(claim, AttachmentClaim::Select { explicit: false })
-                    && let Some(dormant) = host.dormant
-                    && dormant.device == Some(device)
-                    && dormant.attachment_generation != Some(attachment.generation)
-                {
-                    return Ok(host.takeover(
-                        PaneTarget {
-                            core: host.boot,
-                            session: id,
-                        },
-                        dormant.device,
-                        device,
-                    ));
-                }
-                // A new attachment observes an old grant without resuming it. Selection can only
-                // acquire unclaimed work; Take Over remains explicit.
-                if matches!(claim, AttachmentClaim::Select { explicit: false })
-                    && let Some(pane) = &host.pane
-                    && pane.device == Some(device)
-                    && pane.attachment_generation != Some(attachment.generation)
-                {
-                    return Ok(host.takeover(pane.lease.into(), pane.device, device));
-                }
+                let generation = Some(attachment.generation);
                 let reply = match claim {
                     AttachmentClaim::Repair {
                         target,
@@ -907,65 +881,51 @@ impl WorkspaceHost {
                         }
                         self.repair_directory(device, connection, target, replacement, size, style)?
                     }
-                    AttachmentClaim::Select { explicit } => {
-                        self.select(device, connection, id, Selection::of(explicit), size, style)?
-                    }
+                    AttachmentClaim::Select { explicit } => self.select(
+                        Claimant {
+                            device,
+                            connection,
+                            attachment: generation,
+                        },
+                        id,
+                        Selection::of(explicit),
+                        size,
+                        style,
+                    )?,
                     AttachmentClaim::Start { core } => {
                         if core != self.prototype.boot {
                             return Err(Refusal::Stale);
                         }
-                        self.select(device, connection, id, Selection::Start, size, style)?
+                        let host = self.pane_host(id)?;
+                        if host.pane.is_none() && host.dormant.is_some() {
+                            host.start_ended(device, connection, generation, size, style)?
+                        } else {
+                            self.select(
+                                Claimant {
+                                    device,
+                                    connection,
+                                    attachment: generation,
+                                },
+                                id,
+                                Selection::Start,
+                                size,
+                                style,
+                            )?
+                        }
                     }
                     AttachmentClaim::Prepare { core } => {
                         if core != self.prototype.boot {
                             return Err(Refusal::Stale);
                         }
-                        self.prepare(device, connection, id, size, style)?
-                    }
-                    AttachmentClaim::TakeOver { target } => {
-                        let host = self.pane_host(id)?;
-                        if let Some(pane) = &host.pane {
-                            if PaneTarget::from(pane.lease) != target {
-                                return Err(Refusal::Stale);
-                            }
-                            match host.request(
-                                device,
-                                connection,
-                                Request::TakeOver {
-                                    target,
-                                    size,
-                                    style,
-                                },
-                            ) {
-                                Reply::Refused(refusal) => return Err(refusal),
-                                reply => reply,
-                            }
-                        } else {
-                            if target.core != host.boot || target.session != id {
-                                return Err(Refusal::Stale);
-                            }
-                            if host.dormant.is_some() {
-                                host.take_over_ended(
-                                    device,
-                                    connection,
-                                    Some(attachment.generation),
-                                    size,
-                                    style,
-                                )?
-                            } else {
-                                Reply::Attached {
-                                    lease: host.start(device, connection, size, style)?,
-                                }
-                            }
-                        }
+                        self.prepare(device, connection, id, generation, size, style)?
                     }
                 };
-                if matches!(reply, Reply::Attached { .. }) {
+                if let Reply::Attached { lease } = &reply {
                     self.pane_host(id)?
                         .pane
                         .as_mut()
                         .ok_or(Refusal::Missing)?
-                        .attachment_generation = Some(attachment.generation);
+                        .set_attachment(lease, attachment.generation);
                 }
                 Ok(reply)
             }
@@ -1007,16 +967,8 @@ impl WorkspaceHost {
                         .pane(*id)
                         .is_some_and(|(w, _, _)| w.id == attachment.workspace)
                         && let Some(pane) = &mut host.pane
-                        && pane.device == Some(device)
-                        && pane
-                            .attachment_generation
-                            .is_some_and(|generation| generation <= attachment.generation)
                     {
-                        pane.invalidate_input();
-                        pane.lease.control = nonce().map_err(|_| Refusal::Failed)?;
-                        pane.device = None;
-                        pane.connected = false;
-                        pane.attachment_generation = None;
+                        pane.release_attachment(device, attachment.generation);
                     }
                 }
                 Ok(Reply::Unchanged)
@@ -1048,32 +1000,16 @@ impl WorkspaceHost {
                 size,
                 style,
             } => self.select(
-                device,
-                connection,
+                Claimant {
+                    device,
+                    connection,
+                    attachment: None,
+                },
                 pane,
                 Selection::of(explicit),
-                size,
+                Some(size),
                 style,
             ),
-            Request::TakeOver {
-                target,
-                size,
-                style,
-            } if self.state.pane(target.session).is_some() => {
-                size.validate().map_err(|_| Refusal::Unsupported)?;
-                if target.core != self.prototype.boot {
-                    return Err(Refusal::Stale);
-                }
-                let host = self.pane_host(target.session)?;
-                if host.pane.is_some() {
-                    return Err(Refusal::Stale);
-                }
-                if host.dormant.is_some() {
-                    return host.take_over_ended(device, connection, None, size, style);
-                }
-                host.start(device, connection, size, style)
-                    .map(|lease| Reply::Attached { lease })
-            }
             Request::Shutdown => {
                 self.shutdown().map_err(|_| Refusal::CleanupUnresolved)?;
                 Ok(Reply::Closed)
@@ -1087,11 +1023,24 @@ impl WorkspaceHost {
                 if core != self.prototype.boot {
                     return Err(Refusal::Stale);
                 }
-                self.select(device, connection, pane, Selection::Start, size, style)
+                let host = self.pane_host(pane)?;
+                if host.pane.is_none() && host.dormant.is_some() {
+                    return host.start_ended(device, connection, None, Some(size), style);
+                }
+                self.select(
+                    Claimant {
+                        device,
+                        connection,
+                        attachment: None,
+                    },
+                    pane,
+                    Selection::Start,
+                    Some(size),
+                    style,
+                )
             }
             request => {
                 let target = match &request {
-                    Request::TakeOver { target, .. } => *target,
                     Request::AccessibilityDemand { lease, .. }
                     | Request::AccessibilitySelection { lease, .. }
                     | Request::GraphicsChunk { lease, .. }
@@ -1100,6 +1049,7 @@ impl WorkspaceHost {
                     | Request::Input { lease, .. }
                     | Request::Keys { lease, .. }
                     | Request::Resize { lease, .. }
+                    | Request::Activate { lease }
                     | Request::ClearScreenAndScrollback { lease }
                     | Request::Style { lease, .. }
                     | Request::Release { lease }
@@ -1115,11 +1065,7 @@ impl WorkspaceHost {
                 let host = self
                     .panes
                     .values_mut()
-                    .find(|h| {
-                        h.pane
-                            .as_ref()
-                            .is_some_and(|p| PaneTarget::from(p.lease) == target)
-                    })
+                    .find(|h| h.pane.as_ref().is_some_and(|p| p.target == target))
                     .ok_or_else(|| {
                         if kept
                             || self.state.session_ends().is_some_and(|ends| {
@@ -1259,9 +1205,6 @@ impl HostCommands for WorkspaceHost {
     fn stopping(&mut self) {
         self.refuse_waiting();
     }
-    fn admitted(&mut self, client: Id, name: control::ClientName) {
-        self.prototype.admitted(client, name);
-    }
     fn connected(&mut self, client: Id, connection: Id, outbox: &Outbox) {
         self.subscribe(client, connection, outbox.clone());
         self.rearm();
@@ -1292,13 +1235,12 @@ impl HostCommands for WorkspaceHost {
         {
             self.repositories.focused(pane, &self.state);
         }
-        // Claims and releases move control and start or end sessions. Terminal work on a lease
+        // Claims and releases move the Active Client and start or end sessions. Terminal work on a lease
         // changes no inventory; the tick pushes what it changes in a Pane's metadata.
         let control = matches!(
             request,
             Request::ClaimPane { .. }
                 | Request::SelectPane { .. }
-                | Request::TakeOver { .. }
                 | Request::StartRestored { .. }
                 | Request::RepairDirectory { .. }
                 | Request::ReleaseAttachment { .. }
@@ -1381,11 +1323,11 @@ impl HostCommands for WorkspaceHost {
     }
     fn observe(&mut self, device: Id, lease: &Lease) -> super::publish::Observed {
         let target = PaneTarget::from(*lease);
-        let Some(host) = self.panes.values_mut().find(|host| {
-            host.pane
-                .as_ref()
-                .is_some_and(|pane| PaneTarget::from(pane.lease) == target)
-        }) else {
+        let Some(host) = self
+            .panes
+            .values_mut()
+            .find(|host| host.pane.as_ref().is_some_and(|pane| pane.target == target))
+        else {
             // A Pane removed, closed, ended by End All Sessions or kept after its shell exited
             // no longer has this lease.
             let event = if self
@@ -1439,11 +1381,7 @@ impl HostCommands for WorkspaceHost {
         let target = PaneTarget::from(*lease);
         self.panes
             .values_mut()
-            .find(|host| {
-                host.pane
-                    .as_ref()
-                    .is_some_and(|pane| PaneTarget::from(pane.lease) == target)
-            })
+            .find(|host| host.pane.as_ref().is_some_and(|pane| pane.target == target))
             .ok_or(Refusal::Missing)?
             .scrollback_page(device, connection, lease, read, reply)
     }
@@ -1466,11 +1404,6 @@ impl HostCommands for WorkspaceHost {
     fn input_written(&mut self, lease: &Lease, serial: u32) {
         for host in self.panes.values_mut() {
             host.input_written(lease, serial);
-        }
-    }
-    fn restart_input(&mut self, lease: &Lease) {
-        for host in self.panes.values_mut() {
-            host.restart_input(lease);
         }
     }
     fn unbound(&mut self, connection: Id, lease: &Lease) {
@@ -1563,10 +1496,8 @@ impl HostCommands for WorkspaceHost {
             .observer_scrollback_page(session, read, reply)
     }
     fn observers(&mut self, observers: &BTreeMap<Id, super::Observers>) {
-        let changed = self.observers != *observers;
-        self.observers.clone_from(observers);
         for host in self.panes.values_mut() {
-            if let Some(session) = host.pane.as_ref().map(|pane| pane.lease.session) {
+            if let Some(session) = host.pane.as_ref().map(|pane| pane.target.session) {
                 host.set_observed(
                     session,
                     observers
@@ -1574,9 +1505,6 @@ impl HostCommands for WorkspaceHost {
                         .is_some_and(|observers| observers.visible),
                 );
             }
-        }
-        if changed {
-            self.publish();
         }
     }
     fn take_settled_runs(&mut self) -> Vec<spaceterm_core::pane::run::Settled> {
@@ -2232,10 +2160,8 @@ mod tests {
     #[test]
     fn end_all_sessions_clears_runtime_and_preserves_control_without_incidental_restart() {
         use spaceterm_core::hierarchy::{Mutation, Outcome};
-        use spaceterm_core::pane::control::Controller;
         let mut host = WorkspaceHost::new(host());
         host.prepare_initial_organization().unwrap();
-        host.admitted([1; 32], "Studio".into());
         let original = workspace_inventory(&mut host);
         let pane = original.workspaces[0].tabs[0].root_pane;
         let select = |explicit| Request::SelectPane {
@@ -2274,9 +2200,14 @@ mod tests {
             }
         ));
         assert!(
-            matches!(host.request([2; 32], [2; 32], select(true)), Reply::Takeover {
-            controller: Controller::Client { name, .. }, ..
-        } if name.as_str() == "Studio")
+            matches!(
+                host.request([2; 32], [2; 32], select(true)),
+                Reply::Restored {
+                    session_ended: Some(_),
+                    ..
+                }
+            ),
+            "every client sees the same ended Pane"
         );
         assert!(matches!(
             screen(&mut host, [1; 32], lease),
@@ -2338,67 +2269,131 @@ mod tests {
         restored.shutdown().unwrap();
     }
 
+    /// Every client binds a running Pane, and any of them may type. The client whose focus last
+    /// landed on the Pane or that last typed in it is its Active Client, and the Terminal Session
+    /// takes that client's size. A client without a size, such as the CLI, types without ever
+    /// becoming Active.
     #[test]
-    fn clients_learn_who_controls_a_pane_as_control_moves_and_ends() {
+    fn the_last_client_to_focus_or_type_sizes_the_session() {
         use spaceterm_core::hierarchy::{Axis, Mutation, Outcome};
-        use spaceterm_core::pane::control::Controller;
         let mut host = WorkspaceHost::new(host());
         host.prepare_initial_organization().unwrap();
         let inventory = workspace_inventory(&mut host);
         let (workspace, tab) = (&inventory.workspaces[0], &inventory.workspaces[0].tabs[0]);
         let pane = tab.root_pane;
-        host.admitted([1; 32], "Studio".into());
-        host.admitted([2; 32], "Laptop".into());
-        let select = |pane, explicit| Request::SelectPane {
+        let wide = PaneSize {
+            columns: 160,
+            ..size()
+        };
+        let select = |pane, explicit, size| Request::SelectPane {
             pane,
             explicit,
-            size: size(),
+            size,
             style: None,
         };
-        let observe = |host: &mut WorkspaceHost, client: u8, pane| match host.request(
-            [client; 32],
-            [client; 32],
-            select(pane, false),
-        ) {
-            Reply::Takeover { controller, .. } => controller,
-            _ => panic!("client {client} should be offered Take Over"),
+        let active = |host: &mut WorkspaceHost| {
+            workspace_inventory(host)
+                .close
+                .unwrap()
+                .controls
+                .into_iter()
+                .find(|control| control.pane == pane)
+                .map(|control| (control.owner, control.epoch))
         };
-        let named = |name: &str| Controller::Client {
-            name: name.into(),
-            this_client: false,
+        let focus = |host: &mut WorkspaceHost, client: u8, lease, generation| {
+            host.request(
+                [client; 32],
+                [client; 32],
+                Request::Focus {
+                    lease,
+                    generation,
+                    target: FocusTarget::Terminal,
+                },
+            )
         };
-        let Reply::Attached { lease: first } = host.request([1; 32], [1; 32], select(pane, true))
+        let Reply::Attached { lease: desk } =
+            host.request([1; 32], [1; 32], select(pane, true, size()))
         else {
             panic!("first use starts the shell");
         };
-        assert_eq!(observe(&mut host, 2, pane), named("Studio"));
+        assert_eq!(host.session_size(pane), Some(size()));
+        assert!(matches!(focus(&mut host, 1, desk, 1), Reply::Unchanged));
+        assert_eq!(active(&mut host), Some(([1; 32], 2)));
 
-        let Reply::Attached { lease: second } = host.request(
-            [2; 32],
-            [2; 32],
-            Request::TakeOver {
-                target: first.into(),
-                size: size(),
+        // Another client's passive selection binds the running Session without resizing it.
+        let Reply::Attached { lease: laptop } =
+            host.request([2; 32], [2; 32], select(pane, false, wide))
+        else {
+            panic!("every client binds a running Pane");
+        };
+        assert_eq!(laptop.session, desk.session);
+        assert_eq!(host.session_size(pane), Some(size()));
+        assert_eq!(active(&mut host), Some(([1; 32], 2)));
+
+        // Focus landing on the Pane makes that client Active at its own size.
+        assert!(matches!(focus(&mut host, 2, laptop, 1), Reply::Unchanged));
+        assert_eq!(host.session_size(pane), Some(wide));
+        assert_eq!(active(&mut host), Some(([2; 32], 3)));
+
+        // Typing from the first client takes the Pane back at its size.
+        let key = Key {
+            physical: PhysicalKey::Unidentified as u32,
+            action: 0,
+            logical: "text-input".into(),
+            text: Some("x".into()),
+            unshifted: None,
+            modifiers: 0,
+            consumed: 0,
+            option_as_alt: false,
+        };
+        assert!(matches!(
+            host.request(
+                [1; 32],
+                [1; 32],
+                Request::Keys {
+                    lease: desk,
+                    generation: 1,
+                    keys: vec![key],
+                }
+            ),
+            Reply::Unchanged
+        ));
+        assert_eq!(host.session_size(pane), Some(size()));
+        assert_eq!(active(&mut host), Some(([1; 32], 4)));
+
+        // A client without a size types without resizing or becoming Active.
+        let Reply::Attached { lease: cli } = host.request(
+            [3; 32],
+            [3; 32],
+            Request::ClaimPane {
+                attachment: Attachment {
+                    workspace: workspace.id,
+                    generation: 1,
+                },
+                pane,
+                claim: AttachmentClaim::Select { explicit: true },
+                size: None,
                 style: None,
             },
         ) else {
-            panic!("Take Over moves control");
+            panic!("a client without a size binds");
         };
-        assert_eq!(observe(&mut host, 1, pane), named("Laptop"));
-        host.admitted([2; 32], "Renamed Laptop".into());
-        assert_eq!(
-            observe(&mut host, 1, pane),
-            named("Renamed Laptop"),
-            "a client's latest admission names it"
-        );
-
+        assert!(matches!(focus(&mut host, 3, cli, 1), Reply::Unchanged));
         assert!(matches!(
-            host.request([2; 32], [2; 32], Request::Release { lease: second }),
-            Reply::Unchanged
+            host.request(
+                [3; 32],
+                [3; 32],
+                Request::Resize {
+                    lease: cli,
+                    size: wide
+                }
+            ),
+            Reply::Refused(Refusal::Unsupported)
         ));
-        assert_eq!(observe(&mut host, 1, pane), Controller::Nobody);
-        assert_eq!(observe(&mut host, 2, pane), Controller::Nobody);
+        assert_eq!(host.session_size(pane), Some(size()));
+        assert_eq!(active(&mut host), Some(([1; 32], 4)));
 
+        // A Pane its creator has not started yet starts for whichever client selects it.
         let Reply::Outcome(split) = host.request(
             [2; 32],
             [2; 32],
@@ -2418,25 +2413,14 @@ mod tests {
         let Outcome::Accepted { target: created } = split.outcome else {
             panic!("split refused");
         };
-        assert_eq!(
-            observe(&mut host, 1, created),
-            named("Renamed Laptop"),
-            "the client that created a Pane controls it before its shell starts"
-        );
-        host.revoked([2; 32]);
         assert!(matches!(
-            host.request([1; 32], [1; 32], select(created, false)),
+            host.request([1; 32], [1; 32], select(created, false, size())),
             Reply::Restored { .. }
         ));
         assert!(matches!(
-            host.request([1; 32], [1; 32], select(created, true)),
+            host.request([1; 32], [1; 32], select(created, true, size())),
             Reply::Attached { .. }
         ));
-        let Reply::Attached { lease } = host.request([1; 32], [1; 32], select(pane, true)) else {
-            panic!("unclaimed Pane remains available");
-        };
-        host.revoked([2; 32]);
-        assert!(screen(&mut host, [1; 32], lease).is_ok());
         host.shutdown().unwrap();
     }
 
@@ -2455,7 +2439,7 @@ mod tests {
             attachment,
             pane,
             claim: AttachmentClaim::Select { explicit },
-            size: size(),
+            size: Some(size()),
             style: None,
         };
         let Reply::Attached { lease: old } = original.request([1; 32], [1; 32], claim(true)) else {
@@ -2494,7 +2478,7 @@ mod tests {
                     attachment,
                     pane,
                     claim: AttachmentClaim::Start { core: old.core },
-                    size: size(),
+                    size: Some(size()),
                     style: None,
                 }
             ),
@@ -2514,7 +2498,7 @@ mod tests {
         assert_eq!(resumed.session, started.session);
         assert!(matches!(
             restored.request([2; 32], [4; 32], claim(false)),
-            Reply::Takeover { .. }
+            Reply::Attached { lease } if lease.session == started.session
         ));
         assert_eq!(
             workspace_inventory(&mut restored).close.unwrap().sessions[0].session,

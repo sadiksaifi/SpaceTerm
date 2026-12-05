@@ -1,15 +1,16 @@
 //! `pane send`: type text or keys into a running Terminal Session. It never starts a shell.
 //!
-//! Send claims with the running size, focuses the terminal, and writes its input in batches.
+//! Send binds without a size, so the Pane keeps its size and Active Client, focuses the
+//! terminal, and writes its input in batches.
 //! Delivery is confirmed once a frame or progress reports the last Input serial written to the
 //! PTY. Input is never replayed: a connection lost before then is `input_unconfirmed`.
-use super::channel::{self, Channel, Claimed, Event, pane_size};
+use super::channel::{self, Channel, Claimed, Event};
 use super::keys;
-use super::{Deadline, Done, PaneTarget, controlled, link_failure, session_failure};
+use super::{Deadline, Done, PaneTarget, link_failure, session_failure};
 use crate::args::SendArgs;
 use crate::contract::{
-    Code, ControlledReason, Delivery, Details, Failure, PaneRelease, PaneSend, SessionStateName,
-    UsageDetails, UsageKind, from_core_error,
+    Code, Delivery, Details, Failure, PaneSend, SessionStateName, UsageDetails, UsageKind,
+    from_core_error,
 };
 use spaceterm_core::connection::link::CoreLink;
 use spaceterm_core::pane::{AttachmentClaim, FocusTarget, PasteOutcome};
@@ -75,36 +76,17 @@ fn typing(args: &SendArgs, stdin: &mut dyn Read) -> Result<Typing, Failure> {
     Ok(Typing::Keys(typed))
 }
 
-/// Claims the target's running Session for input on a new channel. It never starts one.
+/// Binds the target's running Session for input on a new channel. It never starts one, never
+/// sizes the Pane and never becomes its Active Client.
 pub(crate) fn claim_running(
     link: &CoreLink,
     target: &PaneTarget,
-    take_over: bool,
-    size: Option<crate::args::TerminalSize>,
     deadline: Deadline,
 ) -> Result<(Channel, spaceterm_core::pane::Lease), Failure> {
-    let size = size.map(pane_size);
     let channel = Channel::open(link)?;
     let claim = AttachmentClaim::Select { explicit: false };
-    match channel.claim(target, claim, size, deadline)? {
+    match channel.claim(target, claim, deadline)? {
         Claimed::Attached(lease) => Ok((channel, lease)),
-        Claimed::Takeover(takeover) if takeover.session_ended.is_some() => {
-            Err(session_failure(Code::SessionEnded, SessionStateName::Ended))
-        }
-        Claimed::Takeover(takeover) if !take_over && !channel::own_grant(&takeover) => {
-            Err(controlled(ControlledReason::Other))
-        }
-        // A claim that did not attach closed its channel; Take Over uses a new one.
-        Claimed::Takeover(takeover) => {
-            let channel = Channel::open(link)?;
-            let claim = AttachmentClaim::TakeOver {
-                target: takeover.target,
-            };
-            match channel.claim(target, claim, size, deadline)? {
-                Claimed::Attached(lease) => Ok((channel, lease)),
-                _ => Err(controlled(ControlledReason::Other)),
-            }
-        }
         Claimed::Restored(restored) if restored.session_ended.is_some() => {
             Err(session_failure(Code::SessionEnded, SessionStateName::Ended))
         }
@@ -118,7 +100,7 @@ pub(crate) fn claim_running(
 /// A discarded Input message, as a failure.
 pub(crate) fn discarded(refusal: Refusal) -> Failure {
     match refusal {
-        Refusal::Stale => controlled(ControlledReason::Stale),
+        Refusal::Stale => Failure::new(Code::SessionChanged),
         Refusal::Unsupported => usage("<TEXT>"),
         refusal => from_core_error(refusal.into()),
     }
@@ -143,11 +125,10 @@ pub fn send(
     if let Err(failure) = crate::interrupt::dispatch() {
         return Done::failed(failure);
     }
-    let (mut channel, lease) =
-        match claim_running(link, target, args.take_over, args.size, deadline) {
-            Ok(claimed) => claimed,
-            Err(failure) => return Done::failed(failure),
-        };
+    let (mut channel, lease) = match claim_running(link, target, deadline) {
+        Ok(claimed) => claimed,
+        Err(failure) => return Done::failed(failure),
+    };
     if let Some(prefix) = &args.session
         && !super::hex(&lease.session).starts_with(prefix.as_str())
     {
@@ -170,7 +151,7 @@ pub fn send(
         Ok(serial) => done(serial, true, None),
         Err((serial, failure)) => done(serial, false, Some(failure)),
     };
-    // The process ends without releasing: this identity keeps control.
+    // The process ends without releasing; its binding ends with the connection.
     channel.keep();
     done
 }
@@ -258,7 +239,7 @@ fn deliver(
                     if paste_cancelled {
                         return Err((last, Failure::new(Code::Interrupted)));
                     }
-                    return Err((last, controlled(ControlledReason::Stale)));
+                    return Err((last, Failure::new(Code::SessionChanged)));
                 }
             },
             Some(Event::Input {
@@ -278,61 +259,5 @@ fn unconfirmed_or(failure: Failure) -> Failure {
         Failure::new(Code::InputUnconfirmed)
     } else {
         failure
-    }
-}
-
-/// `pane release`: gives up this identity's control of the Pane. It never takes over. A Pane
-/// another client controls stays as it is, and so does an unclaimed one: both report
-/// `released: false`.
-pub fn release(link: &CoreLink, target: &PaneTarget, deadline: Deadline) -> Done<PaneRelease> {
-    let deadline = deadline.or(DEFAULT_TIMEOUT);
-    if let Err(failure) = crate::interrupt::dispatch() {
-        return Done::failed(failure);
-    }
-    let released = |released| PaneRelease {
-        target: target.steps.clone(),
-        released,
-    };
-    let release = |channel: Channel| {
-        let result = super::request(
-            link,
-            spaceterm_core::protocol::Operation::Release {
-                channel: channel.number(),
-            },
-            deadline,
-        );
-        // The released channel is closed; dropping it sends nothing more.
-        channel.keep();
-        result.map(|_| ())
-    };
-    let channel = match Channel::open(link) {
-        Ok(channel) => channel,
-        Err(failure) => return Done::failed(failure),
-    };
-    let claim = AttachmentClaim::Select { explicit: false };
-    let outcome = match channel.claim(target, claim, None, deadline) {
-        // A new attachment attaches at once only to an unclaimed Pane. Give it back.
-        Ok(Claimed::Attached(_)) => release(channel).map(|()| false),
-        // This identity's own grant is offered as Take Over; resuming it takes nothing.
-        Ok(Claimed::Takeover(takeover)) if channel::own_grant(&takeover) => {
-            let channel = match Channel::open(link) {
-                Ok(channel) => channel,
-                Err(failure) => return Done::failed(failure),
-            };
-            let claim = AttachmentClaim::TakeOver {
-                target: takeover.target,
-            };
-            match channel.claim(target, claim, None, deadline) {
-                Ok(Claimed::Attached(_)) => release(channel).map(|()| true),
-                Ok(_) => Ok(false),
-                Err(failure) => Err(failure),
-            }
-        }
-        Ok(_) => Ok(false),
-        Err(failure) => Err(failure),
-    };
-    match outcome {
-        Ok(done) => Done::ok(released(done), Vec::new()),
-        Err(failure) => Done::failed(failure),
     }
 }

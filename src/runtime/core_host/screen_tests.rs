@@ -1,6 +1,5 @@
 use super::tests::{attach, await_text, command, frame_bytes, host, keyframe, lines, screen};
 use super::*;
-use spaceterm_core::protocol::PaneEvent;
 
 #[test]
 fn core_screen_carries_graphics_geometry_without_inline_pixels() {
@@ -87,11 +86,11 @@ fn capture(host: &mut CorePaneHost, lease: Lease) -> ScreenCapture {
     let Observed::Live(observation) = host.observe([1; 32], &lease) else {
         panic!("the lease no longer presents the Pane")
     };
-    observation.screen.expect("the Pane has a screen")
+    observation.screen.expect("the Pane has a screen").0
 }
 
 #[test]
-fn row_changes_follow_the_exact_baseline_and_connection_lease() {
+fn row_changes_follow_the_exact_baseline_and_every_binding() {
     let mut host = host();
     let lease = attach(&mut host, 1, true);
     command(
@@ -121,11 +120,9 @@ fn row_changes_follow_the_exact_baseline_and_connection_lease() {
         .expect("the screen changed");
     assert!(changes.geometry.is_none());
     assert!(!changes.rows.is_empty() && changes.rows.len() < 24);
+    // Another connection binds the same Session, and the first binding still presents it.
     let replacement = attach(&mut host, 2, false);
-    assert!(matches!(
-        screen(&mut host, [1; 32], lease),
-        Err(PaneEvent::Takeover(_))
-    ));
+    assert!(matches!(screen(&mut host, [1; 32], lease), Ok(Some(_))));
     assert!(matches!(
         screen(&mut host, [1; 32], replacement),
         Ok(Some(_))

@@ -367,7 +367,8 @@ pub(super) enum Delivery<S> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Flow {
     Open,
-    /// The channel delivered its last event: `Ended`, `SessionEnded`, `Failed` or `Takeover`.
+    /// The channel delivered its last event: `Ended`, `SessionEnded`, `Failed` or
+    /// `DirectoryUnavailable`.
     Ended,
 }
 

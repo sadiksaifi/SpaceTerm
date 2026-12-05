@@ -844,14 +844,16 @@ fn taking_over_the_focused_pane_with_the_keyboard_keeps_it_when_the_core_returns
         &mut window,
     );
     let key = present_penguin(&manager, &offline, &[5], &mut window);
-    local_panes
-        .pane(root_pane(1))
-        .set(crate::terminal::core_session::CorePaneStatus::Takeover);
+    let end = spaceterm_core::pane::SessionEnd::Exited { code: 1 };
+    local_panes.pane(root_pane(1)).set_session_end(Some(end));
+    local_panes.pane(root_pane(1)).set(
+        crate::terminal::core_session::CorePaneStatus::SessionEnded(end),
+    );
     super::settle_panes(&mut window);
     focus_content(&manager, &mut window);
     window.simulate_keystrokes("tab");
     press(&mut window, "enter");
-    assert_eq!(local_panes.pane(root_pane(1)).take_overs(), 1);
+    assert_eq!(local_panes.pane(root_pane(1)).restored_starts(), 1);
 
     offline.set_inventory(core_inventory(2, &[("Far", 5)]));
     offline.set_connected(true);

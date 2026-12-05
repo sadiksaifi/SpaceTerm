@@ -32,7 +32,7 @@ pub fn code(error: &CoreError) -> &'static str {
         CoreError::CandidateChanged => "candidate_changed",
         CoreError::Protocol => "protocol_error",
         CoreError::StartupFailed => "startup_failed",
-        CoreError::Controlled | CoreError::StaleControl => "controlled",
+        CoreError::StaleControl => "controlled",
         CoreError::SessionUnavailable => "session_ended",
         CoreError::Unsupported => "unsupported",
         CoreError::DirectoryUnavailable => "directory_unavailable",

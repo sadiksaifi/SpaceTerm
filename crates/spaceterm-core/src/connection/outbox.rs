@@ -298,7 +298,7 @@ impl Outbox {
     }
 
     /// Queues a Pane event that leaves the channel open. Use [`Outbox::end`] for `Ended`,
-    /// `SessionEnded`, `Failed`, `DirectoryUnavailable` and `Takeover`.
+    /// `SessionEnded`, `Failed` and `DirectoryUnavailable`.
     pub fn pane(&self, channel: Channel, event: PaneEvent) -> Result<(), OutboxError> {
         let frames = encode(&CoreMessage::Pane(PaneMessage { channel, event }))?;
         self.with(|state| state.push_l1(Entry::Message(frames, None)))
@@ -307,9 +307,7 @@ impl Outbox {
     /// Replaces any inventory revision not yet written. A reply queued after this call is
     /// written after the revision, so a deferred outcome never precedes the revision holding it.
     pub fn inventory(&self, revision: InventoryRevision) -> Result<(), OutboxError> {
-        let frames = encode(&CoreMessage::Inventory(Box::new(
-            revision.for_work(self.work()),
-        )))?;
+        let frames = encode(&CoreMessage::Inventory(Box::new(revision)))?;
         self.with(|state| {
             state.open()?;
             if !state.inventory_queued {

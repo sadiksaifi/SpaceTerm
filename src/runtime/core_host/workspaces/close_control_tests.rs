@@ -62,8 +62,8 @@ fn a_direct_close_refuses_a_changed_control_grant_without_ending_the_same_sessio
             );
             for device in if take_back { vec![2, 1] } else { vec![2] } {
                 assert!(
-                    matches!(host.request([device; 32], [device; 32], Request::TakeOver {
-                    target: original.into(), size: size(), style: None,
+                    matches!(host.request([device; 32], [device; 32], Request::SelectPane {
+                    pane, explicit: true, size: size(), style: None,
                 }), Reply::Attached { lease } if lease.session == original.session)
                 );
             }
@@ -131,13 +131,14 @@ fn end_all_sessions_ignores_control_changes_after_its_review() {
         host.request(
             [2; 32],
             [2; 32],
-            Request::TakeOver {
-                target: lease.into(),
+            Request::SelectPane {
+                pane,
+                explicit: true,
                 size: size(),
                 style: None,
             }
         ),
-        Reply::Attached { .. }
+        Reply::Attached { lease: other } if other.session == lease.session
     ));
     assert!(matches!(host.request([3; 32], [3; 32], Request::Mutate {
         sequence: 1, mutation: Mutation::EndAllSessions { confirmation },

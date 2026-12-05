@@ -10,13 +10,10 @@ pub struct ProtocolVersion {
     pub minor: u16,
 }
 
-/// This build's work protocol version. Work 2.0 gives each Worktree its own Workspace and adds
-/// Workspace Groups under ADR 0067, and creates a Tab at a position under ADR 0042. It carries
-/// everything work 1.7 had and replaces work 1 in place. Work 2.1 appends the
-/// `DirectoryMissing` repository read failure of [`MINOR_DIRECTORY_MISSING`] under ADR 0068.
-pub const WORK: ProtocolVersion = ProtocolVersion { major: 2, minor: 1 };
-/// The work minor that adds [`crate::repository::RepositoryReadError::DirectoryMissing`].
-pub const MINOR_DIRECTORY_MISSING: u16 = 1;
+/// This build's work protocol version. Work 3.0 lets every client use every Pane and sizes each
+/// Terminal Session by its Active Client under ADR 0069. It carries everything work 2.1 had and
+/// replaces work 2 in place.
+pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 0 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
 
@@ -30,8 +27,8 @@ pub const SERVICE: ProtocolVersion = ProtocolVersion { major: 1, minor: 5 };
 /// This build's Desktop Channel version.
 pub const DESKTOP_CHANNEL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
 
-/// The previous work major at its last minor, which this build still speaks as a caller. Work 2
-/// keeps no work 1 code under ADR 0067, so a Work 2 client names a work 1 Core as the side to
+/// The previous work major at its last minor, which this build still speaks as a caller. Work 3
+/// keeps no work 2 code under ADR 0069, so a Work 3 client names a work 2 Core as the side to
 /// update.
 pub const PREVIOUS_WORK: Option<ProtocolVersion> = None;
 /// The previous service major at its last minor.

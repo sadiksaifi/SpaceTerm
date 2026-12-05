@@ -121,7 +121,8 @@ fn clear_under_lease(preserve_prompt: bool) {
     assert_eq!(retained(&untouched), retained(&first_before));
     assert_eq!(text(&untouched), text(&first_before));
 
-    let Reply::Attached { lease: resumed } = exchange(&mut host, 1, 3, select(tab.root_pane))
+    // A new claim over the same connection replaces that connection's binding.
+    let Reply::Attached { lease: resumed } = exchange(&mut host, 1, 1, select(tab.root_pane))
     else {
         panic!("reconnect missing")
     };
@@ -141,7 +142,7 @@ fn clear_under_lease(preserve_prompt: bool) {
         exchange(
             &mut host,
             1,
-            3,
+            1,
             Request::ClearScreenAndScrollback { lease: resumed }
         ),
         Reply::Unchanged

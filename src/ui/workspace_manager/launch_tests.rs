@@ -47,7 +47,6 @@ fn inventory() -> Inventory {
                     current_directory: None,
                     repository_directory: None,
                     presentation: None,
-                    observers: Default::default(),
                     activity: None,
                     confirmed_directory: None,
                     creator: None,
@@ -2358,28 +2357,13 @@ fn assert_start_reconnects(
 
     harness.click("pane-start-server-1", cx);
 
-    assert_eq!(
-        (pane.retries(), pane.take_overs(), pane.restored_starts()),
-        (1, 0, 0)
-    );
+    assert_eq!((pane.retries(), pane.restored_starts()), (1, 0));
 }
 
 #[gpui::test]
 fn starting_the_core_from_a_pane_reconnects_its_stopped_pane(cx: &mut TestAppContext) {
     assert_start_reconnects(
         crate::terminal::core_session::CorePaneStatus::Failed(CoreError::Stopped),
-        cx,
-    );
-}
-
-/// A Pane this window did not control offers Take Over again once the server answers, rather
-/// than waiting on a connection that never retries.
-#[gpui::test]
-fn starting_the_core_reconnects_a_stopped_take_over_pane_without_taking_control(
-    cx: &mut TestAppContext,
-) {
-    assert_start_reconnects(
-        crate::terminal::core_session::CorePaneStatus::TakeoverFailed(CoreError::Stopped),
         cx,
     );
 }
@@ -2414,10 +2398,7 @@ fn a_service_start_elsewhere_reconnects_the_stopped_panes_of_a_presenting_window
     cx.run_until_parked();
 
     assert_eq!(harness.launch.steps(), ["run"]);
-    assert_eq!(
-        (pane.retries(), pane.take_overs(), pane.restored_starts()),
-        (1, 0, 0)
-    );
+    assert_eq!((pane.retries(), pane.restored_starts()), (1, 0));
 }
 
 /// A launch that runs again but has not answered yet, as when a person retries.
@@ -2535,7 +2516,6 @@ fn with_hidden_tab(
             current_directory: None,
             repository_directory: None,
             presentation: presentation.map(Box::new),
-            observers: Default::default(),
             activity: None,
             confirmed_directory: None,
             creator: None,
@@ -2672,7 +2652,6 @@ fn with_detached_workspace() -> Inventory {
         current_directory: None,
         repository_directory: None,
         presentation: presentation.map(Box::new),
-        observers: Default::default(),
         activity: None,
         confirmed_directory: None,
         creator: None,
@@ -2801,14 +2780,13 @@ fn session_statuses(cx: &mut VisualTestContext) -> Vec<String> {
 }
 
 #[gpui::test]
-fn a_pane_another_client_controls_keeps_showing_its_sessions_progress(cx: &mut TestAppContext) {
-    use crate::terminal::core_session::CorePaneStatus;
+fn a_pane_another_client_uses_keeps_showing_its_sessions_progress(cx: &mut TestAppContext) {
     let (harness, cx) = launch_harness(vec![ready()], cx);
     cx.run_until_parked();
     harness.edits.set_inventory(with_root_progress(2, 3, 40));
     sync(&harness, cx);
 
-    harness.panes.pane(PANE).set(CorePaneStatus::Takeover);
+    harness.panes.pane(PANE).reconnect();
     cx.run_until_parked();
     harness.edits.set_inventory(with_root_progress(3, 4, 60));
     sync(&harness, cx);
@@ -2816,47 +2794,9 @@ fn a_pane_another_client_controls_keeps_showing_its_sessions_progress(cx: &mut T
     cx.run_until_parked();
 
     assert!(
-        cx.debug_bounds("pane-takeover-1").is_some(),
-        "typing still belongs to the other client"
-    );
-    assert!(
         session_statuses(cx).contains(&"Busy, 60%".to_owned()),
         "the server's live progress still shows: {:?}",
         session_statuses(cx)
-    );
-}
-
-#[gpui::test]
-fn observer_caption_renders_names_and_clears_without_a_control_change(cx: &mut TestAppContext) {
-    use spaceterm_ui::a11y_testing::A11yTree;
-    let (harness, cx) = launch_harness(vec![ready()], cx);
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("pane-caption-observers-1").is_none());
-    for (names, others, expected) in [
-        (vec!["Build CLI"], 0, "Observed by Build CLI"),
-        (
-            vec!["Build CLI", "Review CLI"],
-            2,
-            "Observed by Build CLI and 3 others",
-        ),
-    ] {
-        let mut value = serde_json::to_value(inventory()).unwrap();
-        value["workspaces"][0]["tabs"][0]["panes"][0]["observers"] =
-            serde_json::json!({ "names": names, "others": others });
-        harness
-            .edits
-            .set_inventory(serde_json::from_value(value).unwrap());
-        sync(&harness, cx);
-        assert!(cx.debug_bounds("pane-caption-observers-1").is_some());
-        assert!(A11yTree::read(cx).find(expected).is_some(), "{expected}");
-    }
-    harness.edits.set_inventory(inventory());
-    sync(&harness, cx);
-    assert!(cx.debug_bounds("pane-caption-observers-1").is_none());
-    assert!(
-        A11yTree::read(cx)
-            .find("Observed by Build CLI and 3 others")
-            .is_none()
     );
 }
 
@@ -2915,7 +2855,6 @@ fn server_pane(id: [u8; 32], source: Option<[u8; 32]>) -> Pane {
         current_directory: None,
         repository_directory: None,
         presentation: None,
-        observers: Default::default(),
         activity: None,
         confirmed_directory: None,
         creator: None,
@@ -3589,8 +3528,7 @@ fn a_core_that_answers_again_without_a_stop_resumes_nothing(cx: &mut TestAppCont
 
 /// A window that stayed open through a Stop and a Start from the command line reconnects every
 /// Pane the Stop left waiting, in its Active Workspace and in a background attached Workspace,
-/// including Panes another client controlled. Nothing takes control, starts a shell or runs a
-/// Start, and nothing reconnects while the Core is still stopped or after it already answered.
+/// Nothing starts a shell or runs a Start, and nothing reconnects while the Core is still stopped or after it already answered.
 #[gpui::test]
 fn a_command_line_start_reconnects_the_stopped_panes_of_an_open_window(cx: &mut TestAppContext) {
     use crate::terminal::core_session::CorePaneStatus;
@@ -3610,7 +3548,7 @@ fn a_command_line_start_reconnects_the_stopped_panes_of_an_open_window(cx: &mut 
         .read_with(cx, |manager, _| manager.workspaces.active_workspace_id());
     let panes = [harness.panes.pane(PANE), harness.panes.pane(OTHER_PANE)];
     for pane in &panes {
-        pane.set(CorePaneStatus::TakeoverFailed(CoreError::Stopped));
+        pane.set(CorePaneStatus::Failed(CoreError::Stopped));
     }
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
@@ -3618,16 +3556,16 @@ fn a_command_line_start_reconnects_the_stopped_panes_of_an_open_window(cx: &mut 
     let counts = |panes: &[std::sync::Arc<crate::ui::workspaces::testing::ScriptedPane>; 2]| {
         panes
             .iter()
-            .map(|pane| (pane.retries(), pane.take_overs(), pane.restored_starts()))
+            .map(|pane| (pane.retries(), pane.restored_starts()))
             .collect::<Vec<_>>()
     };
 
     read(MachineLink::Stopped, cx);
     read(MachineLink::Offline { since: 1 }, cx);
-    assert_eq!(counts(&panes), [(0, 0, 0); 2], "the Core is still stopped");
+    assert_eq!(counts(&panes), [(0, 0); 2], "the Core is still stopped");
 
     read(MachineLink::Connected, cx);
-    assert_eq!(counts(&panes), [(1, 0, 0); 2]);
+    assert_eq!(counts(&panes), [(1, 0); 2]);
     assert_eq!(harness.launch.steps(), ["run"], "no Start of its own");
     assert_eq!(
         harness.manager.read_with(cx, |manager, _| {
@@ -3638,5 +3576,5 @@ fn a_command_line_start_reconnects_the_stopped_panes_of_an_open_window(cx: &mut 
     );
 
     read(MachineLink::Connected, cx);
-    assert_eq!(counts(&panes), [(1, 0, 0); 2], "once per Core run");
+    assert_eq!(counts(&panes), [(1, 0); 2], "once per Core run");
 }

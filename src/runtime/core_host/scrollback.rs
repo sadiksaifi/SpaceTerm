@@ -1,4 +1,4 @@
-//! Answers `Operation::ScrollbackPage` for the channel's controlling client.
+//! Answers `Operation::ScrollbackPage` for the client bound to the channel.
 //!
 //! Each client caches Scrollback and reads it locally, so the server keeps no reading state: no
 //! viewport, Selection or Find per client. A page is read on the Pane's terminal worker after
@@ -21,7 +21,7 @@ pub struct ScrollbackRead {
 pub type PageReply = Box<dyn FnOnce(Result<Page, Refusal>) + Send>;
 
 impl CorePaneHost {
-    /// Reads a page of the Pane `lease` controls, under the same lease checks as its other
+    /// Reads a page of the Pane `lease` binds, under the same lease checks as its other
     /// commands.
     pub(super) fn scrollback_page(
         &mut self,
@@ -32,13 +32,7 @@ impl CorePaneHost {
         reply: PageReply,
     ) -> Result<(), Refusal> {
         let pane = self.pane.as_mut().ok_or(Refusal::Missing)?;
-        if Some(device) != pane.device
-            || connection != pane.lease.connection
-            || *lease != pane.lease
-            || !pane.connected
-        {
-            return Err(Refusal::Stale);
-        }
+        pane.binding(device, connection, lease)?;
         pane.scrollback_page(read, reply)
     }
 }

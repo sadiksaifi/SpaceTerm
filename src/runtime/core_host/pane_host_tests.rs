@@ -28,7 +28,7 @@ fn native_clipboard_requests_reach_only_the_current_controller() {
     assert!(matches!(
         host.observe([2; 32], &lease),
         Observed::Gone {
-            event: PaneEvent::Takeover(_),
+            event: PaneEvent::Failed,
             ..
         }
     ));
@@ -666,7 +666,7 @@ fn bracketed_paste_reuses_bounds_normalization_and_control_sanitization() {
 }
 
 #[test]
-fn reconnect_takeover_and_wrong_device_invalidate_paste_and_input_authority() {
+fn reconnect_another_client_and_wrong_device_invalidate_paste_and_input_authority() {
     let mut host = host();
     let original = attach(&mut host, 1, true);
     capture(&mut host, original, 2, "");
@@ -696,82 +696,50 @@ fn reconnect_takeover_and_wrong_device_invalidate_paste_and_input_authority() {
         ),
         Reply::Paste(PasteOutcome::Stale)
     ));
-    unsafe_paste(&mut host, resumed, 1);
-    let Reply::Attached { lease: successor } = host.request(
-        [2; 32],
-        [3; 32],
-        Request::TakeOver {
-            target: resumed.into(),
-            size: size(),
-            style: None,
-        },
-    ) else {
-        panic!("takeover failed")
+    let waiting = unsafe_paste(&mut host, resumed, 1);
+    // Another client binds, and its focus moves input to it, which cancels this client's
+    // pending paste.
+    let Ok(Reply::Attached { lease: successor }) =
+        host.select([2; 32], [3; 32], true, false, Some(size()), None)
+    else {
+        panic!("another client binds")
     };
-    for request in [
-        Request::Focus {
-            lease: resumed,
-            generation: 2,
-            target: FocusTarget::Terminal,
-        },
-        Request::Input {
-            lease: resumed,
-            generation: 1,
-            input: text_key("bad", false),
-        },
-        Request::Input {
-            lease: resumed,
-            generation: 1,
-            input: InteractiveInput::ResolvePaste {
-                id: pending,
-                confirm: true,
-            },
-        },
-    ] {
-        assert!(matches!(
-            host.request([1; 32], [2; 32], request),
-            Reply::Refused(Refusal::Stale)
-        ));
-    }
+    let focus_successor = |_device: u8| Request::Focus {
+        lease: successor,
+        generation: 1,
+        target: FocusTarget::Terminal,
+    };
     assert!(matches!(
-        host.request(
-            [1; 32],
-            [3; 32],
-            Request::Focus {
-                lease: successor,
-                generation: 1,
-                target: FocusTarget::Terminal
-            }
-        ),
+        host.request([1; 32], [3; 32], focus_successor(1)),
         Reply::Refused(Refusal::Stale)
     ));
     assert!(matches!(
-        host.request(
-            [2; 32],
-            [3; 32],
-            Request::Focus {
-                lease: successor,
-                generation: 1,
-                target: FocusTarget::Terminal
-            }
-        ),
+        host.request([2; 32], [3; 32], focus_successor(2)),
         Reply::Unchanged
     ));
-    assert!(matches!(
-        host.request(
-            [2; 32],
-            [3; 32],
-            Request::Input {
-                lease: successor,
-                generation: 1,
-                input: InteractiveInput::ResolvePaste {
-                    id: pending,
-                    confirm: true
+    for id in [pending, waiting] {
+        assert!(matches!(
+            input(
+                &mut host,
+                resumed,
+                1,
+                InteractiveInput::ResolvePaste { id, confirm: true }
+            ),
+            Reply::Paste(PasteOutcome::Stale)
+        ));
+        assert!(matches!(
+            host.request(
+                [2; 32],
+                [3; 32],
+                Request::Input {
+                    lease: successor,
+                    generation: 1,
+                    input: InteractiveInput::ResolvePaste { id, confirm: true }
                 }
-            }
-        ),
-        Reply::Paste(PasteOutcome::Stale)
-    ));
+            ),
+            Reply::Paste(PasteOutcome::Stale)
+        ));
+    }
     assert!(matches!(
         host.request(
             [2; 32],
@@ -1008,8 +976,15 @@ fn interactive_input_uses_controlling_size_and_terminal_visible_appearance() {
 
 /// An explicit selection of `host`'s Pane by `device` over `connection`.
 fn select(host: &mut CorePaneHost, device: u8, connection: u8) -> Reply {
-    host.select([device; 32], [connection; 32], true, size(), None)
-        .unwrap_or_else(Reply::Refused)
+    host.select(
+        [device; 32],
+        [connection; 32],
+        true,
+        true,
+        Some(size()),
+        None,
+    )
+    .unwrap_or_else(Reply::Refused)
 }
 
 #[test]
@@ -1051,8 +1026,10 @@ fn only_owning_shell_directory_confirmation_changes_restoration() {
     host.shutdown().unwrap();
 }
 
+/// Another client's selection keeps the running work and sizes the Session to that client. A
+/// binding whose connection ended presents nothing and accepts nothing.
 #[test]
-fn takeover_preserves_work_and_rejects_former_controller_operations() {
+fn another_client_keeps_running_work_and_a_disconnected_binding_ends() {
     let mut host = host();
     let original = attach(&mut host, 2, true);
     command(
@@ -1063,28 +1040,22 @@ fn takeover_preserves_work_and_rejects_former_controller_operations() {
     );
     await_text(&mut host, original, "STARTED");
     host.disconnected([2; 32]);
-    let Reply::Takeover { target, .. } = select(&mut host, 9, 9) else {
-        panic!("selection must not replace a disconnected controller");
+    let wide = PaneSize {
+        columns: 90,
+        ..size()
     };
-    let Reply::Attached { lease: transferred } = host.request(
-        [9; 32],
-        [9; 32],
-        Request::TakeOver {
-            target,
-            size: PaneSize {
-                columns: 90,
-                ..size()
-            },
-            style: None,
-        },
-    ) else {
-        panic!("explicit takeover must transfer control");
+    let Ok(Reply::Attached { lease: transferred }) =
+        host.select([9; 32], [9; 32], true, false, Some(wide), None)
+    else {
+        panic!("another client binds the running Session");
     };
     assert_eq!(original.session, transferred.session);
     assert_ne!(original.control, transferred.control);
+    assert_eq!(host.pane.as_ref().unwrap().size, wide);
+    assert_eq!(host.pane.as_ref().unwrap().device, Some([9; 32]));
     assert!(matches!(
         screen(&mut host, [1; 32], original),
-        Err(PaneEvent::Takeover(_))
+        Err(PaneEvent::Failed)
     ));
     for request in [
         Request::Resize {
@@ -1103,20 +1074,12 @@ fn takeover_preserves_work_and_rejects_former_controller_operations() {
         command(&mut host, 2, original, "printf 'STALE'\n"),
         Reply::Refused(Refusal::Stale)
     ));
-    assert!(matches!(select(&mut host, 1, 3), Reply::Takeover { .. }));
-    // Take it back explicitly, keeping the running command and the same Session.
-    let Reply::Attached { lease: returned } = host.request(
-        [1; 32],
-        [3; 32],
-        Request::TakeOver {
-            target,
-            size: size(),
-            style: None,
-        },
-    ) else {
-        panic!("take back");
+    // The first client selects the Pane again, keeping the running command and the Session.
+    let Reply::Attached { lease: returned } = select(&mut host, 1, 3) else {
+        panic!("select again");
     };
     assert_eq!(original.session, returned.session);
+    assert_eq!(host.pane.as_ref().unwrap().size, size());
     await_text(&mut host, returned, "CONTINUED");
     host.shutdown().unwrap();
 }
@@ -1149,7 +1112,7 @@ fn detached_attachment_fences_lost_claim_replies_and_late_release_preserves_reat
         attachment,
         pane,
         claim: AttachmentClaim::Select { explicit },
-        size: size(),
+        size: Some(size()),
         style: None,
     };
     let Reply::Attached { lease: first } = host.request([1; 32], [2; 32], claim(original, true))
@@ -1178,7 +1141,7 @@ fn detached_attachment_fences_lost_claim_replies_and_late_release_preserves_reat
             attachment: original,
             pane: split,
             claim: AttachmentClaim::Select { explicit: true },
-            size: size(),
+            size: Some(size()),
             style: None,
         },
     ) else {
@@ -1204,9 +1167,9 @@ fn detached_attachment_fences_lost_claim_replies_and_late_release_preserves_reat
     assert!(
         matches!(
             screen(&mut host, [1; 32], split_lease),
-            Err(PaneEvent::Takeover(_))
+            Err(PaneEvent::Failed)
         ),
-        "detach releases every original Pane grant"
+        "detach releases every original binding"
     );
     let later = Attachment {
         workspace,
@@ -1214,11 +1177,20 @@ fn detached_attachment_fences_lost_claim_replies_and_late_release_preserves_reat
     };
     assert!(matches!(
         host.request([1; 32], [4; 32], claim(later, false)),
-        Reply::Takeover { .. }
+        Reply::Attached { .. }
     ));
+    assert!(
+        workspace_inventory(&mut host)
+            .close
+            .unwrap()
+            .controls
+            .iter()
+            .all(|control| control.pane != pane),
+        "a passive claim under a new attachment never resumes the released grant"
+    );
     let Reply::Attached { lease: current } = host.request([1; 32], [4; 32], claim(later, true))
     else {
-        panic!("reattach selects without resuming old control");
+        panic!("reattach selects the running Session");
     };
     assert_eq!(current.session, first.session);
     assert_ne!(current.control, first.control);
@@ -1237,13 +1209,14 @@ fn detached_attachment_fences_lost_claim_replies_and_late_release_preserves_reat
     let Reply::Attached { lease: other } = host.request(
         [9; 32],
         [9; 32],
-        Request::TakeOver {
-            target: current.into(),
+        Request::SelectPane {
+            pane,
+            explicit: true,
             size: size(),
             style: None,
         },
     ) else {
-        panic!("takeover");
+        panic!("another client binds");
     };
     host.request(
         [1; 32],
@@ -1256,17 +1229,17 @@ fn detached_attachment_fences_lost_claim_replies_and_late_release_preserves_reat
 }
 
 #[test]
-fn releasing_a_clients_control_keeps_its_terminal_session_running() {
+fn releasing_a_clients_bindings_keeps_its_terminal_session_running() {
     let mut host = host();
-    host.admitted([1; 32], "Released desktop".into());
     let original = attach(&mut host, 2, true);
     host.release_control([1; 32]);
     assert!(matches!(
         screen(&mut host, [1; 32], original),
-        Err(PaneEvent::Takeover(_))
+        Err(PaneEvent::Failed)
     ));
+    assert_eq!(host.pane.as_ref().unwrap().device, None);
     let Reply::Attached { lease: later } = select(&mut host, 9, 9) else {
-        panic!("revocation must leave the Pane unclaimed");
+        panic!("another client binds the running Session");
     };
     assert_eq!(later.session, original.session);
     assert_ne!(later.control, original.control);
@@ -1275,8 +1248,10 @@ fn releasing_a_clients_control_keeps_its_terminal_session_running() {
     host.shutdown().unwrap();
 }
 
+/// Two clients that select at the same instant both bind, and the one the host lock admits last
+/// is the Active Client.
 #[test]
-fn released_control_has_one_selection_winner_and_never_resumes_old_grants() {
+fn simultaneous_selections_both_bind_and_the_last_one_is_active() {
     let mut host = host();
     let original = attach(&mut host, 2, true);
     assert!(matches!(
@@ -1285,35 +1260,29 @@ fn released_control_has_one_selection_winner_and_never_resumes_old_grants() {
     ));
     let host = Arc::new(std::sync::Mutex::new(host));
     let start = Arc::new(std::sync::Barrier::new(3));
+    let order = Arc::new(std::sync::Mutex::new(Vec::new()));
     let workers = [(9, 9), (8, 8)].map(|(device, connection)| {
         let host = Arc::clone(&host);
         let start = Arc::clone(&start);
+        let order = Arc::clone(&order);
         std::thread::spawn(move || {
             start.wait();
-            select(&mut host.lock().unwrap(), device, connection)
+            let mut host = host.lock().unwrap();
+            order.lock().unwrap().push(device);
+            select(&mut host, device, connection)
         })
     });
     start.wait();
     let replies = workers.map(|worker| worker.join().unwrap());
-    assert_eq!(
-        replies
-            .iter()
-            .filter(|reply| matches!(reply, Reply::Attached { .. }))
-            .count(),
-        1
-    );
-    assert_eq!(
-        replies
-            .iter()
-            .filter(|reply| matches!(reply, Reply::Takeover { .. }))
-            .count(),
-        1
-    );
+    assert!(replies.iter().all(
+        |reply| matches!(reply, Reply::Attached { lease } if lease.session == original.session)
+    ));
+    let last = *order.lock().unwrap().last().unwrap();
     let mut host = host.lock().unwrap();
-    assert!(matches!(select(&mut host, 1, 3), Reply::Takeover { .. }));
+    assert_eq!(host.pane.as_ref().unwrap().device, Some([last; 32]));
     assert!(matches!(
         screen(&mut *host, [1; 32], original),
-        Err(PaneEvent::Takeover(_))
+        Err(PaneEvent::Failed)
     ));
     host.shutdown().unwrap();
 }
@@ -1337,7 +1306,10 @@ fn reconnect_keeps_running_work_and_fences_the_old_connection() {
         command(&mut host, 2, first, "printf 'STALE'\n"),
         Reply::Refused(Refusal::Stale)
     ));
-    assert!(matches!(select(&mut host, 9, 9), Reply::Takeover { .. }));
+    assert!(matches!(
+        select(&mut host, 9, 9),
+        Reply::Attached { lease } if lease.session == first.session
+    ));
     await_text(&mut host, second, "CONTINUED");
     host.shutdown().unwrap();
 }
@@ -1346,7 +1318,8 @@ fn reconnect_keeps_running_work_and_fences_the_old_connection() {
 fn reconnect_and_stale_generations_cannot_start_or_mutate_a_replacement() {
     let mut host = host();
     host.identity = Some(identity(host.directory.clone()));
-    let passive = |host: &mut CorePaneHost| host.select([1; 32], [2; 32], false, size(), None);
+    let passive =
+        |host: &mut CorePaneHost| host.select([1; 32], [2; 32], false, false, Some(size()), None);
     assert!(matches!(passive(&mut host), Ok(Reply::Restored { .. })));
     assert!(host.pane.is_none(), "a passive selection starts no Session");
     let old = attach(&mut host, 2, true);
@@ -1405,4 +1378,47 @@ fn reconnect_and_stale_generations_cannot_start_or_mutate_a_replacement() {
         matches!(select(&mut host, 1, 2), Reply::Refused(Refusal::Missing)),
         "a closed Pane never starts again"
     );
+}
+
+/// A paste dialog's focus that arrives after another client took input changes nothing that
+/// client shares, and only the Active Client closes its Pane directly.
+#[test]
+fn a_stale_paste_focus_keeps_another_clients_paste_and_only_the_active_client_closes() {
+    let mut host = host();
+    let first = attach(&mut host, 1, true);
+    capture(&mut host, first, 2, "");
+    focus(&mut host, first, 1, FocusTarget::Terminal);
+    let abandoned = unsafe_paste(&mut host, first, 1);
+    let second = attach(&mut host, 2, false);
+    focus(&mut host, second, 1, FocusTarget::Terminal);
+    let waiting = unsafe_paste(&mut host, second, 1);
+    assert!(matches!(
+        host.request(
+            [1; 32],
+            first.connection,
+            Request::Focus {
+                lease: first,
+                generation: 1,
+                target: FocusTarget::PasteConfirmation { id: abandoned },
+            }
+        ),
+        Reply::Refused(Refusal::Stale)
+    ));
+    assert!(matches!(
+        host.request([1; 32], first.connection, Request::Close { lease: first }),
+        Reply::Refused(Refusal::Stale)
+    ));
+    assert!(matches!(
+        input(
+            &mut host,
+            second,
+            1,
+            InteractiveInput::ResolvePaste {
+                id: waiting,
+                confirm: true
+            }
+        ),
+        Reply::Paste(PasteOutcome::Written)
+    ));
+    host.shutdown().unwrap();
 }

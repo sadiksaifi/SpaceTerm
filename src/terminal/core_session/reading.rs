@@ -232,10 +232,14 @@ impl PresentationHandle {
         let grid = grid(mapping);
         let width = f32::from(mapping.size.columns) * f32::from(mapping.size.cell_width);
         let height = f32::from(mapping.size.rows) * f32::from(mapping.size.cell_height);
+        let mut activate = false;
         let (route, copy) = self.local(|reading| {
             let route = reading.router.route(phase, button, modes);
             if route != PointerRoute::Selection {
                 return ((route, None), false);
+            }
+            if phase == route::PointerPhase::Press {
+                activate = true;
             }
             reading.grid = Some(grid);
             let event = match phase {
@@ -259,6 +263,10 @@ impl PresentationHandle {
                 changed || pending || reading.scrollback.autoscrolling(),
             )
         });
+        // Selecting text stays in this client, so it asks to become Active itself.
+        if activate {
+            self.activate();
+        }
         if route == PointerRoute::Program {
             self.send(Input::Pointer(
                 mapping.epoch,
@@ -298,6 +306,7 @@ impl PresentationHandle {
         match route::wheel_route(modes(mapping, shift_selection && input.modifiers.shift)) {
             WheelRoute::Ignore => {}
             WheelRoute::Scrollback => {
+                self.activate();
                 let steps = input
                     .vertical_steps
                     .clamp(-MAX_WHEEL_LINES, MAX_WHEEL_LINES);

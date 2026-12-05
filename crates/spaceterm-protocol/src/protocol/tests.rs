@@ -7,7 +7,7 @@ use super::screen::{
 };
 use super::*;
 use crate::hierarchy;
-use crate::pane::{self, AttachmentClaim, FocusTarget, PaneSize, PaneTarget, directories};
+use crate::pane::{self, AttachmentClaim, FocusTarget, PaneSize, directories};
 use std::path::PathBuf;
 
 fn client_bytes(message: &ClientMessage) -> Vec<u8> {
@@ -187,7 +187,7 @@ fn golden_core_vectors() {
             id: RequestId(7),
             result: Err(Refusal::Stale),
         }))),
-        [0, 0, 0, 4, 0x41, 7, 1, 2]
+        [0, 0, 0, 4, 0x41, 7, 1, 1]
     );
     assert_eq!(
         core_bytes(&CoreMessage::Goodbye(Fatal::Stopping)),
@@ -299,12 +299,6 @@ fn every_operation_round_trips() {
         AttachmentClaim::Repair {
             target,
             replacement: None,
-        },
-        AttachmentClaim::TakeOver {
-            target: PaneTarget {
-                core: [6; 32],
-                session: [7; 32],
-            },
         },
     ];
     let style = pane::PresentationStyle {
@@ -503,7 +497,6 @@ fn inventory() -> hierarchy::Inventory {
         current_directory: current,
         repository_directory: None,
         presentation: None,
-        observers: Default::default(),
         activity: None,
         confirmed_directory: Some(PathBuf::from("/home/a")),
         creator: Some([9; 32]),
@@ -555,41 +548,6 @@ fn inventory() -> hierarchy::Inventory {
             controls: Vec::new(),
         }),
     }
-}
-
-#[test]
-fn a_peer_before_work_2_1_reads_a_missing_directory_as_unavailable() {
-    use crate::repository::RepositoryReadError;
-    use crate::version::ProtocolVersion;
-    let mut inventory = inventory();
-    let facts = &mut inventory.repositories.as_mut().unwrap().directories[0];
-    facts.failure = Some(RepositoryReadError::DirectoryMissing);
-    facts.repository.as_mut().unwrap().changes = Err(RepositoryReadError::DirectoryMissing);
-    let revision = InventoryRevision {
-        inventory,
-        next_sequence: 1,
-    };
-    let read = |work: ProtocolVersion| {
-        let facts = revision
-            .clone()
-            .for_work(work)
-            .inventory
-            .repositories
-            .unwrap()
-            .directories[0]
-            .clone();
-        (facts.failure, facts.repository.unwrap().changes.err())
-    };
-    let missing = Some(RepositoryReadError::DirectoryMissing);
-    let unavailable = Some(RepositoryReadError::Unavailable);
-    assert_eq!(
-        read(ProtocolVersion { major: 2, minor: 1 }),
-        (missing, missing)
-    );
-    assert_eq!(
-        read(ProtocolVersion { major: 2, minor: 0 }),
-        (unavailable, unavailable)
-    );
 }
 
 fn decoded_inventory(frames: &[Vec<u8>]) -> hierarchy::Inventory {
@@ -650,17 +608,6 @@ fn every_core_message_round_trips() {
         tab: [3; 32],
         pane: [4; 32],
     };
-    let takeover = Takeover {
-        session_ended: None,
-        target: PaneTarget {
-            core: [1; 32],
-            session: [2; 32],
-        },
-        controller: pane::control::Controller::Client {
-            name: "Build Mac".into(),
-            this_client: false,
-        },
-    };
     let lease = pane::Lease {
         core: [1; 32],
         session: [2; 32],
@@ -669,7 +616,6 @@ fn every_core_message_round_trips() {
     };
     let bodies = [
         ReplyBody::Claim(ClaimReply::Attached { lease }),
-        ReplyBody::Claim(ClaimReply::Takeover(takeover.clone())),
         ReplyBody::Claim(ClaimReply::Restored(Box::new(restored))),
         ReplyBody::Outcome(hierarchy::RetainedOutcome {
             sequence: 3,
@@ -721,7 +667,6 @@ fn every_core_message_round_trips() {
         core_round_trip(reply(body));
     }
     let events = [
-        PaneEvent::Takeover(takeover),
         PaneEvent::Ended,
         PaneEvent::SessionEnded,
         PaneEvent::Failed,
@@ -866,28 +811,6 @@ fn every_core_message_round_trips() {
     })));
     core_round_trip(CoreMessage::Ping(Ping { nonce: 1 }));
     core_round_trip(CoreMessage::Pong(Pong { nonce: 1 }));
-}
-
-#[test]
-fn inventory_bounds_observer_names_and_preserves_the_overflow_count() {
-    let mut inventory = inventory();
-    inventory.workspaces[0].tabs[0].panes[0].observers = hierarchy::PaneObservers {
-        names: vec!["Build CLI".into(), "Review CLI".into(), "Test CLI".into()],
-        others: 7,
-    };
-    let mut message = CoreMessage::Inventory(Box::new(InventoryRevision {
-        inventory,
-        next_sequence: 9,
-    }));
-    core_round_trip(message.clone());
-    let CoreMessage::Inventory(revision) = &mut message else {
-        unreachable!()
-    };
-    revision.inventory.workspaces[0].tabs[0].panes[0]
-        .observers
-        .names
-        .push("Fourth CLI".into());
-    assert!(message.validate().is_err());
 }
 
 #[test]
@@ -1268,7 +1191,7 @@ fn update_facts_travel_as_their_own_kind_within_their_bound() {
     );
 }
 
-/// RunFinished keeps its discriminant and its receipt's encoding.
+/// Work 3 Pane event discriminants and the run receipt's encoding.
 #[test]
 fn pane_discriminants_and_run_receipt_are_frozen() {
     let receipt = RunReceipt {
@@ -1281,26 +1204,12 @@ fn pane_discriminants_and_run_receipt_are_frozen() {
         end: Some(HistoryPosition { epoch: 4, row: 5 }),
     };
     let cases = [
+        (0, PaneEvent::Ended),
+        (1, PaneEvent::SessionEnded),
+        (2, PaneEvent::Failed),
+        (3, PaneEvent::DirectoryUnavailable),
         (
-            0,
-            PaneEvent::Takeover(Takeover {
-                session_ended: None,
-                target: PaneTarget {
-                    core: [1; 32],
-                    session: [2; 32],
-                },
-                controller: pane::control::Controller::Client {
-                    name: "peer".into(),
-                    this_client: false,
-                },
-            }),
-        ),
-        (1, PaneEvent::Ended),
-        (2, PaneEvent::SessionEnded),
-        (3, PaneEvent::Failed),
-        (4, PaneEvent::DirectoryUnavailable),
-        (
-            5,
+            4,
             PaneEvent::Effect(pane::effects::Request {
                 id: 1,
                 generation: 2,
@@ -1312,14 +1221,14 @@ fn pane_discriminants_and_run_receipt_are_frozen() {
             }),
         ),
         (
-            6,
+            5,
             PaneEvent::Input {
                 serial: 4,
                 outcome: InputOutcome::Discarded(Refusal::Stale),
             },
         ),
         (
-            7,
+            6,
             PaneEvent::Line(pane::LineState {
                 epoch: 7,
                 mode: pane::LineMode {
@@ -1331,25 +1240,25 @@ fn pane_discriminants_and_run_receipt_are_frozen() {
             }),
         ),
         (
-            8,
+            7,
             PaneEvent::Progress {
                 input: 4,
                 output_bytes: 300,
             },
         ),
-        (9, PaneEvent::RunFinished(Box::new(receipt))),
+        (8, PaneEvent::RunFinished(Box::new(receipt))),
     ];
-    for (old_tag, event) in cases {
+    for (tag, event) in cases {
         let wire = core_bytes(&CoreMessage::Pane(PaneMessage {
             channel: Channel(3),
             event,
         }));
-        assert_eq!(&wire[4..7], &[0x44, 3, old_tag]);
+        assert_eq!(&wire[4..7], &[0x44, 3, tag]);
     }
-    // Independent vector: frame length 59, kind 0x44, channel 3, old RunFinished tag 9,
+    // Independent vector: frame length 59, kind 0x44, channel 3, RunFinished tag 8,
     // fixed-width IDs, Finished tag 2, Some(7) zigzag 14, 300 varint ac02, end Some(4,5).
     const RUN: &[u8] = &[
-        0, 0, 0, 59, 0x44, 3, 9, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2,
+        0, 0, 0, 59, 0x44, 3, 8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2, 2, 2, 2, 2, 2,
         2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 1, 14,
         0xac, 2, 1, 4, 5,
     ];

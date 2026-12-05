@@ -2067,9 +2067,8 @@ fn optimistic_close_hides_before_a_doomed_pane_status_and_restores_the_same_view
     harness
         .panes
         .pane(closing)
-        .set(CorePaneStatus::TakeoverReconnecting);
+        .set(CorePaneStatus::Reconnecting);
     cx.run_until_parked();
-    assert!(cx.debug_bounds("pane-takeover-2").is_none());
     assert!(cx.debug_bounds("pane-notice-2").is_none());
     // A changed server confirmation definitely refuses the original close.
     harness.core.0.borrow_mut().core.inventory.close = Some(CloseInventory {
@@ -2499,9 +2498,8 @@ fn optimistic_tab_close_ack_keeps_later_find_focus(cx: &mut TestAppContext) {
     harness
         .panes
         .pane(doomed_pane)
-        .set(CorePaneStatus::TakeoverReconnecting);
+        .set(CorePaneStatus::Reconnecting);
     cx.run_until_parked();
-    assert!(cx.debug_bounds("pane-takeover-1").is_none());
     assert!(cx.debug_bounds("pane-notice-1").is_none());
     assert!(matches!(
         harness.core.finish(true, true).outcome,
@@ -2563,7 +2561,6 @@ fn closing_the_active_tab_onto_a_running_pane_keeps_its_session_and_keyboard(
         0,
         "nothing starts a fresh shell"
     );
-    assert_eq!(survivor.take_overs(), 0, "nothing takes the Pane over");
 }
 
 /// The server can publish its answer to this client's close before the window reconciles the

@@ -79,6 +79,6 @@ impl Read for Connected {
     }
 
     fn panes(&mut self, snapshot: &Snapshot, target: &Resolved) -> Result<Vec<PaneFacts>, Failure> {
-        crate::list::collect(snapshot, target, self.actor, &self.link, self.deadline)
+        crate::list::collect(snapshot, target, &self.link, self.deadline)
     }
 }

@@ -1,4 +1,4 @@
-//! Acquire Pane control and start only explicitly requested retained shells.
+//! Bind a Pane's Terminal Session and start only explicitly requested retained shells.
 use super::*;
 use spaceterm_core::connection::link::{LinkEvent, LinkSink};
 
@@ -13,7 +13,6 @@ pub(super) struct ClaimWorker<'a> {
     pub size: &'a Mutex<PaneSize>,
     pub appearance: &'a Mutex<TerminalAppearanceUpdate>,
     pub attached_session: &'a mut bool,
-    pub takeover: &'a mut bool,
     pub paste_unconfirmed: &'a mut bool,
 }
 
@@ -23,10 +22,10 @@ pub(super) struct Granted {
     pub appearance: Option<crate::appearance::AppearanceGeneration>,
 }
 
-/// Wakes a claim waiting at the Restored or Takeover screen when the server's answer can change
-/// without this client acting: a pushed Workspace Inventory that changes this Pane's live control
-/// facts, a detached Workspace, or the end of the link. A person's Start, selection, repair or
-/// Take Over wakes the claim directly, so the claim never asks the server again on a timer.
+/// Wakes a claim waiting at the Restored screen when the server's answer can change without this
+/// client acting: a pushed Workspace Inventory that changes this Pane's live Session facts, a
+/// detached Workspace, or the end of the link. A person's Start, selection or repair wakes the
+/// claim directly, so the claim never asks the server again on a timer.
 pub(super) struct ControlWatch {
     state: Arc<CorePaneState>,
     pane: spaceterm_core::hierarchy::Id,
@@ -37,7 +36,7 @@ pub(super) struct ControlWatch {
 }
 
 /// What a Workspace Inventory says about who may claim one Pane: the server's boot, its live
-/// Terminal Session and its control grant. A Pane the inventory no longer lists has neither.
+/// Terminal Session and its Active Client grant. A Pane the inventory no longer lists has neither.
 #[derive(Clone, PartialEq, Eq)]
 struct ControlFacts {
     boot: spaceterm_core::hierarchy::Id,
@@ -144,11 +143,6 @@ fn bookkept(
         }
         Request::RepairDirectory { target, .. } => Some(Some(target.boot)),
         Request::SelectPane { explicit: true, .. } => Some(None),
-        Request::TakeOver { target, .. }
-            if state.session_end().is_some() || target.session == pane_id =>
-        {
-            Some(Some(target.core))
-        }
         _ => None,
     };
     if let Some(boot) = start {
@@ -188,16 +182,8 @@ fn bookkept(
     // A background start whose reply was lost keeps its place until what Core shows settles it.
     if unconfirmed && !state.start_unconfirmed() {
         match &reply {
-            Reply::Takeover {
-                target,
-                session_ended: None,
-                ..
-            } if target.session != pane_id => state.settled_background(target.session),
-            Reply::Takeover {
-                session_ended: Some(_),
-                ..
-            }
-            | Reply::Restored {
+            Reply::Attached { lease } => state.settled_background(lease.session),
+            Reply::Restored {
                 session_ended: Some(_),
                 ..
             } => state.end_background(),
@@ -228,7 +214,6 @@ impl ClaimWorker<'_> {
             size,
             appearance,
             attached_session,
-            takeover,
             paste_unconfirmed,
         } = self;
         // A restart wait that ran out while no worker ran, as with its window closed, fails its
@@ -247,7 +232,7 @@ impl ClaimWorker<'_> {
         let request = Request::SelectPane {
             pane: pane_id,
             // Observe the boot before first-use intent can start a restored shell. The queued
-            // selection is consumed only after that observation, including through Takeover.
+            // selection is consumed only after that observation.
             explicit: false,
             size: grant_size,
             style,
@@ -265,13 +250,12 @@ impl ClaimWorker<'_> {
                 exchange(&passive)?
             }
             other => other.map_err(|error| match error {
-                CoreError::Controlled => CoreError::Unsupported,
                 CoreError::StaleControl => CoreError::SessionUnavailable,
                 other => other,
             })?,
         };
         // The creation's first-use intent survives a restart before its claim. A passive
-        // observation still precedes the start, so only the Core can grant control.
+        // observation still precedes the start, so only the Core starts the shell.
         let mut created_start = state.created_start.load(Ordering::Acquire)
             && !state.start_unconfirmed()
             && matches!(
@@ -279,15 +263,12 @@ impl ClaimWorker<'_> {
                 Reply::Restored {
                     session_ended: None,
                     ..
-                } | Reply::Takeover {
-                    session_ended: None,
-                    ..
                 }
             );
         if !created_start {
             state.created_start.store(false, Ordering::Release);
         }
-        while matches!(reply, Reply::Restored { .. } | Reply::Takeover { .. }) {
+        while matches!(reply, Reply::Restored { .. }) {
             let mut dormant = false;
             while let Reply::Restored {
                 core: boot,
@@ -304,7 +285,6 @@ impl ClaimWorker<'_> {
                     // The ended or restored Pane says what was kept; its next Session does not.
                     state.left_session();
                     *attached_session = false;
-                    *takeover = false;
                     *paste_unconfirmed = false;
                     state.invalidate();
                     if state.directory_busy.swap(false, Ordering::AcqRel)
@@ -430,9 +410,9 @@ impl ClaimWorker<'_> {
                         Ok(reply) => reply,
                     };
                 } else if background && state.take_turn() && state.take_prepare(boot) {
-                    // Nobody asked for this Pane yet. Its shell starts in the background with no
-                    // client in control, once per Core boot, when the window's start queue gives
-                    // it a turn, so it is ready when the person opens it.
+                    // Nobody asked for this Pane yet. Its shell starts in the background without
+                    // making this client Active, once per Core boot, when the window's start
+                    // queue gives it a turn, so it is ready when the person opens it.
                     grant_size = *size.lock().unwrap_or_else(|e| e.into_inner());
                     let update = appearance.lock().unwrap_or_else(|e| e.into_inner()).clone();
                     grant_appearance = None;
@@ -459,7 +439,7 @@ impl ClaimWorker<'_> {
                         // The reply was lost, and Core may be starting the shell now, so the Pane
                         // keeps its place until what Core shows settles the start or its time runs
                         // out. Core starts a Pane at most once per boot: a repeated Prepare for a
-                        // Pane that has or had a Session only observes it, so a later turn may ask
+                        // Pane that has or had a Session only binds it, so a later turn may ask
                         // again.
                         Err(error) if state.start_unconfirmed() => {
                             state.unconfirmed_background(sent + BACKGROUND_READY_LIMIT);
@@ -473,11 +453,27 @@ impl ClaimWorker<'_> {
                             return Err(error);
                         }
                         // The shell SpaceTerm Core started keeps the Pane's place in the queue
-                        // until it shows it is ready. Any other answer started nothing here.
+                        // until it shows it is ready, or until the person selects the Pane. Any
+                        // other answer started nothing here.
                         Ok(reply) => {
                             match &reply {
-                                Reply::Takeover { target, .. } => {
-                                    state.prepared(target.session, std::time::Instant::now());
+                                Reply::Attached { lease } => {
+                                    state.prepared(lease.session, std::time::Instant::now());
+                                    while !state
+                                        .settle_background(pane_id, std::time::Instant::now())
+                                    {
+                                        if !alive.load(Ordering::Acquire)
+                                            || attachment
+                                                .as_ref()
+                                                .is_some_and(|permit| !permit.active())
+                                        {
+                                            return Ok(None);
+                                        }
+                                        if state.selected.load(Ordering::Acquire) {
+                                            break;
+                                        }
+                                        state.wake.wait(state.background_deadline());
+                                    }
                                 }
                                 _ => state.end_background(),
                             }
@@ -517,74 +513,6 @@ impl ClaimWorker<'_> {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .take();
-            while let Reply::Takeover {
-                target,
-                ref controller,
-                session_ended,
-            } = reply
-            {
-                state.paste_unconfirmed.store(false, Ordering::Release);
-                if !*takeover {
-                    *takeover = true;
-                    state.left_session();
-                    *paste_unconfirmed = false;
-                    state.invalidate();
-                    discard_presentation();
-                }
-                state.offered_take_over(controller.clone(), session_ended);
-                state.admission(Admission::Waiting);
-                if !alive.load(Ordering::Acquire)
-                    || attachment.as_ref().is_some_and(|permit| !permit.active())
-                {
-                    return Ok(None);
-                }
-                let dormant_target = session_ended.is_some() || target.session == pane_id;
-                if !dormant_target {
-                    // Another client already started a shell. No retained intent may replace it.
-                    state.start_restored.store(false, Ordering::Release);
-                    state.created_start.store(false, Ordering::Release);
-                    created_start = false;
-                }
-                let queued_start = dormant_target
-                    && !state.start_unconfirmed()
-                    && state.start_restored.swap(false, Ordering::AcqRel);
-                if state.take_over.swap(false, Ordering::AcqRel) || queued_start {
-                    state.admission(Admission::Pending);
-                    state.set(CorePaneStatus::TakingOver);
-                    grant_size = *size.lock().unwrap_or_else(|e| e.into_inner());
-                    let update = appearance.lock().unwrap_or_else(|e| e.into_inner()).clone();
-                    grant_appearance = Some(update.generation);
-                    reply = exchange(&Request::TakeOver {
-                        target,
-                        size: grant_size,
-                        style: Some(encode_style(&update)),
-                    })
-                    .inspect_err(|error| {
-                        if dormant_target && state.retain_start_after(*error) {
-                            state.start_restored.store(true, Ordering::Release);
-                        }
-                    })?;
-                } else {
-                    // Take Over, selection and dismissal wake this wait, and so does anything
-                    // `ControlWatch` sees that can change the server's answer. A shell this Pane
-                    // started in the background ends its place in the start queue once it shows
-                    // it is ready, or when its time runs out.
-                    if !state.settle_background(pane_id, std::time::Instant::now()) {
-                        state.wake.wait(state.background_deadline());
-                        state.settle_background(pane_id, std::time::Instant::now());
-                    }
-                    let size = *size.lock().unwrap_or_else(|e| e.into_inner());
-                    grant_size = size;
-                    grant_appearance = None;
-                    reply = exchange(&Request::SelectPane {
-                        pane: pane_id,
-                        explicit: state.selected.swap(false, Ordering::AcqRel)
-                            && session_ended.is_none(),
-                        size,
-                        style: None,
-                    })?;
-                }
-            }
         }
         let Reply::Attached { lease } = reply else {
             return Err(CoreError::Protocol);
@@ -629,7 +557,6 @@ mod tests {
             }),
             appearance: &Mutex::new(TerminalAppearanceUpdate::builtin().unwrap()),
             attached_session: &mut false,
-            takeover: &mut false,
             paste_unconfirmed: &mut false,
         }
         .run(
@@ -749,7 +676,7 @@ mod tests {
     #[test]
     fn a_start_queued_past_its_restart_deadline_never_reaches_the_core() {
         let state = CorePaneState::new();
-        assert!(state.connection_failed(CoreError::ServiceBusy, false));
+        assert!(state.connection_failed(CoreError::ServiceBusy));
         state.start_restored();
         assert!(state.start_waiting());
         // The restart wait ran out while the Pane had no worker, as with its window closed.
@@ -772,32 +699,35 @@ mod tests {
         });
         assert_eq!(result.err(), Some(CoreError::Protocol));
         assert!(requests.is_empty(), "the old click reached the Core");
-        assert!(!state.connection_failed(CoreError::Protocol, false));
+        assert!(!state.connection_failed(CoreError::Protocol));
         assert!(!state.start_waiting());
     }
 
     #[test]
-    fn start_session_in_another_clients_ended_pane_waits_for_reconnect() {
+    fn start_session_in_an_ended_pane_waits_for_reconnect() {
         let state = CorePaneState::new();
         let end = pane::SessionEnd::Exited { code: 1 };
-        state.offered_take_over(pane::control::Controller::Nobody, Some(end));
-        assert!(state.connection_failed(CoreError::ServiceBusy, true));
+        state.set_session_end(Some(end));
+        state.set(CorePaneStatus::SessionEnded(end));
+        assert!(state.connection_failed(CoreError::ServiceBusy));
         state.start_restored();
         assert!(state.start_waiting());
         let mut requests = 0;
         let granted = run_claim(&state, |request| {
             requests += 1;
             match requests {
-                1 => Ok(Reply::Takeover {
-                    target: pane::PaneTarget {
-                        core: [2; 32],
-                        session: [2; 32],
-                    },
-                    controller: pane::control::Controller::Nobody,
+                1 => Ok(Reply::Restored {
+                    fresh: false,
                     session_ended: Some(end),
+                    recovery: None,
+                    directory_unavailable: false,
+                    core: [2; 32],
+                    workspace: [1; 32],
+                    tab: [1; 32],
+                    pane: [2; 32],
                 }),
                 2 => {
-                    assert!(matches!(request, Request::TakeOver { .. }));
+                    assert!(matches!(request, Request::StartRestored { .. }));
                     Ok(Reply::Attached {
                         lease: Lease {
                             core: [2; 32],
@@ -831,7 +761,7 @@ mod tests {
         let (_first, state) = open();
         state.set(CorePaneStatus::Restored);
         state.start_restored();
-        assert!(state.connection_failed(CoreError::ServiceBusy, false));
+        assert!(state.connection_failed(CoreError::ServiceBusy));
         let (_replacement, state) = open();
         let mut requests = 0;
         let granted = run_claim(&state, |request| {
@@ -900,7 +830,7 @@ mod tests {
                 }),
                 Err(CoreError::ServiceBusy)
             ));
-            assert!(state.connection_failed(CoreError::ServiceBusy, false));
+            assert!(state.connection_failed(CoreError::ServiceBusy));
             assert!(!state.start_unconfirmed());
             requests = 0;
             let granted = run_claim(&state, |request| {
@@ -935,7 +865,7 @@ mod tests {
         let state = CorePaneState::new();
         state.set(CorePaneStatus::Restored);
         state.start_restored();
-        assert!(state.connection_failed(CoreError::ServiceBusy, false));
+        assert!(state.connection_failed(CoreError::ServiceBusy));
         let mut requests = 0;
         state.wake.notify();
         assert!(
@@ -981,7 +911,7 @@ mod tests {
             })
             .err()
             .unwrap();
-            assert_eq!(state.connection_failed(failure, false), attempt < 3);
+            assert_eq!(state.connection_failed(failure), attempt < 3);
         }
         assert!(!state.retry.load(Ordering::Acquire));
         reachable(&watch);
@@ -1019,7 +949,7 @@ mod tests {
         })
         .err()
         .unwrap();
-        assert!(state.connection_failed(failure, false));
+        assert!(state.connection_failed(failure));
         reachable(&watch);
         assert!(state.retry.swap(false, Ordering::AcqRel));
 
@@ -1043,7 +973,6 @@ mod tests {
             }),
             appearance: &Mutex::new(TerminalAppearanceUpdate::builtin().unwrap()),
             attached_session: &mut true,
-            takeover: &mut false,
             paste_unconfirmed: &mut false,
         }
         .run(
@@ -1133,7 +1062,7 @@ mod tests {
             state.start_unconfirmed(),
             "a transport loss forgot the submitted shell start"
         );
-        assert!(state.connection_failed(lost, false));
+        assert!(state.connection_failed(lost));
         reachable(&ControlWatch::new(Arc::clone(&state), [2; 32]));
         assert!(state.retry.swap(false, Ordering::AcqRel));
         let grant = run_claim(&state, |request| {
@@ -1210,7 +1139,6 @@ mod tests {
                 }),
                 appearance: &Mutex::new(TerminalAppearanceUpdate::builtin().unwrap()),
                 attached_session: &mut false,
-                takeover: &mut false,
                 paste_unconfirmed: &mut false,
             }
             .run(
@@ -1280,7 +1208,6 @@ mod tests {
             size: &handle.size,
             appearance: &handle.appearance,
             attached_session: &mut false,
-            takeover: &mut false,
             paste_unconfirmed: &mut false,
         }
         .run(
@@ -1410,7 +1337,6 @@ mod tests {
                     }),
                     appearance: &Mutex::new(TerminalAppearanceUpdate::builtin().unwrap()),
                     attached_session: &mut false,
-                    takeover: &mut false,
                     paste_unconfirmed: &mut false,
                 }.run(|request| {
                     view.sync();
@@ -1452,7 +1378,6 @@ mod tests {
             }),
             appearance: &Mutex::new(TerminalAppearanceUpdate::builtin().unwrap()),
             attached_session: &mut true,
-            takeover: &mut false,
             paste_unconfirmed: &mut false,
         }
         .run(
@@ -1481,7 +1406,6 @@ mod tests {
         );
         let answered = std::time::Instant::now();
         state.prepared([3; 32], answered);
-        state.offered_take_over(spaceterm_core::pane::control::Controller::Nobody, None);
         assert!(!state.preparing());
         assert!(
             state.starting_in_background(),
@@ -1502,11 +1426,11 @@ mod tests {
     }
 
     /// A background start whose reply was lost keeps its place until what Core shows settles
-    /// it or its time runs out. A Session another client acquired before the worker reconnected
-    /// settles it as well: the Pane offers Take Over as for any other client's shell, and the
-    /// place lasts until that shell is ready or its time runs out.
+    /// it or its time runs out. A Session another client started before the worker reconnected
+    /// settles it as well: the Pane binds it as any other shell, and the place lasts until that
+    /// shell is ready or its time runs out.
     #[test]
-    fn a_lost_background_start_settles_on_a_shell_another_client_took() {
+    fn a_lost_background_start_settles_on_a_shell_another_client_started() {
         use crate::terminal::core_session::BACKGROUND_READY_LIMIT;
         let state = CorePaneState::new();
         state.set(CorePaneStatus::Restored);
@@ -1524,36 +1448,24 @@ mod tests {
         state.want_turn();
         assert!(!state.awaiting_turn(), "a held place wants no other turn");
 
-        let mut observations = 0;
         let result = run_claim(&state, |request| match request {
             Request::SelectPane {
                 explicit: false, ..
-            } => {
-                observations += 1;
-                if observations > 1 {
-                    return Err(CoreError::Stopped);
-                }
-                state.wake.notify();
-                Ok(Reply::Takeover {
-                    target: pane::PaneTarget {
-                        core: [9; 32],
-                        session: [5; 32],
-                    },
-                    controller: pane::control::Controller::Client {
-                        name: "Other".into(),
-                        this_client: false,
-                    },
-                    session_ended: None,
-                })
-            }
+            } => Ok(Reply::Attached {
+                lease: Lease {
+                    core: [9; 32],
+                    session: [5; 32],
+                    control: [6; 32],
+                    connection: [7; 32],
+                },
+            }),
             other => panic!("nothing else is asked: {other:?}"),
         });
-        assert_eq!(result.err(), Some(CoreError::Stopped));
+        assert!(matches!(result, Ok(Some(_))));
         assert!(
             !state.start_unconfirmed(),
             "the other client's Session settles it"
         );
-        assert_eq!(state.status(), CorePaneStatus::Takeover);
         assert!(
             state.starting_in_background(),
             "its place lasts until readiness"
@@ -1636,7 +1548,7 @@ mod tests {
             state.startup_pending(),
             "an unconfirmed original still occupies its slot"
         );
-        state.connection_failed(CoreError::Protocol, false);
+        state.connection_failed(CoreError::Protocol);
         let mut observations = 0;
         let _ = run_claim(&state, |request| {
             observations += 1;
@@ -1713,8 +1625,8 @@ mod tests {
     }
 
     #[test]
-    fn creation_intent_does_not_restart_ended_or_take_over_running_work() {
-        for taken_over in [false, true] {
+    fn creation_intent_does_not_restart_ended_or_replace_running_work() {
+        for running in [false, true] {
             let state = CorePaneState::new();
             state.start_created();
             let mut observations = 0;
@@ -1727,24 +1639,24 @@ mod tests {
                             ..
                         }
                     ),
-                    "creation must not restart an ended shell or take over another client's running shell"
+                    "creation must not restart an ended shell or replace another client's running shell"
                 );
                 observations += 1;
                 if observations > 1 {
                     assert!(
                         !state.startup_pending(),
-                        "waiting for first use or Take Over must release the startup slot"
+                        "waiting for first use must release the startup slot"
                     );
                     return Err(CoreError::Stopped);
                 }
-                Ok(if taken_over {
-                    Reply::Takeover {
-                        target: pane::PaneTarget {
+                Ok(if running {
+                    Reply::Attached {
+                        lease: Lease {
                             core: [1; 32],
                             session: [5; 32],
+                            control: [6; 32],
+                            connection: [7; 32],
                         },
-                        controller: pane::control::Controller::Nobody,
-                        session_ended: None,
                     }
                 } else {
                     let mut reply = restored(1);
@@ -1776,67 +1688,7 @@ mod tests {
         });
         assert!(matches!(result, Err(CoreError::Protocol)));
         assert_eq!(starts, 1);
-        state.connection_failed(CoreError::Protocol, false);
-    }
-
-    #[test]
-    fn a_lost_takeover_of_another_clients_restored_pane_blocks_another_start() {
-        let state = CorePaneState::new();
-        let offered = || Reply::Takeover {
-            target: pane::PaneTarget {
-                core: [1; 32],
-                // A retained Pane without a live shell uses its stable Pane identity here.
-                session: [2; 32],
-            },
-            controller: pane::control::Controller::Client {
-                name: "Other client".into(),
-                this_client: false,
-            },
-            // Restored organization has no prior ended Session, unlike End All Sessions.
-            session_ended: None,
-        };
-        let mut starts = 0;
-        let result = run_claim(&state, |request| match request {
-            Request::SelectPane {
-                explicit: false, ..
-            } => {
-                state.take_over();
-                Ok(offered())
-            }
-            Request::TakeOver { target, .. } => {
-                assert_eq!(target.session, [2; 32]);
-                starts += 1;
-                // The old request may still be queued on its original transport.
-                Err(CoreError::Protocol)
-            }
-            other => panic!("unexpected request {other:?}"),
-        });
-        assert!(matches!(result, Err(CoreError::Protocol)));
-        assert_eq!(starts, 1);
-        assert!(
-            state.start_unconfirmed(),
-            "Take Over can start this restored shell"
-        );
-        state.connection_failed(CoreError::Protocol, true);
-        let mut observations = 0;
-        let result = run_claim(&state, |request| {
-            observations += 1;
-            assert_eq!(observations, 1);
-            assert!(matches!(
-                request,
-                Request::SelectPane {
-                    explicit: false,
-                    ..
-                }
-            ));
-            state.take_over();
-            state.select();
-            Ok(offered())
-        });
-        assert!(matches!(result, Err(CoreError::Protocol)));
-        assert!(!state.take_over.load(Ordering::Acquire));
-        assert!(!state.selected.load(Ordering::Acquire));
-        assert!(state.start_unconfirmed());
+        state.connection_failed(CoreError::Protocol);
     }
 
     #[test]
@@ -1872,12 +1724,6 @@ mod tests {
         state.select();
         assert!(!state.start_restored.load(Ordering::Acquire));
         assert!(!state.selected.load(Ordering::Acquire));
-        state.offered_take_over(
-            pane::control::Controller::Nobody,
-            Some(pane::SessionEnd::EndAllSessions),
-        );
-        state.take_over();
-        assert!(!state.take_over.load(Ordering::Acquire));
         let target = pane::directories::Target {
             boot: [1; 32],
             pane: [2; 32],
@@ -2140,7 +1986,7 @@ mod tests {
     }
 
     #[test]
-    fn a_waiting_claim_asks_again_only_when_its_pane_control_facts_change() {
+    fn a_waiting_claim_asks_again_only_when_its_pane_session_facts_change() {
         use spaceterm_core::connection::link::Health;
         use spaceterm_core::hierarchy::{
             CloseInventory, ConfirmedControl, ConfirmedPane, Inventory,
@@ -2213,21 +2059,11 @@ mod tests {
                             },
                         }
                     } else {
-                        Reply::Takeover {
-                            target: pane::PaneTarget {
-                                core: [1; 32],
-                                session,
-                            },
-                            controller: pane::control::Controller::Client {
-                                name: "Studio".into(),
-                                this_client: false,
-                            },
-                            session_ended: None,
-                        }
+                        restored(1)
                     })
                 })
             });
-            // Entering the Takeover Screen may look once more; then nothing asks while idle.
+            // Entering the Restored screen may look once more; then nothing asks while idle.
             let idle = settled(1);
             assert!(idle <= 2, "{idle} selections while nothing changed");
             assert_eq!(settled(idle), idle);
@@ -2261,7 +2097,7 @@ mod tests {
             cell_height: 16,
         });
         let appearance = Mutex::new(TerminalAppearanceUpdate::builtin().unwrap());
-        let (mut attached_session, mut takeover, mut paste_unconfirmed) = (false, false, false);
+        let (mut attached_session, mut paste_unconfirmed) = (false, false);
         let lease = Lease {
             core: [1; 32],
             session: [9; 32],
@@ -2287,7 +2123,6 @@ mod tests {
             size: &size,
             appearance: &appearance,
             attached_session: &mut attached_session,
-            takeover: &mut takeover,
             paste_unconfirmed: &mut paste_unconfirmed,
         }
         .run(
@@ -2326,96 +2161,6 @@ mod tests {
                 if phase == 1 {
                     state.wake.notify();
                 }
-                Ok(reply)
-            },
-            || {},
-        )
-        .unwrap()
-        .unwrap();
-        assert_eq!(granted.lease, lease);
-        assert_eq!(phase, 3);
-    }
-
-    #[test]
-    fn takeover_of_an_ended_pane_starts_it_in_one_request() {
-        let state = CorePaneState::new();
-        let alive = AtomicBool::new(true);
-        let size = Mutex::new(PaneSize {
-            columns: 80,
-            rows: 24,
-            cell_width: 8,
-            cell_height: 16,
-        });
-        let appearance = Mutex::new(TerminalAppearanceUpdate::builtin().unwrap());
-        let mut attached_session = false;
-        let mut takeover = false;
-        let mut paste_unconfirmed = false;
-        let target = pane::PaneTarget {
-            core: [1; 32],
-            session: [2; 32],
-        };
-        let lease = Lease {
-            core: target.core,
-            session: [3; 32],
-            control: [4; 32],
-            connection: [5; 32],
-        };
-        let mut phase = 0;
-        let granted = ClaimWorker {
-            state: &state,
-            pane_id: target.session,
-            alive: &alive,
-            attachment: &None,
-            size: &size,
-            appearance: &appearance,
-            attached_session: &mut attached_session,
-            takeover: &mut takeover,
-            paste_unconfirmed: &mut paste_unconfirmed,
-        }
-        .run(
-            |request| {
-                let offered = || Reply::Takeover {
-                    target,
-                    controller: pane::control::Controller::Client {
-                        name: "Studio".into(),
-                        this_client: false,
-                    },
-                    session_ended: Some(pane::SessionEnd::Exited { code: 1 }),
-                };
-                let reply = match phase {
-                    0 => {
-                        assert!(matches!(
-                            request,
-                            Request::SelectPane {
-                                explicit: false,
-                                ..
-                            }
-                        ));
-                        offered()
-                    }
-                    1 => {
-                        assert!(matches!(
-                            request,
-                            Request::SelectPane {
-                                explicit: false,
-                                ..
-                            }
-                        ));
-                        // Selection and Take Over arrive while this passive observation is in flight.
-                        state.select();
-                        state.take_over();
-                        offered()
-                    }
-                    2 => {
-                        assert!(
-                            matches!(request, Request::TakeOver { .. }),
-                            "Take Over supersedes the earlier selection; observed {request:?}"
-                        );
-                        Reply::Attached { lease }
-                    }
-                    _ => panic!("claim continued after receiving its lease"),
-                };
-                phase += 1;
                 Ok(reply)
             },
             || {},

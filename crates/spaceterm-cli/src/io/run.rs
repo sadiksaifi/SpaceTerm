@@ -5,21 +5,21 @@
 //! the finish after it. The run is recorded in this identity's `runs.json` before dispatch, so a
 //! lost reply is resolved with `RunStatus`, never by sending the command again. An exit status
 //! of 0 is never inferred.
-use super::channel::{self, Channel, Claimed, Event, pane_size};
+use super::channel::{Channel, Claimed, Event};
 use super::read::{self, Live, Mode};
-use super::{Deadline, Done, PaneTarget, controlled, hex, request, session_failure};
+use super::{Deadline, Done, PaneTarget, hex, request, session_failure};
 use crate::args::RunArgs;
 use crate::contract::{
-    Code, CommandFailedDetails, ControlledReason, Coverage, Details, Failure, Format, PaneRun, Run,
-    RunDoubtName, RunStateName, RunUnconfirmedDetails, SessionStateName, UnsupportedSessionDetails,
+    Code, CommandFailedDetails, Coverage, Details, Failure, Format, PaneRun, Run, RunDoubtName,
+    RunStateName, RunUnconfirmedDetails, SessionStateName, UnsupportedSessionDetails,
     UnsupportedSessionReason, UsageDetails, UsageKind,
 };
 use crate::state::{PendingRun, Runs};
 use spaceterm_core::connection::link::CoreLink;
 use spaceterm_core::pane::{AttachmentClaim, Lease};
 use spaceterm_core::protocol::{
-    HistoryPosition, MAX_RUN_COMMAND_BYTES, Operation, PaneEvent, ReplyBody, RunDoubt, RunId,
-    RunReceipt, RunRefusal, RunReply, RunState,
+    HistoryPosition, MAX_RUN_COMMAND_BYTES, Operation, ReplyBody, RunDoubt, RunId, RunReceipt,
+    RunRefusal, RunReply, RunState,
 };
 use std::io::{BufRead, Read};
 use std::path::PathBuf;
@@ -80,23 +80,20 @@ struct Claim {
 
 /// Claims the target for a run. Only a run starts a shell: on a restored Pane at first use, and
 /// as Start Session on a Pane whose Session ended. `directory` repairs a Pane whose directory is
-/// unavailable.
+/// unavailable. A run never sizes the Pane or becomes its Active Client.
 fn claim(
     link: &CoreLink,
     target: &PaneTarget,
-    args: &RunArgs,
     directory: Option<PathBuf>,
     deadline: Deadline,
 ) -> Result<Claim, Failure> {
-    let size = args.size.map(pane_size);
     let channel = Channel::open(link)?;
     let select = AttachmentClaim::Select { explicit: true };
     let second = |claim: AttachmentClaim| -> Result<(Channel, Lease), Failure> {
         // A claim that did not attach closed its channel; the next one uses a new channel.
         let channel = Channel::open(link)?;
-        match channel.claim(target, claim, size, deadline)? {
+        match channel.claim(target, claim, deadline)? {
             Claimed::Attached(lease) => Ok((channel, lease)),
-            Claimed::Takeover(_) => Err(controlled(ControlledReason::Other)),
             Claimed::Restored(restored) if restored.directory_unavailable => {
                 Err(Failure::new(Code::DirectoryUnavailable))
             }
@@ -106,7 +103,7 @@ fn claim(
             )),
         }
     };
-    match channel.claim(target, select, size, deadline)? {
+    match channel.claim(target, select, deadline)? {
         Claimed::Attached(lease) => {
             if directory.is_some() {
                 return Err(Failure::new(Code::RepairNotNeeded));
@@ -118,22 +115,6 @@ fn claim(
                 repaired: false,
             })
         }
-        Claimed::Takeover(takeover)
-            if takeover.session_ended.is_some()
-                || args.take_over
-                || channel::own_grant(&takeover) =>
-        {
-            let (channel, lease) = second(AttachmentClaim::TakeOver {
-                target: takeover.target,
-            })?;
-            Ok(Claim {
-                channel,
-                lease,
-                started_shell: takeover.session_ended.is_some(),
-                repaired: false,
-            })
-        }
-        Claimed::Takeover(_) => Err(controlled(ControlledReason::Other)),
         Claimed::Restored(restored) => match (restored.recovery, directory) {
             (Some(recovery), Some(directory)) if restored.directory_unavailable => {
                 let (channel, lease) = second(AttachmentClaim::Repair {
@@ -149,6 +130,18 @@ fn claim(
             }
             _ if restored.directory_unavailable => Err(Failure::new(Code::DirectoryUnavailable)),
             (_, Some(_)) => Err(Failure::new(Code::RepairNotNeeded)),
+            // Start Session of a Pane whose Session ended.
+            _ if restored.session_ended.is_some() => {
+                let (channel, lease) = second(AttachmentClaim::Start {
+                    core: restored.core,
+                })?;
+                Ok(Claim {
+                    channel,
+                    lease,
+                    started_shell: true,
+                    repaired: false,
+                })
+            }
             _ => Err(session_failure(
                 Code::SessionNotStarted,
                 SessionStateName::NotStarted,
@@ -193,12 +186,9 @@ fn doubt(doubt: RunDoubt) -> RunDoubtName {
     }
 }
 
-/// Whether the receipt is final. A run another client took over still follows its command.
+/// Whether the receipt is final.
 pub(crate) fn settled(state: RunState) -> bool {
-    !matches!(
-        state,
-        RunState::Admitted | RunState::Running | RunState::TakenOver
-    )
+    !matches!(state, RunState::Admitted | RunState::Running)
 }
 
 /// The `run` data and the failure a receipt state means.
@@ -256,10 +246,6 @@ fn outcome(run: RunId, state: Option<RunState>, claim: (bool, bool)) -> (Run, Op
             data.state = RunStateName::SessionEnded;
             Some(session_failure(Code::SessionEnded, SessionStateName::Ended))
         }
-        Some(RunState::TakenOver) => {
-            data.state = RunStateName::TakenOver;
-            Some(controlled(ControlledReason::TakenOver))
-        }
     };
     (data, failure)
 }
@@ -296,7 +282,7 @@ pub fn run(
     if let Err(failure) = crate::interrupt::dispatch() {
         return Done::failed(failure);
     }
-    let claimed = match claim(link, target, args, directory, deadline.or(CLAIM_TIMEOUT)) {
+    let claimed = match claim(link, target, directory, deadline.or(CLAIM_TIMEOUT)) {
         Ok(claimed) => claimed,
         Err(failure) => return Done::failed(failure),
     };
@@ -471,24 +457,6 @@ fn follow(
             Ok(Some(Event::Run(receipt))) if receipt.run == run => {
                 return Finish::Receipt(receipt);
             }
-            Ok(Some(Event::Ended(PaneEvent::Takeover(_)))) => {
-                return match status(link, run, deadline) {
-                    Ok(Some(receipt))
-                        if settled(receipt.state) || receipt.state == RunState::TakenOver =>
-                    {
-                        Finish::Receipt(receipt)
-                    }
-                    // Another call of this identity can replace the channel without taking
-                    // control away. Follow the admitted run through its retained receipt.
-                    Ok(Some(_)) => resolve(link, connect, run, deadline),
-                    _ => Finish::Receipt(RunReceipt {
-                        run,
-                        session: [0; 32],
-                        state: RunState::TakenOver,
-                        end: None,
-                    }),
-                };
-            }
             // The channel ended without the receipt, so the server holds it.
             Ok(Some(Event::Ended(_))) => return resolve(link, connect, run, deadline),
             Ok(Some(Event::Closed(_))) | Err(_) => return resolve(link, connect, run, deadline),
@@ -521,7 +489,7 @@ fn resolve(
 ) -> Finish {
     loop {
         match status(link, run, deadline) {
-            Ok(Some(receipt)) if settled(receipt.state) || receipt.state == RunState::TakenOver => {
+            Ok(Some(receipt)) if settled(receipt.state) => {
                 return Finish::Receipt(receipt);
             }
             // The server never admitted the run.

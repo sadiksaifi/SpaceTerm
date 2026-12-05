@@ -3,7 +3,6 @@
   "data": {
     "directory": "/server/chosen",
     "pane": {
-      "control": "self",
       "directory": "/server/chosen",
       "id": "2929292929292929292929292929292929292929292929292929292929292929"
     },
@@ -41,7 +40,7 @@
     "name": "fixture",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v2",
+  "schema": "spaceterm.cli.v3",
   "status": "ok",
   "warnings": []
 }

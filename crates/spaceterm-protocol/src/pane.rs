@@ -125,7 +125,7 @@ pub struct Key {
     pub option_as_alt: bool,
 }
 
-/// Eligibility supplied by the controlling client's current local focus generation.
+/// Eligibility supplied by the binding client's current local focus generation.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FocusTarget {
     Unfocused,
@@ -239,11 +239,8 @@ pub enum AttachmentClaim {
         target: directories::Target,
         replacement: Option<std::path::PathBuf>,
     },
-    TakeOver {
-        target: PaneTarget,
-    },
-    /// Starts a retained Pane's first Session in the background without granting control to
-    /// anyone, fenced by the current server boot.
+    /// Starts a retained Pane's first Session in the background and binds the channel without
+    /// making this client its Active Client, fenced by the current server boot.
     Prepare {
         core: [u8; 32],
     },
@@ -299,11 +296,13 @@ pub enum Request {
         generation: u64,
         keys: Vec<Key>,
     },
+    /// `size` is the client's size for the Pane. A claim without one never makes its client
+    /// Active.
     ClaimPane {
         attachment: crate::attachments::Attachment,
         pane: crate::hierarchy::Id,
         claim: AttachmentClaim,
-        size: PaneSize,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     },
     ReleaseAttachment {
@@ -334,18 +333,17 @@ pub enum Request {
         size: PaneSize,
         style: Option<PresentationStyle>,
     },
-    /// Background first use of a retained Pane that no client controls afterwards, fenced by
-    /// stable identity and current server boot. Replied `Takeover`, naming no controller.
+    /// Background first use of a retained Pane that binds without making this client its Active
+    /// Client, fenced by stable identity and current server boot.
     PrepareRestored {
         core: [u8; 32],
         pane: [u8; 32],
         size: PaneSize,
         style: Option<PresentationStyle>,
     },
-    TakeOver {
-        target: PaneTarget,
-        size: PaneSize,
-        style: Option<PresentationStyle>,
+    /// Makes the client bound to `lease` its Pane's Active Client.
+    Activate {
+        lease: Lease,
     },
     Release {
         lease: Lease,
@@ -398,12 +396,6 @@ pub enum Reply {
         tab: [u8; 32],
         pane: [u8; 32],
     },
-    /// This client does not control the Pane. `controller` says who does, for presentation only.
-    Takeover {
-        session_ended: Option<SessionEnd>,
-        target: PaneTarget,
-        controller: control::Controller,
-    },
     Attached {
         lease: Lease,
     },
@@ -414,7 +406,6 @@ pub enum Reply {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Refusal {
-    Controlled,
     Missing,
     Stale,
     Unsupported,

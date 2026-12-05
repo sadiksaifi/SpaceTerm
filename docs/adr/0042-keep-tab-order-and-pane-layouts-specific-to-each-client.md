@@ -12,6 +12,6 @@ SpaceTerm Core retains Workspace, Tab, and Pane identities and membership, and R
 
 When a client has no saved arrangement for a Workspace, its Pane Layouts derive from the splits that created their Panes. SpaceTerm Core durably retains the creation information needed to produce this default for every surviving Pane.
 
-A Tab created by another client appears without becoming active. A Pane created by a split on another client is inserted beside its source Pane in the receiving client's own Pane Layout, without changing focus or zoom state under [ADR 0041](0041-keep-each-clients-view-independent.md). The creator controls the new Pane, and other clients present its Takeover Screen under [ADR 0022](0022-give-one-client-control-of-each-pane.md).
+A Tab created by another client appears without becoming active. A Pane created by a split on another client is inserted beside its source Pane in the receiving client's own Pane Layout, without changing focus or zoom state under [ADR 0041](0041-keep-each-clients-view-independent.md). The creator holds the new Pane's Active Client grant, and every client may use the Pane under [ADR 0069](0069-let-every-client-use-every-pane-and-size-it-by-its-active-client.md).
 
 Pane control remains independent of arrangement.

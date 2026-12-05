@@ -437,7 +437,17 @@ fn copy_with_a_selection_is_local_and_without_one_forwards_through_the_fenced_in
         .unwrap()
         .expect("a visible Selection copies at once");
     assert_eq!(copy.plain_text.as_ref(), "line");
-    assert!(adapter.input.try_recv().is_err(), "selecting sends nothing");
+    assert!(
+        matches!(
+            adapter.input.try_recv().map(|submitted| submitted.command),
+            Ok(Input::Activate)
+        ),
+        "selecting makes this client Active and sends nothing else"
+    );
+    assert!(
+        adapter.input.try_recv().is_err(),
+        "selecting sends no input"
+    );
     let copied = adapter.handle.copy_or_forward(modifiers).unwrap().unwrap();
     assert_eq!(copied.plain_text, copy.plain_text);
     assert!(
@@ -488,6 +498,13 @@ fn a_wheel_measured_against_an_earlier_paint_of_the_same_grid_still_scrolls() {
     assert_eq!(
         shown.viewport.offset_rows + 3,
         shown.scrollbar.total_rows - shown.scrollbar.visible_rows
+    );
+    assert!(
+        matches!(
+            adapter.input.try_recv().map(|submitted| submitted.command),
+            Ok(Input::Activate)
+        ),
+        "scrolling this client's view makes it Active"
     );
     assert!(adapter.input.try_recv().is_err());
 }
@@ -1467,12 +1484,9 @@ fn tracked_continuations_survive_tracking_exit() {
 }
 
 #[test]
-fn continuations_never_retag_a_previous_epoch_or_replaced_geometry() {
-    use super::super::{
-        geometry::{BackingScale, CellGridSize, LogicalCellSize},
-        pointer_input::*,
-    };
-    for reconnect in [false, true] {
+fn continuations_never_retag_a_previous_epoch() {
+    use super::super::pointer_input::*;
+    {
         let mut adapter = Adapter::new();
         let old_screen = adapter.tracking_screen(8, 91, true);
         let pointer = PointerInput {
@@ -1485,31 +1499,10 @@ fn continuations_never_retag_a_previous_epoch_or_replaced_geometry() {
         };
         adapter.handle.pointer(pointer);
         adapter.drain(|_| Ok(Reply::Unchanged)).unwrap();
-        if reconnect {
-            adapter.active.epoch = adapter.handle.state.invalidate();
-            adapter.active.lease.connection = [9; 32];
-            adapter.active.focus_sent = None;
-            adapter.handle.state.interaction.lock().unwrap().interactive = true;
-        } else {
-            let original = *adapter.handle.geometry.lock().unwrap();
-            adapter.handle.resize(TerminalGeometry::from_grid(
-                CellGridSize::new(21, 6),
-                LogicalCellSize::new(10.0, 20.0),
-                BackingScale::ONE,
-            ));
-            adapter.handle.pointer(PointerInput {
-                phase: PointerPhase::Release,
-                ..pointer
-            });
-            // Returning to the same size must not resurrect the old range.
-            adapter.handle.resize(original);
-            adapter
-                .drain(|request| {
-                    assert!(!matches!(request, Request::Input { .. }));
-                    Ok(Reply::Unchanged)
-                })
-                .unwrap();
-        }
+        adapter.active.epoch = adapter.handle.state.invalidate();
+        adapter.active.lease.connection = [9; 32];
+        adapter.active.focus_sent = None;
+        adapter.handle.state.interaction.lock().unwrap().interactive = true;
         let replacement = adapter.tracking_screen(9, 92, true);
         adapter.handle.pointer(PointerInput {
             phase: PointerPhase::Release,
@@ -1539,7 +1532,7 @@ fn continuations_never_retag_a_previous_epoch_or_replaced_geometry() {
                 Ok(Reply::Unchanged)
             })
             .unwrap();
-        assert_eq!(delivered, vec![(true, 92)], "reconnect: {reconnect}");
+        assert_eq!(delivered, vec![(true, 92)]);
     }
 }
 
@@ -1647,8 +1640,10 @@ fn same_wire_size_resize_keeps_quiet_pointer_and_wheel_input_at_the_new_fitted_c
     }
 }
 
+/// Another client's size can shape the screen this client shows, so pointer input maps onto the
+/// screen the Core last sent, whatever its size, and onto its replacement once that arrives.
 #[test]
-fn a_wire_size_change_waits_for_its_authoritative_pointer_mapping() {
+fn a_screen_of_another_size_maps_pointer_input_as_it_is_shown() {
     use super::super::{
         geometry::{BackingScale, CellGridSize, LogicalCellSize},
         pointer_input::*,
@@ -1691,9 +1686,20 @@ fn a_wire_size_change_waits_for_its_authoritative_pointer_mapping() {
         shift_selection: ShiftSelectionPolicy::ReportToApplication,
     };
     adapter.handle.pointer(pointer);
+    let mut shown = Vec::new();
     adapter
-        .drain(|_| panic!("obsolete dimensions restored pointer mapping"))
+        .drain(|request| {
+            if let Request::Input {
+                input: pane::InteractiveInput::Pointer(pointer),
+                ..
+            } = request
+            {
+                shown.push(pointer.screen_generation);
+            }
+            Ok(Reply::Unchanged)
+        })
         .unwrap();
+    assert_eq!(shown, vec![91], "the screen shown now takes the pointer");
     // The resize itself publishes this authoritative replacement, without shell output.
     let replacement = ScreenMapping {
         local: PresentationGeneration::from_counter(9),
@@ -1801,17 +1807,6 @@ fn pointer_coordinates_use_fitted_cells_and_the_authoritative_screen_revision() 
 }
 
 #[test]
-fn an_ended_session_is_a_permanent_failure_after_control_loss() {
-    let state = CorePaneState::new();
-    state.set(CorePaneStatus::Takeover);
-    assert!(!state.connection_failed(CoreError::SessionUnavailable, true));
-    assert_eq!(
-        state.status(),
-        CorePaneStatus::TakeoverFailed(CoreError::SessionUnavailable)
-    );
-}
-
-#[test]
 fn only_an_interactive_connection_accepts_input() {
     use crate::terminal::InteractiveInput;
     let state = CorePaneState::new();
@@ -1835,19 +1830,12 @@ fn only_an_interactive_connection_accepts_input() {
 
 #[test]
 fn a_resolving_update_keeps_the_pane_reconnecting_and_retains_a_waiting_start() {
-    for (takeover, reconnecting) in [
-        (false, CorePaneStatus::Reconnecting),
-        (true, CorePaneStatus::TakeoverReconnecting),
-    ] {
-        let state = CorePaneState::new();
-        state.take_over.store(true, Ordering::Release);
-        state.start_restored.store(true, Ordering::Release);
-        assert!(state.connection_failed(CoreError::ActivationUnresolved, takeover));
-        assert_eq!(state.status(), reconnecting);
-        // Take Over names an old control target; Start Session waits for a new observation.
-        assert!(!state.take_over.load(Ordering::Acquire));
-        assert!(state.start_waiting());
-    }
+    let state = CorePaneState::new();
+    state.start_restored.store(true, Ordering::Release);
+    assert!(state.connection_failed(CoreError::ActivationUnresolved));
+    assert_eq!(state.status(), CorePaneStatus::Reconnecting);
+    // Start Session waits for a new observation.
+    assert!(state.start_waiting());
     // A deliberate Stop and permanent refusals still wait for the person.
     for error in [
         CoreError::Stopped,
@@ -1857,62 +1845,19 @@ fn a_resolving_update_keeps_the_pane_reconnecting_and_retains_a_waiting_start() 
         ),
     ] {
         let state = CorePaneState::new();
-        assert!(!state.connection_failed(error, false), "{error:?}");
+        assert!(!state.connection_failed(error), "{error:?}");
         assert_eq!(state.status(), CorePaneStatus::Failed(error));
     }
 }
 
 #[test]
-fn each_take_over_offer_names_the_current_controlling_client() {
-    use pane::control::Controller;
-    let client = |name: &str| Controller::Client {
-        name: name.into(),
-        this_client: false,
-    };
-    let state = CorePaneState::new();
-    assert_eq!(state.controller(), None);
-    state.offered_take_over(client("Studio"), None);
-    assert_eq!(state.status(), CorePaneStatus::Takeover);
-    assert_eq!(state.controller(), Some(client("Studio")));
-    state.offered_take_over(Controller::Nobody, Some(pane::SessionEnd::Signaled));
-    assert_eq!(state.controller(), Some(Controller::Nobody));
-    assert_eq!(state.session_end(), Some(pane::SessionEnd::Signaled));
-    state.take_over();
-    state.offered_take_over(client("Laptop"), None);
-    assert_eq!(state.session_end(), None);
-    assert_eq!(
-        state.status(),
-        CorePaneStatus::TakingOver,
-        "an offer that crosses Take Over leaves it waiting for its answer"
-    );
-    assert_eq!(state.controller(), Some(client("Laptop")));
-}
-
-#[test]
-fn a_transport_outage_keeps_the_takeover_screen_reconnecting() {
-    let state = CorePaneState::new();
-    state.set(CorePaneStatus::Takeover);
-    assert!(state.connection_failed(CoreError::NotRunning, true));
-    assert_eq!(state.status(), CorePaneStatus::TakeoverReconnecting);
-}
-
-#[test]
 fn persistent_protocol_failure_stops_after_three_automatic_reconnections() {
-    for takeover in [false, true] {
-        let state = CorePaneState::new();
-        for _ in 0..3 {
-            assert!(state.connection_failed(CoreError::Protocol, takeover));
-        }
-        assert!(!state.connection_failed(CoreError::Protocol, takeover));
-        assert_eq!(
-            state.status(),
-            if takeover {
-                CorePaneStatus::TakeoverFailed(CoreError::Protocol)
-            } else {
-                CorePaneStatus::Failed(CoreError::Protocol)
-            }
-        );
+    let state = CorePaneState::new();
+    for _ in 0..3 {
+        assert!(state.connection_failed(CoreError::Protocol));
     }
+    assert!(!state.connection_failed(CoreError::Protocol));
+    assert_eq!(state.status(), CorePaneStatus::Failed(CoreError::Protocol));
 }
 
 #[test]
@@ -1920,29 +1865,29 @@ fn a_brief_screen_between_protocol_failures_does_not_renew_automatic_retries() {
     let adapter = Adapter::new();
     let state = &adapter.handle.state;
     for sequence in 1..=3 {
-        assert!(state.connection_failed(CoreError::Protocol, false));
+        assert!(state.connection_failed(CoreError::Protocol));
         adapter.tracking_screen(sequence, sequence, false);
     }
-    assert!(!state.connection_failed(CoreError::Protocol, false));
+    assert!(!state.connection_failed(CoreError::Protocol));
     assert_eq!(state.status(), CorePaneStatus::Failed(CoreError::Protocol));
     state.retry();
-    assert!(state.connection_failed(CoreError::Protocol, false));
+    assert!(state.connection_failed(CoreError::Protocol));
 }
 
 #[test]
 fn an_outage_during_protocol_recovery_retains_the_original_failure() {
     let state = CorePaneState::new();
-    assert!(state.connection_failed(CoreError::Protocol, false));
-    assert!(state.connection_failed(CoreError::NotRunning, false));
-    assert!(state.connection_failed(CoreError::NotRunning, false));
-    assert!(!state.connection_failed(CoreError::NotRunning, false));
+    assert!(state.connection_failed(CoreError::Protocol));
+    assert!(state.connection_failed(CoreError::NotRunning));
+    assert!(state.connection_failed(CoreError::NotRunning));
+    assert!(!state.connection_failed(CoreError::NotRunning));
     assert_eq!(state.status(), CorePaneStatus::Failed(CoreError::Protocol));
 }
 
 #[test]
 fn paired_reachability_does_not_renew_protocol_recovery_or_identity_refusals() {
     use spaceterm_core::direct::DirectError;
-    for takeover in [false, true] {
+    {
         for refusal in [
             DirectError::PinMismatch,
             DirectError::Revoked,
@@ -1952,39 +1897,31 @@ fn paired_reachability_does_not_renew_protocol_recovery_or_identity_refusals() {
             DirectError::IncompatibleProtocol,
         ] {
             let state = CorePaneState::new();
-            assert!(state.connection_failed(CoreError::Direct(DirectError::Transport), takeover));
-            assert!(!state.connection_failed(CoreError::Direct(refusal), takeover));
+            assert!(state.connection_failed(CoreError::Direct(DirectError::Transport)));
+            assert!(!state.connection_failed(CoreError::Direct(refusal)));
             state.core_reachable();
             assert!(!state.retry.load(Ordering::Acquire));
         }
 
         let state = CorePaneState::new();
-        assert!(state.connection_failed(CoreError::Direct(DirectError::Transport), takeover));
-        assert!(state.connection_failed(CoreError::Protocol, takeover));
+        assert!(state.connection_failed(CoreError::Direct(DirectError::Transport)));
+        assert!(state.connection_failed(CoreError::Protocol));
         for retryable in [true, false] {
             state.core_reachable();
             assert!(!state.retry.load(Ordering::Acquire));
             assert_eq!(
-                state.connection_failed(CoreError::Direct(DirectError::Transport), takeover),
+                state.connection_failed(CoreError::Direct(DirectError::Transport)),
                 retryable
             );
         }
-        assert_eq!(
-            state.status(),
-            if takeover {
-                CorePaneStatus::TakeoverFailed(CoreError::Protocol)
-            } else {
-                CorePaneStatus::Failed(CoreError::Protocol)
-            }
-        );
+        assert_eq!(state.status(), CorePaneStatus::Failed(CoreError::Protocol));
     }
 }
 
 /// Selecting a Pane whose Session ended in this server run, by focus, Tab opening or a click,
-/// queues nothing: only Start Session starts its shell, whoever holds its grant.
+/// queues nothing: only Start Session starts its shell.
 #[test]
 fn selecting_an_ended_pane_queues_no_start() {
-    use pane::control::Controller;
     let ended = CorePaneState::new();
     ended.set(CorePaneStatus::SessionEnded(pane::SessionEnd::Exited {
         code: 1,
@@ -1992,11 +1929,6 @@ fn selecting_an_ended_pane_queues_no_start() {
     ended.set_session_end(Some(pane::SessionEnd::Exited { code: 1 }));
     ended.select();
     assert!(!ended.selected.load(Ordering::Acquire));
-
-    let elsewhere = CorePaneState::new();
-    elsewhere.offered_take_over(Controller::Nobody, Some(pane::SessionEnd::EndAllSessions));
-    elsewhere.select();
-    assert!(!elsewhere.selected.load(Ordering::Acquire));
 
     // A Pane retained across a server restart still starts on first use.
     let restored = CorePaneState::new();

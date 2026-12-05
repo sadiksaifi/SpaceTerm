@@ -114,15 +114,8 @@ fn attachment_workflow(a: &MachineConnection, b: &MachineConnection) -> Result<(
         .find(|a| a.workspace == workspace)
         .ok_or("original release")?;
     let other = attached(
-        support::claim(
-            &second,
-            pane,
-            AttachmentClaim::TakeOver {
-                target: lease.into(),
-            },
-            size(),
-        )?,
-        "other client's takeover",
+        support::claim(&second, pane, select.clone(), size())?,
+        "other client's selection",
     )?;
     let first = connect(a)?;
     choices.release_pending(&first)?;
@@ -132,22 +125,11 @@ fn attachment_workflow(a: &MachineConnection, b: &MachineConnection) -> Result<(
     assert!(!choices.is_attached(workspace));
     choices.attach(workspace)?;
     let later = choices.permit(pane).ok_or("reattachment authority")?;
-    assert!(matches!(
-        permitted(&first, &choices, &later, pane, select)?,
-        Claimed::Takeover(_)
-    ));
     let returned = attached(
-        permitted(
-            &first,
-            &choices,
-            &later,
-            pane,
-            AttachmentClaim::TakeOver {
-                target: other.lease().into(),
-            },
-        )?,
-        "explicit take back",
+        permitted(&first, &choices, &later, pane, select)?,
+        "reattached selection",
     )?;
+    assert_eq!(other.lease().session, returned.lease().session);
     assert_eq!(lease.session, returned.lease().session);
     // Retrying a release whose acknowledgement was lost cannot revoke this later grant.
     support::done(
@@ -197,7 +179,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let pane = w.tabs[0].root_pane;
     assert!(matches!(
         select(&second, pane, false)?,
-        Claimed::Takeover(_)
+        Claimed::Restored(_)
     ));
     let pane_a = attached(select(&first, pane, true)?, "first use")?;
     let split = mutate(
@@ -210,10 +192,10 @@ fn main() -> Result<(), Box<dyn Error>> {
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;
-    let pane_b = attached(select(&second, split, true)?, "independent control")?;
+    let pane_b = attached(select(&second, split, true)?, "independent Active Clients")?;
     assert!(matches!(
         select(&first, split, false)?,
-        Claimed::Takeover(_)
+        Claimed::Attached(_)
     ));
     pane_a.resize(size())?;
     pane_b.resize(size())?;

@@ -31,13 +31,15 @@ pub struct ConfirmedPane {
     pub session: Option<Id>,
 }
 
-/// A public description of one control grant, never an input capability.
+/// A public description of one Pane's Active Client grant, never an input capability. The retained
+/// name predates the Active Client (ADR 0069).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ConfirmedControl {
     pub pane: Id,
     pub session: Option<Id>,
     pub owner: Id,
-    /// Scoped to this Pane and Terminal Session. A transfer changes it even if ownership returns.
+    /// Scoped to this Pane and Terminal Session. A change of Active Client changes it, even when
+    /// the grant returns.
     pub epoch: u64,
 }
 
@@ -45,7 +47,7 @@ pub struct ConfirmedControl {
 pub struct CloseInventory {
     pub boot: Id,
     pub sessions: Vec<ConfirmedPane>,
-    /// Each Pane's control grant, which fences confirmation-free closes.
+    /// Each Pane's Active Client grant, which fences confirmation-free closes.
     pub controls: Vec<ConfirmedControl>,
 }
 
@@ -458,17 +460,6 @@ pub struct Tab {
     pub root_pane: Id,
     pub panes: Vec<Pane>,
 }
-/// How many observer Client Names accompany a Pane's live inventory.
-pub const MAX_OBSERVER_NAMES: usize = 3;
-
-/// Distinct clients with open observer channels. Normal desktop presentation is not observation.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PaneObservers {
-    pub names: Vec<crate::pane::control::ClientName>,
-    /// Clients beyond the names above, independent of their number of channels.
-    pub others: u32,
-}
-
 /// Who owned the PTY foreground when the Machine last observed the Terminal Session.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Foreground {
@@ -502,13 +493,11 @@ pub struct Pane {
     pub repository_directory: Option<PathBuf>,
     /// Current presentation for every authorized client, independent of Pane control or visibility.
     pub presentation: Option<Box<crate::pane::metadata::Snapshot>>,
-    /// Live observation presence, excluded from retained Organization.
-    pub observers: PaneObservers,
     /// Published after the inventory in its frame. Retained inventory omits it.
     #[serde(skip)]
     pub activity: Option<PaneActivity>,
     pub confirmed_directory: Option<PathBuf>,
-    /// The creator reserves control even before measured first use starts a shell.
+    /// The creator holds the Active Client grant, even before first use starts a shell.
     pub creator: Option<Id>,
 }
 impl Pane {
@@ -587,19 +576,19 @@ impl PaneDestination {
 /// Who controls work a mutation creates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum CreateControl {
-    /// The creating client controls it.
+    /// The creating client holds the new Pane's Active Client grant.
     Creator,
-    /// The first client to select it acquires it.
+    /// No client holds it until one focuses or uses the Pane.
     Unclaimed,
-    /// The client that controls `pane` at commit controls it, and receives `Effect::Reveal`.
-    /// A Pane with no controller falls back to `Unclaimed`.
+    /// The Active Client of `pane` at commit holds it, and receives `Effect::Reveal`. A Pane
+    /// without one falls back to `Unclaimed`.
     OriginController { pane: Id },
 }
 
 impl CreateControl {
-    /// The client that controls work `device` creates under this choice. `OriginController`
-    /// reads the origin Pane's control grant in `inventory`, which carries the live grants at
-    /// commit.
+    /// The client that holds the Active Client grant of work `device` creates under this choice.
+    /// `OriginController` reads the origin Pane's grant in `inventory`, which carries the live
+    /// grants at commit.
     pub fn creator(&self, device: Id, inventory: &Inventory) -> Option<Id> {
         match self {
             Self::Creator => Some(device),

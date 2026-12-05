@@ -78,7 +78,6 @@ struct Entry {
     started: Option<Instant>,
     /// The first reason the finish may not belong to the run. It settles as this doubt.
     doubt: Option<RunDoubt>,
-    taken_over: bool,
 }
 
 impl Entry {
@@ -90,11 +89,7 @@ impl Entry {
         RunReceipt {
             run: self.admission.run,
             session: self.admission.session,
-            state: if self.pending() && self.taken_over {
-                RunState::TakenOver
-            } else {
-                self.state
-            },
+            state: self.state,
             end: self.end,
         }
     }
@@ -222,7 +217,6 @@ impl RunTable {
                 end: None,
                 started: None,
                 doubt: None,
-                taken_over: false,
             },
         );
         Ok(())
@@ -255,31 +249,17 @@ impl RunTable {
     }
 
     /// Every pending run: its Pane, Terminal Session and Client Identity.
-    pub fn pending_runs(&self) -> Vec<(Id, Id, [u8; 32])> {
+    pub fn pending_runs(&self) -> Vec<(Id, Id)> {
         self.receipts
             .values()
             .filter(|entry| entry.pending())
-            .map(|entry| {
-                (
-                    entry.admission.pane,
-                    entry.admission.session,
-                    entry.admission.client,
-                )
-            })
+            .map(|entry| (entry.admission.pane, entry.admission.session))
             .collect()
     }
 
     /// Settles a pending run whose Terminal Session ended or whose Pane closed.
     pub fn session_ended(&mut self, pane: &Id) -> Option<Settled> {
         Some(self.pending_mut(pane)?.settle(RunState::SessionEnded, None))
-    }
-
-    /// Another client took over the Pane. The run keeps following its command, and reads as
-    /// `TakenOver` until it settles.
-    pub fn taken_over(&mut self, pane: &Id) {
-        if let Some(entry) = self.pending_mut(pane) {
-            entry.taken_over = true;
-        }
     }
 
     /// The receipt `client` holds for `run`.
@@ -513,32 +493,6 @@ mod tests {
             table.admit(admission(run, [run; 32], at)).unwrap();
         }
         assert_eq!(table.check(&[200; 32]), Err(RunRefusal::Capacity));
-    }
-
-    #[test]
-    fn a_take_over_reads_as_taken_over_until_the_command_finishes() {
-        let at = Instant::now();
-        let mut table = admitted(at);
-        table.observe_marker(
-            &PANE,
-            &marker(Marker::CommandStart { cmdline: None }, 4, 10, at),
-        );
-        table.taken_over(&PANE);
-        assert_eq!(state(&table, 1), RunState::TakenOver);
-
-        table.observe_marker(
-            &PANE,
-            &marker(
-                Marker::CommandFinished {
-                    exit_status: Some(0),
-                },
-                5,
-                11,
-                at,
-            ),
-        );
-
-        assert!(matches!(state(&table, 1), RunState::Finished { .. }));
     }
 
     #[test]

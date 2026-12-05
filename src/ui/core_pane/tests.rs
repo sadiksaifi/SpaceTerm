@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use super::{CorePaneScreen, CorePaneView, MachinePaneConnection};
 use crate::machine_connection::CoreError;
 use crate::terminal::core_session::CorePaneStatus;
-use spaceterm_core::pane::{SessionEnd, control::Controller};
+use spaceterm_core::pane::SessionEnd;
 
 /// A Pane connection whose answers a test sets and whose explicit requests it counts.
 struct Connection {
@@ -21,7 +21,6 @@ struct Connection {
     generation: AtomicU64,
     starts: AtomicUsize,
     retries: AtomicUsize,
-    take_overs: AtomicUsize,
     unsent: Mutex<Option<crate::terminal::core_session::unsent::UnsentInput>>,
 }
 
@@ -40,7 +39,6 @@ impl Connection {
             generation: AtomicU64::new(0),
             starts: AtomicUsize::new(0),
             retries: AtomicUsize::new(0),
-            take_overs: AtomicUsize::new(0),
             unsent: Mutex::default(),
         })
     }
@@ -105,10 +103,6 @@ impl MachinePaneConnection for Connection {
         *self.status.lock().expect("status")
     }
 
-    fn controller(&self) -> Option<Controller> {
-        None
-    }
-
     fn session_end(&self) -> Option<SessionEnd> {
         *self.session_end.lock().expect("session end")
     }
@@ -126,10 +120,6 @@ impl MachinePaneConnection for Connection {
 
     fn retry(&self) {
         self.retries.fetch_add(1, Ordering::SeqCst);
-    }
-
-    fn take_over(&self) {
-        self.take_overs.fetch_add(1, Ordering::SeqCst);
     }
 
     fn start_restored(&self) {
@@ -268,22 +258,6 @@ fn a_live_shell_found_by_a_check_replaces_the_screen() {
 }
 
 #[test]
-fn take_over_waits_while_a_start_may_have_run() {
-    let connection = Connection::new(CorePaneStatus::Takeover);
-    connection.set_start_unconfirmed(true);
-    let mut view = CorePaneView::new(connection.clone());
-
-    view.take_over();
-
-    assert!(!view.can_take_over());
-    assert!(matches!(
-        view.screen(),
-        Some(CorePaneScreen::Takeover { offered: false, .. })
-    ));
-    assert_eq!(connection.take_overs.load(Ordering::SeqCst), 0);
-}
-
-#[test]
 fn a_restored_pane_that_stopped_reconnecting_names_the_failure() {
     let connection = Connection::new(CorePaneStatus::Restored);
     let mut view = CorePaneView::new(connection.clone());
@@ -395,8 +369,8 @@ fn selecting_or_starting_a_restored_pane_blanks_it_at_once() {
         "the selected Pane waits for its prompt"
     );
 
-    // Another client took the Pane meanwhile, so the selection ends.
-    connection.set(CorePaneStatus::Takeover);
+    // Another client started the Pane meanwhile, so the selection ends.
+    connection.set(CorePaneStatus::Connected);
     view.sync();
     connection.set(CorePaneStatus::Restored);
     view.sync();
@@ -467,43 +441,6 @@ fn an_exited_shell_offers_start_session_without_starting_one() {
     view.start_shell();
 
     assert_eq!(connection.starts.load(Ordering::SeqCst), 1);
-    assert_eq!(connection.take_overs.load(Ordering::SeqCst), 0);
-}
-
-/// The Pane's control grant belongs to another client, but nothing runs to take over, so this
-/// client sees the same Session Ended screen and its Start Session takes the Pane over.
-#[test]
-fn another_clients_exited_shell_offers_start_session_through_take_over() {
-    let end = SessionEnd::Exited { code: 1 };
-    let connection = Connection::new(CorePaneStatus::Takeover);
-    *connection.session_end.lock().unwrap() = Some(end);
-    let mut view = CorePaneView::new(connection.clone());
-
-    assert_eq!(
-        view.screen(),
-        Some(CorePaneScreen::Restored {
-            starting: false,
-            unconfirmed: false,
-            offered: true,
-            ended: Some(end),
-        })
-    );
-    assert!(view.can_start_shell());
-
-    view.start_shell();
-
-    assert_eq!(connection.take_overs.load(Ordering::SeqCst), 1);
-    assert_eq!(connection.starts.load(Ordering::SeqCst), 0);
-    connection.set(CorePaneStatus::TakingOver);
-    view.sync();
-    assert!(matches!(
-        view.screen(),
-        Some(CorePaneScreen::Restored {
-            starting: true,
-            offered: false,
-            ..
-        })
-    ));
 }
 
 /// The detail of the screen a Pane shows once its Terminal Session ended, if it names a restart.
@@ -722,10 +659,8 @@ fn a_start_failure_published_after_the_pane_returned_repaints_it() {
 #[test]
 fn an_announced_restart_keeps_one_deadline_through_failed_statuses() {
     use crate::terminal::core_session::restart::RECONNECT_LIMIT;
-    for failed in [
-        CorePaneStatus::Failed(CoreError::Protocol),
-        CorePaneStatus::TakeoverFailed(CoreError::Protocol),
-    ] {
+    {
+        let failed = CorePaneStatus::Failed(CoreError::Protocol);
         let connection = Connection::new(CorePaneStatus::Connected);
         let mut view = CorePaneView::new(connection.clone());
         connection.announce(Some("0.11.2"));

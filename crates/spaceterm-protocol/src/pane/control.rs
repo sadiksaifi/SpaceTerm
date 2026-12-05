@@ -1,4 +1,5 @@
-//! Which client controls a Pane, as bounded presentation metadata. None of it grants authority.
+//! The Client Name a client supplies at admission, as bounded presentation metadata. It grants no
+//! authority.
 use serde::{Deserialize, Serialize};
 
 /// The most characters a Client Name keeps.
@@ -111,16 +112,6 @@ pub(super) fn invisible(c: char) -> bool {
             | '\u{FEFF}'
             | '\u{FFF9}'..='\u{FFFB}'
     )
-}
-
-/// Who controls a Pane, as the server tells a client that does not.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Controller {
-    /// No client controls the Pane.
-    Nobody,
-    /// A client controls the Pane. `this_client` is whether it has the asking client's Client
-    /// Identity, which holds control through an earlier Workspace Attachment.
-    Client { name: ClientName, this_client: bool },
 }
 
 #[cfg(test)]

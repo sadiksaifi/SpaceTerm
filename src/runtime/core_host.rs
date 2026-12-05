@@ -269,7 +269,9 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod directory_tests;
 mod dispatch;
-pub use dispatch::{HostCommands, HostRead, Observers, RunAnswer, RunRequest, Served, SettledRead};
+pub use dispatch::{
+    DEFAULT_SIZE, HostCommands, HostRead, Observers, RunAnswer, RunRequest, Served, SettledRead,
+};
 
 #[cfg(test)]
 #[path = "core_host/effect_tests.rs"]
@@ -327,8 +329,6 @@ pub struct CorePaneHost {
     dormant: Option<DormantPane>,
     /// The Session whose output End All Sessions cleared before native cleanup started.
     preview_cleared: Option<[u8; 32]>,
-    /// Shared by every Pane of one server, so each names its Controlling Client the same way.
-    names: Arc<std::sync::Mutex<control::ClientNames>>,
     /// Makes each started Terminal Session's notifier, which wakes the connections presenting it.
     notifier: Option<dispatch::SessionNotifiers>,
     /// A negotiated inventory subscriber needs current Pane activity facts.
@@ -374,29 +374,59 @@ impl PaneIdentity {
             .unwrap_or(&self.starting_directory)
     }
 }
-/// A Pane the running server keeps after its Session ended, with the control grant it had.
+/// A Pane the running server keeps after its Session ended, with the Active Client grant it had.
 #[derive(Clone, Copy)]
 struct DormantPane {
     device: Option<[u8; 32]>,
     attachment_generation: Option<u64>,
     control_epoch: u64,
     end: pane::SessionEnd,
-    /// The Session that ended, so its channel learns that the Pane stays.
+    /// The Session that ended, so its channels learn that the Pane stays.
     session: Option<PaneTarget>,
 }
+/// One client's channel on a Pane's running Terminal Session: its lease, its size and its own
+/// focus. Every client of a Pane holds one, and any of them may write input (ADR 0069).
+struct Binding {
+    lease: Lease,
+    device: [u8; 32],
+    attachment_generation: Option<u64>,
+    /// The client's size for the Pane, which the Terminal Session takes while this client is
+    /// Active. A binding without one never becomes Active.
+    size: Option<PaneSize>,
+    focus_generation: u64,
+    focus: FocusTarget,
+    pending_paste: Option<u64>,
+    /// Whether the client shows the Pane, so its Terminal Session publishes frames.
+    presentable: bool,
+    /// Whether the client demands terminal semantics, which only the Active Client receives.
+    semantics: bool,
+    serials: pane_host::Serials,
+    /// The image this client is fetching, pinned so each client finishes a coherent frame.
+    graphics_transfer: Option<(ActiveScreenSnapshot, Arc<crate::terminal::ImageSnapshot>)>,
+}
 struct OwnedPane {
+    /// The Active Client. It stays while that client is disconnected, so no other client becomes
+    /// Active without focusing or using the Pane.
     device: Option<[u8; 32]>,
     attachment_generation: Option<u64>,
-    /// Public grant generation. Unlike lease.control, this grants no terminal authority.
+    /// Public Active Client generation. It grants no terminal authority.
     control_epoch: u64,
-    lease: Lease,
-    connected: bool,
+    target: PaneTarget,
+    bindings: Vec<Binding>,
+    /// The Active Client's binding, while it is connected.
+    active: Option<[u8; 32]>,
+    /// The binding whose focus the Terminal Session follows: the last one that focused the Pane
+    /// or wrote input to it.
+    input_owner: Option<[u8; 32]>,
+    /// The Pane-wide serial of the last Input any binding wrote.
+    serial: u32,
+    /// What the Terminal Session's clipboard authority holds: whether a client is connected for
+    /// effects, and whether its terminal is focused. Changing it cancels pending clipboard
+    /// requests, so the host changes it only when it differs from the Active Client's focus.
+    effect_authority: (bool, bool),
     runtime: TerminalRuntime,
     subscription: TerminalSubscription,
     screen: Option<Arc<ScreenSnapshot>>,
-    graphics_transfer: Option<(ActiveScreenSnapshot, Arc<crate::terminal::ImageSnapshot>)>,
-    /// Whether the controlling client shows this Pane, so its Terminal Session publishes frames.
-    presentable: bool,
     /// Whether an observer shows this Pane, which also makes its Terminal Session publish.
     observed: bool,
     ended: bool,
@@ -407,10 +437,8 @@ struct OwnedPane {
     /// Why the Session this one replaced ended, so a failed start leaves the Pane ended again.
     ended_restart: Option<pane::SessionEnd>,
     appearance_generation: u64,
-    focus_generation: u64,
-    focus: FocusTarget,
-    pending_paste: Option<u64>,
     screen_generation: u64,
+    /// The Terminal Session's size: the Active Client's, or the last one it had.
     size: PaneSize,
     effects: NativeEffects,
     accessibility: accessibility::Accessibility,
@@ -453,7 +481,7 @@ impl CorePaneHost {
         };
         let activity = pane.runtime.close_activity();
         spaceterm_core::hierarchy::PaneActivity {
-            session: Some(pane.lease.session),
+            session: Some(pane.target.session),
             foreground: activity.foreground,
             needs_close_review: activity.needs_close_review,
         }
@@ -469,7 +497,7 @@ impl CorePaneHost {
         self.pane
             .as_ref()
             .filter(|pane| !pane.ended)
-            .map(|pane| pane.lease.session)
+            .map(|pane| pane.target.session)
     }
     #[cfg(test)]
     pub fn new(
@@ -486,7 +514,6 @@ impl CorePaneHost {
             failed_directory_session: None,
             dormant: None,
             preview_cleared: None,
-            names: Arc::default(),
             notifier: None,
             close_activity_demand: false,
             session_context: None,
@@ -525,7 +552,6 @@ impl CorePaneHost {
             failed_directory_session: None,
             dormant: None,
             preview_cleared: None,
-            names: Arc::default(),
             notifier: None,
             close_activity_demand: false,
             session_context: None,

@@ -31,7 +31,10 @@ pub(super) fn submit_input(
         && (interaction.interactive
             || matches!(
                 input,
-                Input::Resize(_) | Input::Style(_) | Input::ClearScreenAndScrollback
+                Input::Resize(_)
+                    | Input::Style(_)
+                    | Input::ClearScreenAndScrollback
+                    | Input::Activate
             ))
         && eligible;
     if !available {
@@ -362,7 +365,10 @@ impl ActiveInput {
             state.epoch.load(Ordering::Acquire) == self.epoch
                 && (matches!(
                     submitted.command,
-                    Input::Resize(_) | Input::Style(_) | Input::ClearScreenAndScrollback
+                    Input::Resize(_)
+                        | Input::Style(_)
+                        | Input::ClearScreenAndScrollback
+                        | Input::Activate
                 ) || (interaction.interactive
                     && (submitted.focus_generation == interaction.focus_generation
                         || matches!(&submitted.command, Input::ResolvePaste(pending, ..) if interaction.resolution_is_current(*pending)))
@@ -421,6 +427,7 @@ impl ActiveInput {
                 },
                 None,
             ),
+            Input::Activate => (Request::Activate { lease: self.lease }, None),
             Input::Paste(text, reply) => (
                 input_request(pane::InteractiveInput::Paste { text }),
                 Some(PasteReply::Request(reply)),
@@ -480,7 +487,6 @@ impl ActiveInput {
                 let refused = matches!(
                     error,
                     CoreError::StaleControl
-                        | CoreError::Controlled
                         | CoreError::SessionUnavailable
                         | CoreError::Unsupported
                 );
@@ -1034,11 +1040,6 @@ impl PaneLink {
         // The server already closed a channel its claim did not bind, so it needs no Release.
         channel.detach();
         Ok(match reply? {
-            ReplyBody::Claim(ClaimReply::Takeover(takeover)) => Reply::Takeover {
-                session_ended: takeover.session_ended,
-                target: takeover.target,
-                controller: takeover.controller,
-            },
             ReplyBody::Claim(ClaimReply::Restored(restored)) => {
                 let protocol::Restored {
                     fresh,
@@ -1304,6 +1305,11 @@ impl PaneLink {
                     style,
                 })
                 .map(|_| Reply::Unchanged),
+            Request::Activate { lease } => self
+                .request(Operation::Activate {
+                    channel: channel(lease)?,
+                })
+                .map(|_| Reply::Unchanged),
             Request::ClearScreenAndScrollback { lease } => self
                 .request(Operation::ClearScrollback {
                     channel: channel(lease)?,
@@ -1382,7 +1388,6 @@ impl PaneLink {
             Request::SelectPane { .. }
             | Request::StartRestored { .. }
             | Request::PrepareRestored { .. }
-            | Request::TakeOver { .. }
             | Request::RepairDirectory { .. }
             | Request::ClaimPane { .. } => Err(CoreError::Unsupported),
         }
@@ -1390,8 +1395,8 @@ impl PaneLink {
 }
 
 impl Drop for PaneLink {
-    /// A dismissed presentation keeps its Pane's control, so the channel is detached, not
-    /// released. What the link still held of its input is kept only when an error or refusal
+    /// A dismissed presentation keeps its Pane's binding and Active Client, so the channel is
+    /// detached, not released. What the link still held of its input is kept only when an error or refusal
     /// ended the channel; a dismissal keeps nothing.
     fn drop(&mut self) {
         self.retire_channel(true);
@@ -1456,11 +1461,6 @@ impl TerminalSessionFactory for CoreSessionFactory {
         });
         let alive = Arc::new(AtomicBool::new(true));
         let measured_size = Arc::new(Mutex::new(pane_size(geometry)));
-        self.state
-            .interaction
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .requested_size = Some(pane_size(geometry));
         let appearance = Arc::new(Mutex::new(appearance));
         let handle = PresentationHandle {
             input,
@@ -1581,7 +1581,6 @@ pub(super) fn present(
         claim::ControlWatch::start(&core, Arc::clone(&state), pane_id, attachment.as_ref());
     let mut attached_session = false;
     let mut generation = PresentationGeneration::default();
-    let mut takeover = false;
     let mut paste_unconfirmed = false;
     while alive.load(Ordering::Acquire) {
         if attachment.as_ref().is_some_and(|permit| !permit.active()) {
@@ -1621,7 +1620,6 @@ pub(super) fn present(
                 size: &size,
                 appearance: &appearance,
                 attached_session: &mut attached_session,
-                takeover: &mut takeover,
                 paste_unconfirmed: &mut paste_unconfirmed,
             })
             .run(
@@ -1790,8 +1788,8 @@ pub(super) fn present(
                                 PaneEvent::Line(line) => effects.line(&state, &events, line)?,
                                 // The drain ends with it. Semantics publish first.
                                 PaneEvent::Ended => ended = true,
-                                // Another lease holds the Pane now; a new claim says how.
-                                PaneEvent::SessionEnded | PaneEvent::Takeover(_) => {
+                                // The Session ended and its Pane stays; a new claim says why.
+                                PaneEvent::SessionEnded => {
                                     return Err(CoreError::StaleControl);
                                 }
                                 PaneEvent::DirectoryUnavailable => {
@@ -1810,7 +1808,7 @@ pub(super) fn present(
                     };
                     presented = true;
                     if !ready {
-                        // Claims apply their measured controller facts once.
+                        // Claims apply their measured size and appearance once.
                         // Reconcile changes made while attachment was in flight.
                         let current_size = *size.lock().unwrap_or_else(|e| e.into_inner());
                         let update = appearance.lock().unwrap_or_else(|e| e.into_inner()).clone();
@@ -1861,7 +1859,6 @@ pub(super) fn present(
                         paste_unconfirmed,
                     )?;
                     latest_screen = Some((screen, mapping));
-                    takeover = false;
                     if paste_unconfirmed {
                         paste_unconfirmed = false;
                         let _ = events.force_send(TerminalSessionEvent::PasteUnconfirmed);
@@ -2087,9 +2084,7 @@ pub(super) fn present(
                         .force_send(TerminalSessionEvent::Exited(TerminalSessionExit::Success));
                     return;
                 }
-                if !takeover || state.start_unconfirmed() {
-                    state.invalidate();
-                }
+                state.invalidate();
                 drain_input(&state, &input);
                 // The frozen screen shows only what the server confirmed.
                 let withdrawn = state
@@ -2101,13 +2096,12 @@ pub(super) fn present(
                     generation = generation.next();
                     let _ = events.force_send(TerminalSessionEvent::Screen(screen));
                 }
-                if matches!(error, CoreError::StaleControl | CoreError::Controlled) {
-                    takeover = true;
+                if error == CoreError::StaleControl {
                     paste_unconfirmed = false;
                     clear_presentation(&events, &mut generation, &appearance);
                 }
-                let retryable = state.connection_failed(error, takeover);
-                // Retry waits for its backoff, or wakes for Retry, Take Over or dismissal. A
+                let retryable = state.connection_failed(error);
+                // Retry waits for its backoff, or wakes for Retry or dismissal. A
                 // failure that needs the person waits for them alone.
                 let backoff = std::time::Instant::now() + Duration::from_secs(1);
                 while alive.load(Ordering::Acquire) && !state.retry.swap(false, Ordering::AcqRel) {
@@ -2517,11 +2511,7 @@ mod tests {
                 text: "kept".into(),
             })
         );
-        assert!(
-            handle
-                .state
-                .connection_failed(CoreError::ServiceBusy, false)
-        );
+        assert!(handle.state.connection_failed(CoreError::ServiceBusy));
         assert_eq!(
             *handle.state.status.lock().unwrap(),
             CorePaneStatus::Reconnecting

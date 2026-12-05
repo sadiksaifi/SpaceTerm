@@ -454,7 +454,6 @@ fn run_outcome(state: RunState) -> RecoveredOutcome {
             (status != 0).then_some(Code::CommandFailed),
         ),
         RunState::SessionEnded => (RecoveredState::Unknown, Some(Code::SessionEnded)),
-        RunState::TakenOver => (RecoveredState::Unknown, Some(Code::Controlled)),
         RunState::Finished {
             exit_status: None, ..
         }

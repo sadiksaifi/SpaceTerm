@@ -102,9 +102,6 @@ impl HostCommands for Host {
     fn input_written(&mut self, _: &Lease, serial: u32) {
         self.0.lock().unwrap().written.push(serial);
     }
-    fn restart_input(&mut self, _: &Lease) {
-        self.0.lock().unwrap().written.push(0);
-    }
     fn disconnected(&mut self, _: [u8; 32]) {}
     fn shutdown(&mut self) -> Result<(), CoreError> {
         Ok(())
@@ -198,7 +195,7 @@ fn an_input_serial_is_written_only_once_its_bytes_reach_the_session() {
     send(3, vec![paste("needs confirm", true)]);
     send(4, vec![protocol::InputEvent::Resize(super::tests::size())]);
 
-    assert_eq!(sessions.lock().unwrap().written, [0, 2, 4]);
+    assert_eq!(sessions.lock().unwrap().written, [2, 4]);
 }
 
 /// A host's own wake, such as an edit waiting on a Worktree, runs its timed work at once, even

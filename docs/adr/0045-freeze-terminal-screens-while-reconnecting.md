@@ -4,7 +4,7 @@ Unexpected connection loss freezes the last terminal screen and pauses input at 
 
 Protocol failures and unconfirmed shell starts have a bounded recovery episode that retains the original typed cause across later transport failures. Sustained healthy traffic on the live connection renews recovery. Persistent failure presents its cause and explicit controls. Try Again observes passively; it never starts a replacement shell, restarts or updates SpaceTerm Core. An unconfirmed shell start remains guarded until its original outcome or evidence from the SpaceTerm Core run settles it.
 
-Before enabling input, reconcile [Core state](0036-publish-workspace-changes-to-connected-clients.md) and [Pane control](0022-give-one-client-control-of-each-pane.md). Takeover remains effective through interruption without exposing an older screen. Reconnect never takes control automatically.
+Before enabling input, reconcile [Core state](0036-publish-workspace-changes-to-connected-clients.md) and bind the Pane again under [ADR 0069](0069-let-every-client-use-every-pane-and-size-it-by-its-active-client.md). Another client's use of the Pane during an interruption never exposes an older screen.
 
 Account-local reconnect uses owning-account IPC authority. Remote reconnect, sleep recovery, relaunch, status reads and Pane Try Again use the saved pairing and pinned Machine ID of [ADR 0052](0052-carry-paired-connections-over-quic.md) exclusively. Revocation or identity mismatch requires explicit recovery; no SSH fallback or replacement enrollment runs. Client Identity preserves eligible personal state and grants no authority by itself.
 

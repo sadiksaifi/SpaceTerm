@@ -1,21 +1,56 @@
-//! Pane selection, claim, input and lifecycle for the server's Pane host.
+//! Pane selection, bindings, the Active Client, input and lifecycle for the server's Pane host.
+//!
+//! Every client of a Pane binds its own channel to the Pane's Terminal Session, and any of them
+//! may write input. The client whose focus last landed on the Pane, or that last used it, is its
+//! Active Client: the Terminal Session takes its size, and native effects and terminal semantics
+//! go to it (ADR 0069).
 use super::*;
+use std::collections::VecDeque;
 
-impl CorePaneHost {
-    /// Offers Take Over to `asking`, naming who controls the Pane now.
-    pub(super) fn takeover(
-        &self,
-        target: PaneTarget,
-        controlling: Option<[u8; 32]>,
-        asking: [u8; 32],
-    ) -> Reply {
-        let names = self.names.lock().unwrap_or_else(|e| e.into_inner());
-        Reply::Takeover {
-            session_ended: self.dormant.map(|dormant| dormant.end),
-            target,
-            controller: names.controller(controlling, asking),
+/// Pane-wide Input serials of one binding that wait for their bytes, each with the binding's own
+/// serial. Every binding numbers its Input from 1, and the Terminal Session counts every
+/// binding's Input in one Pane-wide sequence, so each channel's frames report its own serials.
+#[derive(Default)]
+pub(super) struct Serials {
+    pending: VecDeque<(u32, u32)>,
+    /// The highest own serial whose Pane-wide serial a screen or progress reached.
+    written: u32,
+}
+
+/// Pending serials one binding keeps. A newer serial replaces the newest waiting one beyond
+/// this bound, so the reported serial is late but never ahead of the PTY.
+const MAX_PENDING_SERIALS: usize = 64;
+
+impl Serials {
+    fn note(&mut self, pane: u32, own: u32) {
+        if self.pending.len() < MAX_PENDING_SERIALS {
+            self.pending.push_back((pane, own));
+        } else if let Some(newest) = self.pending.back_mut() {
+            *newest = (pane, own);
         }
     }
+
+    /// This binding's own serial once the PTY accepted Pane-wide serial `pane`.
+    pub(super) fn own(&self, pane: u32) -> u32 {
+        self.pending
+            .iter()
+            .take_while(|(serial, _)| *serial <= pane)
+            .last()
+            .map_or(self.written, |(_, own)| *own)
+    }
+
+    /// Forgets the serials a screen captured at Pane-wide serial `pane` already reports.
+    pub(super) fn advance(&mut self, pane: u32) {
+        while let Some(&(serial, own)) = self.pending.front()
+            && serial <= pane
+        {
+            self.written = own;
+            self.pending.pop_front();
+        }
+    }
+}
+
+impl CorePaneHost {
     fn restored(&self) -> Result<Reply, Refusal> {
         let identity = self.identity.as_ref().ok_or(Refusal::Missing)?;
         Ok(Reply::Restored {
@@ -55,74 +90,89 @@ impl CorePaneHost {
             }
         }
     }
+    fn startup_directory(&mut self) -> Result<ValidatedLocalDirectory, Refusal> {
+        local_filesystem()
+            .validate_directory(
+                self.identity
+                    .as_ref()
+                    .ok_or(Refusal::Missing)?
+                    .startup_directory(),
+            )
+            .map_err(|_| {
+                self.directory_unavailable = true;
+                Refusal::DirectoryUnavailable
+            })
+    }
+    /// Starts this Pane's Session in its startup directory, with `device` as its Active Client.
+    /// A client without a size starts the Session at the server default and stays inactive.
     pub(super) fn start(
         &mut self,
         device: [u8; 32],
         connection: [u8; 32],
-        size: PaneSize,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Lease, Refusal> {
-        size.validate().map_err(|_| Refusal::Unsupported)?;
-        let directory = local_filesystem()
-            .validate_directory(
-                self.identity
-                    .as_ref()
-                    .ok_or(Refusal::Missing)?
-                    .startup_directory(),
-            )
-            .map_err(|_| {
-                self.directory_unavailable = true;
-                Refusal::DirectoryUnavailable
-            })?;
+        if let Some(size) = size {
+            size.validate().map_err(|_| Refusal::Unsupported)?;
+        }
+        let directory = self.startup_directory()?;
         self.start_directory(device, connection, size, style, directory)
     }
-    /// Starts this Pane's first Session in its startup directory with no client in control.
+    /// Starts this Pane's first Session in its startup directory and binds `device` without
+    /// making it Active. A client without a size starts it at the server default.
     pub(super) fn start_unclaimed(
         &mut self,
+        device: [u8; 32],
         connection: [u8; 32],
-        size: PaneSize,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Lease, Refusal> {
-        size.validate().map_err(|_| Refusal::Unsupported)?;
-        let directory = local_filesystem()
-            .validate_directory(
-                self.identity
-                    .as_ref()
-                    .ok_or(Refusal::Missing)?
-                    .startup_directory(),
-            )
-            .map_err(|_| {
-                self.directory_unavailable = true;
-                Refusal::DirectoryUnavailable
-            })?;
-        self.start_controlled(None, connection, size, style, directory)
+        if let Some(size) = size {
+            size.validate().map_err(|_| Refusal::Unsupported)?;
+        }
+        let directory = self.startup_directory()?;
+        let pane = self.start_session(size.unwrap_or(DEFAULT_SIZE), style, directory)?;
+        pane.bind(device, connection, size, None)
     }
+    /// Starts a Session in `directory` with `device` as its Active Client, unless it has no size.
     pub(super) fn start_directory(
         &mut self,
         device: [u8; 32],
         connection: [u8; 32],
-        size: PaneSize,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
         directory: ValidatedLocalDirectory,
     ) -> Result<Lease, Refusal> {
-        self.start_controlled(Some(device), connection, size, style, directory)
+        let grant = self.dormant.map(|dormant| {
+            (
+                dormant.device,
+                dormant.attachment_generation,
+                dormant.control_epoch,
+            )
+        });
+        let pane = self.start_session(size.unwrap_or(DEFAULT_SIZE), style, directory)?;
+        // A restarted Session keeps the ended Pane's grant, so its epoch only moves on.
+        if let Some((device, attachment, epoch)) = grant {
+            pane.device = device;
+            pane.attachment_generation = attachment;
+            pane.control_epoch = epoch;
+        }
+        let lease = pane.bind(device, connection, size, None)?;
+        pane.activate(&lease)?;
+        Ok(lease)
     }
-    /// Starts a Session in `directory`, controlled by `device`, or by nobody.
-    fn start_controlled(
+    /// Starts a Session in `directory` that no client is bound to yet.
+    fn start_session(
         &mut self,
-        device: Option<[u8; 32]>,
-        connection: [u8; 32],
         size: PaneSize,
         style: Option<PresentationStyle>,
         directory: ValidatedLocalDirectory,
-    ) -> Result<Lease, Refusal> {
+    ) -> Result<&mut OwnedPane, Refusal> {
         self.directory_unavailable = false;
         self.failed_directory_session = None;
-        let lease = Lease {
+        let target = PaneTarget {
             core: self.boot,
             session: nonce().map_err(|_| Refusal::Failed)?,
-            control: nonce().map_err(|_| Refusal::Failed)?,
-            connection,
         };
         let mut plan = LocalTerminalLaunchPlan::new(directory).without_client_effects();
         if let (Some(context), Some(identity)) = (&self.session_context, &self.identity) {
@@ -130,7 +180,7 @@ impl CorePaneHost {
                 identity: context.identity.clone(),
                 core: context.core,
                 pane: identity.pane,
-                session: lease.session,
+                session: target.session,
                 cli: context.cli.clone(),
             });
         }
@@ -145,80 +195,71 @@ impl CorePaneHost {
         let subscription = runtime.subscribe_notifying(
             self.notifier
                 .as_ref()
-                .map(|notifier| notifier(lease.session)),
+                .map(|notifier| notifier(target.session)),
         );
         if self.close_activity_demand {
             runtime.set_close_activity_demand(true);
         }
-        self.pane = Some(OwnedPane {
-            device,
+        let ended_restart = self.dormant.map(|dormant| dormant.end);
+        self.dormant = None;
+        self.preview_cleared = None;
+        Ok(self.pane.insert(OwnedPane {
+            device: None,
             attachment_generation: None,
             control_epoch: 1,
-            lease,
-            connected: device.is_some(),
+            target,
+            bindings: Vec::new(),
+            active: None,
+            input_owner: None,
+            serial: 0,
+            effect_authority: (false, false),
             runtime,
             subscription,
             screen: None,
-            graphics_transfer: None,
-            presentable: true,
             observed: false,
             ended: false,
             end: None,
             failed: false,
             directory_failed: false,
-            ended_restart: self.dormant.map(|dormant| dormant.end),
+            ended_restart,
             appearance_generation: 1,
-            focus_generation: 0,
-            focus: FocusTarget::Unfocused,
-            pending_paste: None,
             screen_generation: 0,
             size,
             effects: NativeEffects::default(),
             accessibility: accessibility::Accessibility::new(Arc::clone(self.factory.counters())),
             metadata_revision: 0,
             last_close_activity: Default::default(),
-        });
-        self.dormant = None;
-        self.preview_cleared = None;
-        Ok(lease)
+        }))
     }
-    /// Selects this Pane for `device`. A selection acquires the Pane only when nobody controls
-    /// it, and only an explicit one starts its first Session.
+    /// Binds `device` to this Pane. An explicit selection makes it Active, and so does a passive
+    /// one that `resume`s the Active Client it already is. Only an explicit selection starts the
+    /// first Session.
     pub(super) fn select(
         &mut self,
         device: [u8; 32],
         connection: [u8; 32],
         explicit: bool,
-        size: PaneSize,
+        resume: bool,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Reply, Refusal> {
-        size.validate().map_err(|_| Refusal::Unsupported)?;
+        if let Some(size) = size {
+            size.validate().map_err(|_| Refusal::Unsupported)?;
+        }
         self.reconcile_selection()?;
-        if let Some(dormant) = self.dormant
-            && dormant.device.is_some_and(|owner| owner != device)
-        {
-            return Ok(self.takeover(
-                PaneTarget {
-                    core: self.boot,
-                    session: self.identity.as_ref().ok_or(Refusal::Missing)?.pane,
-                },
-                dormant.device,
-                device,
-            ));
-        }
-        if let Some(pane) = &self.pane
-            && pane.device.is_some_and(|owner| owner != device)
-        {
-            return Ok(self.takeover(PaneTarget::from(pane.lease), pane.device, device));
-        }
         if let Some(pane) = &mut self.pane {
-            return pane.claim(device, connection, size, style, pane.device.is_none());
+            let lease = pane.bind(device, connection, size, style)?;
+            if explicit || resume {
+                pane.activate(&lease)?;
+            }
+            return Ok(Reply::Attached { lease });
         }
         if self.identity.is_none() {
             return Err(Refusal::Missing);
         }
-        // Observing a restarted server never grants first-use intent.
-        if !explicit {
+        // Observing a restarted server never grants first-use intent, and a selection never
+        // starts a Session that ended in this run, even one whose exit this selection noticed.
+        if !explicit || self.dormant.is_some() {
             return self.restored();
         }
         self.start(device, connection, size, style)
@@ -234,7 +275,7 @@ impl CorePaneHost {
             pane.runtime
                 .shutdown_and_wait(Duration::from_secs(5))
                 .map_err(|_| Refusal::CleanupUnresolved)?;
-            self.failed_directory_session = Some(pane.lease.into());
+            self.failed_directory_session = Some(pane.target);
             if let Some(end) = pane.ended_restart {
                 self.dormant = Some(DormantPane {
                     device: pane.device,
@@ -252,7 +293,7 @@ impl CorePaneHost {
             pane.runtime
                 .shutdown_and_wait(Duration::from_secs(5))
                 .map_err(|_| Refusal::CleanupUnresolved)?;
-            // A nonzero exit or a signal keeps the Pane and its control grant, so every client
+            // A nonzero exit or a signal keeps the Pane and its Active Client, so every client
             // can say why the shell ended. Its output goes with the runtime (ADR 0053).
             if let Some(end) = pane.end {
                 self.dormant = Some(DormantPane {
@@ -260,13 +301,13 @@ impl CorePaneHost {
                     attachment_generation: pane.attachment_generation,
                     control_epoch: pane.control_epoch,
                     end,
-                    session: Some(pane.lease.into()),
+                    session: Some(pane.target),
                 });
                 self.pane = None;
                 return Ok(());
             }
             // A zero exit closes the Pane even without a subscribed client. Keep its final
-            // screen until its channel receives it, but never retain it across a restart.
+            // screen until its channels receive it, but never retain it across a restart.
             self.identity = None;
         }
         Ok(())
@@ -275,7 +316,7 @@ impl CorePaneHost {
         if self
             .pane
             .as_ref()
-            .is_some_and(|pane| pane.lease.session == session)
+            .is_some_and(|pane| pane.target.session == session)
             || self.dormant.is_some_and(|dormant| {
                 dormant
                     .session
@@ -286,7 +327,7 @@ impl CorePaneHost {
         }
     }
     pub(super) fn end_session(&mut self, session: [u8; 32]) -> Result<(), Refusal> {
-        let Some(pane) = self.pane.as_ref().filter(|p| p.lease.session == session) else {
+        let Some(pane) = self.pane.as_ref().filter(|p| p.target.session == session) else {
             return Ok(());
         };
         self.dormant = Some(DormantPane {
@@ -294,33 +335,38 @@ impl CorePaneHost {
             attachment_generation: pane.attachment_generation,
             control_epoch: pane.control_epoch,
             end: pane::SessionEnd::EndAllSessions,
-            session: Some(pane.lease.into()),
+            session: Some(pane.target),
         });
-        // Use ordinary shutdown to invalidate input/effects and wait for native cleanup, but
-        // keep the Pane and its control grant rather than retiring an ordinary exit.
+        // Use ordinary shutdown to end input and effects and wait for native cleanup, but keep
+        // the Pane and its Active Client rather than retiring an ordinary exit.
         self.shutdown().map_err(|_| Refusal::CleanupUnresolved)
     }
-    /// Take Over of an ended Pane is its Start Session: every client sees the same ended Pane,
-    /// so any of them may start it. The grant moves first, so a start the directory refuses
-    /// still leaves this client in control of the ended Pane.
-    pub(super) fn take_over_ended(
+    /// Start Session of an ended Pane: every client sees the same ended Pane, so any of them may
+    /// start it, and a client with a size becomes its Active Client. The grant moves first, so a
+    /// start the directory refuses still leaves this client Active on the ended Pane. A client
+    /// without a size, such as the CLI, starts it and leaves the grant where it was.
+    pub(super) fn start_ended(
         &mut self,
         device: [u8; 32],
         connection: [u8; 32],
         attachment_generation: Option<u64>,
-        size: PaneSize,
+        size: Option<PaneSize>,
         style: Option<PresentationStyle>,
     ) -> Result<Reply, Refusal> {
         if self.pane.is_some() {
             return Err(Refusal::Stale);
         }
         let dormant = self.dormant.as_mut().ok_or(Refusal::Stale)?;
-        dormant.control_epoch = dormant
-            .control_epoch
-            .checked_add(1)
-            .ok_or(Refusal::Capacity)?;
-        dormant.device = Some(device);
-        dormant.attachment_generation = attachment_generation;
+        if size.is_some() {
+            if dormant.device != Some(device) {
+                dormant.control_epoch = dormant
+                    .control_epoch
+                    .checked_add(1)
+                    .ok_or(Refusal::Capacity)?;
+            }
+            dormant.device = Some(device);
+            dormant.attachment_generation = attachment_generation;
+        }
         self.start(device, connection, size, style)
             .map(|lease| Reply::Attached { lease })
     }
@@ -330,6 +376,10 @@ impl CorePaneHost {
             return Ok(());
         };
         if pane.ended {
+            // A zero exit closed the Pane; its runtime stays until its channels see the end.
+            if pane.end.is_none() && !pane.bindings.is_empty() {
+                return Err(Refusal::Missing);
+            }
             self.pane = None;
         } else if pane.failed {
             return Err(Refusal::Failed);
@@ -338,61 +388,407 @@ impl CorePaneHost {
     }
 }
 impl OwnedPane {
-    pub(super) fn invalidate_input(&mut self) {
-        self.presentable = false;
+    /// Binds a new channel of `device` over `connection`, replacing that connection's earlier
+    /// binding. `size` is the client's size for the Pane; without one it never becomes Active.
+    pub(super) fn bind(
+        &mut self,
+        device: [u8; 32],
+        connection: [u8; 32],
+        size: Option<PaneSize>,
+        style: Option<PresentationStyle>,
+    ) -> Result<Lease, Refusal> {
+        let appearance = match style {
+            Some(style) => Some(
+                appearance(Some(style), self.appearance_generation + 1)
+                    .map_err(|_| Refusal::Failed)?,
+            ),
+            None => None,
+        };
+        let replaced: Vec<_> = self
+            .bindings
+            .iter()
+            .filter(|binding| binding.lease.connection == connection)
+            .map(|binding| binding.lease.control)
+            .collect();
+        for control in replaced {
+            self.unbind(control);
+        }
+        let lease = Lease {
+            core: self.target.core,
+            session: self.target.session,
+            control: nonce().map_err(|_| Refusal::Failed)?,
+            connection,
+        };
+        self.bindings.push(Binding {
+            lease,
+            device,
+            attachment_generation: None,
+            size,
+            focus_generation: 0,
+            focus: FocusTarget::Unfocused,
+            pending_paste: None,
+            presentable: true,
+            semantics: false,
+            serials: Serials::default(),
+            graphics_transfer: None,
+        });
         self.apply_presentable();
-        self.graphics_transfer = None;
-        self.accessibility.end();
-        self.runtime.release_core_accessibility();
-        self.runtime.client_effect_focus(None);
-        self.effects.clear();
-        self.focus = FocusTarget::Unfocused;
-        self.pending_paste = None;
-        self.runtime.focus(false);
+        if let Some(appearance) = appearance {
+            self.appearance_generation += 1;
+            self.runtime.update_appearance(appearance);
+        }
+        Ok(lease)
     }
 
-    pub(super) fn focus(&mut self, generation: u64, target: FocusTarget) -> Result<Reply, Refusal> {
+    /// The index of the binding `device` holds under `lease` over `connection`.
+    pub(super) fn binding(
+        &self,
+        device: [u8; 32],
+        connection: [u8; 32],
+        lease: &Lease,
+    ) -> Result<usize, Refusal> {
+        self.bindings
+            .iter()
+            .position(|binding| {
+                binding.lease == *lease
+                    && binding.device == device
+                    && binding.lease.connection == connection
+            })
+            .ok_or(Refusal::Stale)
+    }
+
+    pub(super) fn bound(&self, lease: &Lease) -> Option<&Binding> {
+        self.bindings.iter().find(|binding| binding.lease == *lease)
+    }
+
+    fn index(&self, lease: &Lease) -> Result<usize, Refusal> {
+        self.bindings
+            .iter()
+            .position(|binding| binding.lease == *lease)
+            .ok_or(Refusal::Stale)
+    }
+
+    fn is_active(&self, index: usize) -> bool {
+        self.active == Some(self.bindings[index].lease.control)
+    }
+
+    fn owns_input(&self, index: usize) -> bool {
+        self.input_owner == Some(self.bindings[index].lease.control)
+    }
+
+    /// Records the Workspace Attachment a binding was claimed under, which the Active Client
+    /// grant carries while the binding is Active.
+    pub(super) fn set_attachment(&mut self, lease: &Lease, generation: u64) {
+        if let Ok(index) = self.index(lease) {
+            self.bindings[index].attachment_generation = Some(generation);
+            if self.is_active(index) {
+                self.attachment_generation = Some(generation);
+            }
+        }
+    }
+
+    /// Makes the client bound to `lease` the Active Client: the Terminal Session takes its size,
+    /// and effects and semantics go to its channel. A binding without a size stays as it is.
+    /// Returns whether the Terminal Session changed size.
+    pub(super) fn activate(&mut self, lease: &Lease) -> Result<bool, Refusal> {
+        let index = self.index(lease)?;
+        let Some(size) = self.bindings[index].size else {
+            return Ok(false);
+        };
+        if self.is_active(index) {
+            return Ok(false);
+        }
+        let binding = &self.bindings[index];
+        if self.device != Some(binding.device) {
+            self.control_epoch = self.control_epoch.checked_add(1).ok_or(Refusal::Capacity)?;
+            self.device = Some(binding.device);
+        }
+        self.attachment_generation = binding.attachment_generation;
+        self.active = Some(binding.lease.control);
+        self.effects.clear();
+        self.accessibility.reset();
+        self.runtime.release_core_accessibility();
+        if binding.semantics {
+            self.accessibility.start();
+        }
+        let focused = binding.focus == FocusTarget::Terminal;
+        self.set_effect_focus(Some(focused));
+        let resized = size != self.size;
+        if resized {
+            self.runtime.resize(geometry(size));
+            self.size = size;
+        }
+        self.request_semantics();
+        Ok(resized)
+    }
+
+    /// Sets the Terminal Session's input focus for the binding that owns input. It also moves
+    /// the clipboard authority, which [`Self::sync_effect_focus`] restores.
+    fn runtime_focus(&mut self, focused: bool) {
+        self.runtime.focus(focused);
+        self.effect_authority.1 = focused;
+    }
+
+    /// Sets the clipboard authority to `focus`, which cancels any pending clipboard request.
+    fn set_effect_focus(&mut self, focus: Option<bool>) {
+        self.runtime.client_effect_focus(focus);
+        self.effect_authority = (focus.is_some(), focus == Some(true));
+    }
+
+    /// Native effects follow the Active Client's own Terminal Input Focus, never the focus of a
+    /// binding that only owns input, such as the CLI's. Another client's focus change leaves an
+    /// unchanged authority alone, so the Active Client's pending clipboard request survives it.
+    fn sync_effect_focus(&mut self) {
+        let focus = self
+            .active
+            .and_then(|active| self.bindings.iter().find(|b| b.lease.control == active))
+            .map(|active| active.focus == FocusTarget::Terminal);
+        if (focus.is_some(), focus == Some(true)) != self.effect_authority {
+            self.set_effect_focus(focus);
+        }
+    }
+
+    /// The binding at `index` focused the Pane or wrote input to it: the Terminal Session follows
+    /// its focus, and its client becomes Active. Returns whether the Terminal Session changed
+    /// size.
+    fn interact(&mut self, index: usize) -> Result<bool, Refusal> {
+        self.own_input(index);
+        let lease = self.bindings[index].lease;
+        self.activate(&lease)
+    }
+
+    /// Makes the Terminal Session follow the focus of the binding at `index`, which focused the
+    /// Pane or wrote input to it. Another binding's pointer gesture and pending paste end.
+    fn own_input(&mut self, index: usize) {
+        if self.owns_input(index) {
+            return;
+        }
+        if let Some(owner) = self.input_owner.and_then(|control| {
+            self.bindings
+                .iter_mut()
+                .find(|b| b.lease.control == control)
+        }) && let Some(id) = owner.pending_paste.take()
+        {
+            self.runtime
+                .resolve_paste(PasteConfirmationId::new(id), PasteDecision::Cancel);
+        }
+        self.runtime.cancel_application_pointer();
+        let (focused, control) = {
+            let binding = &self.bindings[index];
+            (
+                binding.focus == FocusTarget::Terminal,
+                binding.lease.control,
+            )
+        };
+        self.runtime_focus(focused);
+        self.input_owner = Some(control);
+        self.sync_effect_focus();
+    }
+
+    /// Forgets the binding `control`. An Active Client that unbinds stays the Pane's grant
+    /// holder, so no other client becomes Active until it focuses or uses the Pane.
+    pub(super) fn unbind(&mut self, control: [u8; 32]) {
+        let Some(index) = self
+            .bindings
+            .iter()
+            .position(|binding| binding.lease.control == control)
+        else {
+            return;
+        };
+        let binding = self.bindings.remove(index);
+        if let Some(id) = binding.pending_paste {
+            self.runtime
+                .resolve_paste(PasteConfirmationId::new(id), PasteDecision::Cancel);
+        }
+        if self.active == Some(control) {
+            self.active = None;
+            self.effects.clear();
+            self.accessibility.end();
+            self.runtime.release_core_accessibility();
+            self.set_effect_focus(None);
+        }
+        if self.input_owner == Some(control) {
+            self.runtime.cancel_application_pointer();
+            let focus = self
+                .active
+                .and_then(|active| self.bindings.iter().find(|b| b.lease.control == active))
+                .map(|active| (active.lease.control, active.focus));
+            self.input_owner = focus.map(|(control, _)| control);
+            self.runtime_focus(focus.is_some_and(|(_, focus)| focus == FocusTarget::Terminal));
+            self.sync_effect_focus();
+        }
+        self.apply_presentable();
+    }
+
+    /// Forgets every binding of `connection`.
+    pub(super) fn unbind_connection(&mut self, connection: [u8; 32]) {
+        let controls: Vec<_> = self
+            .bindings
+            .iter()
+            .filter(|binding| binding.lease.connection == connection)
+            .map(|binding| binding.lease.control)
+            .collect();
+        for control in controls {
+            self.unbind(control);
+        }
+    }
+
+    /// Forgets every binding and the Active Client grant of `device`.
+    pub(super) fn release_device(&mut self, device: [u8; 32]) {
+        let controls: Vec<_> = self
+            .bindings
+            .iter()
+            .filter(|binding| binding.device == device)
+            .map(|binding| binding.lease.control)
+            .collect();
+        for control in controls {
+            self.unbind(control);
+        }
+        if self.device == Some(device) {
+            self.device = None;
+            self.attachment_generation = None;
+        }
+    }
+
+    /// Forgets the bindings `device` claimed under Workspace Attachment `generation` or earlier,
+    /// and its Active Client grant from that Attachment.
+    pub(super) fn release_attachment(&mut self, device: [u8; 32], generation: u64) {
+        let controls: Vec<_> = self
+            .bindings
+            .iter()
+            .filter(|binding| {
+                binding.device == device
+                    && binding
+                        .attachment_generation
+                        .is_some_and(|claimed| claimed <= generation)
+            })
+            .map(|binding| binding.lease.control)
+            .collect();
+        for control in controls {
+            self.unbind(control);
+        }
+        if self.device == Some(device)
+            && self
+                .attachment_generation
+                .is_some_and(|claimed| claimed <= generation)
+        {
+            self.device = None;
+            self.attachment_generation = None;
+        }
+    }
+
+    /// Ends every binding's input when the Terminal Session exits or fails.
+    pub(super) fn end_input(&mut self) {
+        for binding in &mut self.bindings {
+            binding.focus = FocusTarget::Unfocused;
+            binding.pending_paste = None;
+            binding.presentable = false;
+            binding.graphics_transfer = None;
+        }
+        self.apply_presentable();
+        self.accessibility.end();
+        self.runtime.release_core_accessibility();
+        self.set_effect_focus(None);
+        self.effects.clear();
+        self.runtime_focus(false);
+    }
+
+    /// Ends the input state of the binding at `index` after its Input failed in the Terminal
+    /// Session, as a disconnect of that binding would.
+    pub(super) fn fail_input(&mut self, index: usize) {
+        let binding = &mut self.bindings[index];
+        binding.focus = FocusTarget::Unfocused;
+        binding.focus_generation = 0;
+        if let Some(id) = binding.pending_paste.take() {
+            self.runtime
+                .resolve_paste(PasteConfirmationId::new(id), PasteDecision::Cancel);
+        }
+        if self.owns_input(index) {
+            self.runtime.cancel_application_pointer();
+            self.runtime_focus(false);
+        }
+        if self.is_active(index) {
+            self.effects.clear();
+        }
+        self.sync_effect_focus();
+    }
+
+    /// Notes that the binding at `lease` enqueued every byte of its Input `serial`.
+    pub(super) fn input_written(&mut self, lease: &Lease, serial: u32) {
+        let Ok(index) = self.index(lease) else {
+            return;
+        };
+        self.serial = self.serial.saturating_add(1);
+        self.runtime.note_input_serial(self.serial);
+        self.bindings[index].serials.note(self.serial, serial);
+    }
+
+    pub(super) fn focus(
+        &mut self,
+        index: usize,
+        generation: u64,
+        target: FocusTarget,
+    ) -> Result<Reply, Refusal> {
         if self.ended || self.failed {
             return Err(Refusal::Missing);
         }
-        if generation == 0 || generation < self.focus_generation {
+        let binding = &self.bindings[index];
+        if generation == 0 || generation < binding.focus_generation {
             return Err(Refusal::Stale);
         }
-        if generation == self.focus_generation && target == self.focus {
+        if generation == binding.focus_generation && target == binding.focus {
             return Ok(Reply::Unchanged);
         }
+        // Validate the whole transition before it changes anything another client shares.
         if let FocusTarget::PasteConfirmation { id } = target {
-            if self.pending_paste != Some(id)
-                || generation != self.focus_generation
-                || self.focus != FocusTarget::Terminal
+            if binding.pending_paste != Some(id)
+                || generation != binding.focus_generation
+                || binding.focus != FocusTarget::Terminal
+                || !self.owns_input(index)
             {
                 return Err(Refusal::Stale);
             }
+        } else if generation <= binding.focus_generation {
+            return Err(Refusal::Stale);
+        }
+        // Focus landing on a Pane makes its client Active.
+        if target != FocusTarget::Unfocused {
+            self.interact(index)?;
+        }
+        let owner = self.owns_input(index);
+        if let FocusTarget::PasteConfirmation { id } = target {
             self.runtime
                 .focus_paste_confirmation(PasteConfirmationId::new(id));
+            self.effect_authority.1 = false;
         } else {
-            if generation <= self.focus_generation {
-                return Err(Refusal::Stale);
-            }
-            self.runtime.cancel_application_pointer();
             // Even a new Terminal generation cancels approvals from a preceding local focus.
-            if let Some(id) = self.pending_paste.take() {
+            if let Some(id) = self.bindings[index].pending_paste.take() {
                 self.runtime
                     .resolve_paste(PasteConfirmationId::new(id), PasteDecision::Cancel);
             }
-            self.runtime.focus(target == FocusTarget::Terminal);
+            if owner {
+                self.runtime.cancel_application_pointer();
+                self.runtime_focus(target == FocusTarget::Terminal);
+            }
         }
-        self.effects.clear();
-        self.runtime
-            .client_effect_focus(Some(target == FocusTarget::Terminal));
-        self.focus_generation = generation;
-        self.focus = target;
+        let binding = &mut self.bindings[index];
+        binding.focus_generation = generation;
+        binding.focus = target;
+        // The Active Client's own focus change cancels its pending effects, as any new focus
+        // generation does; another client's change leaves them alone.
+        if self.is_active(index) {
+            self.effects.clear();
+            self.set_effect_focus(Some(target == FocusTarget::Terminal));
+        } else {
+            self.sync_effect_focus();
+        }
         Ok(Reply::Unchanged)
     }
 
-    fn require_key_focus(&self, key: &KeyInput) -> Result<(), Refusal> {
-        if self.focus == FocusTarget::Terminal
-            || self.focus == FocusTarget::FocusedPane && key.is_input_method_commit()
+    fn require_key_focus(&self, index: usize, key: &KeyInput) -> Result<(), Refusal> {
+        let focus = self.bindings[index].focus;
+        if focus == FocusTarget::Terminal
+            || focus == FocusTarget::FocusedPane && key.is_input_method_commit()
         {
             Ok(())
         } else {
@@ -400,23 +796,42 @@ impl OwnedPane {
         }
     }
 
-    pub(super) fn keys(&mut self, generation: u64, keys: Vec<Key>) -> Result<Reply, Refusal> {
+    pub(super) fn require_terminal_focus(&self, index: usize) -> Result<(), Refusal> {
+        if self.bindings[index].focus == FocusTarget::Terminal {
+            Ok(())
+        } else {
+            Err(Refusal::Stale)
+        }
+    }
+
+    fn check_generation(&self, index: usize, generation: u64) -> Result<(), Refusal> {
         if self.ended || self.failed {
             return Err(Refusal::Missing);
         }
-        if generation == 0 || generation != self.focus_generation {
+        if generation == 0 || generation != self.bindings[index].focus_generation {
             return Err(Refusal::Stale);
         }
+        Ok(())
+    }
+
+    pub(super) fn keys(
+        &mut self,
+        index: usize,
+        generation: u64,
+        keys: Vec<Key>,
+    ) -> Result<Reply, Refusal> {
+        self.check_generation(index, generation)?;
         // Collect only after validating the entire batch. No malformed or ineligible
         // later event may leave an accepted prefix, including a focused-Pane IME commit.
         let keys = keys
             .into_iter()
             .map(|key| {
                 let key = decode_key(key).ok_or(Refusal::Unsupported)?;
-                self.require_key_focus(&key)?;
+                self.require_key_focus(index, &key)?;
                 Ok(key)
             })
             .collect::<Result<Vec<_>, Refusal>>()?;
+        self.interact(index)?;
         for key in keys {
             self.runtime.key(key);
         }
@@ -425,33 +840,37 @@ impl OwnedPane {
 
     pub(super) fn input(
         &mut self,
+        index: usize,
         generation: u64,
         input: InteractiveInput,
     ) -> Result<Reply, Refusal> {
-        if self.ended || self.failed {
-            return Err(Refusal::Missing);
-        }
-        if generation == 0 || generation != self.focus_generation {
-            return Err(Refusal::Stale);
-        }
+        self.check_generation(index, generation)?;
         match input {
             InteractiveInput::CopyOrForward { modifiers } => {
-                self.require_terminal_focus()?;
+                self.require_terminal_focus(index)?;
                 if modifiers > 1023 {
                     return Err(Refusal::Unsupported);
                 }
+                self.interact(index)?;
                 self.runtime
                     .forward_copy_shortcut(decode_modifiers(modifiers));
                 Ok(Reply::Unchanged)
             }
             InteractiveInput::Key(key) => {
                 let key = decode_key(key).ok_or(Refusal::Unsupported)?;
-                self.require_key_focus(&key)?;
+                self.require_key_focus(index, &key)?;
+                self.interact(index)?;
                 self.runtime.key(key);
                 Ok(Reply::Unchanged)
             }
             InteractiveInput::Pointer(input) => {
-                self.require_terminal_focus()?;
+                self.require_terminal_focus(index)?;
+                // A pointer event measured on another client's size only makes this client
+                // Active; the program never receives it at the wrong cell.
+                if self.interact(index)? {
+                    self.runtime.cancel_application_pointer();
+                    return Ok(Reply::Unchanged);
+                }
                 let generation = self.pointer_generation(
                     self.screen_generation,
                     input.x,
@@ -513,7 +932,10 @@ impl OwnedPane {
                 Ok(Reply::Unchanged)
             }
             InteractiveInput::Wheel(input) => {
-                self.require_terminal_focus()?;
+                self.require_terminal_focus(index)?;
+                if self.interact(index)? {
+                    return Ok(Reply::Unchanged);
+                }
                 if input.screen_generation != self.screen_generation {
                     return Ok(Reply::Unchanged);
                 }
@@ -570,7 +992,8 @@ impl OwnedPane {
                 Ok(Reply::Unchanged)
             }
             InteractiveInput::Paste { text } => {
-                self.require_terminal_focus()?;
+                self.require_terminal_focus(index)?;
+                self.interact(index)?;
                 let result = self.runtime.request_paste(PastePayload::from(text));
                 let result = runtime_reply(result)?;
                 let outcome = match result {
@@ -578,7 +1001,7 @@ impl OwnedPane {
                     PasteRequestOutcome::Written => PasteOutcome::Written,
                     PasteRequestOutcome::ConfirmationRequired(confirmation) => {
                         let id = confirmation.id.value();
-                        self.pending_paste = Some(id);
+                        self.bindings[index].pending_paste = Some(id);
                         PasteOutcome::ConfirmationRequired(pane::PasteConfirmation {
                             id,
                             byte_len: confirmation.byte_len as u32,
@@ -606,13 +1029,19 @@ impl OwnedPane {
                 Ok(Reply::Paste(outcome))
             }
             InteractiveInput::ResolvePaste { id, confirm } => {
-                if self.pending_paste != Some(id)
-                    || !(self.focus == FocusTarget::Terminal
-                        || self.focus == (FocusTarget::PasteConfirmation { id }))
+                let binding = &self.bindings[index];
+                if binding.pending_paste != Some(id)
+                    || !self.owns_input(index)
+                    || !(binding.focus == FocusTarget::Terminal
+                        || binding.focus == (FocusTarget::PasteConfirmation { id }))
                 {
                     return Ok(Reply::Paste(PasteOutcome::Stale));
                 }
-                self.pending_paste = None;
+                self.bindings[index].pending_paste = None;
+                // Writing the confirmed paste is input, so its client becomes Active first.
+                if confirm {
+                    self.interact(index)?;
+                }
                 let result = runtime_reply(self.runtime.resolve_paste(
                     PasteConfirmationId::new(id),
                     if confirm {
@@ -628,13 +1057,6 @@ impl OwnedPane {
                     PasteResolution::Stale => PasteOutcome::Stale,
                 }))
             }
-        }
-    }
-    pub(super) fn require_terminal_focus(&self) -> Result<(), Refusal> {
-        if self.focus == FocusTarget::Terminal {
-            Ok(())
-        } else {
-            Err(Refusal::Stale)
         }
     }
     pub(super) fn pointer_generation(
@@ -662,53 +1084,6 @@ impl OwnedPane {
             .map(|screen| screen.generation)
             .ok_or(Refusal::Stale)
     }
-    pub(super) fn claim(
-        &mut self,
-        device: [u8; 32],
-        connection: [u8; 32],
-        size: PaneSize,
-        style: Option<PresentationStyle>,
-        transfer: bool,
-    ) -> Result<Reply, Refusal> {
-        size.validate().map_err(|_| Refusal::Unsupported)?;
-        let control = if transfer {
-            nonce().map_err(|_| Refusal::Failed)?
-        } else {
-            self.lease.control
-        };
-        let control_epoch = if transfer {
-            self.control_epoch.checked_add(1).ok_or(Refusal::Capacity)?
-        } else {
-            self.control_epoch
-        };
-        let appearance = if style.is_some() {
-            Some(appearance(style, self.appearance_generation + 1).map_err(|_| Refusal::Failed)?)
-        } else {
-            None
-        };
-        if transfer {
-            self.attachment_generation = None;
-            self.accessibility.reset();
-        }
-        if transfer || connection != self.lease.connection || !self.connected {
-            self.invalidate_input();
-            self.focus_generation = 0;
-        }
-        self.device = Some(device);
-        self.control_epoch = control_epoch;
-        self.lease.control = control;
-        self.lease.connection = connection;
-        self.connected = true;
-        self.presentable = true;
-        self.apply_presentable();
-        self.runtime.resize(geometry(size));
-        self.size = size;
-        if let Some(appearance) = appearance {
-            self.appearance_generation += 1;
-            self.runtime.update_appearance(appearance);
-        }
-        Ok(Reply::Attached { lease: self.lease })
-    }
     pub(super) fn drain(&mut self) {
         self.effects.drain_clipboard(&self.subscription.clipboard);
         for request in self.subscription.take_client_effects() {
@@ -717,26 +1092,28 @@ impl OwnedPane {
         while let Ok(event) = self.subscription.events.try_recv() {
             match event {
                 TerminalSessionEvent::Screen(screen) => {
-                    if self
-                        .graphics_transfer
-                        .as_ref()
-                        .is_some_and(|(active, image)| {
-                            *active != screen.active_screen
-                                || !screen.graphics.images.iter().any(|current| {
-                                    current.key.image_id == image.key.image_id
-                                        && current.width == image.width
-                                        && current.height == image.height
-                                })
-                        })
-                    {
-                        self.graphics_transfer = None;
+                    for binding in &mut self.bindings {
+                        if binding
+                            .graphics_transfer
+                            .as_ref()
+                            .is_some_and(|(active, image)| {
+                                *active != screen.active_screen
+                                    || !screen.graphics.images.iter().any(|current| {
+                                        current.key.image_id == image.key.image_id
+                                            && current.width == image.width
+                                            && current.height == image.height
+                                    })
+                            })
+                        {
+                            binding.graphics_transfer = None;
+                        }
                     }
                     self.advance_screen_generation(&screen);
                     self.screen = Some(screen);
                 }
                 TerminalSessionEvent::ClientEffect(_) => {}
                 TerminalSessionEvent::Exited(exit) => {
-                    self.invalidate_input();
+                    self.end_input();
                     self.ended = true;
                     self.end = kept_exit(&exit);
                 }
@@ -748,7 +1125,7 @@ impl OwnedPane {
                             ..
                         }
                     );
-                    self.invalidate_input();
+                    self.end_input();
                     self.failed = true;
                 }
                 _ => {}
@@ -855,4 +1232,32 @@ pub(super) fn decode_key(key: Key) -> Option<KeyInput> {
         input.typed_keys().ok()?;
     }
     Some(input)
+}
+
+#[cfg(test)]
+mod serial_tests {
+    use super::Serials;
+
+    /// Two bindings write interleaved Input, numbered in one Pane-wide sequence. Each binding's
+    /// frames report only its own serials, and never one whose bytes the PTY has not accepted.
+    #[test]
+    fn each_binding_reports_its_own_serials_from_the_pane_wide_sequence() {
+        let (mut desk, mut cli) = (Serials::default(), Serials::default());
+        // Pane-wide serials 1..=4: desk 1, cli 1, desk 2, cli 2.
+        desk.note(1, 1);
+        cli.note(2, 1);
+        desk.note(3, 2);
+        cli.note(4, 2);
+        assert_eq!((desk.own(0), cli.own(0)), (0, 0), "nothing written yet");
+        assert_eq!((desk.own(2), cli.own(2)), (1, 1));
+        assert_eq!((desk.own(3), cli.own(3)), (2, 1));
+        desk.advance(3);
+        cli.advance(3);
+        assert_eq!(
+            (desk.own(3), cli.own(3)),
+            (2, 1),
+            "an older screen keeps what it reported"
+        );
+        assert_eq!((desk.own(4), cli.own(4)), (2, 2));
+    }
 }

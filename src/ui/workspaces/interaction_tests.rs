@@ -15,10 +15,15 @@ fn split_inventory() -> Inventory {
 }
 
 #[gpui::test]
-fn keyboard_navigation_focuses_an_already_visible_takeover_screen(cx: &mut TestAppContext) {
+fn keyboard_navigation_focuses_an_already_visible_session_ended_screen(cx: &mut TestAppContext) {
     let (harness, cx) = tab_manager(cx);
     publish(&harness, split_inventory(), cx);
-    harness.panes.pane(SPLIT_PANE).set(CorePaneStatus::Takeover);
+    let end = spaceterm_core::pane::SessionEnd::Exited { code: 1 };
+    harness.panes.pane(SPLIT_PANE).set_session_end(Some(end));
+    harness
+        .panes
+        .pane(SPLIT_PANE)
+        .set(CorePaneStatus::SessionEnded(end));
     settle(&harness, cx);
     cx.dispatch_action(crate::ui::FocusNextPane);
     cx.run_until_parked();
@@ -33,7 +38,7 @@ fn keyboard_navigation_focuses_an_already_visible_takeover_screen(cx: &mut TestA
     let focused = A11yTree::read(cx)
         .focused()
         .map(|node| node["aria"]["label"].clone());
-    assert_eq!(focused, Some(serde_json::json!("Take Over")));
+    assert_eq!(focused, Some(serde_json::json!("Start Session")));
 }
 
 #[gpui::test]

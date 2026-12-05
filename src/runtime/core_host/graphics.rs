@@ -26,15 +26,21 @@ pub(super) fn encode(graphics: &crate::terminal::GraphicsSnapshot) -> Result<Sna
 }
 
 impl OwnedPane {
-    pub(super) fn graphics_chunk(&mut self, key: ImageKey, offset: usize) -> Result<Chunk, Error> {
+    /// Reads one chunk of image `key` for the binding at `index`.
+    pub(super) fn graphics_chunk(
+        &mut self,
+        index: usize,
+        key: ImageKey,
+        offset: usize,
+    ) -> Result<Chunk, Error> {
         if !offset.is_multiple_of(CHUNK_BYTES) {
             return Err(Error::Malformed);
         }
-        // One pinned source lets a slow controller finish a coherent animation frame.
+        // One pinned source per binding lets a slow client finish a coherent animation frame.
         // Its existing application reservation remains charged until the last Arc is released.
         // Lease invalidation, deletion, and active-screen changes discard this source.
         if offset == 0 {
-            self.graphics_transfer = None;
+            self.bindings[index].graphics_transfer = None;
             let screen = self.screen.as_ref().ok_or(Error::Missing)?;
             let image = screen
                 .graphics
@@ -42,9 +48,10 @@ impl OwnedPane {
                 .iter()
                 .find(|image| image.key == key)
                 .ok_or(Error::Missing)?;
-            self.graphics_transfer = Some((screen.active_screen, Arc::clone(image)));
+            let source = (screen.active_screen, Arc::clone(image));
+            self.bindings[index].graphics_transfer = Some(source);
         }
-        let (_, image) = self
+        let (_, image) = self.bindings[index]
             .graphics_transfer
             .as_ref()
             .filter(|(_, image)| image.key == key)
@@ -64,7 +71,7 @@ impl OwnedPane {
             bytes: image.rgba[offset..end].to_vec(),
         };
         if end == image.rgba.len() {
-            self.graphics_transfer = None;
+            self.bindings[index].graphics_transfer = None;
         }
         Ok(chunk)
     }

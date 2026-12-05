@@ -29,7 +29,10 @@ fn capture(generation: u64, text: &str, input_serial: u32) -> ScreenCapture {
 
 fn live(screen: Option<ScreenCapture>) -> Observed {
     Observed::Live(Observation {
-        screen,
+        screen: screen.map(|capture| {
+            let input = capture.screen.input_serial;
+            (capture, input)
+        }),
         effects: Vec::new(),
         line: pane::LineState::default(),
         accessibility: None,
@@ -239,7 +242,7 @@ fn an_ended_pane_sends_its_final_screen_before_its_last_event() {
     publication.publish(live(Some(capture(1, "one", 0))));
 
     assert!(!publication.publish(Observed::Gone {
-        last: Some(capture(2, "bye", 3)),
+        last: Some((capture(2, "bye", 3), 3)),
         event: PaneEvent::Ended,
     }));
 
@@ -317,7 +320,7 @@ fn a_semantic_model_is_pushed_only_while_demand_stands() {
             &screen.screen,
         )));
         Observed::Live(Observation {
-            screen: Some(screen),
+            screen: Some((screen, 0)),
             effects: Vec::new(),
             line: pane::LineState::default(),
             accessibility: semantics.take_changed(),
@@ -844,26 +847,21 @@ mod wakes {
         fixture.await_message(Serve::Both, |message, _| titled(message));
     }
 
+    /// Another client's selection binds the Pane without ending the first client's channel,
+    /// which keeps presenting the Session's output.
     #[test]
-    fn a_takeover_ends_the_former_channel() {
+    fn a_second_client_binds_without_ending_the_first_channel() {
         let mut fixture = Fixture::new();
         let second = super::outbox();
         fixture
             .served
             .admitted(&SECOND, "Second".into(), second.clone());
-        let ClaimReply::Takeover(offer) =
-            fixture.claim(&SECOND, AttachmentClaim::Select { explicit: true })
-        else {
-            panic!("the second client is offered Take Over");
-        };
-        let taken = fixture.claim(
-            &SECOND,
-            AttachmentClaim::TakeOver {
-                target: offer.target,
-            },
-        );
-        assert!(matches!(taken, ClaimReply::Attached { .. }));
-        fixture.await_event(Serve::Both, |event| matches!(event, PaneEvent::Takeover(_)));
+        assert!(matches!(
+            fixture.claim(&SECOND, AttachmentClaim::Select { explicit: true }),
+            ClaimReply::Attached { .. }
+        ));
+        fixture.command(2, "printf 'ST%s\\n' AY");
+        fixture.await_output("STAY");
     }
 
     /// The accessibility revision `message` carries, if any.
@@ -958,8 +956,7 @@ mod wakes {
         false
     }
 
-    /// After a takeover, the former controller's channel stays bound until its connection
-    /// publishes, so the session's next output wakes both connections.
+    /// A Session two clients bind wakes both connections with its next output.
     #[test]
     fn a_session_bound_on_two_connections_wakes_both() {
         let mut fixture = Fixture::new();
@@ -968,17 +965,7 @@ mod wakes {
         fixture
             .served
             .admitted(&SECOND, "Second".into(), second.clone());
-        let ClaimReply::Takeover(offer) =
-            fixture.claim(&SECOND, AttachmentClaim::Select { explicit: true })
-        else {
-            panic!("the second client is offered Take Over");
-        };
-        let taken = fixture.claim(
-            &SECOND,
-            AttachmentClaim::TakeOver {
-                target: offer.target,
-            },
-        );
+        let taken = fixture.claim(&SECOND, AttachmentClaim::Select { explicit: true });
         assert!(matches!(taken, ClaimReply::Attached { .. }));
         assert!(
             asked_to_publish(&fixture.outbox),
@@ -1044,7 +1031,7 @@ fn input_progress_newer_than_a_screen_is_delivered_with_it() {
     outbox.view(CHANNEL, true);
     publication.view(true);
     let observation = || Observation {
-        screen: Some(capture(1, "pasted text", 1)),
+        screen: Some((capture(1, "pasted text", 1), 1)),
         effects: Vec::new(),
         line: pane::LineState::default(),
         accessibility: None,

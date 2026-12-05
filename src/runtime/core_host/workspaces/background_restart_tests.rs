@@ -8,7 +8,7 @@ use crate::terminal::geometry::{
     BackingScale, CellGridSize, LogicalCellSize, LogicalSize, TerminalGeometry,
 };
 use crate::terminal::session::{TerminalAppearanceUpdate, TerminalSessionFactory as _};
-use crate::ui::core_pane::{CorePaneScreen, CorePaneView};
+use crate::ui::core_pane::CorePaneView;
 use spaceterm_core::direct::{DirectConnection, DirectConnector, DirectError};
 
 struct Away;
@@ -19,12 +19,12 @@ impl DirectConnector for Away {
 }
 
 /// Gives each Pane of `states` a background start turn whenever it waits for one, as a window's
-/// start queue does, until it waits unclaimed or the time runs out. A Pane whose attempt Core
+/// start queue does, until it presents its shell or the time runs out. A Pane whose attempt Core
 /// refused, or whose reply was lost, waits for another turn.
 fn grant_turns(states: &[Arc<crate::terminal::core_session::CorePaneState>]) {
     for state in states {
         let until = Instant::now() + Duration::from_secs(10);
-        while state.status() != CorePaneStatus::Takeover && Instant::now() < until {
+        while state.status() != CorePaneStatus::Connected && Instant::now() < until {
             state.grant_turn();
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -110,7 +110,7 @@ fn three_panes_observe_restart_after_the_window_reopens_offline() {
     core.restore_core(restored());
     (core.reconnect)();
     // Each Pane waits for a background start turn, which a window's start queue gives. Each
-    // fresh shell then starts once, and no client controls it.
+    // fresh shell then starts once, and no client is Active in it.
     let starts = core.starts();
     grant_turns(
         &window
@@ -119,11 +119,11 @@ fn three_panes_observe_restart_after_the_window_reopens_offline() {
             .collect::<Vec<_>>(),
     );
     for (_, state) in &window {
-        await_status(state, CorePaneStatus::Takeover);
+        await_status(state, CorePaneStatus::Connected);
     }
     assert_eq!(core.sessions().len(), 3, "each Pane started once");
     assert_eq!(core.starts(), starts, "no background start claimed a Pane");
-    // Selecting a prepared Pane acquires its running shell without starting another.
+    // Selecting a prepared Pane presents its running shell without starting another.
     window[2].1.select();
     await_status(&window[2].1, CorePaneStatus::Connected);
     assert_eq!(core.sessions().len(), 3);
@@ -155,7 +155,7 @@ fn three_panes_observe_restart_after_the_window_reopens_offline() {
         && core.connection().live_link().is_some()
         && reopened
             .iter()
-            .any(|(_, state)| state.status() != CorePaneStatus::Takeover)
+            .any(|(_, state)| state.status() != CorePaneStatus::Connected)
     {
         std::thread::sleep(Duration::from_millis(5));
     }
@@ -171,7 +171,7 @@ fn three_panes_observe_restart_after_the_window_reopens_offline() {
     for (index, (_, state)) in reopened.iter().enumerate() {
         // A Pane whose returning connection closed asks for its turn again.
         let until = Instant::now() + Duration::from_secs(10);
-        while state.status() != CorePaneStatus::Takeover && Instant::now() < until {
+        while state.status() != CorePaneStatus::Connected && Instant::now() < until {
             state.grant_turn();
             std::thread::sleep(Duration::from_millis(5));
         }
@@ -182,15 +182,8 @@ fn three_panes_observe_restart_after_the_window_reopens_offline() {
         let mut view = CorePaneView::new(state.clone());
         view.sync();
         assert!(
-            matches!(
-                view.screen(),
-                Some(CorePaneScreen::Takeover {
-                    offered: true,
-                    ended: false,
-                    ..
-                })
-            ),
-            "Pane {index} on the connected route did not wait unclaimed: status={:?}, screen={:?}",
+            state.status() == CorePaneStatus::Connected && view.screen().is_none(),
+            "Pane {index} on the connected route did not present its shell: status={:?}, screen={:?}",
             state.status(),
             view.screen(),
         );
@@ -345,7 +338,7 @@ fn a_lost_prepare_reply_keeps_its_place_until_its_shell_settles() {
     );
     let starts = core.starts();
     (core.reconnect)();
-    await_status(&state, CorePaneStatus::Takeover);
+    await_status(&state, CorePaneStatus::Connected);
     assert_eq!(
         core.sessions().len(),
         1,
@@ -403,59 +396,4 @@ fn a_stopped_worker_is_asked_to_connect_again_once_per_core_run() {
         assert!(Instant::now() < until, "the new Core run never asked again");
         std::thread::sleep(Duration::from_millis(5));
     }
-}
-
-/// A Pane another client controlled when its Core stopped waits on the window's start queue like
-/// a stopped Pane of its own. The queue leaves it alone while the route reaches no Core run, so
-/// nothing connects to the stopped Core, and asks it once to connect again when the route
-/// reaches the next run.
-#[test]
-fn a_stopped_take_over_worker_connects_again_once_the_next_core_run_answers() {
-    let mut original = crate::runtime::directory_testing::terminal_host();
-    original.prepare_initial_organization().unwrap();
-    let organization: Organization =
-        serde_json::from_slice(&serde_json::to_vec(&original.state.envelope()).unwrap()).unwrap();
-    let core = ConnectedPane::with_host(paired_connection(Arc::new(Away)), original);
-    let state = Arc::clone(&core.state);
-    let reached = |cx: &ConnectedPane| {
-        cx.connection()
-            .live_link()
-            .and_then(|link| link.inventory())
-            .is_some_and(|(_, revision)| revision.inventory.close.is_some())
-    };
-    let until = Instant::now() + Duration::from_secs(10);
-    while !reached(&core) {
-        assert!(Instant::now() < until, "the route never reached the Core");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    state.set_status_for_test(CorePaneStatus::TakeoverFailed(CoreError::Protocol));
-    assert!(
-        !state.rearm_background(),
-        "only a stop parks a Take Over Pane for the queue"
-    );
-
-    core.stop_core();
-    let until = Instant::now() + Duration::from_secs(10);
-    while reached(&core) {
-        assert!(Instant::now() < until, "the stopped Core still answered");
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    state.set_status_for_test(CorePaneStatus::TakeoverFailed(CoreError::Stopped));
-    assert!(
-        !state.rearm_background(),
-        "nothing connects while the Core is stopped"
-    );
-
-    let mut host = crate::runtime::directory_testing::terminal_host();
-    host.restore_organization(Some(&organization));
-    core.restore_core(host);
-    (core.reconnect)();
-    let until = Instant::now() + Duration::from_secs(10);
-    while !state.rearm_background() {
-        assert!(Instant::now() < until, "the next Core run never asked");
-        state.set_status_for_test(CorePaneStatus::TakeoverFailed(CoreError::Stopped));
-        std::thread::sleep(Duration::from_millis(5));
-    }
-    state.set_status_for_test(CorePaneStatus::TakeoverFailed(CoreError::Stopped));
-    assert!(!state.rearm_background(), "once per Core run");
 }

@@ -457,14 +457,9 @@ fn close_frames_hide_retired_pane_status_and_completion_preserves_sidebar_editin
     cx.run_until_parked();
     click("modal-action-close-confirm", cx);
     assert_eq!(close_counts(&harness, cx), (1, 1));
-    for status in [
-        CorePaneStatus::Takeover,
-        CorePaneStatus::TakeoverReconnecting,
-        CorePaneStatus::Ended,
-    ] {
+    for status in [CorePaneStatus::Reconnecting, CorePaneStatus::Ended] {
         harness.panes.pane(CLOSE_ROOT_PANE).set(status);
         settle_panes(cx);
-        assert!(cx.debug_bounds("pane-takeover-1").is_none());
         assert!(cx.debug_bounds("pane-notice-1").is_none());
         assert_eq!(close_counts(&harness, cx), (1, 1));
     }
@@ -565,21 +560,6 @@ fn explicit_sidebar_open_selects_the_restored_focused_pane(cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn an_idle_tab_controlled_by_another_client_still_requires_confirmation(cx: &mut TestAppContext) {
-    let (harness, cx) = close_harness(cx);
-    harness
-        .panes
-        .pane(CLOSE_SECOND_PANE)
-        .set(crate::terminal::core_session::CorePaneStatus::Takeover);
-    settle_panes(cx);
-    cx.dispatch_action(crate::ui::ActivateTab2);
-    cx.dispatch_action(crate::ui::CloseTab);
-    cx.run_until_parked();
-    assert!(harness.closes().is_empty());
-    assert!(cx.debug_bounds("modal-action-close-confirm").is_some());
-}
-
-#[gpui::test]
 fn unavailable_commands_on_a_replacement_screen_terminate_without_redispatch(
     cx: &mut TestAppContext,
 ) {
@@ -587,7 +567,7 @@ fn unavailable_commands_on_a_replacement_screen_terminate_without_redispatch(
     harness
         .panes
         .pane(FOCUS_PANE)
-        .set(crate::terminal::core_session::CorePaneStatus::Takeover);
+        .set(crate::terminal::core_session::CorePaneStatus::Restored);
     settle_panes(cx);
     for action in [
         crate::ui::OpenTerminalFind.boxed_clone(),
@@ -597,8 +577,8 @@ fn unavailable_commands_on_a_replacement_screen_terminate_without_redispatch(
         cx.update(|window, cx| window.dispatch_action(action, cx));
         cx.run_until_parked();
     }
-    assert_eq!(harness.panes.pane(FOCUS_PANE).take_overs(), 0);
-    assert!(cx.debug_bounds("pane-takeover-1").is_some());
+    assert_eq!(harness.panes.pane(FOCUS_PANE).restored_starts(), 0);
+    assert!(cx.debug_bounds("pane-restored-1").is_some());
 }
 
 #[gpui::test]

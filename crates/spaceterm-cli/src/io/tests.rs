@@ -477,26 +477,18 @@ fn send_wait_and_release() {
     );
     assert!(idle.failure.is_none(), "{:?}", idle.failure);
     assert!(started.elapsed() >= Duration::from_millis(500));
-
-    let released = send::release(&link, &target, Deadline::after(None));
-    assert!(released.data.unwrap().released);
 }
 
-/// An observer reads a Pane another client controls without changing its size; another client
-/// cannot type into it without `--take-over`; the shell's own exit ends a run and later input.
+/// Another client reads and types into a Pane without changing its size; the shell's own exit
+/// ends a run and later input.
 #[test]
 #[ignore = "starts a server and shells; run mise run cli:io:test"]
-fn observe_controlled_panes_and_end_sessions() {
+fn share_panes_without_resizing_and_end_sessions() {
     let mut core = Core::start();
     let person = core.connect(1);
     let (workspace, pane) = workspace(&person, 1);
     let mut runs = runs();
     let sized = run_args("true");
-    let mut sized = sized;
-    sized.size = Some(crate::args::TerminalSize {
-        columns: 100,
-        rows: 30,
-    });
     let target = target(workspace, pane, false);
     let started = Instant::now();
     loop {
@@ -525,18 +517,19 @@ fn observe_controlled_panes_and_end_sessions() {
     let agent = core.connect(2);
     let observed = read::read(&agent, &target, &read_args(&[]), Deadline::after(None));
     let screen = observed.data.unwrap().rows.unwrap().screen.unwrap();
-    assert_eq!(screen.size.columns, 100, "observing keeps the size");
+    let columns = screen.size.columns;
+    // A whole command leaves the prompt empty again for the next run.
     let typed = send::send(
         &agent,
         &target,
-        &send_args(&["x"]),
+        &send_args(&["true", "--enter"]),
         &mut std::io::empty(),
         Deadline::after(None),
     );
-    assert_eq!(
-        typed.failure.map(|failure| failure.code),
-        Some(Code::Controlled)
-    );
+    assert!(typed.failure.is_none(), "{:?}", typed.failure);
+    let observed = read::read(&agent, &target, &read_args(&[]), Deadline::after(None));
+    let screen = observed.data.unwrap().rows.unwrap().screen.unwrap();
+    assert_eq!(screen.size.columns, columns, "typing keeps the size");
 
     let ended = run_at_prompt(&person, &target, "exit 4", &mut runs);
     assert_eq!(
@@ -721,7 +714,6 @@ fn slow_startup(name: &str, fallback: &str, rc: &str) {
                 .claim(
                     &target,
                     spaceterm_core::pane::AttachmentClaim::Select { explicit: true },
-                    None,
                     Deadline::after(Some(Duration::from_secs(10))),
                 )
                 .unwrap();
@@ -899,11 +891,11 @@ fn clearing_scrollback_keeps_the_epoch() {
     assert_eq!(after.oldest, after.total);
 }
 
-/// Typed input refuses a run; a Take Over mid-run ends it with `controlled`; a link lost
+/// Typed input refuses a run; another client's input mid-run leaves it running; a link lost
 /// between admission and finish is settled by `RunStatus`, and the command runs once.
 #[test]
 #[ignore = "starts a server and shells; run mise run cli:io:test"]
-fn runs_refuse_typed_input_and_survive_take_over_and_lost_links() {
+fn runs_refuse_typed_input_and_survive_other_input_and_lost_links() {
     let mut core = Core::start();
     let link = core.connect(1);
     let spare = core.connect(1);
@@ -990,7 +982,7 @@ fn runs_refuse_typed_input_and_survive_take_over_and_lost_links() {
     assert_eq!(printed, 1, "the command is never sent again");
     assert!(runs.pending().unwrap().is_empty());
 
-    // Another client takes over while the command runs.
+    // Another client types while the command runs, and the run still follows its command.
     let taker = person.clone();
     let taken = target.clone();
     std::thread::spawn(move || {
@@ -998,7 +990,7 @@ fn runs_refuse_typed_input_and_survive_take_over_and_lost_links() {
         let _ = send::send(
             &taker,
             &taken,
-            &send_args(&["--take-over", "--key", "Enter"]),
+            &send_args(&["--key", "Enter"]),
             &mut std::io::empty(),
             Deadline::after(None),
         );
@@ -1011,10 +1003,7 @@ fn runs_refuse_typed_input_and_survive_take_over_and_lost_links() {
         "sleep 3",
         &mut runs,
     );
-    assert_eq!(
-        done.failure.map(|failure| failure.code),
-        Some(Code::Controlled)
-    );
+    assert!(done.failure.is_none(), "{:?}", done.failure);
 }
 
 fn run_at_prompt_with(
@@ -1084,7 +1073,6 @@ fn list_maps_a_stale_observation_to_changed() {
     let failure = crate::list::collect(
         &snapshot,
         &resolved,
-        [1; 32],
         &link,
         Instant::now() + Duration::from_secs(5),
     )
@@ -1185,7 +1173,7 @@ fn stale_session_fences_leave_control_and_ended_sessions_unchanged() {
     let sent = send::send(
         &agent,
         &target,
-        &send_args(&["x", "--take-over", "--session", "eeeeeeee"]),
+        &send_args(&["x", "--session", "eeeeeeee"]),
         &mut std::io::empty(),
         Deadline::after(Some(Duration::from_secs(5))),
     );
@@ -1272,7 +1260,6 @@ fn end_all_sessions_preview_and_confirmation_end_only_the_reviewed_sessions() {
         .claim(
             &target(workspace, pane, false),
             spaceterm_core::pane::AttachmentClaim::Select { explicit: true },
-            None,
             Deadline::after(Some(Duration::from_secs(10))),
         )
         .unwrap();

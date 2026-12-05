@@ -11,6 +11,6 @@ pub use spaceterm_protocol::protocol::{
     InventoryRevision, Kind, Lane, MAJOR, MAX_RUN_COMMAND_BYTES, Negotiated, ObserveReply,
     Operation, Page, PaneEvent, PaneMessage, Ping, Pong, RawFrame, Refusal, Reply, ReplyBody,
     Request, RequestId, Restored, RunDoubt, RunId, RunReceipt, RunRefusal, RunReply, RunState,
-    ScreenUpdate, SessionState, Takeover, View, WireMessage, frame, limits, message, operation,
-    preview, screen, version,
+    ScreenUpdate, SessionState, View, WireMessage, frame, limits, message, operation, preview,
+    screen, version,
 };

@@ -1,5 +1,7 @@
 # Give one client control of each Pane
 
+Superseded by [ADR 0069](0069-let-every-client-use-every-pane-and-size-it-by-its-active-client.md). Every client may use every Pane, and the Pane takes its Active Client's size.
+
 Each Core-owned Pane has at most one Controlling Client so terminal input and dimensions come from one client. The creating client chooses a new Pane's initial control: itself, the Controlling Client of the Pane the request came from, or no client. SpaceTerm Core revalidates the origin's control at commit; an origin without a controller leaves the new Pane unclaimed. Different clients can control different Panes concurrently. These rules apply equally to clients on the same computer and on different computers.
 
 Desktop clients without control present a Takeover Screen that replaces terminal output entirely and centers a "Take Over" button using SpaceTerm's existing blue primary-button style. Take Over transfers control immediately without approval from the previous Controlling Client, so handoff works when that client is asleep or elsewhere. [ADR 0059](0059-observe-panes-without-taking-control.md) defines Observation and its "Observed by" Pane Caption independently of control.

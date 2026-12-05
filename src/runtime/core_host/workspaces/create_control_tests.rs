@@ -82,7 +82,7 @@ fn work_created_for_an_origin_pane_belongs_to_its_controller_and_reveals_there()
 /// Created work nobody claimed opens for the first client that selects it, with no Takeover
 /// Screen, while work a creator controls offers one to everyone else.
 #[test]
-fn an_unclaimed_tab_shows_no_takeover_screen() {
+fn any_client_starts_a_new_tab_whoever_created_it() {
     let mut host = WorkspaceHost::new(host());
     host.prepare_initial_organization().unwrap();
     let workspace = workspace_inventory(&mut host).workspaces[0].id;
@@ -94,7 +94,7 @@ fn an_unclaimed_tab_shows_no_takeover_screen() {
     let claimed = create_tab(&mut host, 3, 2, workspace, CreateControl::Creator);
     assert!(matches!(
         select(&mut host, 1, claimed),
-        Reply::Takeover { .. }
+        Reply::Attached { .. }
     ));
     host.shutdown().unwrap();
 }

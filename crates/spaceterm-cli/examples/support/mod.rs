@@ -15,7 +15,7 @@ use spaceterm_core::{
     },
     protocol::{
         Channel, ClaimReply, Frame, InputEvent, InputOutcome, Operation, PaneEvent, ReplyBody,
-        Restored, Takeover,
+        Restored,
         limits::MAX_PAGE_ROWS,
         screen::{Colors, Cursor, Geometry, History, Modes},
     },
@@ -154,7 +154,6 @@ pub fn first_pane(link: &CoreLink, create: bool) -> Result<Id> {
 /// The reply to a claim. Only `Attached` binds a channel.
 pub enum Claimed {
     Attached(Pane),
-    Takeover(Takeover),
     Restored(Box<Restored>),
 }
 
@@ -195,10 +194,6 @@ pub fn claim_in(
             }))
         }
         // An unbound channel has nothing to release.
-        Ok(ReplyBody::Claim(ClaimReply::Takeover(takeover))) => {
-            channel.detach();
-            Ok(Claimed::Takeover(takeover))
-        }
         Ok(ReplyBody::Claim(ClaimReply::Restored(restored))) => {
             channel.detach();
             Ok(Claimed::Restored(restored))
@@ -225,18 +220,16 @@ pub fn claim(link: &CoreLink, pane: Id, claim: AttachmentClaim, size: PaneSize) 
     claim_in(link, attachment, pane, claim, size)
 }
 
-/// Selects `pane`. Only an explicit selection may start or acquire work.
+/// Selects `pane`. Only an explicit selection may start work or make this client Active.
 pub fn select(link: &CoreLink, pane: Id, explicit: bool, size: PaneSize) -> Result<Claimed> {
     claim(link, pane, AttachmentClaim::Select { explicit }, size)
 }
 
-/// Starts the shell of the inventory's first Pane, or resumes its control. Another client's
-/// control fails as `Controlled`.
+/// Starts the shell of the inventory's first Pane, or binds its running Session.
 pub fn attach(link: &CoreLink, create: bool, size: PaneSize) -> Result<Pane> {
     let pane = first_pane(link, create)?;
     match select(link, pane, create, size)? {
         Claimed::Attached(pane) => Ok(pane),
-        Claimed::Takeover(_) => Err(CoreError::Controlled),
         Claimed::Restored(_) => Err(CoreError::Protocol),
     }
 }

@@ -219,24 +219,25 @@ fn waiting_reads_and_runs_allow_same_identity_tab_creation() {
     // A fresh Tab avoids racing the previous run's finish against its next prompt.
     let taken_tab = fixture.run(&["tab", "create", "--workspace", &workspace]);
     let taken_pane = format!("id:{}", taken_tab["data"]["pane"]["id"].as_str().unwrap());
-    // Recovery keeps a taken-over receipt until the command has actually finished.
+    // Another client types while the run follows its command. The run's deadline passes first,
+    // and recovery keeps its receipt until the command has actually finished.
     let taken_run = Process(Some(
         fixture
             .command(&[
                 "pane",
                 "run",
-                "printf 'TAKEOVER-%s\\n' READY; sleep 3; printf 'TAKEOVER-%s\\n' FINISHED",
+                "printf 'SHARED-%s\\n' READY; sleep 3; printf 'SHARED-%s\\n' FINISHED",
                 "--pane",
                 &taken_pane,
                 "--timeout",
-                "10s",
+                "2s",
             ])
             .spawn()
             .unwrap(),
     ));
-    fixture.wait_for(&taken_pane, "TAKEOVER-READY");
+    fixture.wait_for(&taken_pane, "SHARED-READY");
     let person = format!("{}-person", fixture.agent.as_str());
-    let takeover = fixture
+    let typed = fixture
         .command_as(
             &person,
             &[
@@ -244,7 +245,6 @@ fn waiting_reads_and_runs_allow_same_identity_tab_creation() {
                 "send",
                 "--pane",
                 &taken_pane,
-                "--take-over",
                 "--key",
                 "Enter",
                 "--timeout",
@@ -254,13 +254,13 @@ fn waiting_reads_and_runs_allow_same_identity_tab_creation() {
         .output()
         .unwrap();
     assert!(
-        takeover.status.success(),
+        typed.status.success(),
         "{}",
-        String::from_utf8_lossy(&takeover.stdout)
+        String::from_utf8_lossy(&typed.stdout)
     );
     let lost = taken_run.wait();
     let lost: serde_json::Value = serde_json::from_slice(&lost.stdout).unwrap();
-    assert_eq!(lost["error"]["code"], "controlled", "{lost}");
+    assert_eq!(lost["error"]["code"], "timeout", "{lost}");
     let run = lost["data"]["run"]["id"].as_str().unwrap();
     let recovering = fixture.run(&["pane", "read", "--pane", &pane]);
     assert!(
@@ -274,7 +274,7 @@ fn waiting_reads_and_runs_allow_same_identity_tab_creation() {
         "--pane",
         &taken_pane,
         "--wait-for",
-        "TAKEOVER-FINISHED",
+        "SHARED-FINISHED",
         "--timeout",
         "5s",
     ]);

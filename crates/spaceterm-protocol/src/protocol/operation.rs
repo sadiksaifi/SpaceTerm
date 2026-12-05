@@ -6,20 +6,20 @@ use super::message::{Channel, check};
 use super::screen::Page;
 use super::{Fatal, limits};
 use crate::pane::{
-    AttachmentClaim, Lease, PaneTarget, PresentationStyle, accessibility, control, directories,
-    graphics,
+    AttachmentClaim, Lease, PresentationStyle, accessibility, directories, graphics,
 };
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum Operation {
-    /// Selects, starts, repairs or takes over a Pane and binds it to `Claim::channel`.
+    /// Selects, starts, repairs or prepares a Pane and binds it to `Claim::channel`. Every claim of
+    /// a Pane with a Terminal Session binds, so any client can use any Pane.
     Claim(Claim),
     /// Retires an attachment generation the client detached.
     ReleaseAttachment {
         attachment: crate::attachments::Attachment,
     },
-    /// Gives up control of the channel's Pane. The channel closes.
+    /// Closes the channel. A client that was the Pane's Active Client stops being it.
     Release { channel: Channel },
     /// Closes the channel's Pane and ends its Terminal Session.
     Close { channel: Channel },
@@ -78,8 +78,8 @@ pub enum Operation {
     Direct(crate::direct::Management),
     /// Stops the server. Account-local connections only.
     Shutdown,
-    /// Opens an observer channel on any Pane. It never claims, resizes, starts a shell, focuses
-    /// or receives effects. `session` fences the observed Terminal Session when given.
+    /// Opens an observer channel on any Pane. It never claims, resizes, starts a shell, focuses,
+    /// writes input or receives effects. `session` fences the observed Terminal Session when given.
     Observe {
         channel: Channel,
         pane: crate::hierarchy::Id,
@@ -102,8 +102,8 @@ pub enum Operation {
     /// connection closes, so an uninstall confirmed against these Sessions ends no other.
     /// Account-local connections only.
     Sessions { fence: bool },
-    /// A journaled Pane or Tab close that requires idle Sessions without binding control grants.
-    /// The confirmation carries the empty control list written in the Original Operation.
+    /// A journaled Pane or Tab close that requires idle Sessions without binding Active Client
+    /// grants. The confirmation carries the empty grant list written in the Original Operation.
     CloseIfIdle {
         sequence: u64,
         target: crate::hierarchy::CloseTarget,
@@ -113,6 +113,10 @@ pub enum Operation {
     PanePreviews { panes: Vec<crate::hierarchy::Id> },
     /// Reads the same visible text, with indexed colors kept as palette entries.
     PanePreviewsWithPalette { panes: Vec<crate::hierarchy::Id> },
+    /// Makes the channel's client its Pane's Active Client, as focus and input on the channel do.
+    /// A client sends it for an interaction that never reaches SpaceTerm Core, such as scrolling
+    /// its Scrollback Cache. A channel claimed without a size never becomes Active.
+    Activate { channel: Channel },
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -122,7 +126,9 @@ pub struct Claim {
     pub attachment: crate::attachments::Attachment,
     pub pane: crate::hierarchy::Id,
     pub claim: AttachmentClaim,
-    /// `None` keeps the running Session's size; a fresh Session starts at the server default.
+    /// The client's size for the Pane, which the Terminal Session takes while this client is its
+    /// Active Client. `None` never makes the client Active and keeps the running Session's size;
+    /// a fresh Session starts at the server default.
     pub size: Option<crate::pane::PaneSize>,
     pub style: Option<PresentationStyle>,
 }
@@ -221,7 +227,6 @@ pub enum RunState {
     },
     Unconfirmed(RunDoubt),
     SessionEnded,
-    TakenOver,
 }
 
 /// Why the server cannot bind a finish to its run.
@@ -237,19 +242,8 @@ pub enum RunDoubt {
 pub enum ClaimReply {
     /// The channel is bound to this lease. Frames follow while the channel is visible.
     Attached { lease: Lease },
-    /// Another client controls the Pane. The channel stays unbound.
-    Takeover(Takeover),
     /// The Pane has no running shell yet. The channel stays unbound.
     Restored(Box<Restored>),
-}
-
-/// The Takeover Screen facts. `controller` is presentation only.
-#[derive(Clone, Debug, Serialize, Deserialize)]
-pub struct Takeover {
-    /// Why the Pane's Session ended, if it did. Then Take Over starts a fresh one.
-    pub session_ended: Option<crate::pane::SessionEnd>,
-    pub target: PaneTarget,
-    pub controller: control::Controller,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

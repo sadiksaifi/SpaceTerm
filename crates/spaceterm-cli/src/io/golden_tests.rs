@@ -1,7 +1,7 @@
 //! Pane envelopes use the terminal command renderer, including failures that retain run data.
 use super::render;
 use crate::contract::{golden::assert_golden, *};
-use crate::io::{Done, controlled, cursor::Cursor};
+use crate::io::{Done, cursor::Cursor};
 
 fn core() -> MachineRef {
     MachineRef {
@@ -118,16 +118,10 @@ fn pane_run_success_and_unconfirmed_envelopes() {
         Done::<PaneRun>::failed(Failure::new(Code::NotAtPrompt)),
         4,
     );
-    check(
-        "pane_run_controlled",
-        "pane.run",
-        Done::<PaneRun>::failed(controlled(ControlledReason::Other)),
-        3,
-    );
 }
 
 #[test]
-fn pane_send_success_and_controlled_envelopes() {
+fn pane_send_success_envelope() {
     check(
         "pane_send_delivered",
         "pane.send",
@@ -142,12 +136,6 @@ fn pane_send_success_and_controlled_envelopes() {
             Vec::new(),
         ),
         0,
-    );
-    check(
-        "pane_send_controlled",
-        "pane.send",
-        Done::<PaneSend>::failed(controlled(ControlledReason::Other)),
-        3,
     );
 }
 
@@ -179,24 +167,6 @@ fn pane_read_success_and_cursor_error_envelopes() {
             "pane.read",
             Done::<PaneRead>::failed(Failure::new(code)),
             4,
-        );
-    }
-}
-
-#[test]
-fn pane_release_envelopes() {
-    for (name, released) in [("pane_release", true), ("pane_release_other", false)] {
-        check(
-            name,
-            "pane.release",
-            Done::ok(
-                PaneRelease {
-                    target: target(),
-                    released,
-                },
-                Vec::new(),
-            ),
-            0,
         );
     }
 }

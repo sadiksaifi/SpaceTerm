@@ -80,7 +80,7 @@ pub(super) fn observed_lines(
     };
     observation
         .screen
-        .and_then(|capture| {
+        .and_then(|(capture, _)| {
             crate::runtime::screen_encoder::ScreenEncoder::default().encode(&capture, 1, None)
         })
         .map(|update| keyframe_lines(&update))
