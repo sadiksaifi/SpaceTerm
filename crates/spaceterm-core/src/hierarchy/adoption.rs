@@ -23,19 +23,100 @@ pub(super) struct KnownWorktree {
 }
 
 impl State {
-    /// Gives a Workspace to each Worktree that a current listing of a presented repository names
-    /// and that this Core has not presented before. A repository is presented while a Workspace
-    /// is pinned in it and the latest read of that pin succeeded.
+    /// Gives a Workspace to each Worktree of a presented repository that this Core has not
+    /// presented before. A repository is presented while a Workspace is pinned in it and the latest
+    /// read of that pin succeeded. `snapshot` is this Core's latest reading of git. Returns the
+    /// Workspaces made.
     ///
-    /// Each new Workspace is pinned at its Worktree with one Tab and one Root Pane, and joins its
-    /// repository's Group as New Worktree's would: the Group of the first pinned Workspace of the
-    /// repository that has one, else a new Group shared with the first. A missing or bare Worktree
-    /// gets none, and none is made past the Workspace bound. A remembered Worktree that the current
-    /// listing no longer names is forgotten, so a Worktree made again at its path is adopted.
+    /// Every successful listing of the repository decides together, because a directory can
+    /// report a listing older than another's. A Worktree is adopted only while every one names it
+    /// present, and a remembered Worktree is forgotten only once none names it present, so a
+    /// Worktree removed, or seen missing, and then made again at its path is adopted again.
     ///
-    /// `snapshot` is this Core's latest reading of git. Returns the Workspaces made, in listing
-    /// order.
+    /// Each new Workspace is pinned at its Worktree with one Tab and one Root Pane. It joins the
+    /// Group of the first pinned Workspace of the repository that has one. When none has, it forms
+    /// a Group with the first, as New Worktree would, unless the repository already had a linked
+    /// Worktree remembered: then the person left its Group, and the new Workspace joins none.
+    ///
+    /// Nothing is adopted while a pin has no reading yet, since that pin may already present a
+    /// Worktree through a symbolic link or from inside it; past the Workspace bound; or while no
+    /// room remains to remember another Worktree.
     pub fn adopt_worktrees(&mut self, snapshot: &Snapshot, named_at: u64) -> Vec<Id> {
+        let repositories = self.presented_repositories(snapshot);
+        for (main, _) in &repositories {
+            let listings = listings(snapshot, main);
+            self.known_worktrees.retain(|known| {
+                known.repository != *main
+                    || listings
+                        .iter()
+                        .any(|listing| names_present(listing, &known.root))
+            });
+            for tree in listings.iter().flat_map(|listing| &listing.worktrees) {
+                if self.presents(snapshot, &tree.root) {
+                    self.remember(main, &tree.root);
+                }
+            }
+        }
+        let unread = self.inventory.workspaces.iter().any(|workspace| {
+            workspace
+                .pinned_directory
+                .as_deref()
+                .is_some_and(|pin| !placed(snapshot, pin))
+        });
+        let mut adopted = Vec::new();
+        if unread {
+            return adopted;
+        }
+        for (main, sources) in &repositories {
+            let listings = listings(snapshot, main);
+            let left_group = self
+                .known_worktrees
+                .iter()
+                .any(|known| known.repository == *main && known.root != *main);
+            for tree in listings[0].worktrees.iter() {
+                if tree.head == WorktreeHead::Bare
+                    || !listings
+                        .iter()
+                        .all(|listing| names_present(listing, &tree.root))
+                    || self.knows(main, &tree.root)
+                    || self.presents(snapshot, &tree.root)
+                {
+                    continue;
+                }
+                if self.known_worktrees.len() >= MAX_KNOWN_WORKTREES {
+                    return adopted;
+                }
+                let grouped = sources
+                    .iter()
+                    .copied()
+                    .find(|id| self.workspace(*id).is_some_and(|w| w.group.is_some()));
+                let source = match grouped {
+                    Some(source) => Some(source),
+                    None if left_group => None,
+                    None => Some(sources[0]),
+                };
+                match self.add_pinned_worktree(None, source, main, tree.root.clone(), named_at) {
+                    Ok(id) => {
+                        self.remember(main, &tree.root);
+                        adopted.push(id);
+                    }
+                    Err(_) => return adopted,
+                }
+            }
+        }
+        adopted
+    }
+
+    /// Remembers the Worktree `root` of the repository whose Main Worktree is `repository`, as
+    /// New Worktree does in the same change that makes its Workspace. A Worktree this Core
+    /// remembers is never adopted again while git lists it.
+    pub fn remember_worktree(&mut self, repository: &Path, root: &Path) {
+        self.remember(repository, root);
+    }
+
+    /// Each repository a Workspace's pin presents, by its Main Worktree, with those Workspaces in
+    /// inventory order.
+    fn presented_repositories(&self, snapshot: &Snapshot) -> Vec<(PathBuf, Vec<Id>)> {
         let mut repositories: Vec<(PathBuf, Vec<Id>)> = Vec::new();
         for workspace in &self.inventory.workspaces {
             let Some(read) = workspace
@@ -55,40 +136,7 @@ impl State {
                 None => repositories.push((read.main_root.clone(), vec![workspace.id])),
             }
         }
-        let mut adopted = Vec::new();
-        for (main, sources) in repositories {
-            let Some(listing) = current_listing(snapshot, &main) else {
-                continue;
-            };
-            self.known_worktrees.retain(|known| {
-                known.repository != main
-                    || listing.worktrees.iter().any(|tree| tree.root == known.root)
-            });
-            for tree in &listing.worktrees {
-                if self.presents(snapshot, &tree.root) {
-                    self.remember(&main, &tree.root);
-                    continue;
-                }
-                if tree.missing || tree.head == WorktreeHead::Bare || self.knows(&main, &tree.root)
-                {
-                    continue;
-                }
-                let source = sources
-                    .iter()
-                    .copied()
-                    .find(|id| self.workspace(*id).is_some_and(|w| w.group.is_some()))
-                    .unwrap_or(sources[0]);
-                match self.add_worktree_workspace(None, source, &main, tree.root.clone(), named_at)
-                {
-                    Ok(id) => {
-                        self.remember(&main, &tree.root);
-                        adopted.push(id);
-                    }
-                    Err(_) => return adopted,
-                }
-            }
-        }
-        adopted
+        repositories
     }
 
     /// Whether a Workspace of this Core is pinned in the Worktree `root`: at it, or in a directory
@@ -112,12 +160,11 @@ impl State {
             .any(|known| known.repository == repository && known.root == root)
     }
 
+    /// Remembers a Worktree while room remains. A full record adopts nothing more, so no
+    /// remembered choice is ever dropped to make room.
     fn remember(&mut self, repository: &Path, root: &Path) {
-        if self.knows(repository, root) {
+        if self.knows(repository, root) || self.known_worktrees.len() >= MAX_KNOWN_WORKTREES {
             return;
-        }
-        if self.known_worktrees.len() >= MAX_KNOWN_WORKTREES {
-            self.known_worktrees.remove(0);
         }
         self.known_worktrees.push(KnownWorktree {
             repository: repository.to_owned(),
@@ -145,17 +192,33 @@ impl State {
     }
 }
 
-/// The listing of the repository whose Main Worktree is `main` from the directory, first by path,
-/// whose latest read succeeded, so every reconciliation reads the same one.
-fn current_listing<'a>(snapshot: &'a Snapshot, main: &Path) -> Option<&'a WorktreeInventory> {
-    snapshot
+/// The listings of the repository whose Main Worktree is `main` from every directory whose latest
+/// read succeeded, first by path.
+fn listings<'a>(snapshot: &'a Snapshot, main: &Path) -> Vec<&'a WorktreeInventory> {
+    let mut listings: Vec<_> = snapshot
         .directories
         .iter()
         .filter(|facts| facts.failure.is_none())
         .filter_map(|facts| Some((&facts.directory, facts.worktrees.as_ref()?)))
         .filter(|(_, listing)| listing.main_root == main)
-        .min_by_key(|(directory, _)| *directory)
-        .map(|(_, listing)| listing)
+        .collect();
+    listings.sort_by_key(|(directory, _)| *directory);
+    listings.into_iter().map(|(_, listing)| listing).collect()
+}
+
+/// Whether `listing` names the Worktree `root` with its directory present.
+fn names_present(listing: &WorktreeInventory, root: &Path) -> bool {
+    listing
+        .worktrees
+        .iter()
+        .any(|tree| tree.root == root && !tree.missing)
+}
+
+/// Whether git has placed `pin`: a read failed, found no repository, or listed its Worktrees.
+fn placed(snapshot: &Snapshot, pin: &Path) -> bool {
+    snapshot.facts(pin).is_some_and(|facts| {
+        facts.failure.is_some() || facts.repository.is_none() || facts.worktrees.is_some()
+    })
 }
 
 #[cfg(test)]
@@ -355,6 +418,144 @@ mod tests {
         assert_eq!(group_of(other), group);
         assert_eq!(group_of(feature), group);
         assert_eq!(state.inventory.workspaces[0].group, None, "left alone");
+    }
+
+    #[test]
+    fn a_workspace_that_left_its_group_is_not_regrouped_by_a_later_worktree() {
+        let mut state = presented();
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        let feature = adopt(&mut state, 1)[0];
+        // The person ungroups the repository.
+        for workspace in &mut state.inventory.workspaces {
+            workspace.group = None;
+        }
+        let trees = || vec![tree(MAIN), tree(FEATURE), tree(OTHER)];
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, trees()), read(FEATURE, 1, trees())],
+        );
+        let other = adopt(&mut state, 2)[0];
+        let group_of = |id| state.workspace(id).and_then(|w| w.group.clone());
+        assert_eq!(
+            (
+                group_of(state.inventory.workspaces[0].id),
+                group_of(feature),
+                group_of(other)
+            ),
+            (None, None, None)
+        );
+    }
+
+    #[test]
+    fn listings_decide_together_so_an_older_one_neither_adopts_nor_forgets() {
+        let mut state = presented();
+        let second = state.inventory.workspaces[0].id;
+        // A second Workspace pinned in the repository reads an older listing.
+        state.inventory.workspaces[0].pinned_directory = Some(MAIN.into());
+        let mut older = read("/private/tmp/api/docs", 0, vec![tree(MAIN)]);
+        older.directory = "/private/tmp/api/docs".into();
+        let newer = read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)]);
+        observe(&mut state, vec![newer.clone(), older.clone()]);
+        assert!(
+            adopt(&mut state, 1).is_empty(),
+            "not every listing names it yet"
+        );
+        observe(&mut state, vec![newer.clone()]);
+        let feature = adopt(&mut state, 2)[0];
+        state.inventory.workspaces.retain(|w| w.id != feature);
+        state.names.retain(|n| n.workspace != feature);
+        // The older listing alone does not forget the killed Worktree.
+        observe(&mut state, vec![newer, older]);
+        assert!(adopt(&mut state, 3).is_empty());
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        assert!(adopt(&mut state, 4).is_empty(), "killed stays killed");
+        assert_eq!(state.inventory.workspaces[0].id, second);
+    }
+
+    #[test]
+    fn a_worktree_seen_missing_and_made_again_is_adopted_again() {
+        let mut state = presented();
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        let feature = adopt(&mut state, 1)[0];
+        state.inventory.workspaces.retain(|w| w.id != feature);
+        state.names.retain(|n| n.workspace != feature);
+        let mut gone = tree(FEATURE);
+        gone.missing = true;
+        observe(&mut state, vec![read(MAIN, 0, vec![tree(MAIN), gone])]);
+        assert!(adopt(&mut state, 2).is_empty());
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        assert_eq!(adopt(&mut state, 3).len(), 1);
+    }
+
+    #[test]
+    fn nothing_is_adopted_while_a_pin_has_no_reading() {
+        let mut state = presented();
+        // A Workspace pinned inside the feature Worktree, which git has not read yet.
+        let inside = "/private/tmp/elsewhere/feature/src";
+        state
+            .add_worktree_workspace(
+                None,
+                state.inventory.workspaces[0].id,
+                MAIN.as_ref(),
+                inside.into(),
+                1,
+            )
+            .unwrap();
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        assert!(adopt(&mut state, 2).is_empty());
+        observe(
+            &mut state,
+            vec![
+                read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)]),
+                read(inside, 1, vec![tree(MAIN), tree(FEATURE)]),
+            ],
+        );
+        assert!(adopt(&mut state, 3).is_empty(), "the pin presents it");
+        assert_eq!(state.inventory.workspaces.len(), 2);
+    }
+
+    #[test]
+    fn a_remembered_worktree_is_not_adopted() {
+        let mut state = presented();
+        state.remember_worktree(MAIN.as_ref(), FEATURE.as_ref());
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        assert!(adopt(&mut state, 1).is_empty());
+    }
+
+    #[test]
+    fn a_full_record_adopts_nothing_and_forgets_nothing() {
+        let mut state = presented();
+        for n in 0..MAX_KNOWN_WORKTREES {
+            state.remember_worktree(
+                "/private/tmp/other".as_ref(),
+                format!("/private/tmp/o/{n}").as_ref(),
+            );
+        }
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        assert!(adopt(&mut state, 1).is_empty());
+        assert_eq!(state.known_worktrees.len(), MAX_KNOWN_WORKTREES);
+        assert!(state.knows("/private/tmp/other".as_ref(), "/private/tmp/o/0".as_ref()));
     }
 
     #[test]

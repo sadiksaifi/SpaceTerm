@@ -268,6 +268,17 @@ impl State {
         path: PathBuf,
         named_at: u64,
     ) -> Result<Id, Refusal> {
+        self.add_pinned_worktree(creator, Some(source), root, path, named_at)
+    }
+    /// [`Self::add_worktree_workspace`], whose Workspace joins no Group without a `source`.
+    fn add_pinned_worktree(
+        &mut self,
+        creator: Option<Id>,
+        source: Option<Id>,
+        root: &Path,
+        path: PathBuf,
+        named_at: u64,
+    ) -> Result<Id, Refusal> {
         if self.full() {
             return Err(Refusal::Capacity);
         }
@@ -277,7 +288,7 @@ impl State {
             .inventory
             .workspaces
             .iter_mut()
-            .find(|w| w.id == source)
+            .find(|w| Some(w.id) == source)
         {
             Some(source) => {
                 if source.group.is_none() {

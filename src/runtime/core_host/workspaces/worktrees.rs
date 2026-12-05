@@ -448,9 +448,21 @@ impl WorkspaceHost {
                 {
                     let creator = control.creator(device, &self.inventory());
                     match path {
-                        Some(path) => next
-                            .add_worktree_workspace(creator, workspace, &root, path, unix_millis())
-                            .map_or_else(created_outcome, |target| Outcome::Accepted { target }),
+                        // Remembered with its Workspace, so killing that Workspace before git
+                        // lists the Worktree never brings an adopted one back (ADR 0068).
+                        Some(path) => match next.add_worktree_workspace(
+                            creator,
+                            workspace,
+                            &root,
+                            path.clone(),
+                            unix_millis(),
+                        ) {
+                            Ok(target) => {
+                                next.remember_worktree(&root, &path);
+                                Outcome::Accepted { target }
+                            }
+                            Err(refusal) => created_outcome(refusal),
+                        },
                         None => Outcome::WorktreeFailed(Error::Interrupted),
                     }
                 } else {
