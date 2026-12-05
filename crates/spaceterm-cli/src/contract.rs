@@ -1,4 +1,4 @@
-//! The CLI output contract, `spaceterm.cli.v2`: the envelope, codes, exit classes, bounded
+//! The CLI output contract, `spaceterm.cli.v3`: the envelope, codes, exit classes, bounded
 //! details and per-command data.
 //!
 //! Errors and warnings carry fixed messages and closed `details` structs only: IDs, counts,
@@ -7,8 +7,8 @@
 //! strings never appear in them. Operational facts such as candidates and captured output go in
 //! `data`.
 //!
-//! Within v2, fields are only added. Removing, renaming or retyping one creates
-//! `spaceterm.cli.v3`.
+//! Within v3, fields are only added. Removing, renaming or retyping one creates
+//! `spaceterm.cli.v4`. v3 removed Pane control (ADR 0069).
 use serde::{Serialize, Serializer};
 use spaceterm_core::{
     CoreError,
@@ -21,7 +21,7 @@ use spaceterm_core::{
 };
 use std::borrow::Cow;
 
-pub const SCHEMA: &str = "spaceterm.cli.v2";
+pub const SCHEMA: &str = "spaceterm.cli.v3";
 /// A broken stdout pipe stops output and exits with this status, without a message.
 pub const EXIT_BROKEN_PIPE: u8 = 141;
 
@@ -442,8 +442,6 @@ pub enum Details {
     Usage(UsageDetails),
     /// `not_found`, `ambiguous_target`, `scope_mismatch`, `target_required`.
     Target(TargetDetails),
-    /// `controlled`.
-    Controlled(ControlledDetails),
     /// `session_not_started`, `session_ended`.
     Session(SessionDetails),
     /// `unsupported_session`.
@@ -480,7 +478,6 @@ impl Serialize for Details {
             Self::None => Empty {}.serialize(serializer),
             Self::Usage(details) => details.serialize(serializer),
             Self::Target(details) => details.serialize(serializer),
-            Self::Controlled(details) => details.serialize(serializer),
             Self::Session(details) => details.serialize(serializer),
             Self::UnsupportedSession(details) => details.serialize(serializer),
             Self::History(details) => details.serialize(serializer),
@@ -600,22 +597,6 @@ const fn mismatch_message(level: Level, parent: Level) -> Option<&'static str> {
         (Level::Pane, Level::Tab) => "The Pane is not in the given Tab.",
         _ => return None,
     })
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlledReason {
-    /// Another client controls the Pane.
-    Other,
-    /// This connection no longer controls the Terminal Session.
-    Stale,
-    /// Another client took over during a run.
-    TakenOver,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct ControlledDetails {
-    pub reason: ControlledReason,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -969,7 +950,6 @@ codes! {
     CandidateChanged = "candidate_changed", Unavailable, false, "The installation changed while the command ran.";
     ProtocolError = "protocol_error", Unavailable, false, "The connection to SpaceTerm Core did not complete.";
     StartupFailed = "startup_failed", Failed, false, "The Terminal Session could not start.";
-    Controlled = "controlled", ActionRequired, false, "Another client controls the Pane. Use --take-over to take it.";
     Unsupported = "unsupported", Unavailable, false, "This operation isn\u{2019}t supported.";
     DirectoryUnavailable = "directory_unavailable", Target, false, "The Terminal Session's directory is unavailable. Repair it with --directory.";
     CleanupUnresolved = "cleanup_unresolved", Unconfirmed, false, "SpaceTerm couldn\u{2019}t confirm the Terminal Sessions ended.";
@@ -1064,23 +1044,8 @@ pub fn from_core_error(error: CoreError) -> Failure {
         CoreError::CandidateChanged => Code::CandidateChanged,
         CoreError::Protocol => Code::ProtocolError,
         CoreError::StartupFailed => Code::StartupFailed,
-        CoreError::Controlled => {
-            return Failure::with(
-                Code::Controlled,
-                Details::Controlled(ControlledDetails {
-                    reason: ControlledReason::Other,
-                }),
-            );
-        }
         CoreError::SessionUnavailable => Code::SessionEnded,
-        CoreError::StaleControl => {
-            return Failure::with(
-                Code::Controlled,
-                Details::Controlled(ControlledDetails {
-                    reason: ControlledReason::Stale,
-                }),
-            );
-        }
+        CoreError::StaleControl => Code::SessionChanged,
         CoreError::Unsupported => Code::Unsupported,
         CoreError::DirectoryUnavailable => Code::DirectoryUnavailable,
         CoreError::CleanupUnresolved => Code::CleanupUnresolved,
@@ -1442,18 +1407,11 @@ pub struct EndedSession {
     pub label: String,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct OtherController {
-    pub pane: String,
-    pub client_name: String,
-}
-
 /// `effects` of `workspace.kill`, `tab.close` and `pane.close`.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CloseEffects {
     pub ends_sessions: u32,
     pub sessions: Vec<EndedSession>,
-    pub controlled_by_other_clients: Vec<OtherController>,
     pub removes_tab: bool,
     pub removes_workspace: bool,
 }
@@ -1473,7 +1431,6 @@ pub struct WorktreeRemoveEffects {
     pub kills_workspaces: Vec<Ref>,
     pub ends_sessions: u32,
     pub sessions: Vec<EndedSession>,
-    pub controlled_by_other_clients: Vec<OtherController>,
 }
 
 // Shared data types
@@ -2135,29 +2092,12 @@ pub struct PaneSession {
     pub state: SessionStateLabel,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ControlState {
-    #[serde(rename = "self")]
-    Own,
-    Other,
-    None,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PaneControl {
-    pub state: ControlState,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub client_name: Option<String>,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ListPane {
     #[serde(rename = "ref")]
     pub reference: Ref,
     pub directory: String,
     pub session: PaneSession,
-    pub control: PaneControl,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -2230,20 +2170,10 @@ pub struct Closed {
     pub revision: u64,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CreatedControl {
-    #[serde(rename = "self")]
-    Own,
-    Origin,
-    Unclaimed,
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct CreatedPane {
     pub id: String,
     pub directory: String,
-    pub control: CreatedControl,
 }
 
 /// `tab.create` and `pane.split`.
@@ -2267,8 +2197,6 @@ pub struct WorktreeCreate {
     pub worktree: WorktreeRef,
     /// The Starting Directory of the new Workspace's Root Pane.
     pub directory: String,
-    /// Worktree Create opens one creator-controlled Pane on the machine.
-    pub control: CreatedControl,
     pub revision: u64,
 }
 
@@ -2281,7 +2209,6 @@ pub enum RunStateName {
     Finished,
     Unconfirmed,
     SessionEnded,
-    TakenOver,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
@@ -2334,13 +2261,6 @@ pub struct PaneRead {
     pub target: Vec<TargetStep>,
     pub rows: Option<Rows>,
     pub wait: Option<Wait>,
-}
-
-/// `pane.release`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct PaneRelease {
-    pub target: Vec<TargetStep>,
-    pub released: bool,
 }
 
 /// `open`.
@@ -2573,9 +2493,8 @@ mod tests {
             (E::CandidateChanged, "candidate_changed", 5),
             (E::Protocol, "protocol_error", 5),
             (E::StartupFailed, "startup_failed", 1),
-            (E::Controlled, "controlled", 3),
             (E::SessionUnavailable, "session_ended", 4),
-            (E::StaleControl, "controlled", 3),
+            (E::StaleControl, "session_changed", 4),
             (E::Unsupported, "unsupported", 5),
             (E::DirectoryUnavailable, "directory_unavailable", 4),
             (E::CleanupUnresolved, "cleanup_unresolved", 7),
@@ -2586,12 +2505,6 @@ mod tests {
             let failure = from_core_error(error);
             assert_eq!((failure.code.as_str(), failure.code.exit()), (code, exit));
         }
-        assert_eq!(
-            from_core_error(E::StaleControl).details,
-            Details::Controlled(ControlledDetails {
-                reason: ControlledReason::Stale
-            })
-        );
     }
 
     #[test]

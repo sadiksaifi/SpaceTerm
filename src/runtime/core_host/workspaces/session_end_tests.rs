@@ -85,20 +85,6 @@ fn start(host: &mut WorkspaceHost, device: u8, pane: Id) -> Lease {
             session_ended: Some(_),
             ..
         } => start_ended(host, device, pane),
-        // Another client's grant, or none, holds the ended Pane. Its Start Session takes over.
-        Reply::Takeover {
-            session_ended: Some(_),
-            target,
-            ..
-        } => host.request(
-            [device; 32],
-            [device; 32],
-            Request::TakeOver {
-                target,
-                size: size(),
-                style: None,
-            },
-        ),
         reply => reply,
     };
     match reply {
@@ -112,23 +98,11 @@ fn end_all_sessions_missing_original_cannot_end_replacement_work_during_recovery
     let mut host = WorkspaceHost::new(host());
     host.prepare_initial_organization().unwrap();
     let pane = workspace_inventory(&mut host).workspaces[0].tabs[0].root_pane;
-    let old = start(&mut host, 1, pane);
+    start(&mut host, 1, pane);
     let confirmation = workspace_inventory(&mut host).close.unwrap();
     let pending = Mutation::EndAllSessions { confirmation };
     // Client 1 retains this original locally, but its first dispatch never reaches the server.
     mutate(&mut host, 2, 1, pending.clone());
-    host.request(
-        [2; 32],
-        [2; 32],
-        Request::TakeOver {
-            target: PaneTarget {
-                core: old.core,
-                session: pane,
-            },
-            size: size(),
-            style: None,
-        },
-    );
     let replacement = start(&mut host, 2, pane);
     assert!(matches!(
         host.request([1; 32], [1; 32], Request::Resolve { sequence: 1 }),
@@ -400,13 +374,11 @@ fn ended_directory_recovery(confirmed: bool, choose: bool) {
     host.shutdown().unwrap();
 }
 
-/// An ended Session has nothing to take over, so Take Over is the other client's Start Session:
-/// it moves the grant and starts a fresh shell in one request.
-fn ended_takeover_starts_a_session(attached: bool) {
+/// Every client sees the same ended Pane, so any of them may choose Start Session, which starts a
+/// fresh shell and makes that client Active in one request.
+fn another_client_starts_an_ended_session(attached: bool) {
     let mut host = WorkspaceHost::new(host());
     host.prepare_initial_organization().unwrap();
-    host.admitted([1; 32], "Studio".into());
-    host.admitted([2; 32], "Laptop".into());
     let inventory = workspace_inventory(&mut host);
     let workspace = &inventory.workspaces[0];
     let pane = workspace.tabs[0].root_pane;
@@ -416,58 +388,57 @@ fn ended_takeover_starts_a_session(attached: bool) {
     };
     let old = start(&mut host, 1, pane);
     end_all(&mut host, 1, 1);
-    let Reply::Takeover {
-        target,
-        session_ended: Some(spaceterm_core::pane::SessionEnd::EndAllSessions),
-        ..
-    } = select(&mut host, 2, pane, false)
-    else {
-        panic!("ended Pane offers takeover");
-    };
+    assert!(matches!(
+        select(&mut host, 2, pane, false),
+        Reply::Restored {
+            session_ended: Some(spaceterm_core::pane::SessionEnd::EndAllSessions),
+            ..
+        }
+    ));
     assert_eq!(
         workspace_inventory(&mut host).close.unwrap().sessions[0].session,
         None,
         "observing the ended Pane starts nothing"
     );
-    let takeover = if attached {
+    let core = host.prototype.boot;
+    let start = if attached {
         Request::ClaimPane {
             attachment,
             pane,
-            claim: AttachmentClaim::TakeOver { target },
-            size: size(),
+            claim: AttachmentClaim::Start { core },
+            size: Some(size()),
             style: None,
         }
     } else {
-        Request::TakeOver {
-            target,
+        Request::StartRestored {
+            core,
+            pane,
             size: size(),
             style: None,
         }
     };
-    let Reply::Attached { lease: fresh } = host.request([2; 32], [2; 32], takeover) else {
-        panic!("Take Over of an ended Pane starts its Session");
+    let Reply::Attached { lease: fresh } = host.request([2; 32], [2; 32], start) else {
+        panic!("Start Session of an ended Pane starts its Session");
     };
     assert_ne!(fresh.session, old.session);
-    assert_eq!(
-        workspace_inventory(&mut host).close.unwrap().sessions[0].session,
-        Some(fresh.session)
-    );
-    assert!(
-        matches!(select(&mut host, 1, pane, false), Reply::Takeover {
-        session_ended: None, controller: control::Controller::Client { name, .. }, ..
-    } if name.as_str() == "Laptop")
-    );
+    let close = workspace_inventory(&mut host).close.unwrap();
+    assert_eq!(close.sessions[0].session, Some(fresh.session));
+    assert_eq!(close.controls[0].owner, [2; 32]);
+    assert!(matches!(
+        select(&mut host, 1, pane, false),
+        Reply::Attached { lease } if lease.session == fresh.session
+    ));
     host.shutdown().unwrap();
 }
 
 #[test]
-fn end_all_sessions_direct_takeover_starts_a_session() {
-    ended_takeover_starts_a_session(false);
+fn end_all_sessions_direct_start_from_another_client_starts_a_session() {
+    another_client_starts_an_ended_session(false);
 }
 
 #[test]
-fn end_all_sessions_attached_takeover_starts_a_session() {
-    ended_takeover_starts_a_session(true);
+fn end_all_sessions_attached_start_from_another_client_starts_a_session() {
+    another_client_starts_an_ended_session(true);
 }
 
 #[test]
@@ -476,8 +447,6 @@ fn end_all_sessions_preserves_independent_grants_unclaimed_panes_and_other_machi
     let mut unrelated = WorkspaceHost::new(host());
     selected.prepare_initial_organization().unwrap();
     unrelated.prepare_initial_organization().unwrap();
-    selected.admitted([1; 32], "Studio".into());
-    selected.admitted([2; 32], "Laptop".into());
     let first = workspace_inventory(&mut selected).workspaces[0].tabs[0].root_pane;
     let other_pane = workspace_inventory(&mut unrelated).workspaces[0].tabs[0].root_pane;
     let other = start(&mut unrelated, 1, other_pane);
@@ -573,7 +542,7 @@ fn end_all_sessions_preserves_independent_grants_unclaimed_panes_and_other_machi
         ));
         assert!(matches!(
             select(&mut selected, 3, pane, true),
-            Reply::Takeover {
+            Reply::Restored {
                 session_ended: Some(spaceterm_core::pane::SessionEnd::EndAllSessions),
                 ..
             }
@@ -581,9 +550,8 @@ fn end_all_sessions_preserves_independent_grants_unclaimed_panes_and_other_machi
     }
     assert!(matches!(
         select(&mut selected, 3, unclaimed, false),
-        Reply::Takeover {
+        Reply::Restored {
             session_ended: Some(spaceterm_core::pane::SessionEnd::EndAllSessions),
-            controller: control::Controller::Nobody,
             ..
         }
     ));
@@ -813,11 +781,6 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
             lease: old,
             size: size(),
         },
-        Request::TakeOver {
-            target: old.into(),
-            size: size(),
-            style: None,
-        },
     ];
     for request in retired {
         assert!(matches!(
@@ -838,8 +801,9 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
     host.shutdown().unwrap();
 }
 
+/// Any client may repair an ended Pane's directory, and a repair never replaces a running shell.
 #[test]
-fn end_all_sessions_directory_repair_requires_the_preserved_controller() {
+fn end_all_sessions_directory_repair_never_replaces_the_running_shell() {
     let root = std::env::temp_dir().join(format!(
         "spaceterm-end-sessions-{:x}",
         u128::from_ne_bytes(nonce().unwrap()[..16].try_into().unwrap())
@@ -860,18 +824,9 @@ fn end_all_sessions_directory_repair_requires_the_preserved_controller() {
     let before = workspace_inventory(&mut host).workspaces;
     let pane = before[0].tabs[0].root_pane;
     let lease = start(&mut host, 1, pane);
-    host.admitted([2; 32], "Laptop".into());
     assert!(matches!(
-        host.request(
-            [2; 32],
-            [2; 32],
-            Request::TakeOver {
-                target: lease.into(),
-                size: size(),
-                style: None,
-            }
-        ),
-        Reply::Attached { .. }
+        select(&mut host, 2, pane, true),
+        Reply::Attached { lease: other } if other.session == lease.session
     ));
     host.disconnected([2; 32]);
     end_all(&mut host, 1, 2);
@@ -894,16 +849,11 @@ fn end_all_sessions_directory_repair_requires_the_preserved_controller() {
         size: size(),
         style: None,
     };
-    assert!(
-        matches!(host.request([1; 32], [1; 32], repair.clone()), Reply::Takeover {
-        session_ended: Some(spaceterm_core::pane::SessionEnd::EndAllSessions), controller: control::Controller::Client { name, .. }, ..
-    } if name.as_str() == "Laptop")
-    );
-    let Reply::Attached { lease: repaired } = host.request([2; 32], [2; 32], repair.clone()) else {
-        panic!("the preserved controller repairs the Pane");
+    let Reply::Attached { lease: repaired } = host.request([1; 32], [1; 32], repair.clone()) else {
+        panic!("any client repairs the ended Pane");
     };
     assert!(
-        matches!(host.request([1; 32], [1; 32], repair), Reply::Takeover { target, .. } if target == repaired.into()),
+        matches!(host.request([2; 32], [2; 32], repair), Reply::Attached { lease } if lease.session == repaired.session),
         "a repair cannot replace the running shell"
     );
     let after = workspace_inventory(&mut host).workspaces;
@@ -931,21 +881,16 @@ fn end_all_sessions_retains_the_controller_if_replacement_directory_disappears_d
     host.prepare_initial_organization().unwrap();
     let pane = workspace_inventory(&mut host).workspaces[0].tabs[0].root_pane;
     let old = start(&mut host, 1, pane);
-    host.request(
-        [2; 32],
-        [2; 32],
-        Request::TakeOver {
-            target: old.into(),
-            size: size(),
-            style: None,
-        },
-    );
+    assert!(matches!(
+        select(&mut host, 2, pane, true),
+        Reply::Attached { lease } if lease.session == old.session
+    ));
     end_all(&mut host, 1, 1);
     // Reproduce the real boundary between host validation and native worker preparation.
     std::fs::remove_dir(&root).unwrap();
     let child = host.pane_host(pane).unwrap();
     child
-        .start_directory([2; 32], [2; 32], size(), None, directory)
+        .start_directory([2; 32], [2; 32], Some(size()), None, directory)
         .unwrap();
     let _ = child
         .pane
@@ -963,10 +908,15 @@ fn end_all_sessions_retains_the_controller_if_replacement_directory_disappears_d
     ));
     assert!(matches!(
         select(&mut host, 1, pane, true),
-        Reply::Takeover {
+        Reply::Restored {
             session_ended: Some(spaceterm_core::pane::SessionEnd::EndAllSessions),
             ..
         }
     ));
+    assert_eq!(
+        workspace_inventory(&mut host).close.unwrap().controls[0].owner,
+        [2; 32],
+        "the ended Pane keeps its Active Client"
+    );
     host.shutdown().unwrap();
 }

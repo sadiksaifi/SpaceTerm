@@ -676,10 +676,11 @@ fn removal_revalidates_other_workspace_sessions_and_kills_the_workspaces_pinned_
         host.request(
             [3; 32],
             [4; 32],
-            Request::TakeOver {
-                target: lease.into(),
+            Request::SelectPane {
+                pane,
+                explicit: true,
                 size: size(),
-                style: None
+                style: None,
             }
         ),
         Reply::Attached { .. }

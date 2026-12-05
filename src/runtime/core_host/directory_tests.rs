@@ -54,7 +54,7 @@ fn directory_recovery_poll_retires_a_worker_directory_failure_before_any_tick() 
     // The owning host validated this object, but it disappears before worker preparation.
     std::fs::remove_dir(&root).unwrap();
     let lease = host
-        .start_directory([1; 32], [1; 32], size(), None, directory)
+        .start_directory([1; 32], [1; 32], Some(size()), None, directory)
         .unwrap();
     let cleanup = host
         .pane
@@ -76,7 +76,7 @@ fn directory_recovery_poll_retires_a_worker_directory_failure_before_any_tick() 
         root.as_path()
     );
     assert!(matches!(
-        host.select([1; 32], [2; 32], false, size(), None),
+        host.select([1; 32], [2; 32], false, false, Some(size()), None),
         Ok(Reply::Restored {
             directory_unavailable: true,
             recovery: Some(_),

@@ -36,7 +36,7 @@ fn claim(
             },
             pane,
             claim,
-            size: size(),
+            size: Some(size()),
             style: None,
         },
     )
@@ -53,7 +53,7 @@ fn session(host: &mut WorkspaceHost, pane: Id) -> Option<Id> {
 }
 
 #[test]
-fn a_prepared_pane_starts_once_without_control_and_a_selection_acquires_it() {
+fn a_prepared_pane_starts_once_without_an_active_client_and_a_selection_activates_it() {
     let (mut host, workspace, pane) = restarted();
     let boot = host.prototype.boot;
     let reply = claim(
@@ -64,14 +64,8 @@ fn a_prepared_pane_starts_once_without_control_and_a_selection_acquires_it() {
         AttachmentClaim::Prepare { core: boot },
     );
     assert!(
-        matches!(
-            reply,
-            Reply::Takeover {
-                controller: spaceterm_core::pane::control::Controller::Nobody,
-                ..
-            }
-        ),
-        "a background start grants no control: {reply:?}"
+        matches!(reply, Reply::Attached { .. }),
+        "a background start binds the client: {reply:?}"
     );
     let started = session(&mut host, pane).expect("the shell started");
     assert!(
@@ -81,10 +75,10 @@ fn a_prepared_pane_starts_once_without_control_and_a_selection_acquires_it() {
             .controls
             .iter()
             .all(|control| control.pane != pane || control.owner != [1; 32]),
-        "nobody controls the prepared Pane"
+        "the prepared Pane has no Active Client"
     );
 
-    // Preparing again observes the running shell and starts no second one.
+    // Preparing again binds the running shell and starts no second one.
     let again = claim(
         &mut host,
         2,
@@ -92,10 +86,10 @@ fn a_prepared_pane_starts_once_without_control_and_a_selection_acquires_it() {
         pane,
         AttachmentClaim::Prepare { core: boot },
     );
-    assert!(matches!(again, Reply::Takeover { .. }), "{again:?}");
+    assert!(matches!(again, Reply::Attached { .. }), "{again:?}");
     assert_eq!(session(&mut host, pane), Some(started));
 
-    // The person's selection acquires the unclaimed shell.
+    // The person's selection makes them the prepared shell's Active Client.
     let selected = claim(
         &mut host,
         1,
@@ -104,9 +98,17 @@ fn a_prepared_pane_starts_once_without_control_and_a_selection_acquires_it() {
         AttachmentClaim::Select { explicit: true },
     );
     let Reply::Attached { lease } = selected else {
-        panic!("selection did not acquire the prepared shell: {selected:?}");
+        panic!("selection did not bind the prepared shell: {selected:?}");
     };
     assert_eq!(lease.session, started);
+    assert!(
+        workspace_inventory(&mut host)
+            .close
+            .unwrap()
+            .controls
+            .iter()
+            .any(|control| control.pane == pane && control.owner == [1; 32])
+    );
     host.shutdown().unwrap();
 }
 

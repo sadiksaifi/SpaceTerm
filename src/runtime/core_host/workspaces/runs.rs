@@ -36,7 +36,7 @@ impl WorkspaceHost {
             .find_map(|(id, host)| {
                 host.pane
                     .as_ref()
-                    .is_some_and(|pane| pane.lease == lease)
+                    .is_some_and(|pane| pane.bound(&lease).is_some())
                     .then_some(*id)
             })
             .ok_or(Refusal::Stale)?;
@@ -45,9 +45,7 @@ impl WorkspaceHost {
             .get_mut(&pane_id)
             .and_then(|host| host.pane.as_mut())
             .ok_or(Refusal::Stale)?;
-        if pane.device != Some(device) || !pane.connected || lease.connection != connection {
-            return Err(Refusal::Stale);
-        }
+        pane.binding(device, connection, &lease)?;
         pane.drain();
         if pane.ended || pane.failed {
             return Err(Refusal::Missing);
@@ -135,7 +133,7 @@ impl WorkspaceHost {
             (pending.answer)(result);
         }
         self.admitting_runs = waiting;
-        for (pane_id, session, client) in self.runs.pending_runs() {
+        for (pane_id, session) in self.runs.pending_runs() {
             if self
                 .admitting_runs
                 .iter()
@@ -147,7 +145,7 @@ impl WorkspaceHost {
                 .panes
                 .get_mut(&pane_id)
                 .and_then(|host| host.pane.as_mut())
-                .filter(|pane| pane.lease.session == session);
+                .filter(|pane| pane.target.session == session);
             let Some(pane) = pane else {
                 self.settled_runs.extend(self.runs.session_ended(&pane_id));
                 continue;
@@ -155,9 +153,6 @@ impl WorkspaceHost {
             for observation in pane.subscription.take_run_observations() {
                 self.settled_runs
                     .extend(self.runs.observe_marker(&pane_id, &observation));
-            }
-            if pane.device != Some(client) {
-                self.runs.taken_over(&pane_id);
             }
             pane.drain();
             if pane.ended || pane.failed {
@@ -174,9 +169,15 @@ impl WorkspaceHost {
 
 #[cfg(test)]
 impl WorkspaceHost {
-    /// The lease of the Pane's running Terminal Session.
+    /// The lease of the Active Client's binding of the Pane's running Terminal Session, or of
+    /// its first binding when no client is Active.
     pub(in crate::runtime::core_host) fn running_lease(&self, pane: Id) -> Option<Lease> {
-        self.panes.get(&pane)?.pane.as_ref().map(|pane| pane.lease)
+        let pane = self.panes.get(&pane)?.pane.as_ref()?;
+        pane.bindings
+            .iter()
+            .find(|binding| Some(binding.lease.control) == pane.active)
+            .or_else(|| pane.bindings.first())
+            .map(|binding| binding.lease)
     }
 }
 

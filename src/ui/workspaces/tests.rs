@@ -53,7 +53,6 @@ pub(crate) fn pane(id: Id, source: Option<Id>, axis: Axis) -> Pane {
         current_directory: None,
         repository_directory: None,
         presentation: None,
-        observers: Default::default(),
         activity: None,
         confirmed_directory: None,
         creator: None,
@@ -577,26 +576,6 @@ fn an_offline_client_should_ask_the_core_for_no_pane(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
-fn a_takeover_screen_should_replace_the_pane_and_offer_take_over(cx: &mut TestAppContext) {
-    let (harness, cx) = tab_manager(cx);
-    harness.panes.pane(ROOT_PANE).set(CorePaneStatus::Takeover);
-    settle(&harness, cx);
-
-    assert!(
-        cx.debug_bounds("pane-takeover-1").is_some(),
-        "another client's control should replace the Pane with its screen"
-    );
-
-    click("pane-take-over-1", cx);
-
-    assert_eq!(
-        harness.panes.pane(ROOT_PANE).take_overs(),
-        1,
-        "Take Over should ask the server once"
-    );
-}
-
 /// Each change to a Pane's connection hints the Tab, which shows it without a timer, including a
 /// change that follows the Tab's previous reading.
 #[gpui::test]
@@ -604,121 +583,46 @@ fn each_pane_change_should_show_without_a_timer(cx: &mut TestAppContext) {
     let (harness, cx) = tab_manager(cx);
     let pane = harness.panes.pane(ROOT_PANE);
 
-    pane.set(CorePaneStatus::Takeover);
+    pane.set(CorePaneStatus::Restored);
     settle(&harness, cx);
     assert!(
-        cx.debug_bounds("pane-takeover-1").is_some(),
+        cx.debug_bounds("pane-restored-1").is_some(),
         "the first change shows"
     );
 
     pane.reconnect();
     settle(&harness, cx);
     assert!(
-        cx.debug_bounds("pane-takeover-1").is_none(),
+        cx.debug_bounds("pane-restored-1").is_none(),
         "a change after the Tab's reading shows too"
     );
 }
 
-/// The Takeover Screen names who controls the Pane, and follows control as it moves, so a person
-/// knows where typing goes before taking it over. Each change is announced.
+/// Every client sees an ended Session the same way and starts nothing by presenting it.
+/// Interrupted, the screen waits for reconnection.
 #[gpui::test]
-fn a_takeover_screen_should_name_the_controlling_client_as_control_moves(cx: &mut TestAppContext) {
-    use spaceterm_core::pane::control::Controller;
+fn an_ended_pane_should_show_session_ended_without_starting_one(cx: &mut TestAppContext) {
+    use spaceterm_core::pane::SessionEnd;
     use spaceterm_ui::a11y_testing::A11yTree;
 
     let (harness, cx) = tab_manager(cx);
     let pane = harness.panes.pane(ROOT_PANE);
-    let client = |name: &str| Controller::Client {
-        name: name.into(),
-        this_client: false,
-    };
-    let announced = |cx: &mut VisualTestContext, title: &str, detail: &str| {
-        let tree = A11yTree::read(cx);
-        assert_eq!(
-            tree.node(title)["aria"]["role"],
-            "Group",
-            "the screen is named {title:?}"
-        );
-        assert_eq!(
-            tree.node(&format!("{title}. {detail}"))["aria"]["role"],
-            "Status",
-            "assistive technology hears {title:?}"
-        );
-    };
-
-    pane.offer_take_over(client("Sadik’s MacBook Pro"));
-    settle(&harness, cx);
-    announced(
-        cx,
-        "Controlled by Sadik’s MacBook Pro",
-        crate::ui::core_pane::TAKEOVER_DETAIL,
-    );
-
-    pane.offer_take_over(client("Build Server"));
-    settle(&harness, cx);
-    announced(
-        cx,
-        "Controlled by Build Server",
-        crate::ui::core_pane::TAKEOVER_DETAIL,
-    );
-    assert!(
-        A11yTree::read(cx)
-            .find("Controlled by Sadik’s MacBook Pro")
-            .is_none(),
-        "the former Controlling Client is no longer named"
-    );
-
-    pane.offer_take_over(Controller::Nobody);
-    settle(&harness, cx);
-    announced(
-        cx,
-        "No Client Controls This Pane",
-        "Take Over to type and resize this Pane.",
-    );
-
-    // An interrupted connection cannot say who controls the Pane now, so it names nobody.
-    pane.offer_take_over(client("Build Server"));
-    settle(&harness, cx);
-    pane.set(CorePaneStatus::TakeoverReconnecting);
-    settle(&harness, cx);
-    let tree = A11yTree::read(cx);
-    assert!(tree.find("Controlled by Build Server").is_none());
-    assert!(tree.find(crate::ui::core_pane::TAKEOVER_TITLE).is_some());
-}
-
-/// An ended Session has nothing to take over, so a client without its control grant sees the same
-/// Session Ended screen as the one holding it. Interrupted, the screen waits for reconnection.
-#[gpui::test]
-fn another_clients_ended_pane_should_show_session_ended_without_starting_one(
-    cx: &mut TestAppContext,
-) {
-    use spaceterm_core::pane::{SessionEnd, control::Controller};
-    use spaceterm_ui::a11y_testing::A11yTree;
-
-    let (harness, cx) = tab_manager(cx);
-    let pane = harness.panes.pane(ROOT_PANE);
-    pane.offer_take_over(Controller::Client {
-        name: "Build Server".into(),
-        this_client: false,
-    });
-    settle(&harness, cx);
-    pane.set_session_end(Some(SessionEnd::Exited { code: 1 }));
+    let end = SessionEnd::Exited { code: 1 };
+    pane.set_session_end(Some(end));
+    pane.set(CorePaneStatus::SessionEnded(end));
     settle(&harness, cx);
 
     let tree = A11yTree::read(cx);
-    assert!(tree.find("Controlled by Build Server").is_none());
     assert!(
         tree.find("Session Ended. The shell exited with code 1.")
             .is_some(),
         "the screen says why the shell ended"
     );
-    assert!(cx.debug_bounds("pane-takeover-1").is_none());
     assert!(cx.debug_bounds("pane-start-session-1").is_some());
     assert!(cx.debug_bounds("pane-close-pane-1").is_some());
     assert_eq!(pane.restored_starts(), 0, "presenting it starts nothing");
-    assert_eq!(pane.take_overs(), 0, "presenting it takes nothing over");
 
-    pane.set(CorePaneStatus::TakeoverReconnecting);
+    pane.set(CorePaneStatus::Reconnecting);
     settle(&harness, cx);
     // Nothing explains the loss within its wait, so the Pane says it reconnects.
     cx.executor()
@@ -782,29 +686,6 @@ fn an_ended_pane_offers_what_the_person_typed_during_the_restart_to_copy(cx: &mu
             .is_some()
     );
     assert!(cx.debug_bounds("pane-copy-typed-text-1").is_none());
-}
-
-/// Start Session on a Pane whose control grant another client holds takes it over, and the server
-/// starts the shell in that one request.
-#[gpui::test]
-fn start_session_on_another_clients_ended_pane_should_take_it_over(cx: &mut TestAppContext) {
-    use spaceterm_core::pane::{SessionEnd, control::Controller};
-
-    let (harness, cx) = tab_manager(cx);
-    let pane = harness.panes.pane(ROOT_PANE);
-    pane.offer_take_over(Controller::Client {
-        name: "Build Server".into(),
-        this_client: false,
-    });
-    pane.set_session_end(Some(SessionEnd::EndAllSessions));
-    settle(&harness, cx);
-
-    click("pane-start-session-1", cx);
-    assert_eq!(pane.take_overs(), 1);
-    assert_eq!(pane.restored_starts(), 0, "Take Over carries the start");
-    pane.reconnect();
-    settle(&harness, cx);
-    assert!(cx.debug_bounds("pane-session-ended-1").is_none());
 }
 
 /// A loss that recovers and comes back inside the classification wait waits its own time, so an

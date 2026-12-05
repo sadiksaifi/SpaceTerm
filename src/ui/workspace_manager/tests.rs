@@ -7467,7 +7467,6 @@ fn a_pin_chosen_while_another_client_pins_should_submit_the_version_it_opened_at
                     current_directory: None,
                     repository_directory: None,
                     presentation: None,
-                    observers: Default::default(),
                     activity: None,
                     confirmed_directory: None,
                     creator: None,
@@ -7585,7 +7584,6 @@ fn each_machines_workspaces_should_take_edits_and_withdrawal_only_from_their_own
                     current_directory: None,
                     repository_directory: None,
                     presentation: None,
-                    observers: Default::default(),
                     activity: None,
                     confirmed_directory: None,
                     creator: None,
@@ -7731,7 +7729,6 @@ fn core_inventory(
                         current_directory: None,
                         repository_directory: None,
                         presentation: None,
-                        observers: Default::default(),
                         activity: None,
                         confirmed_directory: None,
                         creator: None,
@@ -8533,7 +8530,6 @@ fn pane_harness(cx: &mut TestAppContext) -> (WorkspacePaneHarness, &mut VisualTe
                         current_directory: None,
                         repository_directory: None,
                         presentation: None,
-                        observers: Default::default(),
                         activity: None,
                         confirmed_directory: None,
                         creator: None,
@@ -8675,28 +8671,31 @@ fn a_pane_reconnection_should_return_focus_only_to_the_pane_that_held_it(cx: &mu
     );
 }
 
-/// Another client's takeover replaces the Pane, so the keyboard leaves its terminal for the screen
-/// that explains the change, and nothing else loses the keyboard.
+/// A Session that ends replaces the Pane with its screen, so the keyboard leaves its terminal for
+/// the screen that explains the change, and nothing else loses the keyboard.
 #[gpui::test]
-fn a_pane_takeover_should_take_focus_only_from_the_pane_that_held_it(cx: &mut TestAppContext) {
+fn an_ended_session_should_take_focus_only_from_the_pane_that_held_it(cx: &mut TestAppContext) {
     use crate::terminal::core_session::CorePaneStatus;
 
     let (harness, cx) = pane_harness(cx);
     let pane = harness.panes.pane(FOCUS_PANE);
+    let end = spaceterm_core::pane::SessionEnd::Exited { code: 1 };
+    pane.set_session_end(Some(end));
 
-    pane.set(CorePaneStatus::Takeover);
+    pane.set(CorePaneStatus::SessionEnded(end));
     settle_panes(cx);
 
     assert!(
-        cx.debug_bounds("pane-takeover-1").is_some(),
-        "another client's control should replace the Pane with its screen"
+        cx.debug_bounds("pane-session-ended-1").is_some(),
+        "the ended Session should replace the Pane with its screen"
     );
     assert!(
         !terminal_is_focused(&harness, cx),
-        "typing must not reach a shell this client no longer controls"
+        "typing must not reach a shell that ended"
     );
 
-    // Control returns, so the screen hands the keyboard back to the terminal it replaced.
+    // A new shell returns, so the screen hands the keyboard back to the terminal it replaced.
+    pane.set_session_end(None);
     pane.reconnect();
     settle_panes(cx);
     assert!(
@@ -8704,18 +8703,19 @@ fn a_pane_takeover_should_take_focus_only_from_the_pane_that_held_it(cx: &mut Te
         "the Pane should take the keyboard back from the screen it replaced"
     );
 
-    // The same takeover while a person types in the sidebar leaves that editor alone.
+    // The same end while a person types in the sidebar leaves that editor alone.
     start_sidebar_rename(&harness, cx);
-    pane.set(CorePaneStatus::Takeover);
+    pane.set_session_end(Some(end));
+    pane.set(CorePaneStatus::SessionEnded(end));
     settle_panes(cx);
 
     assert!(
         sidebar_rename_is_focused(&harness, cx),
-        "another client's takeover must not pull the keyboard out of the rename editor"
+        "an ended Session must not pull the keyboard out of the rename editor"
     );
     assert!(
-        cx.debug_bounds("pane-takeover-1").is_some(),
-        "the screen should still replace the Pane it took over"
+        cx.debug_bounds("pane-session-ended-1").is_some(),
+        "the screen should still replace the Pane"
     );
 }
 
@@ -8904,7 +8904,6 @@ fn close_other() -> spaceterm_core::hierarchy::Workspace {
                 current_directory: None,
                 repository_directory: None,
                 presentation: None,
-                observers: Default::default(),
                 activity: None,
                 confirmed_directory: None,
                 creator: None,
@@ -8950,7 +8949,6 @@ fn close_inventory(
         current_directory: None,
         repository_directory: None,
         presentation: None,
-        observers: Default::default(),
         activity: None,
         confirmed_directory: None,
         creator: None,
@@ -9263,45 +9261,6 @@ fn control_command_w_should_open_kill_workspace(cx: &mut TestAppContext) {
     redraw(cx);
     assert!(harness.closes().is_empty(), "Cancel ends nothing");
     assert_eq!(harness.rows(cx), 1);
-}
-
-/// Closing a Tab ends Panes another client controls without taking them over first.
-#[gpui::test]
-fn tab_close_should_end_panes_another_client_controls_without_taking_over(cx: &mut TestAppContext) {
-    use crate::terminal::core_session::CorePaneStatus;
-    use spaceterm_core::hierarchy::CloseTarget as MachineCloseTarget;
-
-    let (harness, cx) = close_harness(cx);
-    harness
-        .panes
-        .pane(CLOSE_ROOT_PANE)
-        .set(CorePaneStatus::Takeover);
-    settle_panes(cx);
-
-    cx.dispatch_action(crate::ui::CloseTab);
-    redraw(cx);
-    click("modal-action-close-confirm", cx);
-    redraw(cx);
-
-    assert_eq!(
-        harness.closes(),
-        vec![close_mutation(
-            MachineCloseTarget::Tab {
-                workspace: CLOSE_WORKSPACE,
-                tab: CLOSE_ROOT_TAB,
-            },
-            &[
-                (CLOSE_ROOT_PANE, Some([31; 32])),
-                (CLOSE_SPLIT_PANE, Some([32; 32])),
-            ],
-            WorkspaceCloseRemoves::Tab,
-        )]
-    );
-    assert_eq!(
-        harness.panes.pane(CLOSE_ROOT_PANE).take_overs(),
-        0,
-        "closing needs no control of the Pane"
-    );
 }
 
 /// Another client's change while the confirmation is open withdraws it, ends nothing, and Review
@@ -10309,7 +10268,6 @@ fn attachment_inventory() -> spaceterm_core::hierarchy::Inventory {
                 current_directory: None,
                 repository_directory: None,
                 presentation: None,
-                observers: Default::default(),
                 activity: None,
                 confirmed_directory: None,
                 creator: None,
@@ -10519,11 +10477,6 @@ fn choosing_a_detached_workspace_should_attach_and_activate_it_without_taking_ov
         2,
         "attaching presents the Workspace again beside the others"
     );
-    assert_eq!(
-        harness.panes.pane(ATTACHED_DOCS_PANE).take_overs(),
-        0,
-        "attaching reinstates no control by taking the Pane over"
-    );
     assert_eq!(harness.edits.submitted(), Vec::new());
 }
 
@@ -10600,7 +10553,6 @@ fn returning_to_an_ended_pane_should_keep_session_ended_without_starting_a_shell
         "the cause outlives switching away and back"
     );
     assert_eq!(pane.restored_starts(), 0, "switching back starts no shell");
-    assert_eq!(pane.take_overs(), 0, "switching back takes nothing over");
 }
 
 /// A neighbor whose Pane waits for first use takes the keyboard on the screen in the Pane's
@@ -11381,7 +11333,6 @@ mod workspace_repositories {
             current_directory: None,
             repository_directory: None,
             presentation: None,
-            observers: Default::default(),
             activity: None,
             confirmed_directory: Some(PathBuf::from(directory)),
             creator: None,

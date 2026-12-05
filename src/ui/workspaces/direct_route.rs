@@ -105,9 +105,6 @@ impl MachinePaneConnection for UnavailablePane {
     fn status(&self) -> CorePaneStatus {
         CorePaneStatus::Offline
     }
-    fn controller(&self) -> Option<spaceterm_core::pane::control::Controller> {
-        None
-    }
     fn connection_generation(&self) -> u64 {
         0
     }
@@ -117,7 +114,6 @@ impl MachinePaneConnection for UnavailablePane {
     }
     fn select(&self) {}
     fn retry(&self) {}
-    fn take_over(&self) {}
     fn start_restored(&self) {}
 }
 

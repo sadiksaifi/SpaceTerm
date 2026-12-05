@@ -1,7 +1,6 @@
-//! Exact close consent and confirmation-free closes under the inventory's control fence.
+//! Exact close consent and confirmation-free closes under the inventory's Active Client fence.
 use crate::{
-    contract::{CloseEffects, Code, ControlState, EndedSession, OtherController},
-    list::PaneFacts,
+    contract::{CloseEffects, Code, EndedSession},
     scope::Snapshot,
 };
 use spaceterm_core::{
@@ -21,19 +20,13 @@ pub enum Review {
     },
 }
 
-pub fn review(
-    snapshot: &Snapshot,
-    target: CloseTarget,
-    actor: Id,
-    live: &[PaneFacts],
-) -> Result<Review, Code> {
+pub fn review(snapshot: &Snapshot, target: CloseTarget, actor: Id) -> Result<Review, Code> {
     let mut confirmation = snapshot
         .inventory
         .close_confirmation(target)
         .ok_or(Code::Changed)?;
     let mut idle = snapshot.inventory.close_would_end_work(target) != Some(true);
     let mut sessions = Vec::new();
-    let mut others = Vec::new();
     for reviewed in &confirmation.panes {
         let pane = snapshot
             .inventory
@@ -60,20 +53,6 @@ pub fn review(
                 label: label.line,
             });
         }
-        let facts = live
-            .iter()
-            .find(|f| f.pane == pane.id)
-            .ok_or(Code::ProtocolError)?;
-        if facts.control.state == ControlState::Other {
-            others.push(OtherController {
-                pane: super::hex(&pane.id),
-                client_name: facts.control.client_name.clone().unwrap_or_else(|| {
-                    spaceterm_core::pane::control::ClientName::from("")
-                        .as_str()
-                        .to_owned()
-                }),
-            });
-        }
     }
     let own_controls = snapshot.inventory.close.as_ref().and_then(|live| {
         confirmation
@@ -91,7 +70,6 @@ pub fn review(
     let effects = CloseEffects {
         ends_sessions,
         sessions,
-        controlled_by_other_clients: others,
         removes_tab: confirmation.removes_tab,
         removes_workspace: confirmation.removes_workspace,
     };
@@ -138,11 +116,10 @@ pub fn confirmed(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::contract::{PaneControl, PaneSession, SessionStateLabel};
     use crate::scope::fixtures::{fixture, id};
     use spaceterm_core::hierarchy::{CloseInventory, ConfirmedControl, ConfirmedPane};
 
-    fn live(snapshot: &mut Snapshot) -> Vec<PaneFacts> {
+    fn live(snapshot: &mut Snapshot) {
         let panes: Vec<_> = snapshot
             .inventory
             .workspaces
@@ -170,26 +147,12 @@ mod tests {
                 })
                 .collect(),
         });
-        panes
-            .into_iter()
-            .map(|pane| PaneFacts {
-                pane,
-                session: PaneSession {
-                    id: Some(super::super::hex(&pane)),
-                    state: SessionStateLabel::Running,
-                },
-                control: PaneControl {
-                    state: ControlState::Own,
-                    client_name: None,
-                },
-            })
-            .collect()
     }
 
     #[test]
     fn idle_own_closes_bind_exact_control_grants() {
         let mut snapshot = fixture();
-        let facts = live(&mut snapshot);
+        live(&mut snapshot);
         let target = CloseTarget::Pane {
             workspace: id(1),
             tab: id(11),
@@ -198,14 +161,14 @@ mod tests {
         let Review::Direct {
             mutation: Mutation::Close { confirmation, .. },
             ..
-        } = review(&snapshot, target, id(5), &facts).unwrap()
+        } = review(&snapshot, target, id(5)).unwrap()
         else {
             panic!("expected own close")
         };
         assert_eq!(confirmation.own_controls.unwrap()[0].epoch, 1);
         snapshot.inventory.close.as_mut().unwrap().controls[0].owner = id(6);
         assert!(matches!(
-            review(&snapshot, target, id(5), &facts).unwrap(),
+            review(&snapshot, target, id(5)).unwrap(),
             Review::Confirm { .. }
         ));
     }
@@ -213,7 +176,7 @@ mod tests {
     #[test]
     fn busy_stale_and_workspace_removing_closes_require_consent() {
         let mut snapshot = fixture();
-        let facts = live(&mut snapshot);
+        live(&mut snapshot);
         let target = CloseTarget::Tab {
             workspace: id(1),
             tab: id(11),
@@ -224,7 +187,7 @@ mod tests {
             .unwrap()
             .prompt_zone = PromptZone::CommandOutput;
         assert!(matches!(
-            review(&snapshot, target, id(5), &facts).unwrap(),
+            review(&snapshot, target, id(5)).unwrap(),
             Review::Confirm { .. }
         ));
         snapshot.inventory.workspaces[0].tabs[0].panes[0]
@@ -238,22 +201,20 @@ mod tests {
             .unwrap()
             .freshness = Freshness::Stale;
         assert!(matches!(
-            review(&snapshot, target, id(5), &facts).unwrap(),
+            review(&snapshot, target, id(5)).unwrap(),
             Review::Confirm { .. }
         ));
         assert!(
-            matches!(review(&snapshot, CloseTarget::Tab { workspace: id(2), tab: id(13) }, id(5), &facts).unwrap(), Review::Confirm { effects, .. } if effects.removes_workspace)
+            matches!(review(&snapshot, CloseTarget::Tab { workspace: id(2), tab: id(13) }, id(5)).unwrap(), Review::Confirm { effects, .. } if effects.removes_workspace)
         );
     }
 
     #[test]
     fn reviewed_membership_is_never_broadened_by_a_later_session() {
         let mut snapshot = fixture();
-        let facts = live(&mut snapshot);
+        live(&mut snapshot);
         let target = CloseTarget::KillWorkspace { workspace: id(1) };
-        let Review::Confirm { confirmation, .. } =
-            review(&snapshot, target, id(5), &facts).unwrap()
-        else {
+        let Review::Confirm { confirmation, .. } = review(&snapshot, target, id(5)).unwrap() else {
             panic!("expected consent")
         };
         snapshot.inventory.close.as_mut().unwrap().sessions[0].session = Some(id(99));
@@ -266,11 +227,9 @@ mod tests {
     #[test]
     fn reviewed_workspace_close_survives_tab_reorder() {
         let mut snapshot = fixture();
-        let facts = live(&mut snapshot);
+        live(&mut snapshot);
         let target = CloseTarget::KillWorkspace { workspace: id(1) };
-        let Review::Confirm { confirmation, .. } =
-            review(&snapshot, target, id(5), &facts).unwrap()
-        else {
+        let Review::Confirm { confirmation, .. } = review(&snapshot, target, id(5)).unwrap() else {
             panic!("expected consent")
         };
         assert!(confirmation.panes.len() > 1);

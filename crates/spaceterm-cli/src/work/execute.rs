@@ -510,7 +510,6 @@ fn execute(
                 pane: CreatedPane {
                     id: hex(&pane.id),
                     directory: pane.starting_directory.to_string_lossy().into_owned(),
-                    control: created_control(control, pane),
                 },
                 source_pane: source.as_ref().map(hex),
                 revision: updated.inventory.revision,
@@ -666,18 +665,12 @@ fn execute(
                     branch,
                 },
                 directory: pane.starting_directory.to_string_lossy().into_owned(),
-                control: created_control(control, pane),
                 revision: updated.inventory.revision,
             };
             let text = format!(
-                "Created Worktree.\nDirectory: {}\nCreated Workspace id:{}\nControl: {}\n",
+                "Created Worktree.\nDirectory: {}\nCreated Workspace id:{}\n",
                 data.directory,
                 hex(&id),
-                match data.control {
-                    CreatedControl::Own => "self",
-                    CreatedControl::Unclaimed => "unclaimed",
-                    CreatedControl::Origin => "origin",
-                }
             );
             Ok(Output::ok(path, core.clone(), data, text, &steps))
         }
@@ -788,12 +781,7 @@ fn close_work(
         }
         close::confirmed(snapshot, close, confirmation)?
     } else {
-        match close::review(
-            snapshot,
-            close,
-            journal.client_id(),
-            &close_facts(snapshot, journal.client_id()),
-        )? {
+        match close::review(snapshot, close, journal.client_id())? {
             close::Review::Direct { mutation, .. } => mutation,
             close::Review::Confirm {
                 confirmation,
@@ -846,44 +834,6 @@ fn close_work(
     ))
 }
 
-fn close_facts(snapshot: &Snapshot, actor: Id) -> Vec<list::PaneFacts> {
-    snapshot
-        .inventory
-        .close
-        .iter()
-        .flat_map(|c| &c.sessions)
-        .map(|p| list::PaneFacts {
-            pane: p.id,
-            session: PaneSession {
-                id: p.session.as_ref().map(hex),
-                state: if p.session.is_some() {
-                    SessionStateLabel::Running
-                } else {
-                    SessionStateLabel::NotStarted
-                },
-            },
-            control: match snapshot
-                .inventory
-                .close
-                .as_ref()
-                .and_then(|c| c.controls.iter().find(|c| c.pane == p.id))
-            {
-                Some(c) => PaneControl {
-                    state: if c.owner == actor {
-                        ControlState::Own
-                    } else {
-                        ControlState::Other
-                    },
-                    client_name: None,
-                },
-                None => PaneControl {
-                    state: ControlState::None,
-                    client_name: None,
-                },
-            },
-        })
-        .collect()
-}
 /// Everything removing the Worktree destroys, from the Core's review of it: the Worktree, what
 /// Git discards, every Workspace pinned in it and the Terminal Sessions they end.
 fn removal_effects(
@@ -898,7 +848,6 @@ fn removal_effects(
         kills_workspaces: Vec::new(),
         ends_sessions: 0,
         sessions: Vec::new(),
-        controlled_by_other_clients: Vec::new(),
     };
     for tab in &removal.tabs {
         if !effects
@@ -918,16 +867,13 @@ fn removal_effects(
             workspace: tab.workspace,
             tab: tab.tab,
         };
-        let review = close::review(snapshot, target, actor, &close_facts(snapshot, actor))?;
+        let review = close::review(snapshot, target, actor)?;
         let additional = match review {
             close::Review::Confirm { effects, .. } | close::Review::Direct { effects, .. } => {
                 effects
             }
         };
         effects.sessions.extend(additional.sessions);
-        effects
-            .controlled_by_other_clients
-            .extend(additional.controlled_by_other_clients);
         effects.ends_sessions += additional.ends_sessions;
     }
     Ok(effects)
@@ -939,15 +885,6 @@ fn workspace_ref(workspace: &hierarchy::Workspace) -> Ref {
         line: workspace.name.clone(),
     }
 }
-fn created_control(control: CreateControl, pane: &hierarchy::Pane) -> CreatedControl {
-    match control {
-        CreateControl::Creator => CreatedControl::Own,
-        CreateControl::Unclaimed => CreatedControl::Unclaimed,
-        CreateControl::OriginController { .. } if pane.creator.is_some() => CreatedControl::Origin,
-        CreateControl::OriginController { .. } => CreatedControl::Unclaimed,
-    }
-}
-
 fn tab_ref(tab: &hierarchy::Tab) -> Ref {
     let label = labels::tab(tab);
     Ref {

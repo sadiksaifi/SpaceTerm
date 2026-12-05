@@ -82,7 +82,7 @@ pub(super) fn read<'a>(
                 }),
             );
         } else if let Some(live) = &pane.pane {
-            let session = live.lease.session;
+            let session = live.target.session;
             let result = live.runtime.read_preview({
                 let batch = Arc::clone(&batch);
                 move |capture| {

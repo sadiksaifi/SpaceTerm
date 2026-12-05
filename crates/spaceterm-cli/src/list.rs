@@ -8,18 +8,16 @@ use spaceterm_core::{
     labels,
 };
 
-/// Live session and control facts collected with the inventory, without taking Pane control.
+/// Live Session facts collected with the inventory, without binding any Pane.
 pub struct PaneFacts {
     pub pane: Id,
     pub session: PaneSession,
-    pub control: PaneControl,
 }
 
 /// Reads Session state through observation. It never claims, resizes or starts a shell.
 pub fn collect(
     snapshot: &Snapshot,
     target: &Resolved,
-    actor: Id,
     link: &spaceterm_core::connection::link::CoreLink,
     deadline: std::time::Instant,
 ) -> Result<Vec<PaneFacts>, Failure> {
@@ -90,24 +88,9 @@ pub fn collect(
                     ReplyBody::Observe(_) => return Err(Failure::new(Code::Changed)),
                     _ => return Err(Failure::new(Code::ProtocolError)),
                 };
-                let control = match close.controls.iter().find(|c| c.pane == pane.id) {
-                    Some(control) => PaneControl {
-                        state: if control.owner == actor {
-                            ControlState::Own
-                        } else {
-                            ControlState::Other
-                        },
-                        client_name: None,
-                    },
-                    None => PaneControl {
-                        state: ControlState::None,
-                        client_name: None,
-                    },
-                };
                 facts.push(PaneFacts {
                     pane: pane.id,
                     session,
-                    control,
                 });
                 drop(channel);
             }
@@ -180,7 +163,6 @@ fn tab(tab: &hierarchy::Tab, target: &Resolved, live: &[PaneFacts]) -> Result<Li
                 },
                 directory: pane.presented_directory().to_string_lossy().into_owned(),
                 session: facts.session.clone(),
-                control: facts.control.clone(),
             })
         })
         .collect::<Result<Vec<_>, Code>>()?;
@@ -228,14 +210,9 @@ fn text_tabs(tabs: &[ListTab], indent: &str, output: &mut String) {
             tab.reference.line, tab.reference.id
         ));
         for pane in &tab.panes {
-            let controller = match pane.control.state {
-                ControlState::Own => "self",
-                ControlState::Other => pane.control.client_name.as_deref().unwrap_or("other"),
-                ControlState::None => "unclaimed",
-            };
             output.push_str(&format!(
-                "{indent}  {} [{}] --pane id:{}\n{indent}    {}\n",
-                pane.reference.line, controller, pane.reference.id, pane.directory
+                "{indent}  {} --pane id:{}\n{indent}    {}\n",
+                pane.reference.line, pane.reference.id, pane.directory
             ));
         }
     }
@@ -262,16 +239,12 @@ mod tests {
                     id: Some(hex(&p.id)),
                     state: SessionStateLabel::Running,
                 },
-                control: PaneControl {
-                    state: ControlState::Other,
-                    client_name: Some("desktop".into()),
-                },
             })
             .collect()
     }
 
     #[test]
-    fn list_text_names_the_group_and_live_control() {
+    fn list_text_names_the_group_and_each_pane() {
         let mut snapshot = fixture();
         snapshot.inventory.workspaces[0].group = Some(hierarchy::Group {
             id: id(60),
@@ -300,12 +273,12 @@ mod tests {
         .unwrap();
         let workspace = &list.workspaces[0];
         assert_eq!(workspace.reference.id, hex(&id(1)));
-        assert_eq!(
-            workspace.tabs[1].panes[0].control.state,
-            ControlState::Other
-        );
         let text = text(&list);
         assert!(text.contains("    Group: repo\n"));
-        assert!(text.contains("[desktop] --pane id:"));
+        let pane = &workspace.tabs[1].panes[0];
+        assert!(text.contains(&format!(
+            "{} --pane id:{}\n",
+            pane.reference.line, pane.reference.id
+        )));
     }
 }

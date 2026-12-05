@@ -354,9 +354,8 @@ impl Drop for Channel {
 
 /// The failure a channel's last event means.
 pub(crate) fn ended(event: &PaneEvent) -> Failure {
-    use crate::contract::{Code, ControlledReason, SessionStateName};
+    use crate::contract::{Code, SessionStateName};
     match event {
-        PaneEvent::Takeover(_) => super::controlled(ControlledReason::Other),
         PaneEvent::DirectoryUnavailable => Failure::new(Code::DirectoryUnavailable),
         PaneEvent::Failed => Failure::new(Code::StartupFailed),
         _ => super::session_failure(Code::SessionEnded, SessionStateName::Ended),
@@ -367,21 +366,7 @@ pub(crate) fn ended(event: &PaneEvent) -> Failure {
 #[derive(Debug)]
 pub(crate) enum Claimed {
     Attached(spaceterm_core::pane::Lease),
-    Takeover(spaceterm_core::protocol::Takeover),
     Restored(Box<spaceterm_core::protocol::Restored>),
-}
-
-/// The cell size of a Session a command sizes. Commands read text, so any size serves.
-const CELL: (u16, u16) = (8, 16);
-
-/// A `--size` as a Pane size.
-pub(crate) fn pane_size(size: crate::args::TerminalSize) -> spaceterm_core::pane::PaneSize {
-    spaceterm_core::pane::PaneSize {
-        columns: size.columns,
-        rows: size.rows,
-        cell_width: CELL.0,
-        cell_height: CELL.1,
-    }
 }
 
 /// A new attachment of `workspace`. Its generation grows with the clock, so each command's
@@ -397,38 +382,25 @@ fn attachment(workspace: [u8; 32]) -> spaceterm_core::attachments::Attachment {
 }
 
 impl Channel {
-    /// Claims the target Pane on this channel. A `size` of `None` keeps the running size.
+    /// Claims the target Pane on this channel. A command has no view, so it claims without a
+    /// size: it keeps the running Session's size and never becomes the Active Client.
     pub(crate) fn claim(
         &self,
         target: &super::PaneTarget,
         claim: spaceterm_core::pane::AttachmentClaim,
-        size: Option<spaceterm_core::pane::PaneSize>,
         deadline: Deadline,
     ) -> Result<Claimed, Failure> {
         use spaceterm_core::protocol::{ClaimReply, ReplyBody};
         let pending = self
             .handle()
-            .claim(attachment(target.workspace), target.pane, claim, size, None)
+            .claim(attachment(target.workspace), target.pane, claim, None, None)
             .map_err(link_failure)?;
         match super::wait(pending, deadline)? {
             ReplyBody::Claim(ClaimReply::Attached { lease }) => Ok(Claimed::Attached(lease)),
-            ReplyBody::Claim(ClaimReply::Takeover(takeover)) => Ok(Claimed::Takeover(takeover)),
             ReplyBody::Claim(ClaimReply::Restored(restored)) => Ok(Claimed::Restored(restored)),
             _ => Err(Failure::new(crate::contract::Code::ProtocolError)),
         }
     }
-}
-
-/// Whether this identity holds the grant a Take Over offer names, through an earlier
-/// attachment. Resuming it takes nothing from anyone.
-pub(crate) fn own_grant(takeover: &spaceterm_core::protocol::Takeover) -> bool {
-    matches!(
-        takeover.controller,
-        spaceterm_core::pane::control::Controller::Client {
-            this_client: true,
-            ..
-        }
-    )
 }
 
 #[cfg(test)]

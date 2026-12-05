@@ -70,11 +70,9 @@ pub enum CoreError {
     Protocol,
     #[error("Reinstall SpaceTerm and try again.")]
     StartupFailed,
-    #[error("Another client controls this Pane.")]
-    Controlled,
     #[error("This Terminal Session is unavailable.")]
     SessionUnavailable,
-    #[error("This connection no longer controls the Terminal Session.")]
+    #[error("This channel no longer presents the Terminal Session.")]
     StaleControl,
     #[error("This operation isn\u{2019}t supported.")]
     Unsupported,
@@ -99,7 +97,6 @@ impl From<Refusal> for CoreError {
     fn from(value: Refusal) -> Self {
         match value {
             Refusal::Capacity => Self::Capacity,
-            Refusal::Controlled => Self::Controlled,
             Refusal::Missing => Self::SessionUnavailable,
             Refusal::Stale => Self::StaleControl,
             Refusal::Unsupported => Self::Unsupported,

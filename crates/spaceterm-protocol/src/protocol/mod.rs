@@ -27,6 +27,6 @@ pub use message::{
 };
 pub use operation::{
     Claim, ClaimReply, HistoryPosition, MAX_RUN_COMMAND_BYTES, ObserveReply, Operation, ReplyBody,
-    Restored, RunDoubt, RunId, RunReceipt, RunRefusal, RunReply, RunState, SessionState, Takeover,
+    Restored, RunDoubt, RunId, RunReceipt, RunRefusal, RunReply, RunState, SessionState,
 };
 pub use screen::{Page, ScreenUpdate};

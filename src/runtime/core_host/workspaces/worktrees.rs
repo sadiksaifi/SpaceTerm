@@ -621,11 +621,7 @@ mod tests {
                     style: None,
                 },
             );
-            if policy == 2 {
-                assert!(matches!(selected, Reply::Takeover { .. }));
-            } else {
-                assert!(matches!(selected, Reply::Attached { .. }));
-            }
+            assert!(matches!(selected, Reply::Attached { .. }));
             host.shutdown().unwrap();
         }
     }

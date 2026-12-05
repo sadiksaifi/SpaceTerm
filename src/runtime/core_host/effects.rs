@@ -16,11 +16,11 @@ pub(super) struct NativeEffects {
 }
 
 impl CorePaneHost {
-    /// Queues `effect` for this Pane's channel when `controller` controls its running Session.
-    /// No other client receives it.
-    pub(super) fn send_core_effect(&mut self, controller: [u8; 32], effect: Effect) {
+    /// Queues `effect` for this Pane's channel when `client` is the Active Client of its running
+    /// Session. No other client receives it.
+    pub(super) fn send_core_effect(&mut self, client: [u8; 32], effect: Effect) {
         if let Some(pane) = &mut self.pane
-            && pane.device == Some(controller)
+            && pane.device == Some(client)
         {
             pane.effects.push_core(effect);
         }

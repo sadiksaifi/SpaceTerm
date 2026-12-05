@@ -39,7 +39,7 @@ fn clipboard_reads_reply_to_the_originating_pty_and_do_not_block_screen_queries(
 }
 
 #[test]
-fn clipboard_completions_cannot_cross_focus_loss_takeover_or_disconnect() {
+fn clipboard_completions_cannot_cross_focus_loss_another_active_client_or_disconnect() {
     for invalidate in 0..3 {
         let mut host = host();
         let lease = attach(&mut host, 1, true);
@@ -58,16 +58,8 @@ fn clipboard_completions_cannot_cross_focus_loss_takeover_or_disconnect() {
             }
             1 => {
                 assert!(matches!(
-                    host.request(
-                        [2; 32],
-                        [2; 32],
-                        Request::TakeOver {
-                            target: lease.into(),
-                            size: size(),
-                            style: None
-                        }
-                    ),
-                    Reply::Attached { .. }
+                    host.select([2; 32], [2; 32], true, false, Some(size()), None),
+                    Ok(Reply::Attached { .. })
                 ));
             }
             _ => host.disconnected(lease.connection),
@@ -86,15 +78,9 @@ fn clipboard_completions_cannot_cross_focus_loss_takeover_or_disconnect() {
             Reply::Refused(Refusal::Stale)
         ));
         let current = if invalidate == 1 {
-            let Reply::Attached { lease } = host.request(
-                [1; 32],
-                [3; 32],
-                Request::TakeOver {
-                    target: lease.into(),
-                    size: size(),
-                    style: None,
-                },
-            ) else {
+            let Ok(Reply::Attached { lease }) =
+                host.select([1; 32], [3; 32], true, false, Some(size()), None)
+            else {
                 panic!()
             };
             lease
@@ -172,7 +158,7 @@ fn stale_native_events_and_absent_clients_never_acquire_a_later_grant() {
     assert!(matches!(
         host.observe([2; 32], &lease),
         Observed::Gone {
-            event: PaneEvent::Takeover(_),
+            event: PaneEvent::Failed,
             ..
         }
     ));

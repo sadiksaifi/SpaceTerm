@@ -54,7 +54,7 @@ Work on the selected machine:
   workspace         Create, rename, pin, unpin and kill Workspaces
   worktree          Create and remove Worktrees
   tab               Create and close Tabs
-  pane              Split, close, run in, type into, read and release Panes
+  pane              Split, close, run in, type into and read Panes
 
 The desktop on this machine. These commands reject --machine.
   open              Open a local file, or its File Preview, in the desktop showing this Terminal Session
@@ -113,7 +113,7 @@ pub enum Command {
     /// Create and close Tabs.
     #[command(subcommand)]
     Tab(TabCommand),
-    /// Split, close, run in, type into, read and release Panes.
+    /// Split, close, run in, type into and read Panes.
     #[command(subcommand)]
     Pane(PaneCommand),
     /// Open a local file, or its File Preview, in the desktop showing this Terminal Session.
@@ -518,11 +518,6 @@ pub enum PaneCommand {
     Send(SendArgs),
     /// Observe the screen and Scrollback.
     Read(ReadArgs),
-    /// Give up this identity's control of a Pane.
-    Release {
-        #[command(flatten)]
-        scope: Scope,
-    },
 }
 
 #[derive(Debug, Args)]
@@ -535,11 +530,6 @@ pub struct RunArgs {
     /// Act only on this Terminal Session.
     #[arg(long, value_name = "ID", value_parser = id_prefix)]
     pub session: Option<IdPrefix>,
-    /// Take control from another client.
-    #[arg(long)]
-    pub take_over: bool,
-    #[arg(long, value_name = "COLSxROWS", value_parser = size)]
-    pub size: Option<TerminalSize>,
     /// Repair a Pane whose directory is unavailable by starting here.
     #[arg(long, value_name = "DIR")]
     pub directory: Option<PathBuf>,
@@ -557,8 +547,6 @@ pub struct SendArgs {
     /// Act only on this Terminal Session.
     #[arg(long, value_name = "ID", value_parser = id_prefix)]
     pub session: Option<IdPrefix>,
-    #[arg(long)]
-    pub take_over: bool,
     /// A key to press, such as Enter, C-c or M-x. Repeatable.
     #[arg(long = "key", value_name = "NAME", conflicts_with = "paste")]
     pub keys: Vec<String>,
@@ -571,8 +559,6 @@ pub struct SendArgs {
     /// Send a paste that the terminal would ask to confirm.
     #[arg(long)]
     pub allow_unsafe_paste: bool,
-    #[arg(long, value_name = "COLSxROWS", value_parser = size)]
-    pub size: Option<TerminalSize>,
 }
 
 #[derive(Debug, Args)]
@@ -679,12 +665,6 @@ pub enum Network {
     Address(spaceterm_core::direct::NetworkPolicy),
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct TerminalSize {
-    pub columns: u16,
-    pub rows: u16,
-}
-
 impl Command {
     /// The dotted command path the envelope reports, such as `pane.run`.
     pub fn path(&self) -> &'static str {
@@ -714,7 +694,6 @@ impl Command {
                 PaneCommand::Run(_) => "pane.run",
                 PaneCommand::Send(_) => "pane.send",
                 PaneCommand::Read(_) => "pane.read",
-                PaneCommand::Release { .. } => "pane.release",
             },
             Self::Worktree(command) => match command {
                 WorktreeCommand::Create { .. } => "worktree.create",
@@ -805,18 +784,6 @@ fn network(text: &str) -> Result<Network, String> {
         .map(Network::Address)
         .map_err(|_| String::new()),
     }
-}
-
-fn size(text: &str) -> Result<TerminalSize, String> {
-    let (columns, rows) = text.split_once('x').ok_or_else(String::new)?;
-    let columns: u16 = columns.parse().map_err(|_| String::new())?;
-    let rows: u16 = rows.parse().map_err(|_| String::new())?;
-    if !(2..=spaceterm_core::pane::MAX_COLUMNS).contains(&columns)
-        || !(2..=spaceterm_core::pane::MAX_ROWS).contains(&rows)
-    {
-        return Err(String::new());
-    }
-    Ok(TerminalSize { columns, rows })
 }
 
 /// One command line: no newline, no C0 or C1 control character, within the protocol bound.
@@ -961,19 +928,10 @@ mod tests {
             &["tab", "close", "--tab", "id:0be4f3"],
             &["pane", "split", "--down"],
             &["pane", "close", "--pane", "current"],
-            &[
-                "pane",
-                "run",
-                "cargo build",
-                "--size",
-                "120x40",
-                "--tail",
-                "5",
-            ],
+            &["pane", "run", "cargo build", "--tail", "5"],
             &["pane", "send", "--key", "C-c", "--key", "Enter"],
             &["pane", "read", "--tail", "20", "--wait-for", "Listening on"],
             &["pane", "read", "--wait-idle", "2s", "--format", "ansi"],
-            &["pane", "release"],
             &["worktree", "create", "feature-y"],
             &["worktree", "remove", "--workspace", "feature-x"],
             &["open", "notes.md", "--preview"],
@@ -1112,7 +1070,9 @@ mod tests {
             &["pane", "run", "echo a\necho b"],
             &["pane", "run", "printf \u{1b}"],
             &["pane", "read", "--rows", "10001"],
-            &["pane", "run", "true", "--size", "1x40"],
+            &["pane", "run", "true", "--size", "120x40"],
+            &["pane", "send", "x", "--take-over"],
+            &["pane", "release"],
             &["list", "--pane", "id:abc"],
         ] {
             let error = parse(args).expect_err(&format!("{args:?}"));

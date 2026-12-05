@@ -29,7 +29,7 @@ pub enum Effect {
         exit_status: Option<i32>,
         duration_ms: u64,
     },
-    /// Shows a Pane created for the origin Pane's Controlling Client. Boxed to keep effects
+    /// Shows a Pane created for the origin Pane's Active Client. Boxed to keep effects
     /// small; postcard encodes it as the bare struct.
     Reveal(Box<Reveal>),
 }

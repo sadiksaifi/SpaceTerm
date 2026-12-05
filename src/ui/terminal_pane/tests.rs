@@ -2305,7 +2305,7 @@ fn machine_pane_discards_a_file_drop_when_its_connection_changes_before_insertio
 }
 
 #[gpui::test]
-fn core_pane_takeover_discards_preedit_without_replaying_it(cx: &mut TestAppContext) {
+fn an_interrupted_core_pane_discards_preedit_without_replaying_it(cx: &mut TestAppContext) {
     let (pane, cx, records) = core_terminal_pane(cx, true);
     cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {

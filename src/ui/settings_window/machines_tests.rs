@@ -92,7 +92,6 @@ core_error_cases! {
     CandidateChanged => (false, Error),
     Protocol => (true, Error),
     StartupFailed => (true, Error),
-    Controlled => (true, Error),
     SessionUnavailable => (true, Error),
     StaleControl => (true, Error),
     Unsupported => (true, Error),

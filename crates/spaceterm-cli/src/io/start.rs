@@ -1,4 +1,4 @@
-//! Process entry for `pane read`, `run`, `send` and `release` over the selected route.
+//! Process entry for `pane read`, `run` and `send` over the selected route.
 //!
 //! The route, its connection and the target come from the same code the work commands use: the
 //! selected route, this identity's journals settled first, and one Pane resolved from one
@@ -18,10 +18,7 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub fn start(cli: &Cli) -> Option<Output> {
     let Command::Pane(
-        command @ (PaneCommand::Run(_)
-        | PaneCommand::Send(_)
-        | PaneCommand::Read(_)
-        | PaneCommand::Release { .. }),
+        command @ (PaneCommand::Run(_) | PaneCommand::Send(_) | PaneCommand::Read(_)),
     ) = &cli.command
     else {
         return None;
@@ -134,11 +131,6 @@ fn selected(cli: &Cli, command: &PaneCommand, credentials: &CliCredentials<'_>) 
             send::send(&link, &target, args, &mut std::io::stdin().lock(), deadline),
             |_| String::new(),
         ),
-        PaneCommand::Release { .. } => {
-            render(path, &core, send::release(&link, &target, deadline), |_| {
-                String::new()
-            })
-        }
         PaneCommand::Run(args) => {
             let directory = match &args.directory {
                 Some(directory) => {
@@ -210,7 +202,6 @@ fn target(
         PaneCommand::Read(args) => (args.scope.args(), scope::Effect::Passive),
         PaneCommand::Run(args) => (args.scope.args(), scope::Effect::Mutating),
         PaneCommand::Send(args) => (args.scope.args(), scope::Effect::Mutating),
-        PaneCommand::Release { scope } => (scope.args(), scope::Effect::Mutating),
         _ => unreachable!("start handles only terminal I/O"),
     };
     let inventory = reader.inventory().map_err(fail)?;

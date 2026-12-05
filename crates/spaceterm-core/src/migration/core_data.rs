@@ -64,6 +64,11 @@ pub const REGISTRY: Registry = Registry {
             name: crate::organization::FILE,
             apply: remember_no_worktrees,
         }],
+        // Generation 5 drops each Pane's observer presence, which no client shows (ADR 0069).
+        &[super::Step::File {
+            name: crate::organization::FILE,
+            apply: forget_observers,
+        }],
     ],
     files: &[RULES],
 };
@@ -80,6 +85,32 @@ fn remember_no_worktrees(record: &mut serde_json::Value) -> Result<(), super::Un
             "adoption".into(),
             serde_json::json!({ "worktrees": [], "grouped": [] }),
         );
+    Ok(())
+}
+
+/// Organization no longer records which clients observe each Pane.
+fn forget_observers(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
+    let workspaces = record
+        .pointer_mut("/shared/inventory/workspaces")
+        .and_then(serde_json::Value::as_array_mut)
+        .ok_or(super::Unmigratable)?;
+    for workspace in workspaces {
+        let tabs = workspace
+            .get_mut("tabs")
+            .and_then(serde_json::Value::as_array_mut)
+            .ok_or(super::Unmigratable)?;
+        for tab in tabs {
+            let panes = tab
+                .get_mut("panes")
+                .and_then(serde_json::Value::as_array_mut)
+                .ok_or(super::Unmigratable)?;
+            for pane in panes {
+                pane.as_object_mut()
+                    .ok_or(super::Unmigratable)?
+                    .remove("observers");
+            }
+        }
+    }
     Ok(())
 }
 

@@ -153,7 +153,7 @@ impl<F: Failures> Recovery<F> {
     /// A reply from the original request settles it. A failed exchange may have submitted it.
     pub fn started(&mut self, result: &Result<Reply, F::Error>) {
         match result {
-            Ok(Reply::Attached { .. } | Reply::Restored { .. } | Reply::Takeover { .. }) => {
+            Ok(Reply::Attached { .. } | Reply::Restored { .. }) => {
                 self.start = None;
             }
             Err(error)
@@ -179,9 +179,9 @@ impl<F: Failures> Recovery<F> {
 
     /// A same-boot dormant observation can overtake the original request on its old transport.
     /// Only a live grant or proof that the original server run ended unlocks another ordinary
-    /// start. A background start settles on any observation of its Pane in the same run,
-    /// whoever controls it: a delayed Prepare that arrives after it only observes, and asking
-    /// again is safe for the same reason. Any validated observation ends a restart wait, also
+    /// start. A background start settles on any observation of its Pane in the same run: a
+    /// delayed Prepare that arrives after it only binds, and asking again is safe for the same
+    /// reason. Any validated observation ends a restart wait, also
     /// for a Pane that stays dormant.
     pub fn observed(&mut self, reply: &Reply) -> Result<(), F::Error> {
         let boot = match reply {
@@ -190,7 +190,6 @@ impl<F: Failures> Recovery<F> {
                 Some(lease.core)
             }
             Reply::Restored { core, .. } => Some(*core),
-            Reply::Takeover { target, .. } => Some(target.core),
             _ => return Err(F::PROTOCOL),
         };
         if self
@@ -283,20 +282,19 @@ mod tests {
     }
 
     /// A background start whose reply was lost settles on any observation of its Pane in the
-    /// same Core run, whoever controls it: a dormant one, its own unowned Session, or a Session
-    /// another client acquired first. An observation of another run's Pane keeps nothing, and
-    /// an ordinary start keeps its guard on every same-run observation but a live grant.
+    /// same Core run, even one that still shows no shell. An ordinary start keeps its guard on
+    /// every same-run observation but a binding.
     #[test]
     fn a_lost_background_start_settles_on_any_observation_in_its_run() {
-        use spaceterm_protocol::pane::control::Controller;
-        let pane = [2; 32];
-        let takeover = |session: [u8; 32], controller: Controller| Reply::Takeover {
-            target: spaceterm_protocol::pane::PaneTarget {
-                core: [7; 32],
-                session,
-            },
-            controller,
+        let restored = Reply::Restored {
+            fresh: false,
             session_ended: None,
+            recovery: None,
+            directory_unavailable: false,
+            core: [7; 32],
+            workspace: [1; 32],
+            tab: [1; 32],
+            pane: [2; 32],
         };
         let lost = |background: bool| {
             let mut recovery = Recovery::default();
@@ -304,27 +302,13 @@ mod tests {
             recovery.started(&Err(Error::Transport));
             recovery
         };
-        let other = || Controller::Client {
-            name: "Other".into(),
-            this_client: false,
-        };
-        for observation in [
-            takeover(pane, Controller::Nobody),
-            takeover([9; 32], Controller::Nobody),
-            takeover([9; 32], other()),
-        ] {
-            let mut recovery = lost(true);
-            recovery.observed(&observation).unwrap();
-            assert!(!recovery.start_unconfirmed(), "{observation:?}");
-        }
-        for observation in [
-            takeover([9; 32], Controller::Nobody),
-            takeover([9; 32], other()),
-        ] {
-            let mut ordinary = lost(false);
-            assert!(ordinary.observed(&observation).is_err());
-            assert!(ordinary.start_unconfirmed());
-        }
+        let mut background = lost(true);
+        background.observed(&restored).unwrap();
+        assert!(!background.start_unconfirmed());
+
+        let mut ordinary = lost(false);
+        assert!(ordinary.observed(&restored).is_err());
+        assert!(ordinary.start_unconfirmed());
     }
 
     #[test]

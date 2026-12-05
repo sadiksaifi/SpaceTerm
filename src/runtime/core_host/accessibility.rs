@@ -19,7 +19,7 @@ use std::ops::Range;
 pub(super) struct Accessibility {
     latest: Option<Arc<TerminalAccessibilityModel>>,
     revision: u64,
-    /// Whether the controlling channel demands semantics.
+    /// Whether the Active Client's channel demands semantics.
     demanded: bool,
     /// The revision last handed to the controlling channel. `None` hands the latest model again.
     handed: Option<u64>,

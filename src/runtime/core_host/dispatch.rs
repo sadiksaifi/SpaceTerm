@@ -29,23 +29,6 @@ impl CorePaneHost {
         request: Request,
     ) -> Result<Reply, Refusal> {
         self.retain_directory();
-        if let Request::TakeOver {
-            target,
-            size,
-            style,
-        } = request
-        {
-            self.reconcile_selection()?;
-            // The shell exited and kept its Pane. A new claim offers Session Ended.
-            if self.pane.is_none() && self.dormant.is_some() {
-                return Err(Refusal::Stale);
-            }
-            let pane = self.pane.as_mut().ok_or(Refusal::Missing)?;
-            if PaneTarget::from(pane.lease) != target {
-                return Err(Refusal::Stale);
-            }
-            return pane.claim(device, connection, size, style, true);
-        }
         // The protocol bounds an Input message too. Check before decoding or dispatching any
         // key, including malformed later events in a batch.
         if let Request::Keys { keys, .. } = &request
@@ -63,38 +46,35 @@ impl CorePaneHost {
             | Request::Input { lease, .. }
             | Request::Keys { lease, .. }
             | Request::Resize { lease, .. }
+            | Request::Activate { lease }
             | Request::ClearScreenAndScrollback { lease }
             | Request::Close { lease }
             | Request::Style { lease, .. }
             | Request::Release { lease } => lease,
             _ => return Err(Refusal::Unsupported),
         };
-        if Some(device) != pane.device
-            || connection != pane.lease.connection
-            || *lease != pane.lease
-            || !pane.connected
-        {
-            return Err(Refusal::Stale);
-        }
+        let index = pane.binding(device, connection, lease)?;
+        let lease = *lease;
         pane.drain();
+        let active = pane.active == Some(lease.control);
         match request {
-            Request::AccessibilityDemand {
-                demand: pane::accessibility::Demand::Start { .. },
-                ..
-            } => {
-                if pane.ended || pane.failed {
+            Request::AccessibilityDemand { demand, .. } => {
+                let start = matches!(demand, pane::accessibility::Demand::Start { .. });
+                if start && (pane.ended || pane.failed) {
                     return Err(Refusal::Missing);
                 }
-                pane.accessibility.start();
-                pane.request_semantics();
-                Ok(Reply::Unchanged)
-            }
-            Request::AccessibilityDemand {
-                demand: pane::accessibility::Demand::End,
-                ..
-            } => {
-                pane.accessibility.end();
-                pane.runtime.release_core_accessibility();
+                pane.bindings[index].semantics = start;
+                // Only the Active Client receives semantics; another client's demand waits
+                // until it becomes Active.
+                if active {
+                    if start {
+                        pane.accessibility.start();
+                        pane.request_semantics();
+                    } else {
+                        pane.accessibility.end();
+                        pane.runtime.release_core_accessibility();
+                    }
+                }
                 Ok(Reply::Unchanged)
             }
             Request::AccessibilitySelection {
@@ -105,10 +85,13 @@ impl CorePaneHost {
                 if pane.ended || pane.failed {
                     return Err(Refusal::Missing);
                 }
-                if focus_generation == 0 || focus_generation != pane.focus_generation {
+                if !active
+                    || focus_generation == 0
+                    || focus_generation != pane.bindings[index].focus_generation
+                {
                     return Err(Refusal::Stale);
                 }
-                pane.require_terminal_focus()?;
+                pane.require_terminal_focus(index)?;
                 let _completion = pane.runtime.set_machine_accessibility_selection(
                     selection
                         .map(accessibility::decode_selection)
@@ -126,7 +109,7 @@ impl CorePaneHost {
                 completion,
                 ..
             } => {
-                if generation != pane.focus_generation {
+                if !active || generation != pane.bindings[index].focus_generation {
                     return Err(Refusal::Stale);
                 }
                 pane.effects.complete(id, completion);
@@ -134,32 +117,46 @@ impl CorePaneHost {
             }
             Request::Focus {
                 generation, target, ..
-            } => pane.focus(generation, target),
+            } => pane.focus(index, generation, target),
             Request::Input {
                 generation, input, ..
             } => {
-                let reply = pane.input(generation, input);
+                let reply = pane.input(index, generation, input);
                 if matches!(reply, Err(Refusal::Failed)) {
-                    pane.invalidate_input();
+                    pane.fail_input(index);
                 }
                 reply
             }
             Request::Keys {
                 generation, keys, ..
             } => {
-                let reply = pane.keys(generation, keys);
+                let reply = pane.keys(index, generation, keys);
                 if matches!(reply, Err(Refusal::Failed)) {
-                    pane.invalidate_input();
+                    pane.fail_input(index);
                 }
                 reply
+            }
+            Request::Activate { .. } => {
+                if pane.ended || pane.failed {
+                    return Err(Refusal::Missing);
+                }
+                pane.activate(&lease)?;
+                Ok(Reply::Unchanged)
             }
             Request::Resize { size, .. } => {
                 size.validate().map_err(|_| Refusal::Unsupported)?;
                 if pane.ended || pane.failed {
                     return Err(Refusal::Missing);
                 }
-                pane.runtime.resize(geometry(size));
-                pane.size = size;
+                // A client without a size never becomes Active, so it never resizes.
+                let Some(declared) = &mut pane.bindings[index].size else {
+                    return Err(Refusal::Unsupported);
+                };
+                *declared = size;
+                if active && pane.size != size {
+                    pane.runtime.resize(geometry(size));
+                    pane.size = size;
+                }
                 Ok(Reply::Unchanged)
             }
             Request::ClearScreenAndScrollback { .. } => {
@@ -178,10 +175,11 @@ impl CorePaneHost {
                 Ok(Reply::Unchanged)
             }
             Request::Release { .. } => {
-                pane.invalidate_input();
-                pane.lease.control = nonce().map_err(|_| Refusal::Failed)?;
-                pane.device = None;
-                pane.connected = false;
+                pane.unbind(lease.control);
+                if pane.device == Some(device) && active {
+                    pane.device = None;
+                    pane.attachment_generation = None;
+                }
                 Ok(Reply::Unchanged)
             }
             Request::Close { .. } => {
@@ -197,31 +195,22 @@ impl CorePaneHost {
     }
 }
 impl CorePaneHost {
-    pub(super) fn admitted(&mut self, client: [u8; 32], name: control::ClientName) {
-        self.names
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .admit(client, name);
-    }
     pub(super) fn lease_live(&self, lease: &Lease) -> bool {
-        self.pane.as_ref().is_some_and(|pane| pane.lease == *lease)
+        self.pane
+            .as_ref()
+            .is_some_and(|pane| pane.bound(lease).is_some())
     }
     /// See [`HostCommands::unbound`].
     pub(super) fn unbound(&mut self, connection: [u8; 32], lease: &Lease) {
         if let Some(pane) = &mut self.pane
-            && pane.lease == *lease
-            && pane.lease.connection == connection
+            && lease.connection == connection
         {
-            pane.invalidate_input();
-            pane.connected = false;
+            pane.unbind(lease.control);
         }
     }
     pub(super) fn disconnected(&mut self, connection: [u8; 32]) {
-        if let Some(pane) = &mut self.pane
-            && pane.lease.connection == connection
-        {
-            pane.invalidate_input();
-            pane.connected = false;
+        if let Some(pane) = &mut self.pane {
+            pane.unbind_connection(connection);
         }
     }
     /// See [`HostCommands::release_control`].
@@ -232,22 +221,15 @@ impl CorePaneHost {
             dormant.device = None;
             dormant.attachment_generation = None;
         }
-        if let Some(pane) = &mut self.pane
-            && pane.device == Some(client)
-        {
-            pane.invalidate_input();
-            pane.device = None;
-            pane.connected = false;
-            pane.attachment_generation = None;
-            pane.lease.control = [0; 32];
+        if let Some(pane) = &mut self.pane {
+            pane.release_device(client);
         }
     }
     /// Ends this Pane's Terminal Session, keeping the directory its shell confirmed.
     pub(super) fn shutdown(&mut self) -> Result<(), CoreError> {
         self.retain_directory();
         if let Some(pane) = &mut self.pane {
-            pane.invalidate_input();
-            pane.connected = false;
+            pane.end_input();
             pane.runtime
                 .shutdown_and_wait(Duration::from_secs(5))
                 .map_err(|_| CoreError::CleanupUnresolved)?;
@@ -295,8 +277,6 @@ pub trait HostCommands: Send {
     /// The Terminal Diagnostics counters this host's Terminal Sessions and publications record
     /// into.
     fn terminal_counters(&self) -> Arc<spaceterm_core::diagnostics::TerminalCounters>;
-    /// Records the Client Name an admitted client supplied, before any of its requests.
-    fn admitted(&mut self, _client: [u8; 32], _name: control::ClientName) {}
     /// A connection was admitted. A host that pushes Workspace Inventory keeps `outbox` until
     /// [`Self::disconnected`].
     fn connected(&mut self, _client: [u8; 32], _connection: [u8; 32], _outbox: &Outbox) {}
@@ -314,9 +294,9 @@ pub trait HostCommands: Send {
     }
     /// Retires a delivered edit outcome. Nothing replies.
     fn acknowledge(&mut self, _client: [u8; 32], _sequence: u64) {}
-    /// Permanently releases this paired identity's live and dormant control grants.
+    /// Permanently releases this paired identity's bindings and Active Client grants.
     fn revoked(&mut self, _client: [u8; 32]) {}
-    /// Releases only this identity's live and dormant control grants, and keeps its edit
+    /// Releases only this identity's bindings and Active Client grants, and keeps its edit
     /// outcomes and run receipts.
     fn release_control(&mut self, _client: [u8; 32]) {}
     /// Whether this identity keeps an unacknowledged edit outcome or run receipt. See
@@ -354,8 +334,8 @@ pub trait HostCommands: Send {
     fn settled_reads(&mut self) -> Vec<SettledRead> {
         Vec::new()
     }
-    /// Whether `lease` still names a Pane's Terminal Session, ended or not, under its current
-    /// control. A channel bound to a lease that is not live is closed.
+    /// Whether `lease` still names a binding of a Pane's Terminal Session, ended or not. A channel
+    /// bound to a lease that is not live is closed.
     fn lease_live(&self, _lease: &Lease) -> bool {
         true
     }
@@ -365,10 +345,10 @@ pub trait HostCommands: Send {
     /// Every Terminal Session started from now on calls the notifier `notifier` makes from its
     /// session id when it has something to publish.
     fn set_notifier(&mut self, _notifier: SessionNotifiers) {}
-    /// Drains the Pane `lease` controls for the channel bound to it, which `device` claimed. It
-    /// may run on a connection's I/O thread; see [`Self::take_observed_change`].
+    /// Drains the Pane `lease` binds for the channel bound to it, which `device` claimed. It may
+    /// run on a connection's I/O thread; see [`Self::take_observed_change`].
     fn observe(&mut self, device: [u8; 32], lease: &Lease) -> Observed;
-    /// Applies a client `View` to the Pane `lease` controls.
+    /// Applies a client `View` to the binding `lease`.
     fn view(&mut self, lease: &Lease, visible: bool, max_hz: u8);
     /// Marks the end of Input `serial`, so screens captured once its bytes reach the PTY carry it.
     fn input_written(&mut self, lease: &Lease, serial: u32);
@@ -380,10 +360,7 @@ pub trait HostCommands: Send {
         None
     }
 
-    /// A channel was bound to `lease`, and its Input serials start at 1. Screens report no serial
-    /// of an earlier binding.
-    fn restart_input(&mut self, lease: &Lease);
-    /// Reads Scrollback rows of the Pane `lease` controls. `reply` runs exactly once, on the
+    /// Reads Scrollback rows of the Pane `lease` binds. `reply` runs exactly once, on the
     /// Pane's terminal worker, unless this refuses the read.
     fn scrollback_page(
         &mut self,
@@ -395,8 +372,8 @@ pub trait HostCommands: Send {
     ) -> Result<(), Refusal> {
         Err(Refusal::Unsupported)
     }
-    /// Writes one command at the prompt of the Terminal Session the request's lease controls,
-    /// as `Operation::Run` describes.
+    /// Writes one command at the prompt of the Terminal Session the request's lease binds, as
+    /// `Operation::Run` describes.
     fn run(&mut self, _request: RunRequest, _answer: RunAnswer) -> Result<(), Refusal> {
         Err(Refusal::Unsupported)
     }
@@ -445,7 +422,7 @@ pub trait HostCommands: Send {
         Err(Refusal::Unsupported)
     }
     /// The observers of each Terminal Session. A session without a visible observer publishes
-    /// frames only for its controller.
+    /// frames only for its bound clients.
     fn observers(&mut self, _observers: &BTreeMap<[u8; 32], Observers>) {}
     /// The size of `pane`'s running Terminal Session.
     fn session_size(&self, _pane: [u8; 32]) -> Option<PaneSize> {
@@ -472,8 +449,6 @@ pub const DEFAULT_SIZE: PaneSize = PaneSize {
 pub struct Observers {
     /// Whether any of them is visible.
     pub visible: bool,
-    /// The Client Identities observing it.
-    pub clients: std::collections::BTreeSet<[u8; 32]>,
 }
 
 /// Answers a run admission once the Terminal Session's worker accepts or refuses it.
@@ -686,9 +661,7 @@ impl<H: HostCommands> Served<H> {
         let mut observers: BTreeMap<[u8; 32], Observers> = BTreeMap::new();
         for connection in self.connections.values() {
             for watch in connection.observers.values() {
-                let session = observers.entry(watch.session).or_default();
-                session.visible |= watch.visible;
-                session.clients.insert(connection.client);
+                observers.entry(watch.session).or_default().visible |= watch.visible;
             }
         }
         self.host.observers(&observers);
@@ -910,7 +883,7 @@ impl<H: HostCommands> Served<H> {
     }
 
     /// Ends every channel whose lease the host no longer knows: a Session that ended, a closed
-    /// Pane, End All Sessions, or control another client took. Each receives its last event, so
+    /// Pane, End All Sessions, or a released binding. Each receives its last event, so
     /// timed work that retired a Pane never closes a channel silently.
     fn sweep(&mut self) {
         let dead: Vec<_> = self
@@ -961,12 +934,9 @@ impl<H: HostCommands> Served<H> {
     }
 
     fn claim(&mut self, peer: &Peer, claim: Claim) -> Result<ReplyBody, Refusal> {
-        // A claim without a size keeps the running Session's size, and starts a fresh one at
-        // the server default.
-        let size = claim
-            .size
-            .or_else(|| self.host.session_size(claim.pane))
-            .unwrap_or(DEFAULT_SIZE);
+        // A claim without a size never makes its client Active, keeps the running Session's
+        // size, and starts a fresh one at the server default.
+        let size = claim.size;
         let channel = claim.channel;
         let pane = claim.pane;
         // A new claim of a Pane this connection already holds replaces that binding. The host
@@ -1013,7 +983,7 @@ impl<H: HostCommands> Served<H> {
 
     /// Binds `channel` to the lease its claim attached and opens it in the connection's outbox.
     /// A Pane is bound to at most one channel of a connection, so an older binding of the same
-    /// Terminal Session closes.
+    /// Terminal Session closes. Each binding numbers its Input from 1.
     fn bind(
         &mut self,
         peer: &Peer,
@@ -1047,8 +1017,6 @@ impl<H: HostCommands> Served<H> {
             },
         );
         self.reroute();
-        // The new channel numbers its Input from 1, before any Input of it reaches the session.
-        self.host.restart_input(&lease);
         // The Terminal Session publishes nothing until the client's first `View` shows it.
         self.host
             .view(&lease, false, crate::terminal::session::DEFAULT_FRAME_RATE);
@@ -1271,15 +1239,6 @@ fn body(reply: Reply) -> Result<ReplyBody, Refusal> {
         Reply::Refused(refusal) => return Err(refusal),
         Reply::Unchanged | Reply::Closed => ReplyBody::Done,
         Reply::Attached { lease } => ReplyBody::Claim(ClaimReply::Attached { lease }),
-        Reply::Takeover {
-            session_ended,
-            target,
-            controller,
-        } => ReplyBody::Claim(ClaimReply::Takeover(protocol::Takeover {
-            session_ended,
-            target,
-            controller,
-        })),
         Reply::Restored {
             fresh,
             session_ended,
@@ -1310,8 +1269,7 @@ impl<H: HostCommands> ConnectionService for Served<H> {
     fn restore(&mut self, store: OrganizationStore) -> Result<(), CoreError> {
         self.host.restore(store)
     }
-    fn admitted(&mut self, peer: &Peer, name: control::ClientName, outbox: Outbox) {
-        self.host.admitted(peer.client, name);
+    fn admitted(&mut self, peer: &Peer, _name: control::ClientName, outbox: Outbox) {
         self.host.connected(peer.client, peer.connection, &outbox);
         self.connections.insert(
             peer.connection,
@@ -1542,6 +1500,9 @@ impl<H: HostCommands> Served<H> {
             Operation::Style { channel, style } => {
                 self.on_channel(peer, channel, |lease| Request::Style { lease, style })
             }
+            Operation::Activate { channel } => {
+                self.on_channel(peer, channel, |lease| Request::Activate { lease })
+            }
             Operation::Mutate { sequence, mutation } => {
                 return self.host.mutate(
                     peer.client,
@@ -1697,7 +1658,7 @@ impl<H: HostCommands> Served<H> {
         Dispatch::reply(result)
     }
 
-    /// Reads a Scrollback page for the channel's controlling client. The reply comes from the
+    /// Reads a Scrollback page for the channel's client. The reply comes from the
     /// Pane's terminal worker once it read the rows, so no lock is held while it reads.
     fn scrollback_page(
         &mut self,
@@ -1747,6 +1708,7 @@ fn channel_of(operation: &Operation) -> Option<Channel> {
         | Operation::Close { channel }
         | Operation::ClearScrollback { channel }
         | Operation::Style { channel, .. }
+        | Operation::Activate { channel }
         | Operation::Graphics { channel, .. }
         | Operation::AccessibilityDemand { channel, .. }
         | Operation::AccessibilitySelection { channel, .. }

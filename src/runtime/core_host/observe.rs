@@ -1,18 +1,19 @@
-//! Observer channels: any client may watch a Pane's running Terminal Session without control.
+//! Observer channels: any client may watch a Pane's running Terminal Session without binding.
 //!
-//! An observer receives frames, line state and progress, and reads Scrollback. It never claims,
-//! resizes, starts a shell, focuses, or receives effects or accessibility, so the Controlling
-//! Client's presentation is unchanged. A visible observer only makes the Terminal Session publish
-//! frames while its controller hides it.
+//! An observer receives frames, line state and output progress, and reads Scrollback. It never
+//! binds, resizes, starts a shell, focuses, writes input, or receives effects or accessibility,
+//! so it never becomes the Active Client. A visible observer only makes the Terminal Session
+//! publish frames while no bound client shows it.
 use super::publish::{Observation, Observed};
 use super::*;
 use spaceterm_core::protocol::{ObserveReply, PaneEvent, SessionState, screen::History};
 
 impl OwnedPane {
-    /// The Terminal Session publishes frames while its controller or an observer shows it.
+    /// The Terminal Session publishes frames while a bound client or an observer shows it.
     pub(super) fn apply_presentable(&self) {
-        self.runtime
-            .set_presentable(self.presentable || self.observed);
+        self.runtime.set_presentable(
+            self.observed || self.bindings.iter().any(|binding| binding.presentable),
+        );
     }
 
     pub(super) fn set_observed(&mut self, observed: bool) {
@@ -23,15 +24,17 @@ impl OwnedPane {
     }
 
     /// Drains the Terminal Session for an observer. Effects and accessibility stay with the
-    /// controlling channel.
-    fn observe_without_control(&mut self) -> Observation {
+    /// Active Client's channel, and an observer writes no Input, so it reports no serial.
+    fn observe_unbound(&mut self) -> Observation {
         self.drain();
+        let mut progress = self.subscription.progress();
+        progress.input = 0;
         Observation {
-            screen: self.capture(),
+            screen: self.capture().map(|capture| (capture, 0)),
             effects: Vec::new(),
             line: self.subscription.line(),
             accessibility: None,
-            progress: self.subscription.progress(),
+            progress,
         }
     }
 
@@ -69,11 +72,11 @@ impl CorePaneHost {
                 },
             });
         };
-        if fence.is_some_and(|session| session != pane.lease.session) {
+        if fence.is_some_and(|session| session != pane.target.session) {
             return Err(Refusal::Stale);
         }
         Ok(ObserveReply::Observing {
-            session: pane.lease.session,
+            session: pane.target.session,
             history: pane.history(),
         })
     }
@@ -82,16 +85,16 @@ impl CorePaneHost {
     pub(super) fn observer_live(&self, session: [u8; 32]) -> bool {
         self.pane
             .as_ref()
-            .is_some_and(|pane| pane.lease.session == session)
+            .is_some_and(|pane| pane.target.session == session)
     }
 
     /// What the Pane holds for an observer of `session`. The observer never retires the Pane;
-    /// its controller or the host's timed work does.
+    /// a bound channel or the host's timed work does.
     pub(super) fn observe_session(&mut self, session: [u8; 32]) -> Observed {
         let Some(pane) = self
             .pane
             .as_mut()
-            .filter(|pane| pane.lease.session == session)
+            .filter(|pane| pane.target.session == session)
         else {
             return Observed::Gone {
                 last: None,
@@ -102,7 +105,7 @@ impl CorePaneHost {
                 },
             };
         };
-        let observation = pane.observe_without_control();
+        let observation = pane.observe_unbound();
         if pane.failed || pane.directory_failed {
             return Observed::Gone {
                 last: observation.screen,
@@ -130,7 +133,7 @@ impl CorePaneHost {
     ) -> Result<(), Refusal> {
         self.pane
             .as_mut()
-            .filter(|pane| pane.lease.session == session)
+            .filter(|pane| pane.target.session == session)
             .ok_or(Refusal::Stale)?
             .scrollback_page(read, reply)
     }
@@ -140,7 +143,7 @@ impl CorePaneHost {
         if let Some(pane) = self
             .pane
             .as_mut()
-            .filter(|pane| pane.lease.session == session)
+            .filter(|pane| pane.target.session == session)
         {
             pane.set_observed(observed);
         }

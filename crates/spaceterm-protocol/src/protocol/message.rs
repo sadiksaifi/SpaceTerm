@@ -1,7 +1,7 @@
 //! Messages each peer sends after admission. Each variant travels as its own frame kind, and its
 //! payload is postcard-encoded.
 use super::limits;
-use super::operation::{Operation, ReplyBody, Takeover};
+use super::operation::{Operation, ReplyBody};
 use super::screen::ScreenUpdate;
 use crate::pane::{
     FocusTarget, Key, LineState, PaneSize, PasteOutcome, Pointer, Wheel, accessibility, effects,
@@ -193,9 +193,6 @@ pub struct PaneMessage {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PaneEvent {
-    /// Another client controls the Pane now. The channel is closed, and later input on it is
-    /// discarded.
-    Takeover(Takeover),
     /// The shell exited with code zero, which closed its Pane. The channel is closed.
     Ended,
     /// The Terminal Session ended and its Pane stays: End All Sessions ended it, or its shell
@@ -227,15 +224,11 @@ pub enum PaneEvent {
 
 impl PaneEvent {
     /// Whether this is its channel's last event: `Ended`, `SessionEnded`, `Failed`,
-    /// `DirectoryUnavailable` or `Takeover`.
+    /// or `DirectoryUnavailable`.
     pub fn last(&self) -> bool {
         matches!(
             self,
-            Self::Ended
-                | Self::SessionEnded
-                | Self::Failed
-                | Self::DirectoryUnavailable
-                | Self::Takeover(_)
+            Self::Ended | Self::SessionEnded | Self::Failed | Self::DirectoryUnavailable
         )
     }
 }
@@ -250,36 +243,6 @@ pub enum InputOutcome {
 pub struct InventoryRevision {
     pub inventory: crate::hierarchy::Inventory,
     pub next_sequence: u64,
-}
-
-impl InventoryRevision {
-    /// This revision as a peer at `work` reads it: a work minor before
-    /// [`crate::version::MINOR_DIRECTORY_MISSING`] reads a missing directory as an unavailable one.
-    pub fn for_work(mut self, work: crate::version::ProtocolVersion) -> Self {
-        use crate::repository::RepositoryReadError;
-        if work.minor >= crate::version::MINOR_DIRECTORY_MISSING {
-            return self;
-        }
-        let earlier = |failure: &mut RepositoryReadError| {
-            if *failure == RepositoryReadError::DirectoryMissing {
-                *failure = RepositoryReadError::Unavailable;
-            }
-        };
-        for facts in self
-            .inventory
-            .repositories
-            .iter_mut()
-            .flat_map(|snapshot| &mut snapshot.directories)
-        {
-            if let Some(failure) = &mut facts.failure {
-                earlier(failure);
-            }
-            if let Some(Err(failure)) = facts.repository.as_mut().map(|r| r.changes.as_mut()) {
-                earlier(failure);
-            }
-        }
-        self
-    }
 }
 
 /// Why a peer closes a connection. Values are classifications only.
@@ -378,8 +341,6 @@ impl CoreMessage {
                 for pane in panes {
                     count += 1;
                     check(count <= crate::hierarchy::MAX_PANES)?;
-                    check(pane.observers.names.len() <= crate::hierarchy::MAX_OBSERVER_NAMES)?;
-                    check(!pane.observers.names.is_empty() || pane.observers.others == 0)?;
                     if let Some(snapshot) = &pane.presentation {
                         check(snapshot.validate().is_ok())?;
                     }

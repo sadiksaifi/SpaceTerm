@@ -1566,9 +1566,6 @@ mod core_workspaces {
         fn status(&self) -> crate::terminal::core_session::CorePaneStatus {
             crate::terminal::core_session::CorePaneStatus::Connecting
         }
-        fn controller(&self) -> Option<spaceterm_core::pane::control::Controller> {
-            None
-        }
         fn connection_generation(&self) -> u64 {
             0
         }
@@ -1578,7 +1575,6 @@ mod core_workspaces {
         }
         fn select(&self) {}
         fn retry(&self) {}
-        fn take_over(&self) {}
         fn start_restored(&self) {}
     }
 
@@ -4435,12 +4431,10 @@ mod core_workspaces {
             rearms: std::sync::atomic::AtomicUsize,
             status: Mutex<crate::terminal::core_session::CorePaneStatus>,
             startup_pending: std::sync::atomic::AtomicBool,
-            controller: Mutex<Option<spaceterm_core::pane::control::Controller>>,
             session_end: Mutex<Option<spaceterm_core::pane::SessionEnd>>,
             generation: std::sync::atomic::AtomicU64,
             selections: std::sync::atomic::AtomicUsize,
             created_starts: std::sync::atomic::AtomicUsize,
-            take_overs: std::sync::atomic::AtomicUsize,
             restored_starts: std::sync::atomic::AtomicUsize,
             retries: std::sync::atomic::AtomicUsize,
             /// Hints the Tab after each change, as a real connection does.
@@ -4466,12 +4460,10 @@ mod core_workspaces {
                     in_background: std::sync::atomic::AtomicBool::new(false),
                     parked: std::sync::atomic::AtomicBool::new(false),
                     rearms: std::sync::atomic::AtomicUsize::new(0),
-                    controller: Mutex::default(),
                     session_end: Mutex::default(),
                     generation: std::sync::atomic::AtomicU64::new(0),
                     selections: std::sync::atomic::AtomicUsize::new(0),
                     created_starts: std::sync::atomic::AtomicUsize::new(0),
-                    take_overs: std::sync::atomic::AtomicUsize::new(0),
                     restored_starts: std::sync::atomic::AtomicUsize::new(0),
                     retries: std::sync::atomic::AtomicUsize::new(0),
                     changes: crate::terminal::changes::Changes::default(),
@@ -4556,7 +4548,6 @@ mod core_workspaces {
                     matches!(
                         status,
                         crate::terminal::core_session::CorePaneStatus::Connecting
-                            | crate::terminal::core_session::CorePaneStatus::TakingOver
                             | crate::terminal::core_session::CorePaneStatus::Reconnecting
                     ),
                     std::sync::atomic::Ordering::SeqCst,
@@ -4570,15 +4561,6 @@ mod core_workspaces {
                 self.startup_pending
                     .store(false, std::sync::atomic::Ordering::SeqCst);
                 self.changes.publish();
-            }
-
-            /// The server offers Take Over and says who controls the Pane.
-            pub(crate) fn offer_take_over(
-                &self,
-                controller: spaceterm_core::pane::control::Controller,
-            ) {
-                *self.controller.lock().expect("controller") = Some(controller);
-                self.set(crate::terminal::core_session::CorePaneStatus::Takeover);
             }
 
             /// A new connection reaches the Terminal Session and supplies its screen.
@@ -4631,10 +4613,6 @@ mod core_workspaces {
             /// How many times a person's explicit action asked the server for this Pane.
             pub(crate) fn selections(&self) -> usize {
                 self.selections.load(std::sync::atomic::Ordering::SeqCst)
-            }
-
-            pub(crate) fn take_overs(&self) -> usize {
-                self.take_overs.load(std::sync::atomic::Ordering::SeqCst)
             }
 
             pub(crate) fn restored_starts(&self) -> usize {
@@ -4709,10 +4687,6 @@ mod core_workspaces {
                     .load(std::sync::atomic::Ordering::SeqCst)
             }
 
-            fn controller(&self) -> Option<spaceterm_core::pane::control::Controller> {
-                self.controller.lock().expect("controller").clone()
-            }
-
             fn session_end(&self) -> Option<spaceterm_core::pane::SessionEnd> {
                 *self.session_end.lock().expect("session end")
             }
@@ -4751,17 +4725,6 @@ mod core_workspaces {
             fn retry(&self) {
                 self.retries
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            }
-
-            fn take_over(&self) {
-                self.take_overs
-                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                let mut status = self.status.lock().expect("status");
-                if *status == crate::terminal::core_session::CorePaneStatus::Takeover {
-                    *status = crate::terminal::core_session::CorePaneStatus::TakingOver;
-                }
-                drop(status);
-                self.changes.publish();
             }
 
             fn start_restored(&self) {

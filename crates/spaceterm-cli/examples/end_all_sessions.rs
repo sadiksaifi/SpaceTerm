@@ -14,7 +14,7 @@ mod exercise {
         CoreError, MachineConnection,
         connection::link::CoreLink,
         hierarchy::{Axis, CloseTarget, Id, Inventory, Mutation, Outcome},
-        pane::{control::Controller, *},
+        pane::*,
         protocol::PaneEvent,
     };
     use std::{
@@ -136,26 +136,6 @@ mod exercise {
         workspaces
     }
 
-    fn takeover(claimed: Claimed, name: Option<&str>) -> Result<()> {
-        let Claimed::Takeover(takeover) = claimed else {
-            return Err("ended Pane did not retain its Takeover Screen".into());
-        };
-        if takeover.session_ended != Some(SessionEnd::EndAllSessions) {
-            return Err("ended Pane did not retain its Takeover Screen".into());
-        }
-        match (takeover.controller, name) {
-            (Controller::Nobody, None) => Ok(()),
-            (
-                Controller::Client {
-                    name,
-                    this_client: false,
-                },
-                Some(expected),
-            ) if name.as_str().ends_with(&format!("({expected})")) => Ok(()),
-            _ => Err("ended Pane changed its named Controlling Client".into()),
-        }
-    }
-
     fn restored(claimed: Claimed) -> Result<()> {
         if !matches!(claimed, Claimed::Restored(restored) if restored.session_ended == Some(SessionEnd::EndAllSessions))
         {
@@ -275,14 +255,7 @@ mod exercise {
             panes.push((started, marker));
         }
         let b = second.link()?;
-        let transferred = attached(support::claim(
-            &b,
-            other,
-            AttachmentClaim::TakeOver {
-                target: panes[1].0.lease().into(),
-            },
-            size(),
-        )?)?;
+        let transferred = attached(support::select(&b, other, true, size())?)?;
         let markers: Vec<_> = panes.iter().map(|(_, marker)| marker.clone()).collect();
         let first_lease = panes[0].0.lease();
         let (released, _) = panes.remove(2);
@@ -292,7 +265,7 @@ mod exercise {
         let before = inventory(&a)?.0;
         let boot = before.close.as_ref().ok_or("live boot unavailable")?.boot;
         println!(
-            "READY: three marked PTYs; controllers {first_name:?}, disconnected {second_name:?}, and nobody. Invoke End All Sessions in Preflight Settings within five minutes."
+            "READY: three marked PTYs; Active Clients {first_name:?}, disconnected {second_name:?}, and nobody. Invoke End All Sessions in Preflight Settings within five minutes."
         );
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
@@ -321,11 +294,11 @@ mod exercise {
             std::thread::sleep(Duration::from_millis(100));
         }
         restored(select(&a, root, false)?)?;
-        takeover(select(&a, other, false)?, Some(&second_name))?;
-        takeover(select(&a, unclaimed, false)?, None)?;
+        restored(select(&a, other, false)?)?;
+        restored(select(&a, unclaimed, false)?)?;
         let b = second.link()?;
         restored(select(&b, other, false)?)?;
-        takeover(select(&b, root, false)?, Some(&first_name))?;
+        restored(select(&b, root, false)?)?;
         // The second client's channel ended with its connection, so only the first client's
         // channels still name ended leases.
         stale(&panes[0].0)?;

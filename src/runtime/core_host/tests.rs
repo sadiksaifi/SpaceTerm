@@ -298,17 +298,19 @@ fn close_rejects_a_session_started_after_confirmation_but_allows_takeover() {
     let confirmation = workspace_inventory(&mut host)
         .close_confirmation(target)
         .unwrap();
+    // Another client's selection moves the Active Client but keeps the reviewed Sessions.
     assert!(matches!(
         host.request(
             [3; 32],
             [3; 32],
-            Request::TakeOver {
-                target: lease.into(),
+            Request::SelectPane {
+                pane,
+                explicit: true,
                 size: size(),
-                style: None
+                style: None,
             }
         ),
-        Reply::Attached { .. }
+        Reply::Attached { lease: other } if other.session == lease.session
     ));
     assert!(
         matches!(host.request([2; 32], [2; 32], Request::Mutate { sequence: 2, mutation: Mutation::Close { target, confirmation } }), Reply::Outcome(o) if o.outcome == Outcome::Accepted { target: tab })
@@ -579,10 +581,10 @@ fn membership_preserves_independent_pane_grants_and_lazy_startup() {
     else {
         panic!()
     };
-    // A third client's passive subscription cannot acquire either Pane.
+    // A third client's passive subscription binds the running Session without becoming Active.
     assert!(matches!(
         host.request([3; 32], [3; 32], request(second, false)),
-        Reply::Takeover { .. }
+        Reply::Attached { lease } if lease.session == second_lease.session
     ));
     // Opening another Tab acquires only its explicitly selected Focused Pane.
     let Reply::Outcome(tab) = host.request(
@@ -615,7 +617,7 @@ fn membership_preserves_independent_pane_grants_and_lazy_startup() {
         .root_pane;
     assert!(matches!(
         host.request([2; 32], [2; 32], request(third, false)),
-        Reply::Takeover { .. }
+        Reply::Restored { .. }
     ));
     assert!(matches!(
         host.request([1; 32], [4; 32], request(third, true)),
@@ -765,7 +767,8 @@ pub(super) fn attach_sized(
 ) -> Lease {
     host.identity
         .get_or_insert_with(|| identity(host.directory.clone()));
-    let Ok(Reply::Attached { lease }) = host.select([1; 32], [connection; 32], create, size, None)
+    let Ok(Reply::Attached { lease }) =
+        host.select([1; 32], [connection; 32], create, true, Some(size), None)
     else {
         panic!("expected attachment")
     };
@@ -828,7 +831,7 @@ pub(super) fn screen(
     lease: Lease,
 ) -> Result<Option<ScreenUpdate>, PaneEvent> {
     match host.watch(device, &lease) {
-        Observed::Live(observation) => Ok(observation.screen.map(|capture| {
+        Observed::Live(observation) => Ok(observation.screen.map(|(capture, _)| {
             screen_encoder::ScreenEncoder::default()
                 .encode(&capture, 1, None)
                 .expect("a keyframe always encodes")

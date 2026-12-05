@@ -68,22 +68,12 @@ fn retained_graphics_use_measured_pixels_and_fence_takeover_reconnect_and_replac
     let resumed_screen = image_screen(&mut host, resumed);
     assert_eq!(resumed_screen.graphics.unwrap().unwrap(), graphics);
     assert_eq!(resumed.session, lease.session);
-    let Reply::Attached { lease: taken } = host.request(
-        [2; 32],
-        [3; 32],
-        Request::TakeOver {
-            target: resumed.into(),
-            size: size(),
-            style: None,
-        },
-    ) else {
-        panic!("takeover failed")
+    let Ok(Reply::Attached { lease: taken }) =
+        host.select([2; 32], [3; 32], true, false, Some(size()), None)
+    else {
+        panic!("another client binds")
     };
-    assert!(matches!(
-        chunk(&mut host, resumed, key, 0),
-        Reply::Refused(Refusal::Stale)
-    ));
-    // A new control grant may read the existing image only through its own lease.
+    // Another client reads the existing image through its own lease.
     let deadline = Instant::now() + Duration::from_secs(3);
     loop {
         if matches!(host.request([2;32], [3;32], Request::GraphicsChunk { lease: taken, image: key, offset: 0 }), Reply::GraphicsChunk(Ok(c)) if c.bytes == [1,2,3,4])

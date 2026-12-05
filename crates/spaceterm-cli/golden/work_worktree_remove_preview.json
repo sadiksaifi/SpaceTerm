@@ -3,7 +3,6 @@
   "data": {
     "confirmation": {
       "effects": {
-        "controlled_by_other_clients": [],
         "deletes_submodules": false,
         "discards_changes": false,
         "ends_sessions": 1,
@@ -39,7 +38,7 @@
     "name": "fixture",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v2",
+  "schema": "spaceterm.cli.v3",
   "status": "confirmation_required",
   "warnings": []
 }

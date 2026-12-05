@@ -119,7 +119,6 @@ fn a_zero_exit_closes_only_its_pane_even_without_a_connected_client() {
 fn a_nonzero_exit_keeps_the_last_pane_and_says_why_to_every_client() {
     let mut host = WorkspaceHost::new(host());
     host.prepare_initial_organization().unwrap();
-    host.admitted([1; 32], "Studio".into());
     let before = workspace_inventory(&mut host).workspaces;
     let pane = before[0].tabs[0].root_pane;
     let lease = start(&mut host, 1, pane);
@@ -140,12 +139,12 @@ fn a_nonzero_exit_keeps_the_last_pane_and_says_why_to_every_client() {
         matches!(select(&mut host, 1, pane, false), Reply::Restored {
             session_ended, fresh: false, ..
         } if session_ended == ended),
-        "the controlling client presents Session Ended"
+        "the Active Client presents Session Ended"
     );
     assert!(
-        matches!(select(&mut host, 2, pane, false), Reply::Takeover {
-            session_ended, controller: control::Controller::Client { name, .. }, ..
-        } if session_ended == ended && name.as_str() == "Studio"),
+        matches!(select(&mut host, 2, pane, false), Reply::Restored {
+            session_ended, fresh: false, ..
+        } if session_ended == ended),
         "another client learns why the Session ended"
     );
     assert_eq!(session(&mut host, pane), None, "observing starts nothing");
@@ -211,35 +210,33 @@ fn start_session_replaces_an_exited_shell_for_its_controller() {
 }
 
 #[test]
-fn start_session_from_another_client_takes_over_the_exited_pane() {
+fn start_session_from_another_client_starts_the_exited_pane() {
     let mut host = WorkspaceHost::new(host());
     host.prepare_initial_organization().unwrap();
-    host.admitted([2; 32], "Laptop".into());
     let pane = workspace_inventory(&mut host).workspaces[0].tabs[0].root_pane;
     let old = start(&mut host, 1, pane);
     exit_with(&mut host, 1, old, "exit 2");
-    let Reply::Takeover { target, .. } = select(&mut host, 2, pane, false) else {
-        panic!("another client holds the grant");
+    let Reply::Restored { core, .. } = select(&mut host, 2, pane, false) else {
+        panic!("every client sees the ended Pane");
     };
 
     let Reply::Attached { lease: fresh } = host.request(
         [2; 32],
         [2; 32],
-        Request::TakeOver {
-            target,
+        Request::StartRestored {
+            core,
+            pane,
             size: size(),
             style: None,
         },
     ) else {
-        panic!("Take Over of an ended Pane starts its Session");
+        panic!("Start Session of an ended Pane starts its Session");
     };
 
     assert_ne!(fresh.session, old.session);
     assert!(
-        matches!(select(&mut host, 1, pane, false), Reply::Takeover {
-            session_ended: None, controller: control::Controller::Client { name, .. }, ..
-        } if name.as_str() == "Laptop"),
-        "the former controller sees the new shell's controller"
+        matches!(select(&mut host, 1, pane, false), Reply::Attached { lease } if lease.session == fresh.session),
+        "the first client binds the new shell"
     );
     host.shutdown().unwrap();
 }
@@ -333,7 +330,7 @@ fn selecting_an_ended_pane_keeps_its_cause_until_start_session() {
             "the controlling client's selection keeps Session Ended"
         );
         assert!(
-            matches!(select(&mut host, 2, pane, true), Reply::Takeover {
+            matches!(select(&mut host, 2, pane, true), Reply::Restored {
                 session_ended, ..
             } if session_ended == ended),
             "another client's selection keeps Session Ended"
@@ -346,7 +343,7 @@ fn selecting_an_ended_pane_keeps_its_cause_until_start_session() {
         },
         pane,
         claim: AttachmentClaim::Select { explicit: true },
-        size: size(),
+        size: Some(size()),
         style: None,
     };
     assert!(matches!(
@@ -410,10 +407,10 @@ fn selecting_a_pane_end_all_sessions_ended_starts_nothing() {
     host.shutdown().unwrap();
 }
 
-/// Another client's Take Over can reach the Pane after its shell exited and before the server
-/// noticed. It answers Stale, so that client claims again and sees Session Ended.
+/// Another client's selection can reach the Pane after its shell exited and before the server
+/// noticed. It starts nothing, and that client sees Session Ended.
 #[test]
-fn take_over_racing_a_shell_exit_leads_to_session_ended() {
+fn a_selection_racing_a_shell_exit_leads_to_session_ended() {
     let mut host = WorkspaceHost::new(host());
     host.prepare_initial_organization().unwrap();
     let pane = workspace_inventory(&mut host).workspaces[0].tabs[0].root_pane;
@@ -433,36 +430,15 @@ fn take_over_racing_a_shell_exit_leads_to_session_ended() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    assert!(matches!(
-        host.request(
-            [2; 32],
-            [2; 32],
-            Request::TakeOver {
-                target: lease.into(),
-                size: size(),
-                style: None,
-            },
-        ),
-        Reply::Refused(Refusal::Stale)
-    ));
-    assert!(matches!(
-        select(&mut host, 2, pane, false),
-        Reply::Takeover {
-            session_ended: Some(SessionEnd::Exited { code: 1 }),
-            ..
-        }
-    ));
-    assert!(matches!(
-        host.request(
-            [2; 32],
-            [2; 32],
-            Request::TakeOver {
-                target: lease.into(),
-                size: size(),
-                style: None,
-            },
-        ),
-        Reply::Refused(Refusal::Stale)
-    ));
+    for _ in 0..2 {
+        assert!(matches!(
+            select(&mut host, 2, pane, true),
+            Reply::Restored {
+                session_ended: Some(SessionEnd::Exited { code: 1 }),
+                ..
+            }
+        ));
+    }
+    assert_eq!(session(&mut host, pane), None, "the selection started nothing");
     host.shutdown().unwrap();
 }

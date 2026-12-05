@@ -23,7 +23,7 @@ mod exercise {
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
-    use super::support::{self, Claimed, Ending, Pane};
+    use super::support::{self, Claimed, Pane};
     use serde_json::{Value, json};
     use spaceterm_core::connection::link::CoreLink;
     use spaceterm_core::direct::{
@@ -31,9 +31,8 @@ mod exercise {
         Invitation, ListenerState, NetworkPolicy, PairedDevice,
     };
     use spaceterm_core::hierarchy::{CloseTarget, Id, Inventory, Mutation, Outcome};
-    use spaceterm_core::pane::control::Controller;
-    use spaceterm_core::pane::{AttachmentClaim, Lease, PaneSize, directories};
-    use spaceterm_core::protocol::{Operation, PaneEvent, ReplyBody};
+    use spaceterm_core::pane::{Lease, PaneSize, directories};
+    use spaceterm_core::protocol::{Operation, ReplyBody};
     use spaceterm_core::{CoreError, MachineConnection};
 
     type Result<T> = std::result::Result<T, &'static str>;
@@ -164,46 +163,9 @@ mod exercise {
         claimed.attached().ok_or("expected an attached test Pane")
     }
 
-    fn take_over(
-        connection: &CoreLink,
-        pane: Id,
-        target: spaceterm_core::pane::PaneTarget,
-    ) -> Result<Pane> {
-        attached(api(support::claim(
-            connection,
-            pane,
-            AttachmentClaim::TakeOver { target },
-            size(),
-        ))?)
-    }
-
-    fn take(connection: &CoreLink, pane: Id, named: &str) -> Result<Pane> {
-        let Claimed::Takeover(takeover) = select(connection, pane, false)? else {
-            return Err("expected another Controlling Client");
-        };
-        let Controller::Client {
-            name,
-            this_client: false,
-        } = takeover.controller
-        else {
-            return Err("expected another Controlling Client");
-        };
-        require(
-            name.as_str().ends_with(&format!("({named})")),
-            "Controlling Client name did not reconcile",
-        )?;
-        take_over(connection, pane, takeover.target)
-    }
-
-    fn reclaim_after_revocation(connection: &CoreLink, pane: Id) -> Result<Pane> {
-        let Claimed::Takeover(takeover) = select(connection, pane, false)? else {
-            return Err("revocation did not leave the running Pane without a controller");
-        };
-        require(
-            takeover.controller == Controller::Nobody && takeover.session_ended.is_none(),
-            "revocation did not leave the running Pane without a controller",
-        )?;
-        take_over(connection, pane, takeover.target)
+    /// Selects the Pane, which binds its running Session and makes this device Active.
+    fn take(connection: &CoreLink, pane: Id) -> Result<Pane> {
+        attached(select(connection, pane, true)?)
     }
 
     fn command(pane: &Pane, text: &str) -> Result<()> {
@@ -774,7 +736,7 @@ mod exercise {
             println!(
                 "PASS QUIC Workspace creation, directory browsing, physical matching and attachment"
             );
-            let first = take(&connection, pane, DEVICE_NAME)?;
+            let first = take(&connection, pane)?;
             println!("PASS account-local owner explicitly took over the QUIC-created Pane");
             command(
                 &first,
@@ -845,25 +807,13 @@ mod exercise {
                 );
                 return Err("QUIC takeover changed the Session");
             }
-            // The server ends the original owner's channel with the Takeover.
-            let stale = first.ending();
-            if !matches!(stale, Ok(Ending::Pane(PaneEvent::Takeover(_)))) {
-                eprintln!(
-                    "QUIC fixture failure: stage=takeover-old-control, class={}, elapsed_ms={}, heartbeats={heartbeats}",
-                    match &stale {
-                        Ok(Ending::Pane(_)) => "other-channel-end",
-                        Ok(Ending::Link(_)) => "connection-ended",
-                        Err(_) => reply_classification(&stale),
-                    },
-                    started.elapsed().as_millis(),
-                );
-                return Err("original owner connection did not refuse stale control");
-            }
+            // Another device's selection binds the same Session and leaves this binding open.
+            api(first.view(true))?;
             println!(
-                "PASS original owner connection refused stale control: elapsed_ms={}, heartbeats={heartbeats}",
+                "PASS original owner binding stays open: elapsed_ms={}, heartbeats={heartbeats}",
                 started.elapsed().as_millis(),
             );
-            let returned = take(&connection, pane, DEVICE_NAME)?;
+            let returned = take(&connection, pane)?;
             require(
                 returned.lease().session == first.lease().session,
                 "local Take Over replaced the Session",
@@ -880,7 +830,7 @@ mod exercise {
                 response["revoked"] == true && response["self_confirmed"] == true,
                 "revoked device did not reject existing connections and fresh authentication",
             )?;
-            let returned = reclaim_after_revocation(&connection, pane)?;
+            let returned = take(&connection, pane)?;
             require(
                 returned.lease().session == first.lease().session,
                 "revocation killed or replaced the Terminal Session",
@@ -912,7 +862,7 @@ mod exercise {
                 api(scope.owner.paired_devices())?.is_empty(),
                 "last-device revocation was not retained",
             )?;
-            let returned = reclaim_after_revocation(&connection, pane)?;
+            let returned = take(&connection, pane)?;
             require(
                 returned.lease().session == first.lease().session,
                 "self-revocation killed or replaced the Terminal Session",
@@ -1222,7 +1172,7 @@ mod exercise {
         let session: Id = api(serde_json::from_value(scope["session"].clone()))?;
         let owner = scope["owner"].as_str().ok_or("owner identity missing")?;
         let connection = api(support::connect(&core))?;
-        let taken = take(&connection, pane, owner)?;
+        let taken = take(&connection, pane)?;
         require(
             taken.lease().session == session,
             "QUIC Take Over changed the Session",
@@ -1265,7 +1215,7 @@ mod exercise {
             receive_json(&mut input)?["owner"].as_str() == Some(owner),
             "owner continuation changed",
         )?;
-        let taken = take(&connection, pane, owner)?;
+        let taken = take(&connection, pane)?;
         let second = api(support::connect(&core))?;
         send_json(&mut output_pipe, json!({"lease": taken.lease()}))?;
         require(
@@ -1313,7 +1263,7 @@ mod exercise {
         )?;
         let connection = api(support::connect(&core))?;
         require(
-            take(&connection, pane, owner)?.lease().session == session,
+            take(&connection, pane)?.lease().session == session,
             "last device replaced the Session",
         )?;
         send_json(&mut output_pipe, json!({"ready": true}))?;

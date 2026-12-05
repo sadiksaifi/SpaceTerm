@@ -77,7 +77,6 @@ impl State {
                         p.current_directory = None;
                         p.repository_directory = None;
                         p.presentation = None;
-                        p.observers = PaneObservers::default();
                         p.activity = None;
                     }
                 }
@@ -145,7 +144,6 @@ impl State {
                             current_directory: None,
                             repository_directory: None,
                             presentation: None,
-                            observers: Default::default(),
                             activity: None,
                             confirmed_directory: None,
                             creator: None,
@@ -178,7 +176,6 @@ impl State {
             pane.current_directory = None;
             pane.repository_directory = None;
             pane.presentation = None;
-            pane.observers = PaneObservers::default();
             pane.activity = None;
         }
         crate::organization::Organization::new(retained)
@@ -329,7 +326,6 @@ impl State {
                     current_directory: None,
                     repository_directory: None,
                     presentation: None,
-                    observers: Default::default(),
                     activity: None,
                     confirmed_directory: None,
                     creator,
@@ -579,7 +575,6 @@ impl State {
                             current_directory: None,
                             repository_directory: None,
                             presentation: None,
-                            observers: Default::default(),
                             activity: None,
                             confirmed_directory: None,
                             creator,
@@ -649,7 +644,6 @@ impl State {
                             current_directory: None,
                             repository_directory: None,
                             presentation: None,
-                            observers: Default::default(),
                             activity: None,
                             confirmed_directory: None,
                             creator,
@@ -701,7 +695,6 @@ impl State {
                     current_directory: None,
                     repository_directory: None,
                     presentation: None,
-                    observers: Default::default(),
                     activity: None,
                     confirmed_directory: None,
                     creator,
@@ -1122,8 +1115,6 @@ impl State {
                     if p.id == [0; 32]
                         || !ids.insert(p.id)
                         || p.source.is_some_and(|id| !preceding.contains(&id))
-                        || p.observers.names.len() > MAX_OBSERVER_NAMES
-                        || (p.observers.names.is_empty() && p.observers.others != 0)
                         || p.presentation
                             .as_ref()
                             .is_some_and(|snapshot| snapshot.validate().is_err())
@@ -2721,15 +2712,6 @@ mod tests {
                 |_| true,
             )
             .unwrap();
-        state.inventory.workspaces[0].tabs[0].panes[0].observers = PaneObservers {
-            names: vec!["Observer CLI".into()],
-            others: 4,
-        };
-        let envelope = state.envelope();
-        assert_eq!(
-            envelope.shared.inventory.workspaces[0].tabs[0].panes[0].observers,
-            PaneObservers::default()
-        );
         let bytes = serde_json::to_vec(&state).unwrap();
         let mut same_boot: State = serde_json::from_slice(&bytes).unwrap();
         same_boot.begin_boot([7; 32]);
@@ -2739,10 +2721,6 @@ mod tests {
         );
         let mut next_boot: State = serde_json::from_slice(&bytes).unwrap();
         next_boot.begin_boot([8; 32]);
-        assert_eq!(
-            next_boot.inventory.workspaces[0].tabs[0].panes[0].observers,
-            PaneObservers::default()
-        );
         assert_eq!(
             next_boot.inventory.workspaces[0].tabs[0].panes[0].creator,
             None

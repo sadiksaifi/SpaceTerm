@@ -2,7 +2,6 @@
 //! test process, with fresh PaneControls, while the production host and its PTY stay alive.
 use super::*;
 use crate::runtime::HostCommands as _;
-use spaceterm_core::hierarchy::Mutation;
 use spaceterm_core::protocol;
 use std::{
     io::{Read, Write},
@@ -34,11 +33,6 @@ enum Carried {
     RepairDirectory {
         target: pane::directories::Target,
         replacement: Option<std::path::PathBuf>,
-        size: PaneSize,
-        style: Option<pane::PresentationStyle>,
-    },
-    TakeOver {
-        target: pane::PaneTarget,
         size: PaneSize,
         style: Option<pane::PresentationStyle>,
     },
@@ -77,15 +71,6 @@ impl Carried {
             } => Self::RepairDirectory {
                 target,
                 replacement,
-                size,
-                style,
-            },
-            Request::TakeOver {
-                target,
-                size,
-                style,
-            } => Self::TakeOver {
-                target,
                 size,
                 style,
             },
@@ -128,15 +113,6 @@ impl Carried {
                 size,
                 style,
             },
-            Self::TakeOver {
-                target,
-                size,
-                style,
-            } => Request::TakeOver {
-                target,
-                size,
-                style,
-            },
         }
     }
 }
@@ -151,15 +127,6 @@ impl CarriedReply {
         match reply {
             Reply::Inventory { inventory, .. } => Self::Inventory(inventory),
             Reply::Attached { lease } => Self::Claim(Ok(protocol::ClaimReply::Attached { lease })),
-            Reply::Takeover {
-                session_ended,
-                target,
-                controller,
-            } => Self::Claim(Ok(protocol::ClaimReply::Takeover(protocol::Takeover {
-                session_ended,
-                target,
-                controller,
-            }))),
             Reply::Restored {
                 fresh,
                 session_ended,
@@ -192,11 +159,6 @@ impl CarriedReply {
                 next_sequence: 1,
             },
             Self::Claim(Ok(protocol::ClaimReply::Attached { lease })) => Reply::Attached { lease },
-            Self::Claim(Ok(protocol::ClaimReply::Takeover(takeover))) => Reply::Takeover {
-                session_ended: takeover.session_ended,
-                target: takeover.target,
-                controller: takeover.controller,
-            },
             Self::Claim(Ok(protocol::ClaimReply::Restored(restored))) => Reply::Restored {
                 fresh: restored.fresh,
                 session_ended: restored.session_ended,
@@ -333,149 +295,98 @@ fn prove_shell_started(host: &mut crate::runtime::WorkspaceHost, lease: Lease) {
 
 #[test]
 fn a_fresh_client_process_observes_a_successful_start_after_its_reply_is_lost() {
-    for start_by_takeover in [false, true] {
-        let mut host = crate::runtime::directory_testing::terminal_host();
-        if start_by_takeover {
-            assert!(matches!(
-                host.request(
-                    [2; 32],
-                    [2; 32],
-                    Request::Mutate {
-                        sequence: 1,
-                        mutation: Mutation::CreateWorkspace {
-                            name: "Start recovery".into(),
-                            directory: None,
-                            group: None,
-                            control: spaceterm_core::hierarchy::CreateControl::Creator,
-                        },
+    let mut host = crate::runtime::directory_testing::terminal_host();
+    host.prepare_initial_organization().unwrap();
+    let mut random = [0; 8];
+    getrandom::fill(&mut random).unwrap();
+    let random = u64::from_ne_bytes(random);
+    let socket = Socket(std::env::temp_dir().join(format!("st-start-{random:x}.s")));
+    let listener = UnixListener::bind(&socket.0).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let mut first = Process::start(&socket.0, "lose-start");
+    let mut stream = accept(&listener);
+    let mut original = None;
+    let mut starts = 0;
+    while let Some(request) = read::<Carried>(&mut stream).unwrap() {
+        let request = request.request();
+        let produces_start = matches!(
+            request,
+            Request::StartRestored { .. }
+                | Request::RepairDirectory { .. }
+                | Request::SelectPane { explicit: true, .. }
+        );
+        let reply = host.request([1; 32], [3; 32], request);
+        if produces_start {
+            let Reply::Attached { lease } = reply else {
+                panic!("original start failed")
+            };
+            starts += 1;
+            prove_shell_started(&mut host, lease);
+            original = Some(lease);
+            // The PTY exists. Its successful acknowledgement never reaches the client.
+            break;
+        }
+        write(&mut stream, &CarriedReply::of(reply)).unwrap();
+    }
+    drop(stream);
+    host.disconnected([3; 32]);
+    first.finish();
+    let original = original.expect("the first process must start a real shell");
+    assert_eq!(starts, 1);
+    let mut reopened = Process::start(&socket.0, "reopen");
+    let mut stream = accept(&listener);
+    let mut observed = false;
+    let mut attached = false;
+    while let Some(request) = read::<Carried>(&mut stream).unwrap() {
+        let request = request.request();
+        if !matches!(request, Request::Inventory) && !observed {
+            assert!(
+                matches!(
+                    request,
+                    Request::SelectPane {
+                        explicit: false,
+                        ..
                     }
                 ),
-                Reply::Outcome(_)
-            ));
-        } else {
-            host.prepare_initial_organization().unwrap();
+                "a fresh process must first observe the Pane"
+            );
+            observed = true;
         }
-        let mut random = [0; 8];
-        getrandom::fill(&mut random).unwrap();
-        let random = u64::from_ne_bytes(random);
-        let socket = Socket(std::env::temp_dir().join(format!("st-start-{random:x}.s")));
-        let listener = UnixListener::bind(&socket.0).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let mut first = Process::start(&socket.0, "lose-start");
-        let mut stream = accept(&listener);
-        let mut original = None;
-        let mut starts = 0;
-        while let Some(request) = read::<Carried>(&mut stream).unwrap() {
-            let request = request.request();
-            let produces_start = matches!(
+        assert!(
+            !matches!(
                 request,
                 Request::StartRestored { .. }
                     | Request::RepairDirectory { .. }
                     | Request::SelectPane { explicit: true, .. }
-                    | Request::TakeOver { .. }
-            );
-            let takeover_request = matches!(request, Request::TakeOver { .. });
-            let reply = host.request([1; 32], [3; 32], request);
-            if produces_start {
-                let Reply::Attached { lease } = reply else {
-                    panic!("original start failed")
-                };
-                assert_eq!(takeover_request, start_by_takeover);
-                starts += 1;
-                prove_shell_started(&mut host, lease);
-                original = Some(lease);
-                // The PTY exists. Its successful acknowledgement never reaches the client.
-                break;
-            }
-            write(&mut stream, &CarriedReply::of(reply)).unwrap();
-        }
-        drop(stream);
-        host.disconnected([3; 32]);
-        first.finish();
-        let original = original.expect("the first process must start a real shell");
-        assert_eq!(starts, 1);
-        // Another client deliberately takes control while the first process is gone.
-        // The reopened client must observe that live Terminal Session before Take Over.
-        if start_by_takeover {
-            assert!(matches!(host.request([2; 32], [4; 32], Request::TakeOver {
-                target: original.into(), size: PaneSize { columns: 80, rows: 24, cell_width: 8, cell_height: 16 }, style: None,
-            }), Reply::Attached { lease } if lease.session == original.session));
-        }
-        let mut reopened = Process::start(&socket.0, "reopen");
-        let mut stream = accept(&listener);
-        let mut observed = false;
-        let mut session_observed = false;
-        let mut attached = false;
-        let mut takeover = false;
-        while let Some(request) = read::<Carried>(&mut stream).unwrap() {
-            let request = request.request();
-            if !matches!(request, Request::Inventory) && !observed {
-                assert!(
-                    matches!(
-                        request,
-                        Request::SelectPane {
-                            explicit: false,
-                            ..
-                        }
-                    ),
-                    "a fresh process must first observe the Pane"
-                );
-                observed = true;
-            }
-            assert!(
-                !matches!(
-                    request,
-                    Request::StartRestored { .. }
-                        | Request::RepairDirectory { .. }
-                        | Request::SelectPane { explicit: true, .. }
-                ),
-                "reopening must not submit a replacement start"
-            );
-            if let Request::TakeOver { target, .. } = &request {
-                assert!(
-                    session_observed,
-                    "Take Over must follow observation of the existing Terminal Session"
-                );
-                assert_eq!(
-                    target.session, original.session,
-                    "Take Over must name the existing Terminal Session"
-                );
-                takeover = true;
-            }
-            let reply = host.request([1; 32], [5; 32], request);
-            match &reply {
-                Reply::Attached { lease } => {
-                    assert_eq!(lease.core, original.core);
-                    assert_eq!(lease.session, original.session);
-                    session_observed = true;
-                    attached = true;
-                }
-                Reply::Takeover { target, .. } => {
-                    assert_eq!(target.core, original.core);
-                    assert_eq!(target.session, original.session);
-                    session_observed = true;
-                }
-                Reply::Restored { .. } => {
-                    panic!("reopening must observe the original live Terminal Session")
-                }
-                _ => {}
-            }
-            write(&mut stream, &CarriedReply::of(reply)).unwrap();
-        }
-        host.disconnected([5; 32]);
-        reopened.finish();
-        assert!(observed && attached);
-        assert_eq!(takeover, start_by_takeover);
-        let Reply::Inventory { inventory, .. } = host.request([1; 32], [6; 32], Request::Inventory)
-        else {
-            panic!("inventory missing")
-        };
-        assert_eq!(
-            inventory.close.unwrap().sessions[0].session,
-            Some(original.session)
+            ),
+            "reopening must not submit a replacement start"
         );
-        host.shutdown().unwrap();
+        let reply = host.request([1; 32], [5; 32], request);
+        match &reply {
+            Reply::Attached { lease } => {
+                assert_eq!(lease.core, original.core);
+                assert_eq!(lease.session, original.session);
+                attached = true;
+            }
+            Reply::Restored { .. } => {
+                panic!("reopening must observe the original live Terminal Session")
+            }
+            _ => {}
+        }
+        write(&mut stream, &CarriedReply::of(reply)).unwrap();
     }
+    host.disconnected([5; 32]);
+    reopened.finish();
+    assert!(observed && attached);
+    let Reply::Inventory { inventory, .. } = host.request([1; 32], [6; 32], Request::Inventory)
+    else {
+        panic!("inventory missing")
+    };
+    assert_eq!(
+        inventory.close.unwrap().sessions[0].session,
+        Some(original.session)
+    );
+    host.shutdown().unwrap();
 }
 
 #[test]
@@ -512,7 +423,6 @@ fn client_process() {
         }),
         appearance: &Mutex::new(TerminalAppearanceUpdate::builtin().unwrap()),
         attached_session: &mut false,
-        takeover: &mut false,
         paste_unconfirmed: &mut false,
     }
     .run(
@@ -522,7 +432,6 @@ fn client_process() {
             match state.status() {
                 CorePaneStatus::Connecting if losing_start && pane_observed => state.select(),
                 CorePaneStatus::Restored if losing_start => state.start_restored(),
-                CorePaneStatus::Takeover => state.take_over(),
                 _ => {}
             }
             let result = presenter.send(request, |request| {

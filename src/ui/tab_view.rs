@@ -239,13 +239,9 @@ impl CaptionLayout {
         window: &Window,
         appearance: &super::appearance::ChromeAppearance,
     ) -> Self {
-        let observers_width = caption.observed_by.as_ref().map_or(px(0.0), |label| {
-            measure_caption_segment(label, window, appearance).min(width * 0.5)
-                + appearance.spacing(PANE_REPOSITORY_LEADING_GAP)
-        });
         Self::from_metrics(
             caption.has_multiple_panes,
-            (width - observers_width).max(px(0.0)),
+            width,
             controls_reveal,
             CaptionMetrics::measure(&caption.text, window, appearance),
             appearance.spacing_scale,
@@ -705,7 +701,6 @@ pub(crate) struct TabView {
     split_bounds: BTreeMap<SplitId, Bounds<Pixels>>,
     pane_titles: BTreeMap<PaneId, gpui::SharedString>,
     pane_captions: BTreeMap<PaneId, PaneCaptionText>,
-    pane_observers: BTreeMap<PaneId, gpui::SharedString>,
     pane_attention: BTreeMap<PaneId, u32>,
     resizing_split_id: Option<SplitId>,
     pane_drag: Option<PaneDrag>,
@@ -850,7 +845,6 @@ impl TabView {
             split_bounds: BTreeMap::new(),
             pane_titles: BTreeMap::from([(initial_pane_id, initial_title)]),
             pane_captions: BTreeMap::from([(initial_pane_id, initial_caption)]),
-            pane_observers: BTreeMap::new(),
             pane_attention: BTreeMap::from([(initial_pane_id, 0)]),
             resizing_split_id: None,
             pane_drag: None,
@@ -2306,7 +2300,6 @@ impl TabView {
                     zoomed,
                     attention: self.pane_attention.get(&pane_id).copied().unwrap_or(0) > 0,
                     has_multiple_panes,
-                    observed_by: self.pane_observers.get(&pane_id).cloned(),
                     binding: self.caption_controls(pane_id),
                     growing: if self.entering.contains(&pane_id) {
                         let inset = self.pane_frames.inset(pane_id);
@@ -2908,26 +2901,6 @@ impl TabView {
                 Err(error) => eprintln!("failed to present a Pane: {error}"),
             }
         }
-        let observers = core_tab
-            .panes
-            .iter()
-            .filter_map(|pane| {
-                let pane_id = self.binding.local_pane(pane.id)?;
-                let first = pane.observers.names.first()?;
-                let others = pane.observers.others as u64 + pane.observers.names.len() as u64 - 1;
-                let label = if others == 0 {
-                    format!("Observed by {}", first.as_str())
-                } else {
-                    format!("Observed by {} and {others} others", first.as_str())
-                };
-                Some((pane_id, label.into()))
-            })
-            .collect();
-        if self.pane_observers != observers {
-            self.pane_observers = observers;
-            changed = true;
-            cx.notify();
-        }
         // A starting Pane's caption reads its Machine's account, which another Pane may have
         // just published.
         let account_revision = self.binding.sessions().account().revision;
@@ -3206,15 +3179,6 @@ impl TabView {
         let binding = &self.binding;
         let pane = binding.local_pane(core)?;
         let status = binding.view(pane)?.connection().status();
-        if matches!(
-            status,
-            CorePaneStatus::Takeover
-                | CorePaneStatus::TakeoverReconnecting
-                | CorePaneStatus::TakeoverFailed(_)
-                | CorePaneStatus::TakingOver
-        ) {
-            return Some(false);
-        }
         // A shell still starting runs nothing yet. Only a running command the facts about this
         // exact Terminal Session verify asks first; an interrupted connection says nothing
         // current about it, so it asks too.
@@ -3623,74 +3587,6 @@ impl TabView {
             |suffix: &str| gpui::SharedString::from(format!("pane-{suffix}-{}", pane_id.get()));
         let screen_focus = self.binding.screen_focus(pane_id).cloned();
         let screen = pane.screen().map(|screen| match screen {
-            CorePaneScreen::Takeover {
-                taking_over,
-                unconfirmed,
-                offered,
-                ended,
-                controller,
-            } => {
-                let status = if taking_over {
-                    Some(core_pane::progress_status(
-                        selector("take-over-status"),
-                        selector("take-over-progress"),
-                        core_pane::TAKING_OVER.into(),
-                        cx,
-                    ))
-                } else if unconfirmed {
-                    Some(core_pane::note_status(
-                        selector("take-over-status"),
-                        core_pane::TAKE_OVER_UNCONFIRMED.into(),
-                        cx,
-                    ))
-                } else {
-                    None
-                };
-                let (title, detail) = if ended {
-                    (
-                        core_pane::SESSION_ENDED_TITLE.into(),
-                        core_pane::SESSION_ENDED_DETAIL,
-                    )
-                } else if offered || taking_over {
-                    core_pane::takeover_copy(controller.as_ref())
-                } else {
-                    // SpaceTerm stopped reconnecting, so the screen claims nothing about the shell
-                    // or who controls it.
-                    (
-                        core_pane::TAKEOVER_TITLE.into(),
-                        core_pane::TAKEOVER_FAILED_DETAIL,
-                    )
-                };
-                // The Session already ended, so nothing here can take it over.
-                let action = (!ended).then(|| {
-                    let owner = view.clone();
-                    Button::new(selector("take-over"), "Take Over")
-                        .disabled(!offered)
-                        .tab_stop(true)
-                        .accessibility_description("Type and resize this Pane here.")
-                        .debug_selector(selector("take-over"))
-                        .on_activate(move |_, window, cx| {
-                            let _ = owner.update(cx, |view, cx| {
-                                view.take_over_pane(pane_id, window, cx);
-                            });
-                        })
-                });
-                core_pane::render_screen(
-                    selector("takeover"),
-                    core_pane::ScreenCopy::new(title, detail.into()),
-                    // Losing control, a new Controlling Client, and the end of a Session all happen
-                    // without any action here, so assistive technology announces them.
-                    true,
-                    core_pane::ScreenActions {
-                        primary: action,
-                        link: None,
-                        supplement: None,
-                    },
-                    status,
-                    pane.announcements(),
-                    cx,
-                )
-            }
             CorePaneScreen::Restored {
                 starting,
                 unconfirmed,
@@ -3939,21 +3835,6 @@ impl TabView {
             None => screen.into_any_element(),
         });
         WorkspacePaneSurface { screen, notice }
-    }
-
-    fn take_over_pane(&mut self, pane_id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(sync) = self
-            .binding
-            .view_mut(pane_id)
-            .map(crate::ui::core_pane::CorePaneView::take_over)
-        else {
-            return;
-        };
-        // Take Over waits disabled while the server answers, and a disabled control gives up
-        // focus. The screen keeps it, so the keyboard stays where the action was.
-        self.focus_screen(pane_id, window, cx);
-        self.apply_sync(pane_id, sync, window, cx);
-        cx.notify();
     }
 
     fn start_shell(&mut self, pane_id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
@@ -4590,7 +4471,6 @@ struct PaneCaption {
     zoomed: bool,
     attention: bool,
     has_multiple_panes: bool,
-    observed_by: Option<gpui::SharedString>,
     /// Present when a SpaceTerm Server owns the Pane, which changes what its controls offer.
     binding: Option<WorkspaceCaptionControls>,
     /// How much wider the Pane gets before it rests, while it grows into the layout. Its
@@ -4783,7 +4663,6 @@ fn render_pane_caption_content(
         attention,
         has_multiple_panes,
         binding,
-        observed_by,
         growing: _,
         edge,
         covered: _,
@@ -5053,23 +4932,6 @@ fn render_pane_caption_content(
                 ))
             },
         )
-        .when_some(observed_by, |row, label| {
-            row.child(whole(
-                edge,
-                div()
-                    .id(("pane-observers", pane_id.get()))
-                    .debug_selector(move || format!("pane-caption-observers-{}", pane_id.get()))
-                    .role(gpui::accesskit::Role::Label)
-                    .aria_label(label.clone())
-                    .ml(appearance.spacing(PANE_REPOSITORY_LEADING_GAP))
-                    .max_w(relative(0.5))
-                    .min_w_0()
-                    .flex_shrink_0()
-                    .truncate()
-                    .text_color(gpui_color(paint.secondary))
-                    .child(label),
-            ))
-        })
         .child(whole(
             edge,
             controls_slot.child(controls_clip.child(controls)),

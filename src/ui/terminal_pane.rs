@@ -228,7 +228,7 @@ pub(crate) enum TerminalPaneEvent {
         unread_count: u32,
     },
     Exited,
-    /// The server created work for this Pane's Controlling Client from this Pane's Terminal
+    /// The server created work for this Pane's Active Client from this Pane's Terminal
     /// Session, and asks to show it.
     Reveal(spaceterm_core::hierarchy::Placement),
 }

@@ -484,15 +484,6 @@ impl AttachmentPermit {
                 *size,
                 style.clone(),
             ),
-            Request::TakeOver {
-                target,
-                size,
-                style,
-            } => (
-                AttachmentClaim::TakeOver { target: *target },
-                *size,
-                style.clone(),
-            ),
             _ => return Ok(None),
         };
         self.attachments.release_pending(link)?;
@@ -656,7 +647,6 @@ mod tests {
                         current_directory: None,
                         repository_directory: None,
                         presentation: None,
-                        observers: Default::default(),
                         activity: None,
                         confirmed_directory: None,
                         creator: None,

@@ -1,4 +1,4 @@
-//! Pushes each claimed Pane's presentation and Pane events to the channel bound to its lease.
+//! Pushes each bound Pane's presentation and Pane events to the channel bound to each lease.
 //!
 //! A Terminal Session calls its subscription's notifier when it has something new: a screen,
 //! an exit, a client effect, a line state or an accessibility model. The notifier asks each
@@ -15,35 +15,39 @@ use spaceterm_core::connection::outbox::{
     FrameTicket, Outbox, OutboxError, Presentation, Presented, Semantics,
 };
 use spaceterm_core::diagnostics::TerminalCounters;
-use spaceterm_core::protocol::{self, Channel, Fatal, PaneEvent};
+use spaceterm_core::protocol::{Channel, Fatal, PaneEvent};
 use std::sync::Mutex;
 
 /// What a Pane holds for the channel bound to a lease.
 pub enum Observed {
     Live(Observation),
-    /// The lease no longer presents the Pane. `event` is the channel's last, after `last`.
+    /// The lease no longer presents the Pane. `event` is the channel's last, after `last` and
+    /// the channel's own Input serial that screen reflects.
     Gone {
-        last: Option<ScreenCapture>,
+        last: Option<(ScreenCapture, u32)>,
         event: PaneEvent,
     },
 }
 
 /// A live Pane's state, drained from its Terminal Session.
 pub struct Observation {
-    pub(crate) screen: Option<ScreenCapture>,
+    /// The current screen, and the channel's own Input serial it reflects.
+    pub(crate) screen: Option<(ScreenCapture, u32)>,
     /// Client effects raised under the current focus generation, oldest first.
     pub(crate) effects: Vec<pane::effects::Request>,
     pub(crate) line: pane::LineState,
     /// The semantic model at a revision the channel was not handed yet, while it demands one.
     pub(crate) accessibility: Option<Arc<dyn Semantics>>,
-    /// The Input serial the PTY accepted and the output it read. A change travels as a Pane
-    /// event when no screen does.
+    /// The channel's own Input serial the PTY accepted and the output it read. A change travels
+    /// as a Pane event when no screen does.
     pub(crate) progress: crate::terminal::session::Progress,
 }
 
 /// A captured screen waiting for credit. It owns its snapshot and is encoded on the I/O thread.
 struct ScreenPresentation {
     capture: ScreenCapture,
+    /// The channel's own Input serial the screen reflects.
+    input: u32,
     encoder: Arc<Mutex<ScreenEncoder>>,
     counters: Arc<TerminalCounters>,
 }
@@ -57,7 +61,7 @@ impl Presentation for ScreenPresentation {
             .encode(&self.capture, ticket.frame, ticket.base)?;
         self.counters.record_frame_published();
         Some(Presented {
-            input: self.capture.screen.input_serial,
+            input: self.input,
             update,
         })
     }
@@ -117,8 +121,8 @@ impl Publication {
         match observed {
             Observed::Live(observation) => self.live(observation),
             Observed::Gone { last, event } => {
-                if let Some(last) = &last {
-                    let _ = self.screen(last);
+                if let Some((last, input)) = &last {
+                    let _ = self.screen(last, *input);
                 }
                 let _ = self.deliver(self.outbox.end(self.channel, event));
                 false
@@ -145,7 +149,7 @@ impl Publication {
             open &= self.event(PaneEvent::Line(line));
         }
         let carried = match &screen {
-            Some(screen) => self.screen(screen),
+            Some((screen, input)) => self.screen(screen, *input),
             None => Ok(false),
         };
         open &= carried.is_ok();
@@ -156,7 +160,7 @@ impl Publication {
         // arrive in one observation. Send newer progress so delivery cannot wait on more output.
         let newer_input = screen
             .as_ref()
-            .is_some_and(|screen| screen.screen.input_serial < progress.input);
+            .is_some_and(|(_, input)| *input < progress.input);
         if std::mem::replace(&mut self.progress, progress) != progress
             && (carried == Ok(false) || newer_input)
         {
@@ -170,13 +174,14 @@ impl Publication {
 
     /// Presents `capture` if the channel is visible and has not been handed this screen.
     /// Returns whether it was presented, or `Err` when the connection can take no more.
-    fn screen(&mut self, capture: &ScreenCapture) -> Result<bool, ()> {
+    fn screen(&mut self, capture: &ScreenCapture, input: u32) -> Result<bool, ()> {
         if !self.visible || self.presented == Some(capture.generation) {
             return Ok(false);
         }
         self.presented = Some(capture.generation);
         let presentation = Box::new(ScreenPresentation {
             capture: capture.clone(),
+            input,
             encoder: Arc::clone(&self.encoder),
             counters: Arc::clone(&self.counters),
         });
@@ -205,22 +210,6 @@ impl Publication {
     }
 }
 
-/// The last event of a channel whose Pane another lease controls now.
-fn takeover(reply: Reply) -> PaneEvent {
-    match reply {
-        Reply::Takeover {
-            session_ended,
-            target,
-            controller,
-        } => PaneEvent::Takeover(protocol::Takeover {
-            session_ended,
-            target,
-            controller,
-        }),
-        _ => PaneEvent::Failed,
-    }
-}
-
 impl OwnedPane {
     /// The current screen, captured for a presentation that outlives the lock.
     pub(super) fn capture(&mut self) -> Option<ScreenCapture> {
@@ -232,35 +221,55 @@ impl OwnedPane {
         })
     }
 
-    /// Drains the Terminal Session for the controlling channel. Client effects are released
-    /// only under a focus generation the client sent.
-    pub(super) fn observe(&mut self) -> Observation {
+    /// Drains the Terminal Session for the channel bound at `index`. Client effects and
+    /// semantics go only to the Active Client's channel, and effects only under a focus
+    /// generation its client sent.
+    fn observe(&mut self, index: usize) -> Observation {
         // The Terminal Session drops demand it receives before its subscription, so each
         // observation asks again; a request the session already holds costs one lock.
         self.request_semantics();
         self.drain();
+        let active = self.active == Some(self.bindings[index].lease.control);
         let mut effects = Vec::new();
-        if self.focus_generation != 0 {
-            while let Some(request) = self.effects.next(self.focus_generation) {
+        let generation = self.bindings[index].focus_generation;
+        if active && generation != 0 {
+            while let Some(request) = self.effects.next(generation) {
                 effects.push(request);
             }
         }
+        let accessibility = if active {
+            self.accessibility.take_changed()
+        } else {
+            None
+        };
+        let screen = self.capture();
+        let mut progress = self.subscription.progress();
+        let serials = &mut self.bindings[index].serials;
+        let screen = screen.map(|capture| {
+            let input = serials.own(capture.screen.input_serial);
+            serials.advance(capture.screen.input_serial);
+            (capture, input)
+        });
+        progress.input = serials.own(progress.input);
         Observation {
-            screen: self.capture(),
+            screen,
             effects,
             line: self.subscription.line(),
-            accessibility: self.accessibility.take_changed(),
-            progress: self.subscription.progress(),
+            accessibility,
+            progress,
         }
     }
 
-    /// Applies a client `View`: the Terminal Session publishes only while visible, at the
-    /// declared frame rate. It builds semantic models only while visible and demanded.
-    pub(super) fn view(&mut self, visible: bool, max_hz: u8) {
-        if self.presentable != visible {
-            self.presentable = visible;
-            self.apply_presentable();
-            if visible {
+    /// Applies a client `View` from the binding at `index`: the Terminal Session publishes while
+    /// any client shows it, at the declared frame rate. It builds semantic models only while
+    /// visible and demanded.
+    fn view(&mut self, index: usize, visible: bool, max_hz: u8) {
+        let presentable = self.bindings.iter().any(|binding| binding.presentable);
+        self.bindings[index].presentable = visible;
+        self.apply_presentable();
+        let now = self.bindings.iter().any(|binding| binding.presentable);
+        if presentable != now {
+            if now {
                 self.request_semantics();
             } else {
                 self.runtime.end_core_accessibility_demand();
@@ -271,7 +280,7 @@ impl OwnedPane {
 
     /// Asks the Terminal Session for semantic models, while the visible channel demands them.
     pub(super) fn request_semantics(&self) {
-        if self.presentable
+        if self.bindings.iter().any(|binding| binding.presentable)
             && self.accessibility.demanded()
             && let Some(demand) = self.runtime.accessibility_demand_sender()
         {
@@ -295,14 +304,18 @@ impl CorePaneHost {
             };
             return Observed::Gone { last: None, event };
         };
-        if pane.lease != *lease || pane.device != Some(device) || !pane.connected {
-            let (target, controlling) = (pane.lease.into(), pane.device);
+        let Some(index) = pane
+            .bindings
+            .iter()
+            .position(|binding| binding.lease == *lease && binding.device == device)
+        else {
+            // The binding was released or its client detached the Workspace.
             return Observed::Gone {
                 last: None,
-                event: takeover(self.takeover(target, controlling, device)),
+                event: PaneEvent::Failed,
             };
-        }
-        let observation = pane.observe();
+        };
+        let observation = pane.observe(index);
         if pane.directory_failed {
             return Observed::Gone {
                 last: None,
@@ -353,30 +366,19 @@ impl CorePaneHost {
         metadata_changed || activity_changed
     }
 
-    /// Applies a client `View` to the Pane `lease` controls.
+    /// Applies a client `View` to the binding `lease`.
     pub(super) fn view(&mut self, lease: &Lease, visible: bool, max_hz: u8) {
         if let Some(pane) = &mut self.pane
-            && pane.lease == *lease
+            && let Some(index) = pane.bindings.iter().position(|b| b.lease == *lease)
         {
-            pane.view(visible, max_hz);
+            pane.view(index, visible, max_hz);
         }
     }
 
-    /// The channel bound to `lease` numbers its Input from 1 again.
-    pub(super) fn restart_input(&mut self, lease: &Lease) {
-        if let Some(pane) = &self.pane
-            && pane.lease == *lease
-        {
-            pane.runtime.restart_input_serials();
-        }
-    }
-
-    /// Marks the end of Input `serial` on the Pane `lease` controls.
+    /// Marks the end of Input `serial` of the binding `lease`.
     pub(super) fn input_written(&mut self, lease: &Lease, serial: u32) {
-        if let Some(pane) = &self.pane
-            && pane.lease == *lease
-        {
-            pane.runtime.note_input_serial(serial);
+        if let Some(pane) = &mut self.pane {
+            pane.input_written(lease, serial);
         }
     }
 }

@@ -55,7 +55,6 @@ pub fn stage<T, E: 'static>(stage: &'static str, result: std::result::Result<T, 
         let classification = match core {
             Some(CoreError::StaleControl) => "stale-control",
             Some(CoreError::Unsupported) => "unsupported",
-            Some(CoreError::Controlled) => "controlled-by-another-client",
             Some(CoreError::Protocol) => "transport-or-protocol",
             Some(CoreError::StorageUnavailable) => "storage-unavailable",
             Some(CoreError::UnsafeStorage) => "unsafe-storage",

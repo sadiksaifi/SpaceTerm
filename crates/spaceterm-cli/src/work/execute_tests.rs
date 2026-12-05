@@ -84,10 +84,6 @@ impl Read for Double {
                     id: None,
                     state: SessionStateLabel::NotStarted,
                 },
-                control: PaneControl {
-                    state: ControlState::None,
-                    client_name: None,
-                },
             })
             .collect())
     }
@@ -502,11 +498,7 @@ fn confirmed_pane_and_tab_closes_submit_only_the_original_review() {
 #[test]
 fn worktree_creation_returns_the_new_workspace_pinned_to_the_worktree() {
     use spaceterm_core::worktree::{Branch, BranchName, Branches, Operation, Settings};
-    for (agent, in_session, expected_control) in [
-        (true, false, "self"),
-        (false, true, "origin"),
-        (false, false, "unclaimed"),
-    ] {
+    for (agent, in_session) in [(true, false), (false, true), (false, false)] {
         {
             let initial = fixture().inventory;
             let mut updated = initial.clone();
@@ -580,7 +572,7 @@ fn worktree_creation_returns_the_new_workspace_pinned_to_the_worktree() {
                 })
             );
             assert_eq!(body["directory"], "/server/canonical/feature-new");
-            assert_eq!(body["control"], expected_control);
+            assert!(body.get("control").is_none());
             assert!(body.get("tab").is_none());
             assert_eq!(script.borrow().sent.len(), 1);
             let requested = match &script.borrow().sent[0] {

@@ -1004,22 +1004,17 @@ fn core_semantics_push_history_and_refuse_a_disconnected_or_replaced_lease() {
         after.topology.contains(&id),
         "reconnect must preserve retained row identities"
     );
-    let Reply::Attached { lease: taken } = host.request(
-        [2; 32],
-        [3; 32],
-        Request::TakeOver {
-            target: resumed.into(),
-            size: size(),
-            style: None,
-        },
-    ) else {
-        panic!("takeover failed");
+    // Another client's selection makes it Active, so only its channel receives semantics.
+    let Ok(Reply::Attached { lease: taken }) =
+        host.select([2; 32], [3; 32], true, false, Some(size()), None)
+    else {
+        panic!("another client binds");
     };
     assert_ne!(taken.control, resumed.control);
-    assert!(matches!(
-        demand(&mut host, resumed),
-        Reply::Refused(Refusal::Stale)
-    ));
+    assert!(
+        matches!(demand(&mut host, resumed), Reply::Unchanged),
+        "demand waits until the client is Active again"
+    );
     assert!(matches!(
         host.request(
             [1; 32],
@@ -1043,7 +1038,7 @@ fn idle(host: &mut CorePaneHost, lease: Lease) -> u64 {
         let Observed::Live(observation) = host.observe([1; 32], &lease) else {
             panic!("the Pane is live");
         };
-        let screen = observation.screen.map(|screen| screen.generation);
+        let screen = observation.screen.map(|(screen, _)| screen.generation);
         match quiet {
             Some((generation, since)) if Some(generation) == screen => {
                 if Instant::now().duration_since(since) > Duration::from_millis(500) {
@@ -1061,7 +1056,7 @@ fn screen_generation(host: &mut CorePaneHost, lease: Lease) -> Option<u64> {
     let Observed::Live(observation) = host.observe([1; 32], &lease) else {
         panic!("the Pane is live");
     };
-    observation.screen.map(|screen| screen.generation)
+    observation.screen.map(|(screen, _)| screen.generation)
 }
 
 /// An idle Pane's first demand builds its complete document without publishing a screen.

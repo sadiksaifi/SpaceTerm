@@ -2,13 +2,13 @@
 //!
 //! Every server-backed Pane shows the same screens, interruption notices, and action statuses, so
 //! their copy and composition live here once. The surfaces are deliberately plain: a screen replaces the Pane outright, so nothing of a former
-//! shell's output paints or reaches assistive technology after another client takes control or the
-//! server restarts.
+//! shell's output paints or reaches assistive technology after its Session ended or the server
+//! restarted.
 
 use crate::machine_connection::CoreError;
 use gpui::prelude::*;
 use gpui::{AnyElement, App, SharedString, Stateful, div};
-use spaceterm_core::pane::{SessionEnd, control::Controller};
+use spaceterm_core::pane::SessionEnd;
 use spaceterm_ui::{
     Button, ButtonSize, ButtonVariant, FloatingRole, Icon, IconName, ProgressRing, ProgressSize,
     ProgressState,
@@ -26,45 +26,16 @@ use super::chrome_icons::IconRole;
 use super::chrome_typography::{ChromeTextStyleExt as _, TextRole};
 use super::terminal_pane::StatusIntent;
 
-/// What the window knows while it cannot ask the server who controls the Pane: only that this
-/// window does not.
-pub(crate) const TAKEOVER_TITLE: &str = "Take Over to Continue";
-pub(crate) const TAKEOVER_DETAIL: &str = "Take Over to type and resize here.";
-pub(crate) const UNCONTROLLED_TITLE: &str = "No Client Controls This Pane";
-/// The detail wherever this window may take over a Pane no other client holds.
-pub(crate) const TAKEOVER_THIS_PANE_DETAIL: &str = "Take Over to type and resize this Pane.";
-pub(crate) const TAKEOVER_FAILED_DETAIL: &str = "Take Over is available once SpaceTerm connects.";
-/// The Takeover Screen's title and detail while it offers Take Over, naming the Controlling Client
-/// the server reported. `None` means the server has not said, so the screen claims only what this
-/// window knows.
-pub(crate) fn takeover_copy(controller: Option<&Controller>) -> (SharedString, &'static str) {
-    match controller {
-        Some(Controller::Client {
-            name,
-            this_client: false,
-        }) => (
-            format!("Controlled by {}", name.as_str()).into(),
-            TAKEOVER_DETAIL,
-        ),
-        Some(Controller::Client {
-            this_client: true, ..
-        }) => (TAKEOVER_TITLE.into(), TAKEOVER_THIS_PANE_DETAIL),
-        Some(Controller::Nobody) => (UNCONTROLLED_TITLE.into(), TAKEOVER_THIS_PANE_DETAIL),
-        None => (TAKEOVER_TITLE.into(), TAKEOVER_DETAIL),
-    }
-}
 /// The notice a Pane of a server this client is not connected to shows. Only connecting the
 /// server's Saved Connection reaches the Pane again.
 pub(crate) const OFFLINE_TITLE: &str = "Machine Not Connected";
 pub(crate) const OFFLINE_DETAIL: &str = "Connect to this machine in Settings to use this Pane.";
 pub(crate) const SESSION_ENDED_TITLE: &str = "Session Ended";
 pub(crate) const SESSION_ENDED_DETAIL: &str = "This Terminal Session is no longer available.";
-pub(crate) const TAKING_OVER: &str = "Taking Over…";
 pub(crate) const CLOSE_PANE: &str = "Close Pane";
-pub(crate) const TAKE_OVER_UNCONFIRMED: &str = "Take Over was not confirmed.";
 pub(crate) const RESTORED_TITLE: &str = "SpaceTerm Core Restarted";
-/// End All Sessions ended this Pane's shell and cleared its output. The Pane, its Tab, and its
-/// control stay, so only an explicit start brings a shell back.
+/// End All Sessions ended this Pane's shell and cleared its output. The Pane and its Tab stay, so
+/// only an explicit start brings a shell back.
 pub(crate) const ENDED_DETAIL: &str =
     "End All Sessions ended this Pane\u{2019}s Terminal Session and cleared its output.";
 /// A signal ended the shell. The server keeps no signal name, because it is native text.
@@ -903,7 +874,7 @@ pub(crate) use connection::{
 mod connection {
     use std::sync::Arc;
 
-    use super::{Controller, Dormant, ScreenAnnouncements, SessionEnd};
+    use super::{Dormant, ScreenAnnouncements, SessionEnd};
     use crate::machine_connection::CoreError;
     use crate::terminal::core_session::restart::CoreRestart;
     use crate::terminal::core_session::{CorePaneState, CorePaneStatus};
@@ -911,7 +882,7 @@ mod connection {
     /// What a Pane needs from the server connection behind it.
     ///
     /// Only an explicit request reaches the server through this: rendering, reconciliation, and
-    /// reconnection never select, take over, or start a shell.
+    /// reconnection never select or start a shell.
     pub(crate) trait MachinePaneConnection: Send + Sync {
         fn status(&self) -> CorePaneStatus;
 
@@ -961,31 +932,25 @@ mod connection {
         fn startup_pending(&self) -> bool {
             matches!(
                 self.status(),
-                CorePaneStatus::Connecting
-                    | CorePaneStatus::TakingOver
-                    | CorePaneStatus::Reconnecting
+                CorePaneStatus::Connecting | CorePaneStatus::Reconnecting
             )
         }
-
-        /// Who controlled the Pane when the server last offered Take Over, if it ever did.
-        fn controller(&self) -> Option<Controller>;
 
         /// Hints `hint` now and whenever what [`CorePaneView::sync`] reads may have changed,
         /// so a view reads the connection only then.
         fn observe(&self, hint: async_channel::Sender<()>);
 
         /// Why the Pane's Session ended while nobody has started a new one, as the server last
-        /// said, including while the control grant belongs to another client.
+        /// said.
         fn session_end(&self) -> Option<SessionEnd> {
             None
         }
 
         /// Identifies the connection that last supplied an authoritative screen. It changes when a
-        /// new connection reaches the Terminal Session and when another client takes control, and
-        /// it outlives any status the Pane misses.
+        /// new connection reaches the Terminal Session, and it outlives any status the Pane misses.
         fn connection_generation(&self) -> u64;
 
-        /// Asks the server for this Pane, which starts or acquires only this Pane.
+        /// Asks the server for this Pane, which starts only this Pane.
         fn select(&self);
 
         /// Whether this Pane is the Focused Pane of the Tab and Workspace the person has open.
@@ -1031,15 +996,12 @@ mod connection {
         /// Leaves this client's view of the Pane for the next window that presents it.
         fn retain_view(&self) {}
 
-        /// Starts this client's exact new Pane after membership binds, without acquiring control
-        /// or authorizing a retained shell after a server restart.
+        /// Starts this client's exact new Pane after membership binds, without authorizing a
+        /// retained shell after a server restart.
         fn start_created(&self) {}
 
         /// Asks for a reconnection attempt now instead of at the next automatic one.
         fn retry(&self);
-
-        /// Asks the server to make this client the Controlling Client.
-        fn take_over(&self);
 
         /// Asks the server to start a fresh shell in a Pane retained across a server restart.
         fn start_restored(&self);
@@ -1090,10 +1052,6 @@ mod connection {
 
         fn startup_pending(&self) -> bool {
             Self::startup_pending(self)
-        }
-
-        fn controller(&self) -> Option<Controller> {
-            Self::controller(self)
         }
 
         fn observe(&self, hint: async_channel::Sender<()>) {
@@ -1156,10 +1114,6 @@ mod connection {
             Self::retry(self);
         }
 
-        fn take_over(&self) {
-            Self::take_over(self);
-        }
-
         fn start_restored(&self) {
             Self::start_restored(self);
         }
@@ -1188,19 +1142,9 @@ mod connection {
     /// What a server-backed Pane presents in place of its terminal, if anything.
     #[derive(Clone, Debug, PartialEq, Eq)]
     pub(crate) enum CorePaneScreen {
-        /// Another client is the Controlling Client. `offered` is whether Take Over can be asked
-        /// for now; `ended` means the Terminal Session ended while the other client held it.
-        /// `controller` is who the server last said controls the Pane, while that still holds.
-        Takeover {
-            taking_over: bool,
-            unconfirmed: bool,
-            offered: bool,
-            ended: bool,
-            controller: Option<Controller>,
-        },
         /// The Pane kept its place and lost its shell: the server restarted, or `ended` says why
         /// its Session ended. Either way only an explicit start brings a shell back. Every client
-        /// sees an ended Session the same way, whichever client holds its control grant.
+        /// sees an ended Session the same way.
         Restored {
             starting: bool,
             unconfirmed: bool,
@@ -1231,7 +1175,7 @@ mod connection {
     /// One Pane's view of its server connection: the last status read, and the screen that
     /// replaces the Pane while no authoritative shell output belongs to this client.
     ///
-    /// An unanswered Take Over or Start New Shell is claimed by nobody, and a screen stays through
+    /// An unanswered Start New Shell is claimed by nobody, and a screen stays through
     /// interruptions until a fresh screen arrives for this client.
     pub(crate) struct CorePaneView {
         announcements: ScreenAnnouncements,
@@ -1268,11 +1212,8 @@ mod connection {
         deadline_hint: Option<async_channel::Sender<()>>,
         /// The Pane's Machine, which a protocol refusal names.
         machine_name: gpui::SharedString,
-        controller: Option<Controller>,
         session_end: Option<SessionEnd>,
         generation: u64,
-        takeover_shown: bool,
-        take_over_unconfirmed: bool,
         dormant: Option<Dormant>,
         start_pending: bool,
         start_unconfirmed: bool,
@@ -1330,12 +1271,9 @@ mod connection {
                 session_ran: None,
                 deadline_hint: None,
                 machine_name: gpui::SharedString::default(),
-                controller: connection.controller(),
                 session_end: connection.session_end(),
                 generation: connection.connection_generation(),
                 connection: Arc::clone(&connection),
-                takeover_shown: false,
-                take_over_unconfirmed: false,
                 dormant: None,
                 start_pending: false,
                 start_unconfirmed: false,
@@ -1398,10 +1336,7 @@ mod connection {
         /// waits for [`Self::classify`], which its Tab calls [`CLASSIFY_LIMIT`] after the loss,
         /// so a Stop or Restart SpaceTerm Core announces meanwhile never reads as one.
         fn read_interruption(&mut self, status: CorePaneStatus) -> bool {
-            let lost = matches!(
-                status,
-                CorePaneStatus::Reconnecting | CorePaneStatus::TakeoverReconnecting
-            );
+            let lost = status == CorePaneStatus::Reconnecting;
             // The connection's own generation says whether it recovered in between, which a
             // reading that missed the recovery can't see in the status alone.
             let generation = self.connection.connection_generation();
@@ -1437,8 +1372,8 @@ mod connection {
             }
         }
 
-        /// Asks the server for this Pane, which starts or acquires only this Pane. Only an
-        /// explicit Pane selection or Tab opening calls it; rendering and reconciliation never do.
+        /// Asks the server for this Pane, which starts only this Pane. Only an explicit Pane
+        /// selection or Tab opening calls it; rendering and reconciliation never do.
         pub(crate) fn select(&mut self) {
             self.selecting = self.status == CorePaneStatus::Restored
                 && self.session_end.is_none()
@@ -1476,7 +1411,6 @@ mod connection {
             let generation = self.connection.connection_generation();
             let generation_changed = generation != self.generation;
             let progress = self.connection.directory_progress();
-            let controller = self.connection.controller();
             let session_end = self.connection.session_end();
             let start_unknown = self.connection.start_unconfirmed();
             // A selection waits only while the Pane stays restored on the same connection.
@@ -1489,7 +1423,6 @@ mod connection {
                 && !failure_changed
                 && !generation_changed
                 && progress == self.directory_progress
-                && controller == self.controller
                 && session_end == self.session_end
                 && start_unknown == self.start_unknown
             {
@@ -1507,21 +1440,7 @@ mod connection {
             }
             self.start_unknown = start_unknown;
             self.directory_progress = progress;
-            self.controller = controller;
             self.session_end = session_end;
-            // Take Over that returns to the Takeover Screen on the same connection generation is
-            // unconfirmed: the server may have refused it, or committed it and lost the reply.
-            // A new generation means this client held control and another client took it since.
-            if self.status == CorePaneStatus::TakingOver
-                && matches!(
-                    status,
-                    CorePaneStatus::Takeover
-                        | CorePaneStatus::TakeoverReconnecting
-                        | CorePaneStatus::TakeoverFailed(_)
-                )
-            {
-                self.take_over_unconfirmed = !generation_changed;
-            }
             // A new connection that still finds the Pane dormant never received the start, or
             // lost its answer. The Pane claims neither and offers Start New Shell again.
             if self.start_pending
@@ -1546,8 +1465,6 @@ mod connection {
                 self.session_ran = Some(self.running_version.clone());
                 self.announced = self.restart.clone();
                 self.announcements = ScreenAnnouncements::default();
-                self.takeover_shown = false;
-                self.take_over_unconfirmed = false;
                 self.dormant = None;
                 self.start_pending = false;
                 self.start_unconfirmed = false;
@@ -1555,29 +1472,6 @@ mod connection {
                 self.check_unanswered = false;
             }
             let entering_dormant = self.apply_dormancy();
-            // Another client controls the Pane, so this client forgets what it showed. Neither an
-            // interruption nor a Take Over in progress reveals that screen again.
-            let entering_takeover = !self.takeover_shown
-                && matches!(
-                    self.status,
-                    CorePaneStatus::Takeover
-                        | CorePaneStatus::TakeoverReconnecting
-                        | CorePaneStatus::TakeoverFailed(_)
-                        | CorePaneStatus::TakingOver
-                );
-            let controlled_elsewhere = matches!(
-                self.status,
-                CorePaneStatus::Takeover
-                    | CorePaneStatus::TakeoverReconnecting
-                    | CorePaneStatus::TakeoverFailed(_)
-            );
-            if entering_takeover {
-                self.takeover_shown = true;
-                // Another client started the shell, so nothing here waits to start it.
-                self.dormant = None;
-                self.start_pending = false;
-                self.start_unconfirmed = false;
-            }
             // A start in flight that meets an interruption has lost its answer, whether a click or
             // a first selection sent it. The Pane says so through checks and reconnects until the
             // server settles the start.
@@ -1592,21 +1486,15 @@ mod connection {
                 && self.start_unknown
                 && matches!(
                     self.status,
-                    CorePaneStatus::Reconnecting
-                        | CorePaneStatus::TakeoverReconnecting
-                        | CorePaneStatus::Failed(_)
-                        | CorePaneStatus::TakeoverFailed(_)
+                    CorePaneStatus::Reconnecting | CorePaneStatus::Failed(_)
                 );
             if entering_unknown {
                 self.unknown_shown = true;
             }
             CorePaneSync {
                 changed: false,
-                clear_presentation: entering_takeover
-                    || controlled_elsewhere
-                    || self.dormant.is_some()
-                    || self.unknown_shown,
-                entering_screen: entering_takeover || entering_dormant || entering_unknown,
+                clear_presentation: self.dormant.is_some() || self.unknown_shown,
+                entering_screen: entering_dormant || entering_unknown,
                 interrupted: self.status != CorePaneStatus::Connected,
             }
         }
@@ -1636,14 +1524,7 @@ mod connection {
                 self.start_unconfirmed = false;
             }
             self.dormant = Some(dormant);
-            self.takeover_shown = false;
-            self.take_over_unconfirmed = false;
             entering
-        }
-
-        /// The Session ended while another client controlled it, so nothing remains to take over.
-        pub(crate) fn session_ended(&self) -> bool {
-            self.status == CorePaneStatus::TakeoverFailed(CoreError::SessionUnavailable)
         }
 
         /// A restart that ended this Pane's Terminal Session names how it went. A Pane this view
@@ -1752,32 +1633,7 @@ mod connection {
                     },
                 });
             }
-            let taking_over = self.status == CorePaneStatus::TakingOver;
-            let offered = self.can_take_over();
-            // Nothing runs to take over in an ended Session, so this client sees the same Session
-            // Ended screen as the one holding its grant, and its Start Session takes over.
-            if let Some(end) = self.ended_elsewhere() {
-                return Some(CorePaneScreen::Restored {
-                    starting: taking_over || self.connection.start_waiting(),
-                    unconfirmed: self.take_over_unconfirmed && self.restart.is_none(),
-                    offered: self.can_start_shell(),
-                    ended: Some(end),
-                });
-            }
-            self.takeover_shown.then(|| CorePaneScreen::Takeover {
-                taking_over,
-                unconfirmed: self.take_over_unconfirmed && !self.session_ended(),
-                offered,
-                ended: self.session_ended(),
-                // An interrupted connection cannot say who controls the Pane now.
-                controller: self.controller.clone().filter(|_| offered || taking_over),
-            })
-        }
-
-        /// Why the Session ended while another client holds the Pane's control grant.
-        fn ended_elsewhere(&self) -> Option<SessionEnd> {
-            self.session_end
-                .filter(|_| self.takeover_shown && !self.session_ended())
+            None
         }
 
         fn starting_shell(&self) -> bool {
@@ -1798,13 +1654,6 @@ mod connection {
         }
 
         pub(crate) fn can_start_shell(&self) -> bool {
-            if self.ended_elsewhere().is_some() {
-                return self.can_take_over()
-                    || (self.status == CorePaneStatus::TakeoverReconnecting
-                        && !self.start_unknown
-                        && !self.connection.start_waiting()
-                        && !self.start_pending);
-            }
             !self.start_unknown
                 && !self.connection.start_waiting()
                 && (matches!(
@@ -1827,10 +1676,6 @@ mod connection {
             Arc::clone(&self.connection)
         }
 
-        pub(crate) fn can_take_over(&self) -> bool {
-            self.status == CorePaneStatus::Takeover && !self.start_unknown
-        }
-
         /// The interruption notice's title, detail, and intent, or `None` while nothing
         /// interrupts the Pane. A screen that explains the state itself reports no notice.
         pub(crate) fn notice(
@@ -1845,23 +1690,15 @@ mod connection {
             match self.status {
                 // A confirmed Stop ends the connection on purpose. Input stays paused and nothing
                 // says reconnecting; the stopped state follows once the Core is gone.
-                CorePaneStatus::Reconnecting | CorePaneStatus::TakeoverReconnecting
-                    if self.stopping || !self.interrupted =>
-                {
-                    None
-                }
-                CorePaneStatus::Reconnecting | CorePaneStatus::TakeoverReconnecting => Some((
+                CorePaneStatus::Reconnecting if self.stopping || !self.interrupted => None,
+                CorePaneStatus::Reconnecting => Some((
                     SharedString::new_static("Reconnecting…"),
                     // The screen explains the unconfirmed start and offers its check, so the notice
                     // adds only what reconnecting does.
                     SharedString::new_static(if self.unknown_shown {
                         "SpaceTerm checks whether the shell started after reconnecting."
-                    } else if self.ended_elsewhere().is_some()
-                        || matches!(self.dormant, Some(Dormant::Restored | Dormant::Ended(_)))
-                    {
+                    } else if matches!(self.dormant, Some(Dormant::Restored | Dormant::Ended(_))) {
                         "Start Session waits for SpaceTerm Core to reconnect."
-                    } else if self.takeover_shown {
-                        "Take Over is available after reconnection."
                     } else if self.dormant.is_some() {
                         "No shell is running."
                     } else {
@@ -1875,19 +1712,17 @@ mod connection {
                     super::StatusIntent::Warning,
                 )),
                 // The screen replacing the Pane says what happened, and nothing here repairs it.
-                CorePaneStatus::TakeoverFailed(_) if self.session_ended() => None,
                 CorePaneStatus::Failed(CoreError::DirectoryUnavailable)
                     if self.dormant == Some(Dormant::DirectoryUnavailable) =>
                 {
                     None
                 }
-                CorePaneStatus::Failed(CoreError::Stopped)
-                | CorePaneStatus::TakeoverFailed(CoreError::Stopped) => Some((
+                CorePaneStatus::Failed(CoreError::Stopped) => Some((
                     SharedString::new_static("SpaceTerm Core Stopped"),
                     SharedString::new_static("The programs in this Pane ended."),
                     super::StatusIntent::Warning,
                 )),
-                CorePaneStatus::Failed(error) | CorePaneStatus::TakeoverFailed(error) => {
+                CorePaneStatus::Failed(error) => {
                     let (title, mut cause) = super::failure_copy(error);
                     // A protocol refusal names the side that is too old (ADR 0035).
                     if let CoreError::IncompatibleProtocol(incompatible) = error
@@ -1925,12 +1760,8 @@ mod connection {
 
         /// What becomes of the Pane once SpaceTerm connects, after it stopped reconnecting.
         fn after_reconnecting(&self) -> &'static str {
-            if self.ended_elsewhere().is_some()
-                || matches!(self.dormant, Some(Dormant::Restored | Dormant::Ended(_)))
-            {
+            if matches!(self.dormant, Some(Dormant::Restored | Dormant::Ended(_))) {
                 "Choose Try Again to reconnect, then Start Session to open a shell."
-            } else if self.takeover_shown {
-                "Choose Try Again to reconnect, then Take Over to use this Pane."
             } else if self.dormant.is_some() {
                 "No shell is running in this Pane. Choose Try Again to reconnect."
             } else {
@@ -1941,8 +1772,7 @@ mod connection {
         /// The protocol refusal that blocks this Pane until SpaceTerm or its Core updates.
         pub(crate) fn blocked(&self) -> Option<spaceterm_core::protocol::version::Incompatible> {
             match self.status {
-                CorePaneStatus::Failed(CoreError::IncompatibleProtocol(incompatible))
-                | CorePaneStatus::TakeoverFailed(CoreError::IncompatibleProtocol(incompatible)) => {
+                CorePaneStatus::Failed(CoreError::IncompatibleProtocol(incompatible)) => {
                     Some(incompatible)
                 }
                 _ => None,
@@ -1951,11 +1781,7 @@ mod connection {
 
         /// Whether the person stopped the server behind this Pane, which only Start reverses.
         pub(crate) fn core_stopped(&self) -> bool {
-            matches!(
-                self.status,
-                CorePaneStatus::Failed(CoreError::Stopped)
-                    | CorePaneStatus::TakeoverFailed(CoreError::Stopped)
-            )
+            self.status == CorePaneStatus::Failed(CoreError::Stopped)
         }
 
         /// Whether a person can ask for a connection attempt now. A stopped server offers
@@ -1966,13 +1792,9 @@ mod connection {
                 != CorePaneStatus::Failed(CoreError::DirectoryUnavailable)
                 && matches!(
                     self.status,
-                    CorePaneStatus::Reconnecting
-                        | CorePaneStatus::TakeoverReconnecting
-                        | CorePaneStatus::TakeoverFailed(_)
-                        | CorePaneStatus::Failed(_)
+                    CorePaneStatus::Reconnecting | CorePaneStatus::Failed(_)
                 );
-            !self.session_ended()
-                && !self.core_stopped()
+            !self.core_stopped()
                 && !self.check_pending
                 && (interrupted || self.unknown_shown)
         }
@@ -1985,7 +1807,7 @@ mod connection {
 
         /// Connects again once the server behind this Pane runs again, after the person started
         /// it or turned it on in Login Items. The connection keeps its mode, so the server says
-        /// what became of the Pane; nothing takes control or starts a shell. A connected Pane, or
+        /// what became of the Pane; nothing starts a shell. A connected Pane, or
         /// one that only a directory repair or the person can recover, is left alone.
         pub(crate) fn core_started(&mut self) -> CorePaneSync {
             if !self.core_stopped() && !self.can_retry() {
@@ -2012,21 +1834,7 @@ mod connection {
             sync
         }
 
-        pub(crate) fn take_over(&mut self) -> CorePaneSync {
-            if !self.can_take_over() {
-                return CorePaneSync::default();
-            }
-            self.take_over_unconfirmed = false;
-            self.connection.take_over();
-            let mut sync = self.sync();
-            sync.changed = true;
-            sync
-        }
-
         pub(crate) fn start_shell(&mut self) -> CorePaneSync {
-            if self.ended_elsewhere().is_some() && self.can_take_over() {
-                return self.take_over();
-            }
             if !self.can_start_shell() {
                 return CorePaneSync::default();
             }
