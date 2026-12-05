@@ -389,26 +389,37 @@ class PaneCompatibilityTests(unittest.TestCase):
 
     def test_after_a_state_refusal_the_core_keeps_serving_this_commits_cli(self):
         class Core:
-            def __init__(self, exits):
-                self.exits = exits
+            def __init__(self, exited=False):
+                self.exited = exited
 
             def poll(self):
-                return self.exits.pop(0) if self.exits else None
+                return 1 if self.exited else None
 
+        live = {"status": "ok", "data": {"terminal_counters": {"sessions": 0}}}
+        # An offline read is ok but carries no counters, so it proves no live lane.
+        offline = {"status": "ok", "data": {"terminal_counters": None}}
         with (
             patch(
-                "spaceterm_tasks.compatibility._outcome", side_effect=["service_busy", "ok"]
-            ) as outcome,
+                "spaceterm_tasks.compatibility._envelope",
+                side_effect=[TaskError("busy"), offline, live],
+            ) as envelope,
             patch("spaceterm_tasks.compatibility.time.sleep"),
         ):
-            still_serving("client", {}, Core([]))
-        self.assertEqual(outcome.call_count, 2)
-        with patch("spaceterm_tasks.compatibility._outcome", return_value="core_unavailable"):
+            still_serving("client", {}, Core())
+        self.assertEqual(envelope.call_count, 3)
+        with patch("spaceterm_tasks.compatibility._envelope", return_value=offline):
             with self.assertRaises(TaskError):
-                still_serving("client", {}, Core([1]))
-        with patch("spaceterm_tasks.compatibility._outcome", return_value="ok"):
+                still_serving("client", {}, Core(exited=True))
+        with patch("spaceterm_tasks.compatibility._envelope", return_value=live):
             with self.assertRaises(TaskError):
-                still_serving("client", {}, Core([1]))
+                still_serving("client", {}, Core(exited=True))
+        with (
+            patch("spaceterm_tasks.compatibility._envelope", return_value=offline),
+            patch("spaceterm_tasks.compatibility.time.sleep"),
+            patch("spaceterm_tasks.compatibility.time.monotonic", side_effect=[0, 1, 100]),
+        ):
+            with self.assertRaises(TaskError):
+                still_serving("client", {}, Core())
 
     def test_an_incompatible_work_peer_is_not_sent_pane_commands(self):
         with (

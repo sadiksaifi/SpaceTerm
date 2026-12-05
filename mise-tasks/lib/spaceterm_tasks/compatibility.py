@@ -354,14 +354,22 @@ def exercise(client, environment, allowed, core=None):
 
 def still_serving(client, environment, core):
     """Require this commit's Core, after that release's CLI refused the CLI state it migrated,
-    to keep running and admit this commit's `client` on the service lane."""
+    to keep running and admit this commit's `client` on the service lane.
+
+    `status` falls back to an offline read when the lane does not answer, so only Terminal
+    Diagnostics counters, which a live lane alone reports, prove the Core answered.
+    """
     deadline = time.monotonic() + STARTUP
-    while (outcome := _outcome(client, ["status"], environment)) != "ok":
+    while True:
+        try:
+            data = _envelope(client, ["status"], environment).get("data") or {}
+        except TaskError:
+            data = {}
+        if data.get("terminal_counters") is not None and core.poll() is None:
+            return
         if core.poll() is not None or time.monotonic() >= deadline:
-            raise TaskError(f"this commit's status ended in {outcome}")
+            raise TaskError("this commit's Core did not admit this commit's status on its lane")
         time.sleep(0.25)
-    if core.poll() is not None:
-        raise TaskError("this commit's Core stopped after it migrated the CLI state")
 
 
 def exercise_terminal(client, environment):
