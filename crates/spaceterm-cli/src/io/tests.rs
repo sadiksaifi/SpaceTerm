@@ -518,10 +518,11 @@ fn share_panes_without_resizing_and_end_sessions() {
     let observed = read::read(&agent, &target, &read_args(&[]), Deadline::after(None));
     let screen = observed.data.unwrap().rows.unwrap().screen.unwrap();
     let columns = screen.size.columns;
+    // A whole command leaves the prompt empty again for the next run.
     let typed = send::send(
         &agent,
         &target,
-        &send_args(&["x"]),
+        &send_args(&["true", "--enter"]),
         &mut std::io::empty(),
         Deadline::after(None),
     );
