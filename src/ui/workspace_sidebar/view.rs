@@ -499,6 +499,13 @@ impl WorkspaceSidebar {
             Some(machine) => format!("{machine}, {detail}").into(),
             None => detail.clone(),
         };
+        // A missing Worktree is read out with the row, as line 2 shows it.
+        let target_detail: SharedString = match &repository {
+            Some(badge @ crate::repository_status::presentation::SidebarBadge::Missing) => {
+                format!("{target_detail}, {}", badge.text()).into()
+            }
+            _ => target_detail,
+        };
         let on_machine = machine
             .as_ref()
             .map_or_else(String::new, |machine| format!(" on {machine}"));
