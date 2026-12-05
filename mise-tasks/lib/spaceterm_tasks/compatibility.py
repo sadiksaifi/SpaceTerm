@@ -157,7 +157,7 @@ def candidate_tag(published=release_floor.published_releases):
 LANES = {"list": "work", "status": "service"}
 
 
-def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS):
+def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS, *, older_state=False):
     """The outcome ADR 0035 allows each command of a pair, from both builds' `protocols` and
     the previous majors this commit's client speaks.
 
@@ -166,6 +166,10 @@ def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS):
     old. Work 2 keeps no work 1 code (ADR 0067), so a work 1 Core refuses this commit's CLI as
     the older side. An outcome is `ok`, or `cli_too_old` or `core_too_old` for an
     `incompatible_protocol` refusal that names that side as the older one.
+
+    `older_state` says the release writes an older CLI state generation than this commit. This
+    commit's Core migrates the CLI state of the pair's one account at startup, so that
+    release's CLI refuses it as `incompatible_state` before either protocol.
     """
     allowed = {}
     for command, lane in LANES.items():
@@ -178,7 +182,21 @@ def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS):
             allowed[command] = "ok" if previous[lane] == theirs else "core_too_old"
         else:
             allowed[command] = "cli_too_old"
+    if candidate == "core" and older_state:
+        return dict.fromkeys(LANES, "incompatible_state")
     return allowed
+
+
+def older_cli_state(tag, root=ROOT):
+    """Whether published release `tag` writes an older CLI state generation than this commit."""
+    released = release_floor.released(tag[1:], root)
+    if released is None:
+        raise TaskError("a paired release declares its Data Generations")
+    try:
+        mine = release_floor.generations((Path(root) / release_floor.SOURCE).read_text())
+    except OSError:
+        raise TaskError("the Data Generation source is unavailable") from None
+    return released["CLI_STATE"][1] < mine["CLI_STATE"][1]
 
 
 def pair(tag, candidate, *, release_tag=None):
@@ -189,7 +207,8 @@ def pair(tag, candidate, *, release_tag=None):
     with tempfile.TemporaryDirectory(prefix="spaceterm-compatibility-") as temporary:
         directory = Path(temporary)
         published, protocols = fetch(tag, directory / "release")
-        allowed = expected(candidate, protocols)
+        older_state = candidate == "core" and older_cli_state(tag)
+        allowed = expected(candidate, protocols, older_state=older_state)
         built = build_candidate(release_tag or candidate_tag(), directory / "candidate")
         environment = _environment(directory / "account")
         if candidate == "client":
@@ -199,6 +218,8 @@ def pair(tag, candidate, *, release_tag=None):
             set_up_account(environment)
             with _serving(built, environment, directory / "core.log") as core:
                 exercise(published / "bin/spaceterm", environment, allowed, core)
+                if older_state:
+                    still_serving(built, environment, core)
     print(f"This commit's {candidate} and {tag} behave as ADR 0035 requires.")
 
 
@@ -329,6 +350,26 @@ def exercise(client, environment, allowed, core=None):
         raise TaskError(f"the client's status ended in {outcome}")
     if allowed["list"] == "ok":
         exercise_terminal(client, environment)
+
+
+def still_serving(client, environment, core):
+    """Require this commit's Core, after that release's CLI refused the CLI state it migrated,
+    to keep running and admit this commit's `client` on the service lane.
+
+    `status` falls back to an offline read when the lane does not answer, so only Terminal
+    Diagnostics counters, which a live lane alone reports, prove the Core answered.
+    """
+    deadline = time.monotonic() + STARTUP
+    while True:
+        try:
+            data = _envelope(client, ["status"], environment).get("data") or {}
+        except TaskError:
+            data = {}
+        if data.get("terminal_counters") is not None and core.poll() is None:
+            return
+        if core.poll() is not None or time.monotonic() >= deadline:
+            raise TaskError("this commit's Core did not admit this commit's status on its lane")
+        time.sleep(0.25)
 
 
 def exercise_terminal(client, environment):

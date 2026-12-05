@@ -5,14 +5,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from spaceterm_tasks import TaskError
+from spaceterm_tasks import TaskError, release_floor
 from spaceterm_tasks.compatibility import (
     PROTOCOLS,
     candidate_tag,
     exercise,
     expected,
+    older_cli_state,
     plan,
     restart_into,
+    still_serving,
     verdict,
 )
 from spaceterm_tasks.core_package import previous_majors
@@ -248,6 +250,53 @@ class CompatibilityPlanTests(unittest.TestCase):
             {"list": "ok", "status": "ok"},
         )
 
+    def test_that_releases_cli_refuses_this_commits_newer_cli_state_before_either_protocol(self):
+        def protocols(work, service):
+            return {"work": {"major": work, "minor": 0}, "service": {"major": service, "minor": 4}}
+
+        current = protocols(2, 2)
+        previous = {"work": None, "service": 1}
+        refused = {"list": "incompatible_state", "status": "incompatible_state"}
+        for release in (protocols(1, 1), protocols(2, 2)):
+            with self.subTest(release=release):
+                self.assertEqual(
+                    expected("core", release, current, previous, older_state=True), refused
+                )
+        # This commit's CLI migrates the older state itself, so its pairs keep the protocol rule.
+        self.assertEqual(
+            expected("client", protocols(1, 1), current, previous, older_state=True),
+            {"list": "core_too_old", "status": "ok"},
+        )
+        # The protocol window still applies first.
+        with self.assertRaises(TaskError):
+            expected("core", protocols(3, 2), current, previous, older_state=True)
+
+    def test_a_release_writes_older_cli_state_only_below_this_commits_generation(self):
+        def source(cli_state):
+            return "".join(
+                f"pub const {name}: Generations = Generations {{ oldest: 1, current: {value} }};\n"
+                for name, value in (
+                    ("CORE_DATA", 3),
+                    ("CLI_STATE", cli_state),
+                    ("DESKTOP_CONFIG", 3),
+                    ("DESKTOP_STATE", 3),
+                )
+            )
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            declared = root / release_floor.SOURCE
+            declared.parent.mkdir(parents=True)
+            declared.write_text(source(2))
+            for released, older in ((1, True), (2, False)):
+                generations = release_floor.generations(source(released))
+                with self.subTest(released=released):
+                    with patch.object(release_floor, "released", return_value=generations):
+                        self.assertEqual(older_cli_state("v0.13.1", root), older)
+            with patch.object(release_floor, "released", return_value=None):
+                with self.assertRaises(TaskError):
+                    older_cli_state("v0.13.1", root)
+
     def test_the_source_tree_declares_which_previous_majors_its_client_speaks(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -337,6 +386,40 @@ class PaneCompatibilityTests(unittest.TestCase):
                 self.assertRaises(TaskError),
             ):
                 exercise("client", {}, {"list": "ok", "status": "ok"})
+
+    def test_after_a_state_refusal_the_core_keeps_serving_this_commits_cli(self):
+        class Core:
+            def __init__(self, exited=False):
+                self.exited = exited
+
+            def poll(self):
+                return 1 if self.exited else None
+
+        live = {"status": "ok", "data": {"terminal_counters": {"sessions": 0}}}
+        # An offline read is ok but carries no counters, so it proves no live lane.
+        offline = {"status": "ok", "data": {"terminal_counters": None}}
+        with (
+            patch(
+                "spaceterm_tasks.compatibility._envelope",
+                side_effect=[TaskError("busy"), offline, live],
+            ) as envelope,
+            patch("spaceterm_tasks.compatibility.time.sleep"),
+        ):
+            still_serving("client", {}, Core())
+        self.assertEqual(envelope.call_count, 3)
+        with patch("spaceterm_tasks.compatibility._envelope", return_value=offline):
+            with self.assertRaises(TaskError):
+                still_serving("client", {}, Core(exited=True))
+        with patch("spaceterm_tasks.compatibility._envelope", return_value=live):
+            with self.assertRaises(TaskError):
+                still_serving("client", {}, Core(exited=True))
+        with (
+            patch("spaceterm_tasks.compatibility._envelope", return_value=offline),
+            patch("spaceterm_tasks.compatibility.time.sleep"),
+            patch("spaceterm_tasks.compatibility.time.monotonic", side_effect=[0, 1, 100]),
+        ):
+            with self.assertRaises(TaskError):
+                still_serving("client", {}, Core())
 
     def test_an_incompatible_work_peer_is_not_sent_pane_commands(self):
         with (
