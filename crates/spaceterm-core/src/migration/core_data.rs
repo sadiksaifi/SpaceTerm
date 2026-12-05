@@ -68,16 +68,17 @@ pub const REGISTRY: Registry = Registry {
     files: &[RULES],
 };
 
-/// Organization now remembers the Worktrees the Core presented. Organization written before
-/// adoption remembers none, so the Core adopts every Worktree its pinned repositories list.
+/// Organization now remembers the Worktrees the Core presented and the repositories it grouped.
+/// Organization written before adoption remembers none, so the Core adopts every Worktree its
+/// pinned repositories list.
 fn remember_no_worktrees(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
     record
         .get_mut("shared")
         .and_then(serde_json::Value::as_object_mut)
         .ok_or(super::Unmigratable)?
         .insert(
-            "known_worktrees".into(),
-            serde_json::Value::Array(Vec::new()),
+            "adoption".into(),
+            serde_json::json!({ "worktrees": [], "grouped": [] }),
         );
     Ok(())
 }

@@ -40,8 +40,8 @@ pub struct State {
     creator_boot: Option<Id>,
     /// Durable cleanup intent names original Sessions, never future replacements.
     session_ends: Option<CloseInventory>,
-    /// The Worktrees this Core has presented, which it never adopts again while git lists them.
-    known_worktrees: Vec<adoption::KnownWorktree>,
+    /// The Worktrees this Core has presented and the repositories it grouped (ADR 0068).
+    adoption: adoption::Adoption,
     /// The Terminal Sessions in which the host verified running work as it admits the next
     /// edit. It is never retained: each admission reads it afresh.
     #[serde(skip)]
@@ -63,7 +63,7 @@ impl State {
             sequence_floor: 0,
             creator_boot: None,
             session_ends: None,
-            known_worktrees: Vec::new(),
+            adoption: Default::default(),
             working: Default::default(),
         }
     }
@@ -157,7 +157,7 @@ impl State {
             sequence_floor: 0,
             creator_boot: None,
             session_ends: None,
-            known_worktrees: Vec::new(),
+            adoption: Default::default(),
             working: Default::default(),
         };
         state.validate()?;
@@ -1091,7 +1091,7 @@ impl State {
             || self.devices.len() > MAX_DEVICES
             || self.sequence_floor == u64::MAX
             || self.devices.iter().map(|d| d.pending.len()).sum::<usize>() > MAX_OUTCOMES
-            || !self.valid_known_worktrees()
+            || !self.valid_adoption()
         {
             return Err(invalid());
         }

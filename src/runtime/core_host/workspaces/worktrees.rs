@@ -458,7 +458,7 @@ impl WorkspaceHost {
                             unix_millis(),
                         ) {
                             Ok(target) => {
-                                next.remember_worktree(&root, &path);
+                                next.record_new_worktree(&root, &path);
                                 Outcome::Accepted { target }
                             }
                             Err(refusal) => created_outcome(refusal),
