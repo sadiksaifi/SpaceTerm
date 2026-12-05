@@ -106,6 +106,41 @@ impl CoreRepositories {
         self.snapshot.as_ref()?.pinned_worktree(workspace)
     }
 
+    /// Whether git on the server removed the Worktree that held a Workspace's Pinned Directory:
+    /// the pin's latest read failed, and a current listing of its repository from a directory
+    /// whose read succeeded names that Worktree missing, or no longer names it. A failed read
+    /// alone says nothing, since git can fail in a directory that still exists.
+    pub(crate) fn pinned_worktree_missing(&self, workspace: &Workspace) -> bool {
+        let Some(snapshot) = &self.snapshot else {
+            return false;
+        };
+        let Some((pin, read)) = workspace.pinned_directory.as_deref().and_then(|pin| {
+            let facts = snapshot
+                .facts(pin)
+                .filter(|facts| facts.failure.is_some())?;
+            Some((pin, facts.worktrees.as_ref()?))
+        }) else {
+            return false;
+        };
+        let Some(root) = read
+            .current
+            .and_then(|current| read.worktrees.get(current))
+            .map(|tree| &tree.root)
+        else {
+            return false;
+        };
+        snapshot
+            .directory_worktrees(pin)
+            .filter(|listing| !std::ptr::eq(*listing, read))
+            .is_some_and(|listing| {
+                listing
+                    .worktrees
+                    .iter()
+                    .find(|tree| tree.root == *root)
+                    .is_none_or(|tree| tree.missing)
+            })
+    }
+
     /// Whether the server's git has placed a Workspace's Pinned Directory, so
     /// [`Self::pinned_worktree`] answers for it: its latest read succeeded and either found it
     /// outside every repository or listed its repository's Worktrees. The server publishes a
@@ -634,6 +669,46 @@ mod tests {
             listed(&alone, "/srv/app-gone"),
             [PathBuf::from("/srv/app"), PathBuf::from("/srv/app-gone")],
             "with no surviving sibling, the last listing stays"
+        );
+    }
+
+    #[test]
+    fn a_pin_whose_worktree_git_removed_or_marks_missing_should_present_it_missing() {
+        // The pin's last successful read placed it in the listed Worktree `/srv/app-gone`.
+        let failed = DirectoryFacts {
+            failure: Some(RepositoryReadError::Unavailable),
+            ..listing("/srv/app-gone", "/srv/app", &["/srv/app", "/srv/app-gone"])
+        };
+        let mut failed = failed;
+        failed.worktrees.as_mut().unwrap().current = Some(1);
+        let pinned = workspace_in(Some("/srv/app-gone"));
+        let missing = |directories: Vec<DirectoryFacts>| {
+            let mut repositories = CoreRepositories::default();
+            repositories.accept(Some(&snapshot(1, directories)), Instant::now());
+            repositories.pinned_worktree_missing(&pinned)
+        };
+        let main = |listed: &[&str]| listing("/srv/app", "/srv/app", listed);
+
+        assert!(
+            missing(vec![failed.clone(), main(&["/srv/app"])]),
+            "removed"
+        );
+        let mut marked = main(&["/srv/app", "/srv/app-gone"]);
+        marked.worktrees.as_mut().unwrap().worktrees[1].missing = true;
+        assert!(missing(vec![failed.clone(), marked]), "prunable");
+        assert!(
+            !missing(vec![failed.clone(), main(&["/srv/app", "/srv/app-gone"])]),
+            "git still has it, so the read failed for another reason"
+        );
+        assert!(
+            !missing(vec![failed.clone()]),
+            "no current listing says anything"
+        );
+        let mut read = failed;
+        read.failure = None;
+        assert!(
+            !missing(vec![read, main(&["/srv/app"])]),
+            "the pin still reads"
         );
     }
 

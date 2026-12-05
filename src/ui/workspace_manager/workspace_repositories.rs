@@ -166,8 +166,18 @@ mod core_repositories {
             workspace_id: WorkspaceId,
             cx: &App,
         ) -> Option<SidebarBadge> {
-            let (_, directory) = self.workspace_row_source(workspace_id)?;
+            let (workspace, directory) = self.workspace_row_source(workspace_id)?;
+            if self.worktree_missing(workspace_id, workspace) {
+                return Some(SidebarBadge::Missing);
+            }
             SidebarBadge::from_view(&self.repository_view(workspace_id, directory, cx))
+        }
+
+        /// Whether git on the owning server removed the Worktree a Workspace is pinned in.
+        fn worktree_missing(&self, workspace_id: WorkspaceId, workspace: &CoreWorkspace) -> bool {
+            self.binding
+                .owning(workspace_id)
+                .is_some_and(|binding| binding.repositories().pinned_worktree_missing(workspace))
         }
 
         /// The collapsed title-bar chip's tooltip line for a Workspace.
@@ -176,7 +186,10 @@ mod core_repositories {
             workspace_id: WorkspaceId,
             cx: &App,
         ) -> Option<String> {
-            let (_, directory) = self.workspace_row_source(workspace_id)?;
+            let (workspace, directory) = self.workspace_row_source(workspace_id)?;
+            if self.worktree_missing(workspace_id, workspace) {
+                return Some(SidebarBadge::Missing.text().to_owned());
+            }
             chip_tooltip_line(&self.repository_view(workspace_id, directory, cx))
         }
 

@@ -281,11 +281,17 @@ impl RepositoryPopover {
     }
 }
 
+/// What SpaceTerm calls a Worktree git no longer has, on a sidebar row and a Pane's screen.
+pub(crate) const WORKTREE_MISSING: &str = "Worktree Missing";
+
 /// What a Workspace sidebar row's second line shows after its directory.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum SidebarBadge {
     /// The branch name or detached commit id, after its mark.
     Branch { glyph: HeadGlyph, text: String },
+    /// Git no longer has the Worktree the Workspace is pinned in, so its last branch is not
+    /// shown as current.
+    Missing,
     /// An open or draft Pull Request replaces the branch.
     PullRequest {
         /// Such as `#478`.
@@ -314,10 +320,11 @@ impl PullRequestHover {
 }
 
 impl SidebarBadge {
-    /// The branch name, detached commit id, or Pull Request number.
+    /// The branch name, detached commit id, Pull Request number, or missing Worktree.
     pub(crate) fn text(&self) -> &str {
         match self {
             Self::Branch { text, .. } | Self::PullRequest { text, .. } => text,
+            Self::Missing => WORKTREE_MISSING,
         }
     }
 

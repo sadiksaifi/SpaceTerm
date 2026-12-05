@@ -136,7 +136,8 @@ pub(crate) const RESTORED_DETAIL: &str = "This Pane\u{2019}s Terminal Session en
 pub(crate) const DIRECTORY_UNAVAILABLE_TITLE: &str = "Directory Unavailable";
 pub(crate) const DIRECTORY_UNAVAILABLE_DETAIL: &str =
     "Restore access and choose Try Again, or choose another directory.";
-pub(crate) const WORKTREE_MISSING_TITLE: &str = "Worktree Missing";
+pub(crate) const WORKTREE_MISSING_TITLE: &str =
+    crate::repository_status::presentation::WORKTREE_MISSING;
 pub(crate) const WORKTREE_MISSING_DETAIL: &str =
     "Restore it with Git and choose Try Again, or choose another directory.";
 pub(crate) const STARTING_SHELL: &str = "Starting Session…";
