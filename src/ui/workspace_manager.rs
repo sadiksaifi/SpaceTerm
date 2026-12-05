@@ -3039,8 +3039,27 @@ impl WorkspaceManager {
         cx.notify();
     }
 
-    /// Reads one server's answer and its inventory, then presents both.
+    /// Reads one server's answer and its inventory, then presents both. When that changes the
+    /// Groups this client presents there, each other Machine reconciles its new Group members
+    /// against them (ADR 0068).
     fn sync_workspaces(&mut self, key: MachineKey, window: &mut Window, cx: &mut Context<Self>) {
+        let before = self.binding.get(key).and_then(|w| w.presented_groups());
+        self.sync_machine_workspaces(key, window, cx);
+        if self.binding.get(key).and_then(|w| w.presented_groups()) != before {
+            for other in self.binding.keys() {
+                if other != key {
+                    self.sync_machine_workspaces(other, window, cx);
+                }
+            }
+        }
+    }
+
+    fn sync_machine_workspaces(
+        &mut self,
+        key: MachineKey,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let ready = self
             .binding
             .get_mut(key)
@@ -3054,12 +3073,13 @@ impl WorkspaceManager {
         // keyboard ownership first, so that replacement cannot erase the initiating close intent.
         let keyboard_before_reconciliation = window.focused(cx);
         // A Group that spans Machines shows a new member here when another Machine presents it.
-        let elsewhere: std::collections::BTreeSet<_> = self
-            .binding
-            .iter()
-            .filter(|(other, _)| *other != key)
-            .flat_map(|(_, workspaces)| workspaces.presented_groups())
-            .collect();
+        let mut elsewhere = spaceterm_core::attachments::OtherMachines::default();
+        for (_, workspaces) in self.binding.iter().filter(|(other, _)| *other != key) {
+            match workspaces.presented_groups() {
+                Some(groups) => elsewhere.groups.extend(groups),
+                None => elsewhere.complete = false,
+            }
+        }
         let Some(poll) = self
             .binding
             .get_mut(key)

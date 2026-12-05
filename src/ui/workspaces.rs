@@ -1864,11 +1864,12 @@ mod core_workspaces {
             else {
                 return false;
             };
-            inventory
-                .repositories
-                .as_ref()
-                .and_then(|snapshot| snapshot.pinned_worktree(workspace))
-                .is_some_and(|pinned| pinned.worktree.missing)
+            inventory.repositories.as_ref().is_some_and(|snapshot| {
+                snapshot
+                    .pinned_worktree(workspace)
+                    .is_some_and(|pinned| pinned.worktree.missing)
+                    || super::repositories::pin_missing(snapshot, workspace) == Some(true)
+            })
         }
 
         pub(crate) fn view(&self, pane_id: PaneId) -> Option<&CorePaneView> {
@@ -2189,8 +2190,12 @@ mod core_workspaces {
         review: Option<WorkspaceCloseReview>,
         stale_closes: VecDeque<StaleClose>,
         attachments: spaceterm_core::attachments::Attachments,
-        /// The reading of git the attachments last reconciled with.
-        attachment_facts: Option<(Id, u64)>,
+        /// The reading of git and the other Machines' presentation the attachments last
+        /// reconciled with.
+        attachment_facts: Option<(
+            Option<(Id, u64)>,
+            spaceterm_core::attachments::OtherMachines,
+        )>,
         retained_views: Option<crate::ui::client_view_state::RetainedClientViews>,
         /// This client's saved arrangement as it stands now: as read or last saved, with each
         /// Tab view moved to the Workspace the live inventory holds its Tab in.
@@ -3202,14 +3207,21 @@ mod core_workspaces {
         }
 
         /// The Workspace Groups this client presents on this Machine: those of its attached
-        /// Workspaces in the inventory the server published last.
-        pub(crate) fn presented_groups(&self) -> BTreeSet<Id> {
-            self.latest
-                .iter()
-                .flat_map(|inventory| &inventory.workspaces)
-                .filter(|workspace| self.attachments.is_attached(workspace.id))
-                .filter_map(|workspace| workspace.group.as_ref().map(|group| group.id))
-                .collect()
+        /// Workspaces in the inventory the server published last. `None` until a live
+        /// inventory has arrived, since a retained copy may be out of date.
+        pub(crate) fn presented_groups(&self) -> Option<BTreeSet<Id>> {
+            if !self.connected || self.standing_in {
+                return None;
+            }
+            Some(
+                self.latest
+                    .as_ref()?
+                    .workspaces
+                    .iter()
+                    .filter(|workspace| self.attachments.is_attached(workspace.id))
+                    .filter_map(|workspace| workspace.group.as_ref().map(|group| group.id))
+                    .collect(),
+            )
         }
 
         pub(crate) fn contains_workspace(&self, workspace: WorkspaceId) -> bool {
@@ -3328,13 +3340,15 @@ mod core_workspaces {
         /// never moves the Active Workspace, Tab, or Pane.
         #[cfg(test)]
         pub(crate) fn poll(&mut self) -> WorkspacePoll {
-            self.poll_with(&BTreeSet::new())
+            self.poll_with(&spaceterm_core::attachments::OtherMachines::default())
         }
 
-        /// [`Self::poll`], where `elsewhere` names the Workspace Groups this client presents
-        /// through attached Workspaces on its other Machines, so a Group that spans Machines
-        /// shows a new member here too (ADR 0068).
-        pub(crate) fn poll_with(&mut self, elsewhere: &BTreeSet<Id>) -> WorkspacePoll {
+        /// [`Self::poll`], where `elsewhere` is what this client presents on its other Machines,
+        /// so a Group that spans Machines shows a new member here too (ADR 0068).
+        pub(crate) fn poll_with(
+            &mut self,
+            elsewhere: &spaceterm_core::attachments::OtherMachines,
+        ) -> WorkspacePoll {
             if let Some(core) = self.sessions.opener.connection() {
                 *self.edits.machine.borrow_mut() = Some(core);
             }
@@ -3416,16 +3430,19 @@ mod core_workspaces {
                     }
                 }
                 self.revision = Some(revision(inventory));
-                self.attachment_facts = facts_revision(inventory);
+                self.attachment_facts = Some((facts_revision(inventory), elsewhere.clone()));
                 poll.changed = true;
             } else if let Some(inventory) = snapshot
                 .inventory
                 .as_ref()
-                .filter(|inventory| self.attachment_facts != facts_revision(inventory))
+                .filter(|inventory| {
+                    self.attachment_facts != Some((facts_revision(inventory), elsewhere.clone()))
+                })
                 .filter(|_| !standing_in)
             {
-                // Git facts that arrive after a new Workspace can still attach it.
-                self.attachment_facts = facts_revision(inventory);
+                // Git facts, or another Machine's presentation, that arrive after a new
+                // Workspace can still attach it.
+                self.attachment_facts = Some((facts_revision(inventory), elsewhere.clone()));
                 match self.attachments.reconcile_with(inventory, elsewhere) {
                     Ok(attached) => poll.changed |= attached,
                     Err(error) => {
