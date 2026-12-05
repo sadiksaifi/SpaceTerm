@@ -1572,7 +1572,7 @@ impl TabManager {
     /// Asks the server for another Tab. The Tab appears here with the published membership, and
     /// its initiating interaction presents it provisionally until then.
     pub(crate) fn create_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_tab(window, cx);
+        self.request_tab(self.tabs.active_tab_id(), window, cx);
     }
 
     /// Opens `tab_id` for a person. Choosing a Tab, even the Active Tab, is an explicit
@@ -1774,7 +1774,7 @@ impl TabManager {
         cx: &mut Context<Self>,
     ) {
         match command {
-            TabMenuCommand::NewTab => self.create_tab(window, cx),
+            TabMenuCommand::NewTab => self.request_tab(tab_id, window, cx),
             TabMenuCommand::SplitRight => self.split_tab(tab_id, SplitAxis::Horizontal, window, cx),
             TabMenuCommand::SplitDown => self.split_tab(tab_id, SplitAxis::Vertical, window, cx),
             TabMenuCommand::MoveLeft => self.step_tab(tab_id, TabStep::Previous, window, cx),
@@ -4043,14 +4043,17 @@ impl TabManager {
         Some(tab_id)
     }
 
-    /// Asks the server for another Tab in this Workspace, right after the Active Tab when the
-    /// Tab Settings say so. Closing it before activating another Tab returns to the Active Tab.
-    fn request_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks the server for another Tab in this Workspace from the Tab `opener`, the Active Tab or
+    /// the Tab whose menu asked, and right after it when the Tab Settings say so. Closing the new
+    /// Tab before activating another Tab returns to `opener`.
+    fn request_tab(&mut self, opener: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let binding = &self.binding;
         self.tab_selector_pressed = None;
-        let opener = self.tabs.active_tab_id();
-        let active = self.tabs.active_tab().read(cx);
-        let Some(source) = active.core_pane(active.focused_pane_id()) else {
+        let Some(view) = self.tabs.tab(opener) else {
+            return;
+        };
+        let view = view.read(cx);
+        let Some(source) = view.core_pane(view.focused_pane_id()) else {
             return;
         };
         let position = (opens_next_to_active_tab(cx) && binding.shared_order())
@@ -5832,6 +5835,79 @@ mod tests {
             edits.submitted().last(),
             Some(Mutation::CreateTab { position: None, .. })
         ));
+    }
+
+    #[gpui::test]
+    fn a_tab_menus_new_tab_opens_beside_and_from_its_tab_and_closing_it_returns_there(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::settings::{Settings, SettingsDocument, storage::testing::MemoryStorage};
+        use spaceterm_core::hierarchy::{Mutation, TabPosition};
+
+        let mut document = SettingsDocument::default();
+        document.tabs.open_next_to_active_tab = true;
+        cx.update(|cx| {
+            crate::ui::appearance_runtime::install(
+                Settings::load(MemoryStorage::with_document(&document)),
+                Rc::new(
+                    crate::platform::appearance::testing::RecordingAppearancePlatform::default(),
+                ),
+                cx,
+            )
+            .unwrap();
+            crate::ui::init(cx).unwrap();
+        });
+        let (manager, edits, cx) = standalone_tab_manager_with_edits(cx);
+        edits.set_shared_tab_order();
+        for _ in 0..2 {
+            cx.dispatch_action(NewTab);
+            cx.run_until_parked();
+        }
+        assert_eq!(tab_order(&manager, cx), vec![1, 2, 3]);
+        let first = edits.applied_inventory().workspaces[0].tabs[0].clone();
+
+        // The menu of Tab 1, while Tab 3 is active.
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.perform_tab_menu_command(TabId::new(1), TabMenuCommand::NewTab, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(
+            matches!(
+                edits.submitted().last(),
+                Some(Mutation::CreateTab { source: Some(source), position: Some(TabPosition::After(anchor)), .. })
+                    if *source == first.root_pane && *anchor == first.id
+            ),
+            "the new Tab opens beside the menu's Tab and from its Focused Pane"
+        );
+        assert_eq!(tab_order(&manager, cx), vec![1, 4, 2, 3]);
+        assert_eq!(
+            manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
+            TabId::new(4)
+        );
+
+        let mut next = edits.applied_inventory();
+        next.workspaces[0].tabs.remove(1);
+        next.revision += 1;
+        edits.set_inventory(next.clone());
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.reconcile(
+                    &next.workspaces[0],
+                    super::super::workspaces::WorkspaceRemoval::Published,
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_eq!(tab_order(&manager, cx), vec![1, 2, 3]);
+        assert_eq!(
+            manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
+            TabId::new(1),
+            "closing it returns to the menu's Tab"
+        );
     }
 
     #[gpui::test]
