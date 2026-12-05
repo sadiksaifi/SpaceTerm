@@ -26,6 +26,8 @@ pub(crate) struct ParkedTab<T> {
     /// The Tab parking selected in its place, when this Tab was the Active Tab, with the count
     /// of explicit selections at that moment.
     successor: Option<(TabId, u64)>,
+    /// The Tab this Tab was opened from, which a refusal that gives the selection back keeps.
+    opener: Option<Opener>,
 }
 
 impl<T> ParkedTab<T> {
@@ -52,7 +54,18 @@ pub(crate) struct TabCollection<T> {
     /// How many times a person explicitly selected a Tab, including the Tab already selected.
     /// A Tab parking selects is an automatic handoff until a person claims it.
     selections: u64,
+    /// The Active Tab a person opened and the Tab they opened it from: the Tab that was active,
+    /// or the Tab whose menu they used. Closing it before activating another Tab returns there.
+    opener: Option<Opener>,
+    /// Tabs one change removes together, which a close never returns to.
+    departing: Vec<TabId>,
     next_tab_id: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct Opener {
+    opened: TabId,
+    from: TabId,
 }
 
 impl<T> TabCollection<T> {
@@ -68,6 +81,8 @@ impl<T> TabCollection<T> {
             root_tab_id: initial_tab_id,
             activation_order: vec![initial_tab_id],
             selections: 0,
+            opener: None,
+            departing: Vec::new(),
             next_tab_id: 2,
         }
     }
@@ -131,8 +146,29 @@ impl<T> TabCollection<T> {
 
     pub(crate) fn activate_tab(&mut self, tab_id: TabId) -> Result<(), TabError> {
         self.index_of(tab_id)?;
+        if self.opener.is_some_and(|opener| opener.opened != tab_id) {
+            self.opener = None;
+        }
         self.set_active(tab_id);
         Ok(())
+    }
+
+    /// Records that a person opened the Active Tab `opened` from the Tab `from`, so closing
+    /// `opened` before activating another Tab returns to `from` while it exists.
+    pub(crate) fn record_opener(&mut self, opened: TabId, from: TabId) {
+        self.opener = (opened == self.active_tab_id && opened != from && self.owns(from))
+            .then_some(Opener { opened, from });
+    }
+
+    /// Names the Tabs one change removes together, until the next call. Closing an opened Tab
+    /// never returns to one of them, while the return itself survives in case a refusal brings
+    /// that Tab back.
+    pub(crate) fn set_departing(&mut self, departing: &[TabId]) {
+        self.departing = departing.to_vec();
+    }
+
+    fn owns(&self, tab_id: TabId) -> bool {
+        self.index_of(tab_id).is_ok()
     }
 
     /// Records that a person explicitly selected the Active Tab, even when it was already the
@@ -256,8 +292,19 @@ impl<T> TabCollection<T> {
         if self.root_tab_id == tab_id {
             self.root_tab_id = self.tabs[0].id;
         }
+        let opener = self.opener.filter(|opener| {
+            opener.opened == tab_id
+                && self.owns(opener.from)
+                && !self.departing.contains(&opener.from)
+        });
+        if self.opener.is_some_and(|opener| opener.opened == tab_id) {
+            self.opener = None;
+        }
         if self.active_tab_id == tab_id {
-            let fallback = self.tabs[index.min(self.tabs.len() - 1)].id;
+            let fallback = opener.map_or_else(
+                || self.tabs[index.min(self.tabs.len() - 1)].id,
+                |opener| opener.from,
+            );
             self.set_active(fallback);
         }
 
@@ -273,6 +320,7 @@ impl<T> TabCollection<T> {
         let position = self.retained_position(id)?;
         let was_root = self.root_tab_id == id;
         let was_active = self.active_tab_id == id;
+        let opener = self.opener.filter(|opener| opener.opened == id);
         match self.take_tab(id)? {
             CloseTabOutcome::TabClosed { payload, .. } => {
                 self.parked_positions.insert(id, position);
@@ -280,6 +328,7 @@ impl<T> TabCollection<T> {
                     entry: TabEntry { id, payload },
                     was_root,
                     successor: was_active.then_some((self.active_tab_id, self.selections)),
+                    opener,
                 }))
             }
             CloseTabOutcome::CloseWorkspace { .. } => Ok(None),
@@ -305,6 +354,9 @@ impl<T> TabCollection<T> {
         let position = retained.saturating_sub(before).min(self.tabs.len());
         if parked.was_root {
             self.root_tab_id = parked.entry.id;
+        }
+        if reselect && let Some(opener) = parked.opener.filter(|opener| self.owns(opener.from)) {
+            self.opener = Some(opener);
         }
         self.activation_order.insert(0, parked.entry.id);
         self.tabs.insert(position, parked.entry);
@@ -598,6 +650,83 @@ mod tests {
         assert_eq!(
             (tabs.active_tab_id(), tabs.active_tab()),
             (TabId::new(1), &"first")
+        );
+    }
+
+    #[test]
+    fn closing_an_opened_tab_returns_to_its_opener_until_another_tab_is_activated() {
+        // A, B, C, E with C active. D opens from C and lands between C and E.
+        let opened = || {
+            let mut tabs = TabCollection::new(|_| "a");
+            tabs.create_tab(|_| "b").unwrap();
+            let c = tabs.create_tab(|_| "c").unwrap();
+            let e = tabs.create_tab(|_| "e").unwrap();
+            tabs.activate_tab(c).unwrap();
+            let d = tabs.create_tab(|_| "d").unwrap();
+            tabs.move_tab(d, 3).unwrap();
+            tabs.record_opener(d, c);
+            (tabs, c, d, e)
+        };
+
+        let (mut tabs, c, d, _) = opened();
+        tabs.close_tab(d).unwrap();
+        assert_eq!(tabs.active_tab_id(), c, "closing D returns to C");
+
+        let (mut tabs, _, d, e) = opened();
+        tabs.activate_tab(e).unwrap();
+        tabs.activate_tab(d).unwrap();
+        tabs.close_tab(d).unwrap();
+        assert_eq!(
+            tabs.active_tab_id(),
+            e,
+            "activating another Tab first leaves the current rule: the Tab now in D's place"
+        );
+
+        let (mut tabs, c, d, _) = opened();
+        let parked = tabs.park_tab(d).unwrap().unwrap();
+        assert_eq!(tabs.active_tab_id(), c, "parking D selects C");
+        assert!(
+            tabs.restore_parked_tab(parked),
+            "a refusal gives D the selection back"
+        );
+        tabs.activate_tab(d).unwrap();
+        tabs.close_tab(d).unwrap();
+        assert_eq!(
+            tabs.active_tab_id(),
+            c,
+            "a refused close keeps the return to C"
+        );
+
+        let (mut tabs, c, d, e) = opened();
+        tabs.set_departing(&[d, c]);
+        tabs.close_tab(d).unwrap();
+        assert_eq!(
+            tabs.active_tab_id(),
+            e,
+            "C leaving in the same change is no return"
+        );
+        tabs.close_tab(c).unwrap();
+        tabs.set_departing(&[]);
+
+        let (mut tabs, c, d, _) = opened();
+        tabs.set_departing(&[c]);
+        let parked = tabs.park_tab(c).unwrap().unwrap();
+        tabs.set_departing(&[]);
+        tabs.restore_parked_tab(parked);
+        tabs.close_tab(d).unwrap();
+        assert_eq!(
+            tabs.active_tab_id(),
+            c,
+            "a refused close of C keeps the return to it"
+        );
+
+        let (mut tabs, c, d, e) = opened();
+        tabs.close_tab(c).unwrap();
+        tabs.close_tab(d).unwrap();
+        assert_eq!(
+            tabs.active_tab_id(),
+            e,
+            "with C gone, the current rule picks the Tab now in D's place"
         );
     }
 

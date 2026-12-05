@@ -259,6 +259,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     let creation = Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     };
     // Discard the result at the application boundary and reconnect with its original identity.
@@ -410,7 +411,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     );
     let (_, sequence) = inventory(&first)?;
     assert!(
-        matches!(support::mutate(&first, sequence, Mutation::CreateTab { workspace, source: None, control: spaceterm_core::hierarchy::CreateControl::Creator, })?, o if o.outcome == Outcome::Missing)
+        matches!(support::mutate(&first, sequence, Mutation::CreateTab { workspace, source: None, position: None, control: spaceterm_core::hierarchy::CreateControl::Creator, })?, o if o.outcome == Outcome::Missing)
     );
     first.acknowledge(sequence)?;
     assert!(matches!(

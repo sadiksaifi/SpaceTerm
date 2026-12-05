@@ -1572,7 +1572,7 @@ impl TabManager {
     /// Asks the server for another Tab. The Tab appears here with the published membership, and
     /// its initiating interaction presents it provisionally until then.
     pub(crate) fn create_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.request_tab(window, cx);
+        self.request_tab(self.tabs.active_tab_id(), window, cx);
     }
 
     /// Opens `tab_id` for a person. Choosing a Tab, even the Active Tab, is an explicit
@@ -1774,7 +1774,15 @@ impl TabManager {
         cx: &mut Context<Self>,
     ) {
         match command {
-            TabMenuCommand::NewTab => self.create_tab(window, cx),
+            TabMenuCommand::NewTab => {
+                if !self
+                    .tabs
+                    .tab(tab_id)
+                    .is_some_and(|view| view.read(cx).closing())
+                {
+                    self.request_tab(tab_id, window, cx);
+                }
+            }
             TabMenuCommand::SplitRight => self.split_tab(tab_id, SplitAxis::Horizontal, window, cx),
             TabMenuCommand::SplitDown => self.split_tab(tab_id, SplitAxis::Vertical, window, cx),
             TabMenuCommand::MoveLeft => self.step_tab(tab_id, TabStep::Previous, window, cx),
@@ -2547,6 +2555,7 @@ impl TabManager {
             previous_inactive_tab = (!active).then_some(tab_id);
             let identity = view.read(cx).tab_identity();
             let tab_focus = view.read(cx).tab_focus().clone();
+            let closing = view.read(cx).closing();
             let title = if identity.pending {
                 super::tab_view::STARTING_NAME
             } else if identity.activity.is_empty() {
@@ -2636,6 +2645,7 @@ impl TabManager {
                         face,
                         tab_menu_entries(
                             active,
+                            closing,
                             index == 0,
                             index == last_index,
                             strip,
@@ -3740,7 +3750,8 @@ impl TabManager {
     }
 
     /// Adds the Tabs the server published that this strip does not present yet, then reconciles
-    /// each Tab's Panes. A new Tab joins at the end of the strip and never takes the Active Tab.
+    /// each Tab's Panes. A new Tab takes its place in the published order and never takes the
+    /// Active Tab.
     pub(crate) fn reconcile(
         &mut self,
         workspace: &spaceterm_core::hierarchy::Workspace,
@@ -3799,9 +3810,15 @@ impl TabManager {
             };
             changed |= view.update(cx, |view, cx| view.reconcile(tab, window, cx));
         }
+        let active = self.tabs.active_tab_id();
         changed |= self.remove_absent_tabs(workspace, removal, close_keyboard, window, cx);
         if self.binding.shared_order() {
             changed |= self.align_shared_order(workspace);
+        }
+        // A Tab taking the place of a removed Active Tab, such as its opener at the far end of
+        // the strip, comes into view where the published order puts it.
+        if self.tabs.active_tab_id() != active {
+            self.scroll_active_tab_into_view();
         }
         let retired = self
             .parked_tabs
@@ -3881,6 +3898,8 @@ impl TabManager {
                     .is_some_and(|core| !workspace.tabs.iter().any(|tab| tab.id == core))
             })
             .collect();
+        // A Tab leaving in this change, even one parked until Core answers, is no return.
+        self.tabs.set_departing(&absent);
         let active = self.tabs.active_tab_id();
         let keyboard_tab = absent.iter().copied().find(|&tab_id| {
             self.tabs
@@ -3937,6 +3956,7 @@ impl TabManager {
             // Pane without selecting it. Typing anywhere else stays where it is.
             moves_keyboard |= !own && held_keyboard;
         }
+        self.tabs.set_departing(&[]);
         // The person's close opens the Tab that takes its place, which selects its Focused Pane
         // and so starts a retained shell there.
         if opens_successor && self.active && !self.close_workspace_requested {
@@ -3977,7 +3997,8 @@ impl TabManager {
         }
     }
 
-    /// Presents one server Tab this client has not seen before. It appends to the strip and keeps
+    /// Presents one server Tab this client has not seen before. It appends to the strip, until
+    /// reconciliation aligns it with the published order, and keeps
     /// the Tab a person is working in active, because another client's creation is membership and
     /// not a view change here.
     fn submit_tab_creation(
@@ -4033,16 +4054,29 @@ impl TabManager {
         Some(tab_id)
     }
 
-    /// Asks the server for another Tab in this Workspace.
-    fn request_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Asks the server for another Tab in this Workspace from the Tab `opener`, the Active Tab or
+    /// the Tab whose menu asked, and right after it when the Tab Settings say so. Closing the new
+    /// Tab before activating another Tab returns to `opener`.
+    fn request_tab(&mut self, opener: TabId, window: &mut Window, cx: &mut Context<Self>) {
         let binding = &self.binding;
         self.tab_selector_pressed = None;
-        let active = self.tabs.active_tab().read(cx);
-        let Some(source) = active.core_pane(active.focused_pane_id()) else {
+        let Some(view) = self.tabs.tab(opener) else {
             return;
         };
-        let submission = binding.create_tab(source);
-        self.present_tab_submission(submission, "Couldn\u{2019}t Create Tab", None, window, cx);
+        let view = view.read(cx);
+        let Some(source) = view.core_pane(view.focused_pane_id()) else {
+            return;
+        };
+        let position = (opens_next_to_active_tab(cx) && binding.shared_order())
+            .then(|| binding.core_tab(opener))
+            .flatten()
+            .map(spaceterm_core::hierarchy::TabPosition::After);
+        let submission = binding.create_tab(source, position);
+        let created =
+            self.present_tab_submission(submission, "Couldn\u{2019}t Create Tab", None, window, cx);
+        if let Some(opened) = created.and_then(|created| self.binding.local_tab(created)) {
+            self.tabs.record_opener(opened, opener);
+        }
     }
 
     /// Records where the Pane `pane_id`, carried out of the Tab `source`, lands if released at
@@ -4565,6 +4599,7 @@ impl TabManager {
 
 fn tab_menu_entries(
     active: bool,
+    closing: bool,
     first: bool,
     last: bool,
     binding: WorkspaceStripControls,
@@ -4589,7 +4624,8 @@ fn tab_menu_entries(
         .icon(|foreground, size| {
             Icon::new(IconName::SquarePlus, size, foreground).into_any_element()
         })
-        .disabled(!child_launch_available)
+        // A Tab this client is closing opens nothing beside or from it.
+        .disabled(!child_launch_available || closing)
         .debug_selector("tab-menu-row-new-tab"),
         MenuEntry::separator(),
         with_shortcut(
@@ -4635,6 +4671,20 @@ fn tab_menu_entries(
         .icon(|foreground, size| Icon::new(IconName::X, size, foreground).into_any_element())
         .debug_selector("tab-menu-row-close"),
     ]
+}
+
+/// Whether New Tab opens the Tab right after the Active Tab, read when a person asks for one so
+/// an open window follows the Setting.
+fn opens_next_to_active_tab(cx: &App) -> bool {
+    cx.try_global::<super::appearance_runtime::AppearanceRuntime>()
+        .is_some_and(|runtime| {
+            runtime
+                .settings
+                .snapshot()
+                .candidate
+                .tabs
+                .open_next_to_active_tab
+        })
 }
 
 fn title_bar_control_focus_ring(appearance: &super::appearance::ChromeAppearance) -> Color {
@@ -5697,6 +5747,240 @@ mod tests {
                 (TabId::new(4), moved)
             ),
             "Tab 2 slides aside, the landing chip takes its place, and the new Tab lands there"
+        );
+    }
+
+    #[gpui::test]
+    fn new_tab_opens_next_to_the_active_tab_under_the_setting_and_closing_it_returns_there(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::settings::{Settings, SettingsDocument, storage::testing::MemoryStorage};
+        use spaceterm_core::hierarchy::{Mutation, TabPosition};
+
+        let mut document = SettingsDocument::default();
+        document.tabs.open_next_to_active_tab = true;
+        cx.update(|cx| {
+            crate::ui::appearance_runtime::install(
+                Settings::load(MemoryStorage::with_document(&document)),
+                Rc::new(
+                    crate::platform::appearance::testing::RecordingAppearancePlatform::default(),
+                ),
+                cx,
+            )
+            .unwrap();
+            crate::ui::init(cx).unwrap();
+        });
+        let (manager, edits, cx) = standalone_tab_manager_with_edits(cx);
+        edits.set_shared_tab_order();
+        for _ in 0..2 {
+            cx.dispatch_action(NewTab);
+            cx.run_until_parked();
+        }
+        assert_eq!(tab_order(&manager, cx), vec![1, 2, 3]);
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.activate_tab(TabId::new(2), window, cx);
+            });
+        });
+        let opener = edits.applied_inventory().workspaces[0].tabs[1].id;
+
+        cx.dispatch_action(NewTab);
+        cx.run_until_parked();
+
+        assert!(matches!(
+            edits.submitted().last(),
+            Some(Mutation::CreateTab { position: Some(TabPosition::After(anchor)), .. })
+                if *anchor == opener
+        ));
+        assert_eq!(tab_order(&manager, cx), vec![1, 2, 4, 3]);
+        assert_eq!(
+            manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
+            TabId::new(4)
+        );
+
+        // A second New Tab before the first is answered anchors on the first's provisional Tab.
+        cx.dispatch_action(NewTab);
+        cx.dispatch_action(NewTab);
+        cx.run_until_parked();
+        assert_eq!(tab_order(&manager, cx), vec![1, 2, 4, 5, 6, 3]);
+        let mut next = edits.applied_inventory();
+        let fifth = next.workspaces[0].tabs[3].id;
+        assert!(matches!(
+            edits.submitted().last(),
+            Some(Mutation::CreateTab { position: Some(TabPosition::After(anchor)), .. })
+                if *anchor == fifth
+        ));
+
+        // SpaceTerm Core removes the newest Tab, as a confirmed close publishes.
+        next.workspaces[0].tabs.remove(4);
+        next.revision += 1;
+        edits.set_inventory(next.clone());
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.reconcile(
+                    &next.workspaces[0],
+                    super::super::workspaces::WorkspaceRemoval::Published,
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_eq!(tab_order(&manager, cx), vec![1, 2, 4, 5, 3]);
+        assert_eq!(
+            manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
+            TabId::new(5),
+            "closing the new Tab returns to the Tab it opened from, not the Tab now in its place"
+        );
+
+        // An anchor this client no longer presents, such as a provisional Tab just refused,
+        // asks for the new Tab after the last Tab instead.
+        let source = next.workspaces[0].tabs[0].root_pane;
+        let submission = manager.read_with(cx, |manager, _| {
+            manager
+                .binding
+                .create_tab(source, Some(TabPosition::After([77; 32])))
+        });
+        assert!(matches!(
+            submission,
+            super::super::workspaces::WorkspaceSubmission::Submitted
+        ));
+        assert!(matches!(
+            edits.submitted().last(),
+            Some(Mutation::CreateTab { position: None, .. })
+        ));
+    }
+
+    #[gpui::test]
+    fn a_tab_menus_new_tab_opens_beside_and_from_its_tab_and_closing_it_returns_there(
+        cx: &mut TestAppContext,
+    ) {
+        use crate::settings::{Settings, SettingsDocument, storage::testing::MemoryStorage};
+        use spaceterm_core::hierarchy::{Mutation, TabPosition};
+
+        let mut document = SettingsDocument::default();
+        document.tabs.open_next_to_active_tab = true;
+        cx.update(|cx| {
+            crate::ui::appearance_runtime::install(
+                Settings::load(MemoryStorage::with_document(&document)),
+                Rc::new(
+                    crate::platform::appearance::testing::RecordingAppearancePlatform::default(),
+                ),
+                cx,
+            )
+            .unwrap();
+            crate::ui::init(cx).unwrap();
+        });
+        let (manager, edits, cx) = standalone_tab_manager_with_edits(cx);
+        edits.set_shared_tab_order();
+        for _ in 0..2 {
+            cx.dispatch_action(NewTab);
+            cx.run_until_parked();
+        }
+        assert_eq!(tab_order(&manager, cx), vec![1, 2, 3]);
+        let first = edits.applied_inventory().workspaces[0].tabs[0].clone();
+
+        // The menu of Tab 1, while Tab 3 is active.
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.perform_tab_menu_command(TabId::new(1), TabMenuCommand::NewTab, window, cx);
+            });
+        });
+        cx.run_until_parked();
+
+        assert!(
+            matches!(
+                edits.submitted().last(),
+                Some(Mutation::CreateTab { source: Some(source), position: Some(TabPosition::After(anchor)), .. })
+                    if *source == first.root_pane && *anchor == first.id
+            ),
+            "the new Tab opens beside the menu's Tab and from its Focused Pane"
+        );
+        assert_eq!(tab_order(&manager, cx), vec![1, 4, 2, 3]);
+        assert_eq!(
+            manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
+            TabId::new(4)
+        );
+
+        let mut next = edits.applied_inventory();
+        next.workspaces[0].tabs.remove(1);
+        next.revision += 1;
+        edits.set_inventory(next.clone());
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.reconcile(
+                    &next.workspaces[0],
+                    super::super::workspaces::WorkspaceRemoval::Published,
+                    window,
+                    cx,
+                );
+            });
+        });
+        assert_eq!(tab_order(&manager, cx), vec![1, 2, 3]);
+        assert_eq!(
+            manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
+            TabId::new(1),
+            "closing it returns to the menu's Tab"
+        );
+    }
+
+    #[gpui::test]
+    fn closing_a_new_tab_with_its_opener_in_one_publication_follows_the_close_rule(
+        cx: &mut TestAppContext,
+    ) {
+        use spaceterm_core::hierarchy::TabPosition;
+
+        cx.update(crate::ui::init).unwrap();
+        let (manager, edits, cx) = standalone_tab_manager_with_edits(cx);
+        edits.set_shared_tab_order();
+        for _ in 0..2 {
+            cx.dispatch_action(NewTab);
+            cx.run_until_parked();
+        }
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                manager.activate_tab(TabId::new(1), window, cx);
+            });
+        });
+        // N opens from A, then another client moves it so the strip reads N, B, A, C.
+        cx.dispatch_action(NewTab);
+        cx.run_until_parked();
+        let publish = |next: &spaceterm_core::hierarchy::Inventory, cx: &mut VisualTestContext| {
+            edits.set_inventory(next.clone());
+            cx.update(|window, cx| {
+                manager.update(cx, |manager, cx| {
+                    manager.reconcile(
+                        &next.workspaces[0],
+                        super::super::workspaces::WorkspaceRemoval::Published,
+                        window,
+                        cx,
+                    );
+                });
+            });
+        };
+        let mut next = edits.applied_inventory();
+        let opened = next.workspaces[0].tabs[3].id;
+        let opener = next.workspaces[0].tabs[0].id;
+        next.workspaces[0]
+            .reorder_tab(opened, TabPosition::Index(0))
+            .unwrap();
+        next.workspaces[0]
+            .reorder_tab(opener, TabPosition::Index(2))
+            .unwrap();
+        next.revision += 1;
+        publish(&next, cx);
+        assert_eq!(tab_order(&manager, cx), vec![4, 2, 1, 3]);
+
+        next.workspaces[0]
+            .tabs
+            .retain(|tab| tab.id != opened && tab.id != opener);
+        next.revision += 1;
+        publish(&next, cx);
+
+        assert_eq!(tab_order(&manager, cx), vec![2, 3]);
+        assert_eq!(
+            manager.read_with(cx, |manager, _| manager.tabs.active_tab_id()),
+            TabId::new(2),
+            "a closing opener is no return; the Tab in N's place is B"
         );
     }
 

@@ -33,6 +33,7 @@ fn own_pane(host: &mut WorkspaceHost) -> (Lease, CloseTarget) {
         mutation: Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     }), Reply::Outcome(result) if matches!(result.outcome, Outcome::Accepted { .. })));

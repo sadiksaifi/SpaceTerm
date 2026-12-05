@@ -451,7 +451,13 @@ fn execute(
         }
         Command::Tab(TabCommand::Create { .. }) | Command::Pane(PaneCommand::Split { .. }) => {
             let plan = match command {
-                Command::Tab(_) => tab::create(&initial, &args, current.as_ref(), control)?,
+                Command::Tab(TabCommand::Create { after, before, .. }) => {
+                    let anchor = after
+                        .clone()
+                        .map(tab::Anchor::After)
+                        .or_else(|| before.clone().map(tab::Anchor::Before));
+                    tab::create(&initial, &args, anchor.as_ref(), current.as_ref(), control)?
+                }
                 Command::Pane(PaneCommand::Split { down, .. }) => pane::split(
                     &initial,
                     &args,
@@ -963,7 +969,9 @@ fn command_scope(command: &Command) -> ScopeArgs {
             workspace: workspace.clone(),
             ..Default::default()
         },
-        Command::Tab(TabCommand::Create { workspace, pane }) => ScopeArgs {
+        Command::Tab(TabCommand::Create {
+            workspace, pane, ..
+        }) => ScopeArgs {
             workspace: workspace.clone(),
             pane: pane.clone(),
             ..Default::default()

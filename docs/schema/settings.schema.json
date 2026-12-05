@@ -45,6 +45,9 @@
     },
     "sidebar": {
       "$ref": "#/$defs/sidebar"
+    },
+    "tabs": {
+      "$ref": "#/$defs/tabs"
     }
   },
   "$defs": {
@@ -715,6 +718,16 @@
             "collapsed"
           ],
           "default": "expanded"
+        }
+      }
+    },
+    "tabs": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "open_next_to_active_tab": {
+          "type": "boolean",
+          "default": false
         }
       }
     }

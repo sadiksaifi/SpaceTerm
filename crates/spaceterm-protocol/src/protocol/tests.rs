@@ -641,6 +641,7 @@ fn every_core_message_round_trips() {
             mutation: hierarchy::Mutation::CreateTab {
                 workspace: [1; 32],
                 source: None,
+                position: None,
                 control: crate::hierarchy::CreateControl::Creator,
             },
             outcome: hierarchy::Outcome::Accepted { target: [2; 32] },

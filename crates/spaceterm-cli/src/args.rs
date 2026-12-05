@@ -467,13 +467,19 @@ pub enum WorkspaceCommand {
 
 #[derive(Debug, Subcommand)]
 pub enum TabCommand {
-    /// Create a Tab.
+    /// Create a Tab, after the last Tab unless --after or --before places it.
     Create {
         #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
         workspace: Option<Selector>,
         /// The source Pane.
         #[arg(long, value_name = "PANE", value_parser = selector)]
         pane: Option<Selector>,
+        /// Create the Tab right after this Tab.
+        #[arg(long, value_name = "TAB", value_parser = selector, conflicts_with = "before")]
+        after: Option<Selector>,
+        /// Create the Tab right before this Tab.
+        #[arg(long, value_name = "TAB", value_parser = selector)]
+        before: Option<Selector>,
     },
     /// Close a Tab.
     Close {
@@ -950,6 +956,8 @@ mod tests {
             &["workspace", "rename", "api-v2", "--workspace", "api"],
             &["workspace", "kill", "--workspace", "id:0be4f3"],
             &["tab", "create", "--workspace", "api"],
+            &["tab", "create", "--after", "current"],
+            &["tab", "create", "--before", "id:0be4f3"],
             &["tab", "close", "--tab", "id:0be4f3"],
             &["pane", "split", "--down"],
             &["pane", "close", "--pane", "current"],
@@ -1096,6 +1104,7 @@ mod tests {
             ],
             &["network", "--confirm", "c1-00"],
             &["pane", "split", "--right", "--down"],
+            &["tab", "create", "--after", "current", "--before", "current"],
             &["--timeout", "0s", "list"],
             &["--timeout", "-5s", "list"],
             &["--timeout", "25h", "list"],

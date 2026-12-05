@@ -11,8 +11,8 @@ pub struct ProtocolVersion {
 }
 
 /// This build's work protocol version. Work 2.0 gives each Worktree its own Workspace and adds
-/// Workspace Groups under ADR 0067. It carries everything work 1.7 had and replaces work 1 in
-/// place.
+/// Workspace Groups under ADR 0067, and creates a Tab at a position under ADR 0042. It carries
+/// everything work 1.7 had and replaces work 1 in place.
 pub const WORK: ProtocolVersion = ProtocolVersion { major: 2, minor: 0 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;

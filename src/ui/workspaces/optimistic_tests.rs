@@ -135,6 +135,25 @@ impl DelayedCore {
         self.1.publish();
     }
 
+    /// SpaceTerm Core shares its Tab order with this client, as work admission establishes.
+    fn share_tab_order(&self) {
+        self.0.borrow_mut().snapshot.shared_tab_order = true;
+        self.1.publish();
+    }
+
+    /// Another client moves `tab` to `index`, and the server publishes the result.
+    fn move_tab_elsewhere(&self, tab: Id, index: u16) {
+        let mut delivery = self.0.borrow_mut();
+        delivery.core.inventory.revision += 1;
+        delivery.core.inventory.workspaces[0]
+            .reorder_tab(tab, spaceterm_core::hierarchy::TabPosition::Index(index))
+            .unwrap();
+        let inventory = live_inventory(&delivery.core);
+        delivery.core.inventory.close.clone_from(&inventory.close);
+        delivery.snapshot.inventory = Some(inventory);
+        self.1.publish();
+    }
+
     fn rename_elsewhere(&self, workspace: Id, name: &str) {
         let mut delivery = self.0.borrow_mut();
         let sequence = delivery.core.next_sequence(OTHER_DEVICE);
@@ -346,6 +365,7 @@ fn a_queued_direct_close_keeps_its_original_control_fence_and_requires_review_af
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         });
         core.finish(true, true);
@@ -474,6 +494,7 @@ fn combined_pending_tab_closes_retain_the_workspace_until_the_final_close_is_rev
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     core.finish(true, true);
@@ -572,6 +593,7 @@ fn optimistic_rapid_identical_actions_keep_distinct_core_identities_and_results(
     let mutation = Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     };
     let first = source.submit_waiting(mutation.clone()).unwrap();
@@ -684,6 +706,7 @@ fn optimistic_creations_start_where_core_starts_them() {
             Mutation::CreateTab {
                 workspace,
                 source: Some(tab.root_pane),
+                position: None,
                 control,
             }
         };
@@ -962,6 +985,7 @@ fn optimistic_split_of_a_pending_tab_dispatches_only_after_its_real_parent_exist
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Submitted
@@ -1120,6 +1144,7 @@ fn an_accepted_move_or_merge_never_reopens_what_its_interaction_already_opened()
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     core.finish(true, true);
@@ -1169,6 +1194,7 @@ fn optimistic_refusal_removes_dependents_and_preserves_unrelated_later_work() {
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     let projected = source.presentation_inventory().unwrap();
@@ -1289,6 +1315,7 @@ fn unread_conflict_reviews_keep_the_connected_queue_bounded() {
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Submitted,
@@ -1338,6 +1365,7 @@ fn optimistic_lost_ack_binds_committed_membership_and_keeps_the_original() {
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     model.poll();
@@ -1359,6 +1387,7 @@ fn optimistic_lost_ack_binds_committed_membership_and_keeps_the_original() {
     source.submit(Mutation::CreateTab {
         workspace,
         source: None,
+        position: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     });
     assert_eq!(
@@ -1390,6 +1419,7 @@ fn optimistic_queue_is_bounded_and_offline_submissions_never_enter_it() {
             source.submit(Mutation::CreateTab {
                 workspace,
                 source: None,
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             }),
             WorkspaceSubmission::Submitted
@@ -1399,6 +1429,7 @@ fn optimistic_queue_is_bounded_and_offline_submissions_never_enter_it() {
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Refused(WorkspaceRefusalReason::Pending)
@@ -1409,6 +1440,7 @@ fn optimistic_queue_is_bounded_and_offline_submissions_never_enter_it() {
         source.submit(Mutation::CreateTab {
             workspace,
             source: None,
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }),
         WorkspaceSubmission::Refused(WorkspaceRefusalReason::Offline)
@@ -1610,6 +1642,7 @@ fn optimistic_tab_created_after_commit_before_ack_keeps_its_bound_source(cx: &mu
         Mutation::CreateTab {
             workspace: harness.core.inventory().workspaces[0].id,
             source: Some(bound_source),
+            position: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
         "binding may retire the view alias only after queued intent owns its canonical source"
@@ -2349,6 +2382,77 @@ fn successive_refused_tab_closes_restore_the_original_order(cx: &mut TestAppCont
     );
 }
 
+/// A close waiting for SpaceTerm Core's answer that returns to an opener scrolled out of view at
+/// the other end of a full strip brings the opener into view.
+#[gpui::test]
+fn an_awaited_close_returning_to_an_offscreen_opener_scrolls_it_into_view(cx: &mut TestAppContext) {
+    let (harness, cx) = window_harness(cx);
+    for _ in 0..20 {
+        click("create-tab-button", cx);
+        harness.core.finish(true, true);
+        project_window(&harness, cx);
+    }
+    cx.dispatch_action(crate::ui::ActivateTab1);
+    cx.run_until_parked();
+    click("create-tab-button", cx);
+    harness.core.finish(true, true);
+    project_window(&harness, cx);
+    let opened = local_view(&harness, cx).0;
+    assert!(
+        cx.debug_bounds("tab-item-1-inactive").unwrap().right()
+            <= cx.debug_bounds("tab-items").unwrap().left(),
+        "the new Tab at the end scrolls the opener out of view"
+    );
+
+    close_own_tab(&harness, opened, cx);
+    project_window(&harness, cx);
+
+    let strip = cx.debug_bounds("tab-items").unwrap();
+    let opener = cx.debug_bounds("tab-item-1-active").unwrap();
+    assert!(
+        opener.left() >= strip.left() && opener.right() <= strip.right(),
+        "the opener {opener:?} must be in view in {strip:?}"
+    );
+}
+
+/// When the same reconciliation carries an awaited close that returns to an opener and another
+/// client's move of that opener, the opener comes into view where the move puts it.
+#[gpui::test]
+fn an_awaited_close_returning_to_an_opener_moved_in_the_same_change_scrolls_to_its_new_place(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = window_harness(cx);
+    harness.core.share_tab_order();
+    project_window(&harness, cx);
+    for _ in 0..20 {
+        click("create-tab-button", cx);
+        harness.core.finish(true, true);
+        project_window(&harness, cx);
+    }
+    cx.dispatch_action(crate::ui::ActivateTab1);
+    cx.run_until_parked();
+    let opener = harness.core.inventory().workspaces[0].tabs[0].id;
+    click("create-tab-button", cx);
+    harness.core.finish(true, true);
+    project_window(&harness, cx);
+    let opened = local_view(&harness, cx).0;
+
+    close_own_tab(&harness, opened, cx);
+    harness.core.move_tab_elsewhere(opener, 18);
+    project_window(&harness, cx);
+
+    let order = harness
+        .manager
+        .read_with(cx, |manager, _| manager.tab_ids());
+    assert_eq!(order.iter().position(|id| *id == TabId::new(1)), Some(18));
+    let strip = cx.debug_bounds("tab-items").unwrap();
+    let returned = cx.debug_bounds("tab-item-1-active").unwrap();
+    assert!(
+        returned.left() >= strip.left() && returned.right() <= strip.right(),
+        "the opener {returned:?} must be in view in {strip:?}"
+    );
+}
+
 #[gpui::test]
 fn optimistic_tab_close_ack_keeps_later_find_focus(cx: &mut TestAppContext) {
     let (harness, cx) = window_harness(cx);
@@ -2631,6 +2735,78 @@ fn confirmed_panes_bind_once_their_subscriptions_open(split: bool, cx: &mut Test
                 1,
                 "split={split}: every created Pane starts its shell once"
             );
+        }
+    }
+}
+
+#[test]
+fn a_tab_created_beside_a_provisional_tab_waits_for_it_and_follows_its_answer() {
+    use spaceterm_core::hierarchy::{CreateControl, TabPosition};
+    for accepted in [true, false] {
+        let core = DelayedCore::new();
+        let (source, mut model) = model(&core);
+        let inventory = core.inventory();
+        let workspace = inventory.workspaces[0].id;
+        let root_pane = inventory.workspaces[0].tabs[0].root_pane;
+        // A source Pane SpaceTerm Core does not have refuses the first creation.
+        let first_source = if accepted { root_pane } else { [99; 32] };
+        source.submit(Mutation::CreateTab {
+            workspace,
+            source: Some(first_source),
+            position: None,
+            control: CreateControl::Creator,
+        });
+        let provisional = source.presentation_inventory().unwrap().workspaces[0].tabs[1].id;
+        source.submit(Mutation::CreateTab {
+            workspace,
+            source: Some(root_pane),
+            position: Some(TabPosition::After(provisional)),
+            control: CreateControl::Creator,
+        });
+        let rename = Mutation::RenameWorkspace {
+            workspace,
+            version: 0,
+            name: "Later".into(),
+        };
+        source.submit(rename.clone());
+        assert_eq!(
+            core.dispatched().len(),
+            1,
+            "the creation beside a provisional Tab waits for that Tab's answer"
+        );
+
+        let first = core.finish(true, true);
+        model.poll();
+        if accepted {
+            let Outcome::Accepted { target } = first.outcome else {
+                panic!("the first Tab is created");
+            };
+            assert!(
+                matches!(
+                    core.dispatched().last(),
+                    Some(Mutation::CreateTab { position: Some(TabPosition::After(anchor)), .. })
+                        if *anchor == target
+                ),
+                "the dependent creation names the Tab SpaceTerm Core created"
+            );
+            let Outcome::Accepted { target: second } = core.finish(true, true).outcome else {
+                panic!("the second Tab is created beside the first");
+            };
+            model.poll();
+            let order = core.inventory().workspaces[0]
+                .tabs
+                .iter()
+                .map(|tab| tab.id)
+                .collect::<Vec<_>>();
+            assert_eq!(order[1..], [target, second]);
+        } else {
+            assert_eq!(first.outcome, Outcome::Missing);
+            assert_eq!(
+                core.dispatched().last(),
+                Some(&rename),
+                "the refused anchor drops its dependent creation and later work proceeds"
+            );
+            assert_eq!(core.dispatched().len(), 2);
         }
     }
 }

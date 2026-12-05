@@ -249,6 +249,29 @@ impl Group {
     }
 }
 impl Workspace {
+    /// Where a new Tab at `position` goes, or after the last Tab when it is `None`. Later Tabs
+    /// shift right.
+    ///
+    /// `Outcome::Missing` when the anchor Tab is not in this Workspace, and `Outcome::Invalid`
+    /// when the index is past the last Tab.
+    pub fn insertion_index(&self, position: Option<TabPosition>) -> Result<usize, Outcome> {
+        let anchor = |anchor: Id| {
+            self.tabs
+                .iter()
+                .position(|t| t.id == anchor)
+                .ok_or(Outcome::Missing)
+        };
+        match position {
+            None => Ok(self.tabs.len()),
+            Some(TabPosition::Index(index)) if usize::from(index) <= self.tabs.len() => {
+                Ok(usize::from(index))
+            }
+            Some(TabPosition::Index(_)) => Err(Outcome::Invalid),
+            Some(TabPosition::Before(tab)) => anchor(tab),
+            Some(TabPosition::After(tab)) => anchor(tab).map(|index| index + 1),
+        }
+    }
+
     /// Moves a Tab in this Workspace, keeping its identity and Panes.
     pub fn reorder_tab(&mut self, tab: Id, position: TabPosition) -> Result<(), Outcome> {
         let Some(from) = self.tabs.iter().position(|candidate| candidate.id == tab) else {
@@ -611,9 +634,11 @@ pub enum Mutation {
         group: Option<Group>,
         control: CreateControl,
     },
+    /// Create a Tab at `position`, or after the last Tab when it is `None`.
     CreateTab {
         workspace: Id,
         source: Option<Id>,
+        position: Option<TabPosition>,
         control: CreateControl,
     },
     SplitPane {
@@ -778,4 +803,31 @@ pub fn valid_path(path: &Path) -> bool {
     path.is_absolute()
         && path.as_os_str().len() <= crate::protocol::limits::MAX_PATH_BYTES
         && !path.as_os_str().as_encoded_bytes().contains(&0)
+}
+
+#[cfg(test)]
+mod retained_tests {
+    use super::*;
+
+    /// Core's pending outcomes and the client journals retain `CreateTab` as JSON. A record
+    /// written before Tabs took a position reads as one created after the last Tab.
+    #[test]
+    fn a_retained_tab_creation_without_a_position_reads_as_after_the_last_tab() {
+        let mutation = Mutation::CreateTab {
+            workspace: [1; 32],
+            source: Some([2; 32]),
+            position: None,
+            control: CreateControl::Creator,
+        };
+        let mut retained = serde_json::to_value(&mutation).unwrap();
+        retained["CreateTab"]
+            .as_object_mut()
+            .unwrap()
+            .remove("position")
+            .expect("the record names its position");
+        assert_eq!(
+            serde_json::from_value::<Mutation>(retained).unwrap(),
+            mutation
+        );
+    }
 }

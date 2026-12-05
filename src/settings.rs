@@ -13,6 +13,7 @@ pub(crate) mod sidebar;
 pub(crate) mod storage;
 #[cfg(test)]
 mod storage_tests;
+pub(crate) mod tabs;
 #[cfg(test)]
 mod tests;
 

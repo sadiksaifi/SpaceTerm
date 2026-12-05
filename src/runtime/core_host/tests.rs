@@ -333,6 +333,7 @@ fn close_rejects_membership_changes_and_confirmations_from_another_boot() {
             mutation: Mutation::CreateTab {
                 workspace,
                 source: None,
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         },
@@ -371,6 +372,7 @@ fn close_rejects_new_ancestor_deletion_after_a_sibling_closes() {
             Mutation::CreateTab {
                 workspace,
                 source: None,
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             }
         };
@@ -591,6 +593,7 @@ fn membership_preserves_independent_pane_grants_and_lazy_startup() {
             mutation: Mutation::CreateTab {
                 workspace: w.id,
                 source: None,
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         },

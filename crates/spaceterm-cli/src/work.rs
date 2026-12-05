@@ -111,6 +111,7 @@ mod tests {
         let plan = tab::create(
             &snapshot,
             &args(Some("api"), None),
+            None,
             Some(&current),
             CreateControl::Creator,
         )
@@ -120,6 +121,7 @@ mod tests {
             Mutation::CreateTab {
                 workspace: id(1),
                 source: Some(id(22)),
+                position: None,
                 control: CreateControl::Creator,
             }
         );
@@ -135,6 +137,190 @@ mod tests {
             matches!(split.mutation, Mutation::SplitPane { source, axis: Axis::Down, .. } if source == id(21))
         );
         assert_eq!(split.target.sources.pane, Some(Source::Root));
+    }
+
+    #[test]
+    fn tab_creation_beside_an_anchor_opens_in_its_workspace_or_names_the_failure() {
+        use spaceterm_core::hierarchy::TabPosition;
+        use tab::Anchor;
+
+        let snapshot = fixture();
+        let selector = |text: &str| Selector::parse(text).unwrap();
+        let create = |args: &ScopeArgs, anchor: Anchor| {
+            tab::create(
+                &snapshot,
+                args,
+                Some(&anchor),
+                None,
+                CreateControl::Unclaimed,
+            )
+        };
+
+        let plan = create(&args(None, None), Anchor::After(selector("id:0b0b0b"))).unwrap();
+        assert_eq!(
+            plan.mutation,
+            Mutation::CreateTab {
+                workspace: id(1),
+                source: Some(id(21)),
+                position: Some(TabPosition::After(id(11))),
+                control: CreateControl::Unclaimed,
+            },
+            "the anchor's Workspace is where the Tab opens"
+        );
+        let plan = create(&args(None, None), Anchor::Before(selector("id:0d0d0d"))).unwrap();
+        assert!(matches!(
+            plan.mutation,
+            Mutation::CreateTab { workspace, position: Some(TabPosition::Before(tab)), .. }
+                if workspace == id(2) && tab == id(13)
+        ));
+
+        let failure = |args: &ScopeArgs, anchor| match create(args, anchor) {
+            Err(WorkError::Target(error)) => error,
+            other => panic!(
+                "expected a target failure, got {:?}",
+                other.map(|p| p.mutation)
+            ),
+        };
+        assert!(matches!(
+            failure(&args(None, None), Anchor::After(selector("id:ffffff"))),
+            TargetError::NotFound { .. }
+        ));
+        assert!(matches!(
+            failure(&args(None, None), Anchor::After(selector("cargo test"))),
+            TargetError::Ambiguous { .. }
+        ));
+        assert!(matches!(
+            failure(
+                &args(Some("tools"), None),
+                Anchor::After(selector("id:0b0b0b"))
+            ),
+            TargetError::Mismatch { .. }
+        ));
+        let elsewhere = ScopeArgs {
+            pane: Some(selector("id:161616")),
+            ..args(None, None)
+        };
+        assert!(matches!(
+            failure(&elsewhere, Anchor::Before(selector("id:0d0d0d"))),
+            TargetError::Mismatch { .. }
+        ));
+
+        // An explicit Pane narrows an anchor that names Tabs in several Workspaces.
+        let mut repeated = fixture();
+        let mut logs = repeated.inventory.workspaces[0].tabs[1].clone();
+        logs.id = id(14);
+        logs.root_pane = id(24);
+        logs.panes[0].id = id(24);
+        repeated.inventory.workspaces[1].tabs.push(logs);
+        let plan = tab::create(
+            &repeated,
+            &ScopeArgs {
+                pane: Some(selector("id:171717")),
+                ..args(None, None)
+            },
+            Some(&Anchor::After(selector("id:0c0c0c"))),
+            None,
+            CreateControl::Unclaimed,
+        );
+        assert!(
+            matches!(plan, Err(WorkError::Target(TargetError::Mismatch { .. }))),
+            "an anchor outside the Pane's Workspace"
+        );
+        let plan = tab::create(
+            &repeated,
+            &ScopeArgs {
+                pane: Some(selector("id:171717")),
+                ..args(None, None)
+            },
+            Some(&Anchor::After(selector("cargo test"))),
+            None,
+            CreateControl::Unclaimed,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan.mutation,
+            Mutation::CreateTab { workspace, source: Some(source), position: Some(TabPosition::After(tab)), .. }
+                if workspace == id(2) && source == id(23) && tab == id(14)
+        ));
+
+        // A Pane title in both Workspaces resolves inside the Workspace a unique anchor picks.
+        let mut titled = fixture();
+        for (workspace, tab) in [(0, 1), (1, 0)] {
+            titled.inventory.workspaces[workspace].tabs[tab].panes[0]
+                .presentation
+                .as_mut()
+                .unwrap()
+                .title = "Logs".into();
+        }
+        let plan = tab::create(
+            &titled,
+            &ScopeArgs {
+                pane: Some(selector("Logs")),
+                ..args(None, None)
+            },
+            Some(&Anchor::After(selector("id:0b0b0b"))),
+            None,
+            CreateControl::Unclaimed,
+        )
+        .unwrap();
+        assert_eq!(
+            plan.mutation,
+            Mutation::CreateTab {
+                workspace: id(1),
+                source: Some(id(22)),
+                position: Some(TabPosition::After(id(11))),
+                control: CreateControl::Unclaimed,
+            }
+        );
+        let titled_failure = |anchor: &str| {
+            tab::create(
+                &titled,
+                &ScopeArgs {
+                    pane: Some(selector("Logs")),
+                    ..args(None, None)
+                },
+                Some(&Anchor::After(selector(anchor))),
+                None,
+                CreateControl::Unclaimed,
+            )
+            .map(|plan| plan.mutation)
+        };
+        assert!(
+            matches!(
+                titled_failure("id:ffffff"),
+                Err(WorkError::Target(TargetError::NotFound {
+                    level: crate::contract::Level::Tab
+                }))
+            ),
+            "a missing anchor is reported, not the Pane's ambiguity"
+        );
+        assert!(
+            matches!(
+                titled_failure("Logs"),
+                Err(WorkError::Target(TargetError::Ambiguous {
+                    level: crate::contract::Level::Pane,
+                    ..
+                }))
+            ),
+            "an ambiguous anchor leaves the Pane's ambiguity"
+        );
+
+        // Two Workspaces named `api`: the anchor picks one, and the Tab opens there.
+        let mut named_twice = fixture();
+        named_twice.inventory.workspaces[1].name = "api".into();
+        let plan = tab::create(
+            &named_twice,
+            &args(Some("api"), None),
+            Some(&Anchor::After(selector("id:0d0d0d"))),
+            None,
+            CreateControl::Unclaimed,
+        )
+        .unwrap();
+        assert!(matches!(
+            plan.mutation,
+            Mutation::CreateTab { workspace, position: Some(TabPosition::After(tab)), .. }
+                if workspace == id(2) && tab == id(13)
+        ));
     }
 
     #[test]

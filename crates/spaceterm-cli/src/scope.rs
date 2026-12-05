@@ -24,6 +24,11 @@ impl IdPrefix {
         &self.0
     }
 
+    /// The full ID, which matches only `id`.
+    pub fn of(id: &Id) -> Self {
+        Self(id.iter().map(|byte| format!("{byte:02x}")).collect())
+    }
+
     pub fn matches(&self, id: &Id) -> bool {
         let mut hex = String::with_capacity(64);
         for byte in id {

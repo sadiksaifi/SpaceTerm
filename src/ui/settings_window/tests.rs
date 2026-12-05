@@ -1228,6 +1228,7 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
                 |value, _| value.terminal.rendering.bold_as_bright = true
             }
             SettingsRowId::SidebarDefaultState
+            | SettingsRowId::OpenTabsNextToActive
             | SettingsRowId::InstalledThemes
             | SettingsRowId::MicrophoneAccess
             | SettingsRowId::CameraAccess
@@ -2755,6 +2756,7 @@ fn rendered_control_selector(row: SettingsRowId) -> Option<String> {
             SettingsRowId::BackgroundImage => "settings-background-image-choose",
             SettingsRowId::Density => "settings-density",
             SettingsRowId::SidebarDefaultState => "settings-sidebar-default-state",
+            SettingsRowId::OpenTabsNextToActive => "settings-open-tabs-next-to-active",
             SettingsRowId::TerminalTheme => "settings-current-theme",
             SettingsRowId::TerminalFontFamily => "settings-terminal-font-family",
             SettingsRowId::TerminalBaseSize => "settings-terminal-base-size",

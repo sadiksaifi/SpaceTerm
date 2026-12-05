@@ -1121,6 +1121,7 @@ mod tests {
             Mutation::CreateTab {
                 workspace: [9; 32],
                 source: None,
+                position: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         );
