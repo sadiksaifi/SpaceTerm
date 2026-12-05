@@ -730,11 +730,15 @@ fn removal_revalidates_other_workspace_sessions_and_kills_the_workspaces_pinned_
         .iter()
         .map(|w| (w.id, w.pinned_directory.as_deref()))
         .collect();
-    // The Core adopted the Main Worktree when the repository was first presented, and it stays.
-    let [(first, None), (_, Some(main))] = survivors.as_slice() else {
-        panic!("unexpected survivors: {survivors:?}")
-    };
-    assert_eq!((*first, *main), (unpinned, git.0.as_path()));
+    // The unpinned Workspace stays. A Workspace the Core adopted for the Main Worktree, if its
+    // reads completed before the removal, stays too.
+    assert_eq!(survivors[0], (unpinned, None), "{survivors:?}");
+    assert!(
+        survivors[1..]
+            .iter()
+            .all(|(_, pin)| *pin == Some(git.0.as_path())),
+        "{survivors:?}"
+    );
     host.shutdown().unwrap();
 }
 
@@ -1311,14 +1315,30 @@ fn deleting_a_linked_checkout_outside_git_is_read_without_another_trigger() {
     std::thread::sleep(Duration::from_secs(3));
     let _ = workspace_inventory(&mut host);
     std::thread::sleep(Duration::from_secs(3));
-    std::fs::remove_dir_all(&tree).unwrap();
-    git_facts(&mut host, &git.0, |facts| {
-        facts.worktrees.as_ref().is_some_and(|list| {
-            list.worktrees
-                .iter()
-                .any(|record| record.root == tree && record.missing)
+    let missing = |host: &mut WorkspaceHost| {
+        git_facts(host, &git.0, |facts| {
+            facts.worktrees.as_ref().is_some_and(|list| {
+                list.worktrees
+                    .iter()
+                    .any(|record| record.root == tree && record.missing)
+            })
         })
+    };
+    std::fs::remove_dir_all(&tree).unwrap();
+    missing(&mut host);
+    git_facts(&mut host, &tree, |facts| {
+        facts.failure == Some(spaceterm_core::repository::RepositoryReadError::DirectoryMissing)
     });
+    // Made again at the same path, then deleted again: the new checkout is watched afresh.
+    git.git(&["worktree", "add", "-f", tree.to_str().unwrap(), "linked"]);
+    git_facts(&mut host, &tree, |facts| {
+        facts.failure.is_none() && facts.worktrees.is_some()
+    });
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = workspace_inventory(&mut host);
+    std::thread::sleep(Duration::from_secs(3));
+    std::fs::remove_dir_all(&tree).unwrap();
+    missing(&mut host);
     host.shutdown().unwrap();
 }
 

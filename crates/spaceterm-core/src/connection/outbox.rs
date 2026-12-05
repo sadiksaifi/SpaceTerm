@@ -307,7 +307,9 @@ impl Outbox {
     /// Replaces any inventory revision not yet written. A reply queued after this call is
     /// written after the revision, so a deferred outcome never precedes the revision holding it.
     pub fn inventory(&self, revision: InventoryRevision) -> Result<(), OutboxError> {
-        let frames = encode(&CoreMessage::Inventory(Box::new(revision)))?;
+        let frames = encode(&CoreMessage::Inventory(Box::new(
+            revision.for_work(self.work()),
+        )))?;
         self.with(|state| {
             state.open()?;
             if !state.inventory_queued {

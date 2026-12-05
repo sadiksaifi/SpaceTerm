@@ -252,6 +252,36 @@ pub struct InventoryRevision {
     pub next_sequence: u64,
 }
 
+impl InventoryRevision {
+    /// This revision as a peer at `work` reads it: a work minor before
+    /// [`crate::version::MINOR_DIRECTORY_MISSING`] reads a missing directory as an unavailable one.
+    pub fn for_work(mut self, work: crate::version::ProtocolVersion) -> Self {
+        use crate::repository::RepositoryReadError;
+        if work.minor >= crate::version::MINOR_DIRECTORY_MISSING {
+            return self;
+        }
+        let earlier = |failure: &mut RepositoryReadError| {
+            if *failure == RepositoryReadError::DirectoryMissing {
+                *failure = RepositoryReadError::Unavailable;
+            }
+        };
+        for facts in self
+            .inventory
+            .repositories
+            .iter_mut()
+            .flat_map(|snapshot| &mut snapshot.directories)
+        {
+            if let Some(failure) = &mut facts.failure {
+                earlier(failure);
+            }
+            if let Some(Err(failure)) = facts.repository.as_mut().map(|r| r.changes.as_mut()) {
+                earlier(failure);
+            }
+        }
+        self
+    }
+}
+
 /// Why a peer closes a connection. Values are classifications only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, thiserror::Error)]
 pub enum Fatal {

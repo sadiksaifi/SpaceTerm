@@ -93,6 +93,9 @@ pub(super) struct CoreRepositories {
     commands: BTreeMap<Id, u64>,
     ring: Ring,
     watcher: Arc<dyn WatchSets>,
+    /// The directories whose latest reading the snapshot could not hold, so what it shows for
+    /// them may be older. Adoption decides nothing from them.
+    unpublished: BTreeSet<PathBuf>,
 }
 impl CoreRepositories {
     pub(super) fn new(boot: Id) -> Self {
@@ -110,6 +113,7 @@ impl CoreRepositories {
             commands: BTreeMap::new(),
             ring: Ring::default(),
             watcher: crate::platform::core_watch_sets(),
+            unpublished: BTreeSet::new(),
         }
     }
     /// The host's wake. Readers ring it when they have results or end.
@@ -209,6 +213,10 @@ impl CoreRepositories {
     pub(super) fn facts(&self) -> &Snapshot {
         &self.snapshot
     }
+    /// The directories whose latest reading [`Self::facts`] could not hold.
+    pub(super) fn unpublished(&self) -> &BTreeSet<PathBuf> {
+        &self.unpublished
+    }
     pub(super) fn update(&mut self, state: &mut State) {
         let mut sources = Sources::new();
         for workspace in &state.inventory.workspaces {
@@ -242,6 +250,8 @@ impl CoreRepositories {
         }
         if sources != self.sources {
             self.sources = sources;
+            self.unpublished
+                .retain(|directory| self.sources.contains(directory));
             self.snapshot
                 .directories
                 .retain(|facts| self.sources.contains(&facts.directory));
@@ -303,6 +313,7 @@ impl CoreRepositories {
                     continue;
                 }
                 // Reject oversized publications before the authenticated transport allocates a frame.
+                let directory = facts.directory.clone();
                 let mut next = self.snapshot.clone();
                 if let Some(old) = old {
                     next.directories[old] = facts;
@@ -313,6 +324,9 @@ impl CoreRepositories {
                 if serde_json::to_vec(&next).is_ok_and(|bytes| bytes.len() <= MAX_SNAPSHOT_BYTES) {
                     next.revision = next.revision.saturating_add(1);
                     self.snapshot = next;
+                    self.unpublished.remove(&directory);
+                } else {
+                    self.unpublished.insert(directory);
                 }
             }
             if finished {
@@ -537,7 +551,9 @@ impl GitDirectories {
         }
         // Deleting a linked Worktree's checkout outside git changes no git directory, so its
         // root itself is watched, alone. See [`Self::vanished`].
-        if self.own != self.common {
+        // Only while it exists: a watch follows the directory it opened, so a checkout made
+        // again at the same path is watched afresh once the watch of the deleted one ends.
+        if self.own != self.common && self.root.is_dir() {
             into.entry(self.root.clone()).or_insert(false);
         }
     }
@@ -1231,6 +1247,16 @@ impl ReadSupervisor {
     }
 }
 
+/// A read of a directory that no longer exists, or that a file replaced, says so. Any other
+/// filesystem failure leaves the directory unavailable.
+fn directory_failure(error: super::LocalFilesystemError) -> RepositoryReadError {
+    match error {
+        super::LocalFilesystemError::Missing | super::LocalFilesystemError::NotDirectory => {
+            RepositoryReadError::DirectoryMissing
+        }
+        _ => RepositoryReadError::Unavailable,
+    }
+}
 fn discover(
     directory: PathBuf,
     known: Option<GitDirectories>,
@@ -1251,7 +1277,7 @@ fn discover(
     let result = (|| {
         let validated = super::local_filesystem()
             .validate_directory(&facts.directory)
-            .map_err(|_| RepositoryReadError::Unavailable)?;
+            .map_err(directory_failure)?;
         let directory = validated.path();
         // Facts read while the directory's Worktree is being removed describe the repository
         // that contains it, or none. They must not change saved membership.
@@ -1341,7 +1367,7 @@ fn discover(
         // change saved membership.
         super::local_filesystem()
             .revalidate_directory(&validated)
-            .map_err(|_| RepositoryReadError::Unavailable)?;
+            .map_err(directory_failure)?;
         if removing() {
             return Err(RepositoryReadError::Unavailable);
         }
