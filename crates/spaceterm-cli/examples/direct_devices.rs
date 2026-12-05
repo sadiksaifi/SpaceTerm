@@ -1223,7 +1223,7 @@ mod exercise {
             "revocation phase missing",
         )?;
         require(
-            support::inventory(&connection).is_err() && support::inventory(&second).is_err(),
+            support::round_trip(&connection).is_err() && support::round_trip(&second).is_err(),
             "revocation retained an existing QUIC connection",
         )?;
         require(
