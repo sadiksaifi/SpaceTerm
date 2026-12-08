@@ -1,5 +1,6 @@
 mod report;
 mod repository;
+pub(super) mod upload_capsule;
 
 use super::pane_lifecycle::PaneLifecycleDependencies;
 use super::terminal_focus::TerminalFocusBlocker;
@@ -594,6 +595,8 @@ pub(crate) struct TerminalPane {
     visibility_source: Option<Box<dyn WindowVisibilitySource>>,
     _visibility_task: Option<Task<()>>,
     repository_status: repository::PaneRepositoryStatus,
+    /// The uploads this Pane's drops started, while any remains to show.
+    uploads: Option<crate::terminal::pane_upload_view::PaneUploads>,
 }
 
 impl TerminalPane {
@@ -877,6 +880,7 @@ impl TerminalPane {
             visibility_source,
             _visibility_task: Some(visibility_task),
             repository_status: repository::PaneRepositoryStatus::default(),
+            uploads: None,
         }
     }
 
@@ -4734,6 +4738,57 @@ impl TerminalPane {
                 .into_any_element(),
         )
     }
+
+    /// The upload capsule at the bottom right, while the Pane's uploads show it.
+    fn render_upload_capsule(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::terminal::pane_upload_view::CapsuleVisibility;
+        let uploads = self.uploads.as_ref()?;
+        let leaving = match uploads.visibility(Instant::now()) {
+            CapsuleVisibility::Visible => false,
+            CapsuleVisibility::Leaving { .. } => true,
+            CapsuleVisibility::Hidden | CapsuleVisibility::Finished => return None,
+        };
+        let appearance = super::appearance::shared_chrome(cx);
+        let pane_width = self
+            .grid_bounds
+            .map_or_else(|| window.viewport_size().width, |bounds| bounds.size.width);
+        let max_width = pane_width * 0.94 - appearance.spacing(16.0);
+        let cancel_pane = cx.entity().downgrade();
+        let retry_pane = cx.entity().downgrade();
+        Some(
+            upload_capsule::UploadCapsule::new(
+                uploads.view()?,
+                max_width,
+                appearance,
+                floating_shell(FloatingRole::Notice, cx),
+            )
+            .leaving(leaving)
+            .on_cancel(move |_, cx| {
+                let _ = cancel_pane.update(cx, |pane, cx| pane.cancel_uploads(cx));
+            })
+            .on_try_again(move |_, cx| {
+                let _ = retry_pane.update(cx, |pane, cx| pane.retry_uploads(cx));
+            })
+            .into_any_element(),
+        )
+    }
+
+    /// Cancel in the upload capsule: it leaves at once.
+    fn cancel_uploads(&mut self, cx: &mut Context<Self>) {
+        if let Some(uploads) = &mut self.uploads {
+            let _cancelled = uploads.cancel();
+        }
+        self.uploads = None;
+        cx.notify();
+    }
+
+    /// Try Again in the upload capsule: the failed uploads prepare again, and it stays.
+    fn retry_uploads(&mut self, cx: &mut Context<Self>) {
+        if let Some(uploads) = &mut self.uploads {
+            let _restarted = uploads.retry(Instant::now());
+        }
+        cx.notify();
+    }
 }
 
 fn floating_shell(role: FloatingRole, cx: &App) -> FloatingShell {
@@ -5260,6 +5315,7 @@ impl Render for TerminalPane {
             .filter(|snapshot| snapshot.generation == self.find_generation)
             .map_or_else(|| Arc::from([]), |snapshot| snapshot.visible_spans.clone());
         let find_bar = self.render_find_bar(window, cx);
+        let upload_capsule = self.render_upload_capsule(window, cx);
         let repository_popover = self.render_repository_popover(window, cx);
         // Every Pane-local surface below covers terminal cells. A panel that takes input is a
         // Notice; the hovered-link preview only reports, so it is the quieter Readout.
@@ -5553,6 +5609,11 @@ impl Render for TerminalPane {
             .child(self.accessibility_element.decorate_text(terminal_text))
             .child(scrollbar)
             .when_some(find_bar, |root, find_bar| root.child(find_bar))
+            // A Terminal Failure or a paste confirmation speaks for the Pane first.
+            .when_some(
+                upload_capsule.filter(|_| paste_confirmation.is_none() && status.is_none()),
+                |root, capsule| root.child(capsule),
+            )
             .when_some(repository_popover, |root, popover| root.child(popover))
             .when(attention_visual, |root| {
                 root.child(

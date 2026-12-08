@@ -40,30 +40,57 @@ pub(crate) fn prepare_file_insertion(
     if paths.len() > MAX_FILE_ITEMS {
         return Err("Drop up to 256 files at a time.");
     }
+    let words = paths
+        .iter()
+        .map(|path| {
+            policy
+                .paths
+                .is_absolute(path)
+                .then(|| path.to_str())
+                .flatten()
+                .ok_or("Couldn\u{2019}t drop these files.")
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let ShellInsertionDialect::Posix = policy.shell;
+    let text = quote_posix_words(&words).map_err(|refusal| match refusal {
+        QuoteRefusal::ContainsNul => "Couldn\u{2019}t drop these files.",
+        QuoteRefusal::TooLong => "Too many files to drop.",
+    })?;
+    Ok(FileInsertion { text })
+}
+
+/// Why words could not be quoted for a shell.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum QuoteRefusal {
+    /// A word holds NUL, which no shell word can carry.
+    ContainsNul,
+    /// The quoted words would exceed [`MAX_FILE_INSERTION_BYTES`].
+    TooLong,
+}
+
+/// Joins `words` with spaces, each single-quoted for a POSIX shell so it reaches the program as
+/// one argument whatever it holds. It reads no filesystem and grants no local authority, so it
+/// quotes local and Machine paths alike.
+pub(crate) fn quote_posix_words(words: &[&str]) -> Result<String, QuoteRefusal> {
     let mut text = String::new();
-    for path in paths {
-        if !policy.paths.is_absolute(path) {
-            return Err("Couldn\u{2019}t drop these files.");
+    for word in words {
+        if word.as_bytes().contains(&0) {
+            return Err(QuoteRefusal::ContainsNul);
         }
-        let value = path.to_str().ok_or("Couldn\u{2019}t drop these files.")?;
-        if value.as_bytes().contains(&0) {
-            return Err("Couldn\u{2019}t drop these files.");
-        }
-        let ShellInsertionDialect::Posix = policy.shell;
-        let quotes = value.bytes().filter(|byte| *byte == b'\'').count();
-        let length = value
+        let quotes = word.bytes().filter(|byte| *byte == b'\'').count();
+        let length = word
             .len()
             .checked_add(quotes.saturating_mul(4))
             .and_then(|length| length.checked_add(2 + usize::from(!text.is_empty())))
-            .ok_or("Too many files to drop.")?;
+            .ok_or(QuoteRefusal::TooLong)?;
         if length > MAX_FILE_INSERTION_BYTES.saturating_sub(text.len()) {
-            return Err("Too many files to drop.");
+            return Err(QuoteRefusal::TooLong);
         }
         if !text.is_empty() {
             text.push(' ');
         }
         text.push('\'');
-        for ch in value.chars() {
+        for ch in word.chars() {
             if ch == '\'' {
                 text.push_str("'\"'\"'");
             } else {
@@ -72,7 +99,7 @@ pub(crate) fn prepare_file_insertion(
         }
         text.push('\'');
     }
-    Ok(FileInsertion { text })
+    Ok(text)
 }
 
 impl std::fmt::Debug for FileInsertion {
