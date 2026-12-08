@@ -18,6 +18,8 @@
 pub use spaceterm_protocol::transfer::*;
 
 mod engine;
+mod fs_source;
+mod local;
 mod rate;
 mod route;
 mod source;
@@ -26,6 +28,7 @@ mod upload;
 #[cfg(test)]
 mod tests;
 
+pub use fs_source::{FsUploadSource, UploadRoot};
 pub use route::{
     Answer, DataError, DataPaths, DownloadStream, LinkFailure, ProgressSink, ReplySink,
     TransferLink, TransferRoute, UploadStream,

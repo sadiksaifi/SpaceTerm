@@ -1,4 +1,5 @@
 mod fake;
+mod fs_source;
 mod upload;
 
 use super::source::{LocalKind, SourceFile, SourceItem, UploadSource};
@@ -145,4 +146,48 @@ impl SourceFile for MemoryFile {
     fn check(&self) -> Result<(), Error> {
         Ok(())
     }
+}
+
+/// A fresh directory under the system temporary directory, removed on drop.
+struct Scratch(std::path::PathBuf);
+
+impl Scratch {
+    fn new() -> Self {
+        let mut id = [0u8; 8];
+        getrandom::fill(&mut id).unwrap();
+        let name = id
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect::<String>();
+        let path = std::env::temp_dir()
+            .canonicalize()
+            .unwrap()
+            .join(format!("st-transfer-{name}"));
+        std::fs::create_dir(&path).unwrap();
+        Self(path)
+    }
+
+    fn path(&self, relative: &str) -> std::path::PathBuf {
+        self.0.join(relative)
+    }
+
+    fn write(&self, relative: &str, bytes: &[u8]) -> std::path::PathBuf {
+        let path = self.path(relative);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn mkfifo(path: &std::path::Path) {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+    // SAFETY: `path` is a NUL-terminated string that outlives the call.
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o644) }, 0);
 }
