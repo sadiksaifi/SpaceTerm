@@ -133,13 +133,10 @@ struct Copying<C> {
     options: SelectionCopyOptions,
     builder: selection::CopyBuilder<C>,
     /// The completed copy and the visible content it read: the selected-content revision and
-    /// the history total.
-    ready: Option<((u64, u64), CopyOutcome)>,
+    /// the history total, or `None` when it read history rows alone, which never change.
+    ready: Option<(Option<(u64, u64)>, CopyOutcome)>,
     /// A caller waits for this copy to settle.
     pending: bool,
-    /// The outcome [`Scrollback::copy_settled`] reported, until [`Scrollback::take_settled_copy`]
-    /// takes it.
-    settled: Option<CopyOutcome>,
     failed: bool,
 }
 
@@ -154,6 +151,9 @@ pub struct Scrollback<S: Snapshot = ScreenSnapshot> {
     warm: bool,
     /// The latest copy of the Selection, complete or waiting for rows.
     copying: Option<Copying<S::Color>>,
+    /// The outcome [`Self::copy_settled`] reported, until [`Self::take_settled_copy`] takes it.
+    /// A new history keeps it, as it no longer depends on the rows it read.
+    settled_copy: Option<CopyOutcome>,
     /// Increases when a frame rewrites a visible row inside the Selection.
     selected_content: u64,
     /// Rows earlier frames showed that scrolled into history before their page arrived. They
@@ -206,6 +206,7 @@ impl<S: Snapshot> Default for Scrollback<S> {
             screen: None,
             warm: false,
             copying: None,
+            settled_copy: None,
             selected_content: 0,
             placeholders: BTreeMap::new(),
             shown: view::Shown::default(),
@@ -230,6 +231,17 @@ impl<S: Snapshot> Scrollback<S> {
         self.cache.forget_in_flight();
         self.find = find::LocalFind::default();
         self.copying = None;
+        self.settled_copy = None;
+    }
+
+    /// The connection ended. A pending copy ends with it, and the pages still in flight settle
+    /// as their replies arrive without counting as refused, so the next connection asks for
+    /// their rows again. Cached rows stay for a reconnect to the same Terminal Session.
+    pub fn disconnect(&mut self) {
+        if self.copying.as_ref().is_some_and(|copying| copying.pending) {
+            self.copying = None;
+        }
+        self.cache.abandon_in_flight();
     }
 
     /// Applies the newest decoded frame and the history it reports.
@@ -446,17 +458,17 @@ impl<S: Snapshot> Scrollback<S> {
                 builder,
                 ready: None,
                 pending: false,
-                settled: None,
                 failed: false,
             });
         }
+        // This request supersedes a copy that settled and was not taken.
+        self.settled_copy = None;
         let copy = self.advance_copy();
         match &copy {
             CopyOutcome::Failed => self.copying = None,
             outcome => {
                 if let Some(copying) = self.copying.as_mut() {
                     copying.pending = *outcome == CopyOutcome::Pending;
-                    copying.settled = None;
                 }
             }
         }
@@ -477,13 +489,13 @@ impl<S: Snapshot> Scrollback<S> {
             return CopyOutcome::Failed;
         }
         if let Some((read, copy)) = &copying.ready
-            && *read == content
+            && read.is_none_or(|read| read == content)
         {
             return copy.clone();
         }
         match copying.builder.advance(lines) {
-            Ok(copy) => {
-                copying.ready = Some((content, copy.clone()));
+            Ok((copy, history_only)) => {
+                copying.ready = Some(((!history_only).then_some(content), copy.clone()));
                 copy
             }
             Err(line) => {
@@ -586,27 +598,19 @@ impl<S: Snapshot> Scrollback<S> {
                 outcome => outcome,
             }
         };
-        if let Some(copying) = self.copying.as_mut() {
+        if outcome == CopyOutcome::Failed {
+            self.copying = None;
+        } else if let Some(copying) = self.copying.as_mut() {
             copying.pending = false;
-            copying.settled = Some(outcome);
         }
+        self.settled_copy = Some(outcome);
         true
     }
 
-    /// Takes the outcome [`Self::copy_settled`] reported. It never copies again, so a Selection
-    /// or output that changed since leaves it as it was.
+    /// Takes the outcome [`Self::copy_settled`] reported, once. It never copies again, so a
+    /// Selection, output or history that changed since leaves it as it was.
     pub fn take_settled_copy(&mut self) -> CopyOutcome {
-        let Some(outcome) = self
-            .copying
-            .as_mut()
-            .and_then(|copying| copying.settled.take())
-        else {
-            return CopyOutcome::Nothing;
-        };
-        if outcome == CopyOutcome::Failed {
-            self.copying = None;
-        }
-        outcome
+        self.settled_copy.take().unwrap_or(CopyOutcome::Nothing)
     }
 
     /// Pages to ask the server for now: the rows a pending copy still needs first, then the
@@ -712,7 +716,7 @@ impl<S: Snapshot> Scrollback<S> {
                 && copying
                     .ready
                     .as_ref()
-                    .is_some_and(|(read, _)| *read == content)
+                    .is_some_and(|(read, _)| read.is_none_or(|read| read == content))
         });
         self.screen.is_some() && (completed || self.cache.covers(start.line..end.line + 1))
     }

@@ -297,29 +297,41 @@ impl<C: ColorValue> CopyBuilder<C> {
     }
 
     /// Copies every history row from the first one not copied yet that is cached, then the
-    /// visible rows. Returns the copy, or the first line that is not readable yet.
+    /// visible rows. Returns the copy and whether it read history rows alone, or the first line
+    /// that is not readable yet. A copy of history rows alone hands over its text and is not
+    /// advanced again.
     pub(super) fn advance<L: Clone + Eq>(
         &mut self,
         lines: Lines<'_, L, C>,
-    ) -> Result<CopyOutcome, u64> {
+    ) -> Result<(CopyOutcome, bool), u64> {
         while self.next <= self.end.line && self.next < lines.total() {
             let row = lines.get(self.next).ok_or(self.next)?;
             self.copy_line(row, self.next);
             self.next += 1;
         }
-        let mut rest = self.clone();
-        while rest.next <= rest.end.line {
-            let row = lines.get(rest.next).ok_or(rest.next)?;
-            rest.copy_line(row, rest.next);
-            rest.next += 1;
+        let history_only = self.next > self.end.line;
+        let (plain, html) = if history_only {
+            (std::mem::take(&mut self.plain), self.html.take())
+        } else {
+            // Visible rows can change, so they are read on a copy of the history's text.
+            let mut rest = self.clone();
+            while rest.next <= rest.end.line {
+                let row = lines.get(rest.next).ok_or(rest.next)?;
+                rest.copy_line(row, rest.next);
+                rest.next += 1;
+            }
+            (rest.plain, rest.html)
+        };
+        if plain.output.is_empty() {
+            return Ok((CopyOutcome::Nothing, history_only));
         }
-        if rest.plain.output.is_empty() {
-            return Ok(CopyOutcome::Nothing);
-        }
-        Ok(CopyOutcome::Ready(SelectionCopy {
-            plain_text: rest.plain.output.into(),
-            html: rest.html.map(Html::finish),
-        }))
+        Ok((
+            CopyOutcome::Ready(SelectionCopy {
+                plain_text: plain.output.into(),
+                html: html.map(Html::finish),
+            }),
+            history_only,
+        ))
     }
 
     fn copy_line<L: Clone + Eq>(&mut self, row: RowRef<'_, L, C>, line: u64) {

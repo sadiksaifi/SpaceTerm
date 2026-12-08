@@ -1,7 +1,7 @@
 diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
 --- a/src/terminal/Screen.zig
 +++ b/src/terminal/Screen.zig
-@@ -2041,10 +2041,35 @@ pub inline fn resize(
+@@ -2041,10 +2041,38 @@ pub inline fn resize(
      const tw = resize_tw;
      defer self.assertIntegrity();
  
@@ -14,6 +14,9 @@ diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
 +    const saved_cursor_offset: ?size.CellCountInt = offset: {
 +        const sc = self.saved_cursor orelse break :offset null;
 +        if (opts.rows >= self.pages.rows) break :offset null;
++        // Reflow moves rows before the trim, so only a resize that keeps the
++        // columns can tell which rows the trim removes.
++        if (opts.cols != self.pages.cols) break :offset null;
 +        if (sc.y <= self.cursor.y) break :offset null;
 +        // A row the trim leaves keeps its pin, so reflow can move the saved
 +        // cursor with it.
@@ -37,7 +40,7 @@ diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
          const sc = self.saved_cursor orelse break :saved_cursor null;
          const pin = self.pages.pin(.{ .active = .{
              .x = sc.x,
-@@ -2167,6 +2192,18 @@ pub inline fn resize(
+@@ -2167,6 +2195,18 @@ pub inline fn resize(
          self.cursor.style_id = 0;
      };
  
@@ -56,7 +59,7 @@ diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
      // If we reflowed a saved cursor, update it.
      if (saved_cursor_pin) |p| {
          // This should never fail because a non-null saved_cursor_pin
-@@ -8215,6 +8252,119 @@ test "Screen: resize less rows moving cursor" {
+@@ -8215,6 +8255,145 @@ test "Screen: resize less rows moving cursor" {
      try testing.expectEqual(@as(size.CellCountInt, 0), s.cursor.y);
  }
  
@@ -145,6 +148,32 @@ diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
 +    // "abcdef" reflows onto two rows, and the saved cursor follows its blank
 +    // row below them.
 +    try testing.expectEqual(@as(size.CellCountInt, 4), s.saved_cursor.?.y);
++}
++
++test "Screen: resize less rows and more cols reflows a saved cursor as before" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 4, .rows = 10, .max_scrollback_bytes = null });
++    defer s.deinit();
++    try s.testWriteString("\nabcdefghijkl");
++    s.cursorAbsolute(0, 0);
++    s.saved_cursor = .{
++        .x = 0,
++        .y = 5,
++        .style = .{},
++        .protected = false,
++        .pending_wrap = false,
++        .origin = false,
++        .charset = .{},
++    };
++
++    try s.resize(.{ .cols = 12, .rows = 5 });
++
++    // The wrapped line joins onto one row, and the saved cursor follows its
++    // blank row up with it.
++    try testing.expectEqual(@as(size.CellCountInt, 3), s.saved_cursor.?.y);
 +}
 +
 +test "Screen: resize less rows keeps a saved cursor below text" {

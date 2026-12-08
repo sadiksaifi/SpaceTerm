@@ -1341,3 +1341,71 @@ fn a_pending_copy_fails_when_its_history_ends() {
     assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Failed);
     assert!(!scrollback.copy_settled());
 }
+
+#[test]
+fn a_settled_copy_survives_a_new_history_before_it_is_taken() {
+    let core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (110, 7),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.copy_settled());
+    let mut history = core.history();
+    history.epoch += 1;
+    scrollback.screen(screen(&["$", "", "", ""], history));
+    let copy = ready(scrollback.take_settled_copy());
+    assert!(copy.plain_text.starts_with("line100\n"));
+}
+
+#[test]
+fn a_copy_after_a_reconnect_asks_the_new_connection_for_its_rows() {
+    let core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (110, 7),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    let abandoned = scrollback.requests();
+    assert!(!abandoned.is_empty());
+    // The link ends; its pending requests fail as their replies settle.
+    scrollback.disconnect();
+    for request in abandoned {
+        scrollback.page(request, None);
+    }
+    assert!(!scrollback.copy_settled());
+    scrollback.attach(SESSION);
+    scrollback.screen(screen(&["$", "", "", ""], core.history()));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    let requests = scrollback.requests();
+    assert!(
+        requests
+            .iter()
+            .any(|request| request.start <= 100 && 100 < request.start + u64::from(request.rows)),
+        "the rows the ended link left are asked for again"
+    );
+    for request in requests {
+        scrollback.page(request, core.answer(request));
+    }
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.copy_settled());
+    assert!(
+        ready(scrollback.take_settled_copy())
+            .plain_text
+            .starts_with("line100\n")
+    );
+}

@@ -398,6 +398,9 @@ impl PaneTerminalSessionLifecycle {
                         for event in events {
                             changed |= this.handle_session_event(session_epoch, event, cx);
                         }
+                        // The bounded event queue can drop `SelectionCopyReady` behind newer
+                        // screens, so each wake takes a settled copy.
+                        this.publish_settled_copy(cx);
                         changed |= this.sync_client_effects(cx);
                         if changed && this.render_lifecycle.can_present() {
                             cx.notify();
@@ -2564,27 +2567,7 @@ impl TerminalPane {
                 self.sync_scrollbar(cx);
             }
             TerminalSessionEvent::ClientEffectsReady => return self.sync_client_effects(cx),
-            TerminalSessionEvent::SelectionCopyReady => {
-                match self
-                    .terminal_session
-                    .session
-                    .as_ref()
-                    .map(|session| session.take_prepared_pointer_copy())
-                {
-                    Some(Ok(Some(copy))) => {
-                        if let Some(primary) = &self.primary_selection {
-                            primary.publish(&copy, cx);
-                        }
-                        let recovery = self.deferred_copy_recovery.take();
-                        self.publish_selection_copy(Ok(Some(copy)), recovery, cx);
-                    }
-                    Some(Err(error)) => {
-                        self.deferred_copy_recovery = None;
-                        self.publish_selection_copy(Err(error), None, cx);
-                    }
-                    Some(Ok(None)) | None => {}
-                }
-            }
+            TerminalSessionEvent::SelectionCopyReady => self.publish_settled_copy(cx),
             TerminalSessionEvent::ClientEffect(request) => {
                 if !request.grant.current() {
                     return false;
@@ -3453,6 +3436,29 @@ impl TerminalPane {
                 .shortcut_modifiers();
             let result = session.copy_or_forward(input_modifiers(modifiers));
             self.publish_selection_copy(result, None, cx);
+        }
+    }
+
+    /// Publishes the copy that waited for Scrollback rows once it settled, or shows its failure.
+    fn publish_settled_copy(&mut self, cx: &mut Context<Self>) {
+        match self
+            .terminal_session
+            .session
+            .as_ref()
+            .map(|session| session.take_prepared_pointer_copy())
+        {
+            Some(Ok(Some(copy))) => {
+                if let Some(primary) = &self.primary_selection {
+                    primary.publish(&copy, cx);
+                }
+                let recovery = self.deferred_copy_recovery.take();
+                self.publish_selection_copy(Ok(Some(copy)), recovery, cx);
+            }
+            Some(Err(error)) => {
+                self.deferred_copy_recovery = None;
+                self.publish_selection_copy(Err(error), None, cx);
+            }
+            Some(Ok(None)) | None => {}
         }
     }
 

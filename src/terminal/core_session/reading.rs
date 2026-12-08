@@ -56,6 +56,7 @@ impl Reading {
     pub(super) fn disconnect(&mut self) {
         self.router.cancel();
         self.scrollback.pointer_cancel();
+        self.scrollback.disconnect();
         self.deferred_copy = false;
         // Replies to pages of the ended connection still settle them, so they stop counting
         // toward the in-flight limit.

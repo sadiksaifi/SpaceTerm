@@ -38,6 +38,9 @@ pub(super) struct ScrollbackCache<L, C> {
     /// Whether this epoch already asked for a page. The first page is smaller, so the rows above
     /// the screen arrive sooner.
     requested: bool,
+    /// Requests in flight when their connection ended. Their replies settle them, and a
+    /// refusal among them refuses nothing.
+    abandoned: Vec<PageRequest>,
 }
 
 impl<L, C> Default for ScrollbackCache<L, C> {
@@ -49,6 +52,7 @@ impl<L, C> Default for ScrollbackCache<L, C> {
             in_flight: Vec::new(),
             refused: Vec::new(),
             requested: false,
+            abandoned: Vec::new(),
         }
     }
 }
@@ -62,6 +66,7 @@ impl<L, C> ScrollbackCache<L, C> {
             self.clear();
             self.history = History::default();
             self.in_flight.clear();
+            self.abandoned.clear();
             self.session = Some(session);
         }
         same
@@ -131,12 +136,20 @@ impl<L, C> ScrollbackCache<L, C> {
             return;
         };
         self.in_flight.swap_remove(index);
+        let abandoned = self
+            .abandoned
+            .iter()
+            .position(|sent| *sent == request)
+            .map(|index| self.abandoned.swap_remove(index))
+            .is_some();
         if request.epoch != self.history.epoch {
             return;
         }
         let Some((_, start, rows)) = page.filter(|(epoch, _, _)| *epoch == self.history.epoch)
         else {
-            self.refused.push(request.range());
+            if !abandoned {
+                self.refused.push(request.range());
+            }
             return;
         };
         let delivered = start..start.saturating_add(rows.len() as u64);
@@ -167,6 +180,13 @@ impl<L, C> ScrollbackCache<L, C> {
     /// Forgets every request still in flight, whose replies reach a connection that ended.
     pub(super) fn forget_in_flight(&mut self) {
         self.in_flight.clear();
+        self.abandoned.clear();
+    }
+
+    /// Marks the requests in flight as sent on a connection that ended. They count toward the
+    /// in-flight limit until their replies settle them, and a refusal among them is not kept.
+    pub(super) fn abandon_in_flight(&mut self) {
+        self.abandoned.clone_from(&self.in_flight);
     }
 
     /// Forgets requests that were never sent, leaving their rows available to request again.
@@ -174,6 +194,9 @@ impl<L, C> ScrollbackCache<L, C> {
         for request in requests {
             if let Some(index) = self.in_flight.iter().position(|sent| sent == request) {
                 self.in_flight.swap_remove(index);
+            }
+            if let Some(index) = self.abandoned.iter().position(|sent| sent == request) {
+                self.abandoned.swap_remove(index);
             }
         }
     }
