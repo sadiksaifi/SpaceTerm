@@ -6,7 +6,7 @@ mod error;
 pub mod service;
 
 pub use error::{AuthenticatedStatus, CoreError};
-pub use spaceterm_protocol::{attachments, hierarchy, pane, protocol, transfer, update, worktree};
+pub use spaceterm_protocol::{attachments, hierarchy, pane, protocol, update, worktree};
 
 pub mod admission;
 
@@ -22,6 +22,7 @@ pub mod enrollment;
 pub mod records;
 mod routes;
 mod store;
+pub mod transfer;
 
 pub use credentials::{CredentialError, CredentialStore, Interaction};
 pub(crate) use routes::random_id;

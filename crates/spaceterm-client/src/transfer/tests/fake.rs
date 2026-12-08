@@ -1,0 +1,486 @@
+//! A scripted in-memory SpaceTerm Core behind the route traits: the network boundary of the
+//! transfer engine. It plans from partial files kept by digest, verifies on commit, and injects
+//! the faults a test asks for.
+use super::super::route::{
+    Answer, DataError, DataPaths, DownloadStream, LinkFailure, ProgressSink, ReplySink,
+    TransferLink, TransferRoute, UploadStream,
+};
+use super::super::*;
+use crate::CoreError;
+use std::collections::{HashMap, HashSet};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+
+pub(super) fn capabilities() -> Capabilities {
+    let tags = |names: &[&str]| names.iter().map(|name| Tag::new(name)).collect();
+    Capabilities {
+        directions: tags(&[tags::TO_CORE, tags::FROM_CORE]),
+        destinations: tags(&[tags::STAGING, tags::PATH]),
+        hashes: tags(&[tags::BLAKE3]),
+        entries: tags(&[tags::FILE, tags::DIRECTORY, tags::SYMLINK]),
+        parallel_streams: 2,
+        max_transfers: 16,
+        max_entries: 100_000,
+        max_manifest_bytes: 8 * 1024 * 1024,
+        staged_retention_seconds: 604_800,
+        partial_retention_seconds: 86_400,
+    }
+}
+
+pub(super) fn blake3_hash(bytes: &[u8]) -> Hash {
+    Hash::from_blake3(blake3::hash(bytes).as_bytes())
+}
+
+/// Faults a test injects. Each `once` fault fires a single time.
+#[derive(Default)]
+pub(super) struct Faults {
+    /// End the link once this many upload bytes arrived in total.
+    pub(super) drop_link_after: Option<u64>,
+    /// Ending the link also forgets every transfer, like a Core restart. Partials stay.
+    pub(super) restart_on_drop: bool,
+    /// Commit once, then lose its reply with the link.
+    pub(super) lose_commit_reply: bool,
+    /// The first upload of these entries arrives corrupted.
+    pub(super) corrupt_once: HashSet<u32>,
+    /// Every upload of these entries arrives corrupted.
+    pub(super) corrupt_always: HashSet<u32>,
+    /// Another writer holds every partial until then.
+    pub(super) in_progress_until: Option<Instant>,
+    /// Upload writes block once this many bytes arrived, until [`Core::release`].
+    pub(super) gate_after: Option<u64>,
+}
+
+struct Open {
+    destination: Destination,
+    entries: Vec<Entry>,
+    stopped: HashMap<u32, Error>,
+    committed: Option<Committed>,
+}
+
+#[derive(Default)]
+pub(super) struct State {
+    pub(super) capabilities: Option<Capabilities>,
+    epoch: u64,
+    next_id: u8,
+    transfers: HashMap<TransferId, Open>,
+    tokens: HashMap<StreamToken, (TransferId, u32)>,
+    /// Partial files by digest and size; they survive a restart.
+    pub(super) partials: HashMap<Hash, Vec<u8>>,
+    /// Placed files by their full path.
+    pub(super) placed: HashMap<Vec<u8>, Vec<u8>>,
+    pub(super) requests: Vec<Request>,
+    /// Upload bytes received per entry index.
+    pub(super) received: HashMap<u32, u64>,
+    received_total: u64,
+    pub(super) faults: Faults,
+    gate_reached: bool,
+    gate_open: bool,
+    followers: HashMap<TransferId, Arc<ProgressSink>>,
+}
+
+#[derive(Default)]
+pub(super) struct Core {
+    state: Mutex<State>,
+    changed: Condvar,
+}
+
+impl Core {
+    pub(super) fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub(super) fn state(&self) -> MutexGuard<'_, State> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    pub(super) fn route(self: &Arc<Self>) -> Arc<dyn TransferRoute> {
+        Arc::new(Route(Arc::clone(self)))
+    }
+
+    /// Waits until an upload write blocks at the gate.
+    pub(super) fn wait_for_gate(&self) {
+        let mut state = self.state();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !state.gate_reached {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            assert!(!remaining.is_zero(), "no write reached the gate");
+            state = self.changed.wait_timeout(state, remaining).unwrap().0;
+        }
+    }
+
+    pub(super) fn release(&self) {
+        let mut state = self.state();
+        state.gate_open = true;
+        state.epoch += 1;
+        self.changed.notify_all();
+    }
+
+    pub(super) fn requests(&self, matches: impl Fn(&Request) -> bool) -> usize {
+        self.state().requests.iter().filter(|r| matches(r)).count()
+    }
+
+    fn token(state: &mut State, transfer: TransferId, entry: u32) -> StreamToken {
+        state.next_id = state.next_id.wrapping_add(1);
+        let mut token = [state.next_id; 16];
+        token[0] = entry as u8;
+        token[1] = (entry >> 8) as u8;
+        let token = StreamToken(token);
+        state.tokens.insert(token, (transfer, entry));
+        token
+    }
+
+    fn plans(
+        state: &mut State,
+        transfer: TransferId,
+        range: std::ops::Range<usize>,
+    ) -> Vec<EntryPlan> {
+        let open = &state.transfers[&transfer];
+        let mut files = Vec::new();
+        for index in range {
+            if let EntryKind::File { size, hash, .. } = &open.entries[index].kind
+                && *size > 0
+            {
+                files.push((index as u32, *size, hash.clone()));
+            }
+        }
+        let mut plans = Vec::new();
+        for (entry, size, hash) in files {
+            let held = state
+                .partials
+                .get(&hash)
+                .map_or(0, |bytes| bytes.len() as u64);
+            let stopped = state
+                .transfers
+                .get_mut(&transfer)
+                .unwrap()
+                .stopped
+                .remove(&entry);
+            let plan = if held == size {
+                Plan::Have
+            } else {
+                Plan::Need {
+                    offset: held,
+                    stream: Self::token(state, transfer, entry),
+                }
+            };
+            plans.push(EntryPlan {
+                entry,
+                plan,
+                stopped,
+            });
+        }
+        plans
+    }
+
+    fn answer(&self, epoch: u64, request: Request) -> Answer {
+        let mut state = self.state();
+        if epoch != state.epoch {
+            return Err(LinkFailure::Lost);
+        }
+        state.requests.push(request.clone());
+        Ok(match request {
+            Request::Capabilities => Ok(Reply::Capabilities(
+                state.capabilities.clone().unwrap_or_else(capabilities),
+            )),
+            Request::Upload(upload) => {
+                state.next_id = state.next_id.wrapping_add(1);
+                let transfer = TransferId([state.next_id; 16]);
+                let count = upload.entries.len();
+                state.transfers.insert(
+                    transfer,
+                    Open {
+                        destination: upload.destination,
+                        entries: upload.entries,
+                        stopped: HashMap::new(),
+                        committed: None,
+                    },
+                );
+                let plans = Self::plans(&mut state, transfer, 0..count);
+                Ok(Reply::Planned { transfer, plans })
+            }
+            Request::Append {
+                transfer, entries, ..
+            } => match state.transfers.get_mut(&transfer) {
+                Some(open) => {
+                    let start = open.entries.len();
+                    open.entries.extend(entries);
+                    let end = open.entries.len();
+                    let plans = Self::plans(&mut state, transfer, start..end);
+                    Ok(Reply::Planned { transfer, plans })
+                }
+                None => Err(Error::NotFound),
+            },
+            Request::Resume { transfer } => match state.transfers.get(&transfer) {
+                Some(open) => {
+                    let count = open.entries.len();
+                    state.tokens.retain(|_, (owner, _)| *owner != transfer);
+                    let plans = Self::plans(&mut state, transfer, 0..count);
+                    Ok(Reply::Planned { transfer, plans })
+                }
+                None => Err(Error::NotFound),
+            },
+            Request::Commit { transfer } => {
+                let committed = match Self::commit(&mut state, transfer) {
+                    Ok(committed) => committed,
+                    Err(error) => return Ok(Err(error)),
+                };
+                if std::mem::take(&mut state.faults.lose_commit_reply) {
+                    state.epoch += 1;
+                    return Err(LinkFailure::Lost);
+                }
+                Ok(Reply::Committed(committed))
+            }
+            Request::Cancel { transfer } => {
+                if let Some(open) = state.transfers.remove(&transfer) {
+                    for entry in open.entries {
+                        if let EntryKind::File { hash, .. } = entry.kind {
+                            state.partials.remove(&hash);
+                        }
+                    }
+                }
+                Ok(Reply::Cancelled)
+            }
+            Request::Download(_) | Request::Pull { .. } => Err(Error::Unsupported),
+        })
+    }
+
+    fn commit(state: &mut State, transfer: TransferId) -> Result<Committed, Error> {
+        let open = state.transfers.get(&transfer).ok_or(Error::NotFound)?;
+        if let Some(committed) = &open.committed {
+            return Ok(committed.clone());
+        }
+        let mut statuses = vec![EntryStatus::NotPlaced; open.entries.len()];
+        let mut failed = false;
+        for (index, entry) in open.entries.iter().enumerate() {
+            if let EntryKind::File { size, hash, .. } = &entry.kind {
+                let bytes = if *size == 0 {
+                    Vec::new()
+                } else {
+                    state.partials.get(hash).cloned().unwrap_or_default()
+                };
+                if blake3_hash(&bytes) != *hash {
+                    statuses[index] = EntryStatus::Failed(Error::IntegrityFailed);
+                    failed = true;
+                }
+            }
+        }
+        let open = state.transfers.get(&transfer).unwrap();
+        if failed {
+            for (index, entry) in open.entries.iter().enumerate() {
+                if statuses[index] != EntryStatus::NotPlaced
+                    && let EntryKind::File { hash, .. } = &entry.kind
+                {
+                    state.partials.remove(hash);
+                }
+            }
+            return Ok(Committed {
+                roots: Vec::new(),
+                statuses,
+            });
+        }
+        let parent = match &open.destination {
+            Destination::Staging { .. } => b"/staging".to_vec(),
+            Destination::Path { path, .. } => path.0.clone(),
+            Destination::Unknown(_) => return Err(Error::Unsupported),
+        };
+        let mut roots = Vec::new();
+        let mut placed = Vec::new();
+        for (index, entry) in open.entries.iter().enumerate() {
+            let mut path = parent.clone();
+            path.push(b'/');
+            path.extend_from_slice(&entry.path.0);
+            if !entry.path.0.contains(&b'/') {
+                roots.push(Root {
+                    entry: index as u32,
+                    path: MachinePath(path.clone()),
+                });
+            }
+            if let EntryKind::File { size, hash, .. } = &entry.kind {
+                let bytes = if *size == 0 {
+                    Vec::new()
+                } else {
+                    state.partials.get(hash).cloned().unwrap_or_default()
+                };
+                placed.push((path, bytes, hash.clone()));
+            }
+            statuses[index] = EntryStatus::Placed;
+        }
+        for (path, bytes, hash) in placed {
+            state.partials.remove(&hash);
+            state.placed.insert(path, bytes);
+        }
+        let committed = Committed { roots, statuses };
+        state.transfers.get_mut(&transfer).unwrap().committed = Some(committed.clone());
+        Ok(committed)
+    }
+
+    fn push_progress(&self, state: &State, transfer: TransferId, entry: u32, confirmed: u64) {
+        if let Some(sink) = state.followers.get(&transfer) {
+            sink(Progress {
+                transfer,
+                entries: vec![EntryProgress {
+                    entry,
+                    confirmed,
+                    phase: Phase::Receiving,
+                }],
+            });
+        }
+    }
+}
+
+struct Route(Arc<Core>);
+
+impl TransferRoute for Route {
+    fn connect(&self, _deadline: Instant) -> Result<Arc<dyn TransferLink>, CoreError> {
+        let epoch = self.0.state().epoch;
+        Ok(Arc::new(Link {
+            core: Arc::clone(&self.0),
+            epoch,
+        }))
+    }
+}
+
+struct Link {
+    core: Arc<Core>,
+    epoch: u64,
+}
+
+impl TransferLink for Link {
+    fn request(&self, request: Request, reply: ReplySink) {
+        reply(self.core.answer(self.epoch, request));
+    }
+
+    fn follow(&self, transfer: TransferId, progress: ProgressSink) {
+        self.core
+            .state()
+            .followers
+            .insert(transfer, Arc::new(progress));
+    }
+
+    fn unfollow(&self, transfer: TransferId) {
+        self.core.state().followers.remove(&transfer);
+    }
+
+    fn data(&self) -> Arc<dyn DataPaths> {
+        Arc::new(Data {
+            core: Arc::clone(&self.core),
+            epoch: self.epoch,
+        })
+    }
+}
+
+struct Data {
+    core: Arc<Core>,
+    epoch: u64,
+}
+
+impl DataPaths for Data {
+    fn open_upload(&self) -> Result<Box<dyn UploadStream>, DataError> {
+        Ok(Box::new(Upload {
+            core: Arc::clone(&self.core),
+            epoch: self.epoch,
+            current: None,
+        }))
+    }
+
+    fn receive(
+        &self,
+        _header: StreamHeader,
+        _deadline: Instant,
+    ) -> Result<Box<dyn DownloadStream>, DataError> {
+        Err(DataError::Lost)
+    }
+}
+
+struct Upload {
+    core: Arc<Core>,
+    epoch: u64,
+    /// The item being written: its transfer, entry and partial's hash.
+    current: Option<(TransferId, u32, Hash)>,
+}
+
+impl UploadStream for Upload {
+    fn begin(&mut self, header: StreamHeader) -> Result<(), DataError> {
+        let mut state = self.core.state();
+        if state.epoch != self.epoch {
+            return Err(DataError::Lost);
+        }
+        let &(transfer, entry) = state.tokens.get(&header.stream).ok_or(DataError::Lost)?;
+        if state
+            .faults
+            .in_progress_until
+            .is_some_and(|until| Instant::now() < until)
+        {
+            if let Some(open) = state.transfers.get_mut(&transfer) {
+                open.stopped.insert(entry, Error::UploadInProgress);
+            }
+            return Err(DataError::Lost);
+        }
+        let EntryKind::File { hash, .. } = &state.transfers[&transfer].entries[entry as usize].kind
+        else {
+            return Err(DataError::Lost);
+        };
+        let hash = hash.clone();
+        let held = state
+            .partials
+            .get(&hash)
+            .map_or(0, |bytes| bytes.len() as u64);
+        assert_eq!(held, header.offset, "a stream starts at the planned offset");
+        self.current = Some((transfer, entry, hash));
+        Ok(())
+    }
+
+    fn write(&mut self, bytes: &[u8]) -> Result<(), DataError> {
+        let mut state = self.core.state();
+        if let Some(after) = state.faults.gate_after
+            && state.received_total >= after
+        {
+            state.gate_reached = true;
+            self.core.changed.notify_all();
+            while !state.gate_open {
+                state = self.core.changed.wait(state).unwrap();
+            }
+        }
+        if state.epoch != self.epoch {
+            return Err(DataError::Lost);
+        }
+        let (transfer, entry, hash) = self.current.clone().expect("begin came first");
+        let mut bytes = bytes.to_vec();
+        let partial = state.partials.entry(hash.clone()).or_default();
+        let first = partial.is_empty();
+        if first
+            && (state.faults.corrupt_once.remove(&entry)
+                || state.faults.corrupt_always.contains(&entry))
+        {
+            bytes[0] ^= 0xff;
+        }
+        let partial = state.partials.entry(hash).or_default();
+        partial.extend_from_slice(&bytes);
+        let confirmed = partial.len() as u64;
+        *state.received.entry(entry).or_default() += bytes.len() as u64;
+        state.received_total += bytes.len() as u64;
+        self.core.push_progress(&state, transfer, entry, confirmed);
+        if state
+            .faults
+            .drop_link_after
+            .is_some_and(|after| state.received_total >= after)
+        {
+            state.faults.drop_link_after = None;
+            state.epoch += 1;
+            if state.faults.restart_on_drop {
+                state.transfers.clear();
+                state.tokens.clear();
+            }
+            return Err(DataError::Lost);
+        }
+        Ok(())
+    }
+
+    fn finish(self: Box<Self>) -> Result<(), DataError> {
+        if self.core.state().epoch == self.epoch {
+            Ok(())
+        } else {
+            Err(DataError::Lost)
+        }
+    }
+}
