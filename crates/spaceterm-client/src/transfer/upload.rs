@@ -1,10 +1,18 @@
 //! Running one upload: hash, open with `Upload` and `Append`, send the planned bytes on at most
 //! `parallel_streams` data streams, then `Commit`.
 //!
-//! Replies are authoritative and progress only feeds the display. A lost link reconnects within
-//! [`super::ResumePolicy::reconnect_for`] and `Resume`s; `NotFound`, as after SpaceTerm Core
-//! restarted, opens the upload again, and its partial files still resume by digest. A file whose
-//! hash fails verification is sent again once.
+//! Replies are authoritative and progress only feeds the display:
+//!
+//! - A data stream that fails, or that SpaceTerm Core stops, is followed by `Resume`, whose
+//!   plans say where each file continues and why its stream stopped.
+//! - A lost link reconnects within [`super::ResumePolicy::reconnect_for`] and `Resume`s;
+//!   `NotFound`, as after SpaceTerm Core restarted, opens the upload again, and its partial
+//!   files still resume by digest.
+//! - A `Commit` that verifies but cannot place answers with what failed and keeps the upload
+//!   open. A file whose hash failed is sent again once, and missing bytes are sent again a few
+//!   times. Any other failure is final.
+//! - An upload that ends in a failure is cancelled on SpaceTerm Core, so it holds no place
+//!   among the client's open transfers.
 use super::engine::{
     Backoff, CHUNK, Control, Halt, Msg, Run, WorkerEvent, core_error, retry_busy, summary,
 };
@@ -27,12 +35,40 @@ const REQUEST_OVERHEAD: usize = 64 * 1024;
 const MAX_REOPENS: u32 = 3;
 /// How often a file is sent again after its hash failed verification.
 const INTEGRITY_RESTARTS: u8 = 1;
+/// How often files are sent again after a commit found bytes missing.
+const MAX_RESENDS: u8 = 3;
+/// How often in a row data streams may fail without SpaceTerm Core holding a byte more before
+/// the upload fails.
+const MAX_STALLS: u32 = 5;
+/// The pause after such a round, times how many there were in a row.
+const STALL_PAUSE: Duration = Duration::from_millis(200);
 /// How long a worker retries a data stream the route reports busy.
 const STREAM_BUSY_FOR: Duration = Duration::from_secs(10);
 
 type Source = Arc<Mutex<Box<dyn UploadSource>>>;
 
 pub(super) fn run(
+    run: &mut Run<MachinePath>,
+    source: Box<dyn UploadSource>,
+    destination: Destination,
+) -> Result<TransferSummary, Halt> {
+    let outcome = upload(run, source, destination);
+    // A commit that placed closed the upload. One that failed before may have left it open.
+    let failed = match &outcome {
+        Ok(summary) => summary
+            .entries
+            .iter()
+            .any(|entry| matches!(entry.status, EntryStatus::Failed(_))),
+        Err(Halt::Failed(_)) => true,
+        Err(Halt::Stopped(_)) => false,
+    };
+    if failed {
+        run.cancel_on_core();
+    }
+    outcome
+}
+
+fn upload(
     run: &mut Run<MachinePath>,
     source: Box<dyn UploadSource>,
     destination: Destination,
@@ -67,6 +103,7 @@ pub(super) fn run(
         chunks,
         parallel: usize::from(capabilities.parallel_streams.max(1)),
         restarts: vec![0; items.len()],
+        resends: 0,
         generation: 0,
         stop: Arc::new(AtomicBool::new(false)),
     };
@@ -206,6 +243,8 @@ struct Upload {
     chunks: Vec<usize>,
     parallel: usize,
     restarts: Vec<u8>,
+    /// How often files were sent again after a commit found bytes missing.
+    resends: u8,
     /// Bumped whenever streams are abandoned, so their late reports are ignored.
     generation: u64,
     stop: Arc<AtomicBool>,
@@ -224,6 +263,17 @@ enum Sent {
     Lost,
 }
 
+/// What a `Commit` came back with.
+enum Commit {
+    /// Final: placed, or failed for good.
+    Done(TransferSummary),
+    /// Nothing was placed and the upload is still open: send again what failed. `waiting` when
+    /// another writer holds a file.
+    Again { committed: Committed, waiting: bool },
+    /// SpaceTerm Core forgot the transfer.
+    Forgotten,
+}
+
 impl Upload {
     fn run(&mut self, run: &mut Run<MachinePath>) -> Result<TransferSummary, Halt> {
         let mut reopens = 0;
@@ -236,30 +286,52 @@ impl Upload {
                 continue 'open;
             };
             let mut busy = Backoff::new(run.policy.in_progress_for);
+            // Rounds in a row whose data streams failed, and what SpaceTerm Core held before
+            // the first of them.
+            let (mut stalls, mut held) = (0, None);
             loop {
                 let (jobs, waiting) = self.apply(run, &plans)?;
-                let sent = self.send(run, jobs)?;
-                if matches!(sent, Sent::All) && !waiting {
-                    busy = Backoff::new(run.policy.in_progress_for);
-                    match self.commit(run)? {
-                        Some(Ok(summary)) => return Ok(summary),
-                        Some(Err(restart)) => {
-                            for entry in restart {
-                                self.restarts[entry as usize] += 1;
-                                run.board.confirmed(entry, 0, true);
-                            }
-                        }
-                        None => continue 'open,
+                let moved = !jobs.is_empty();
+                let holds = self.held(&plans);
+                if held.is_some_and(|held| holds <= held) {
+                    stalls += 1;
+                    if stalls > MAX_STALLS {
+                        return Err(TransferError::Core(Error::Unavailable).into());
                     }
-                } else if waiting {
+                    run.pause(STALL_PAUSE * stalls)?;
+                } else {
+                    stalls = 0;
+                }
+                let sent = self.send(run, jobs)?;
+                held = matches!(sent, Sent::Lost).then_some(holds);
+                let mut pause = waiting;
+                // The answer of a commit that placed nothing, kept in case it was final.
+                let mut unplaced = None;
+                if matches!(sent, Sent::All) && !waiting {
+                    // Bytes went through, so whoever held a file let go of it.
+                    if moved {
+                        busy = Backoff::new(run.policy.in_progress_for);
+                    }
+                    match self.commit(run)? {
+                        Commit::Done(summary) => return Ok(summary),
+                        Commit::Again { committed, waiting } => {
+                            pause = waiting;
+                            unplaced = Some(committed);
+                        }
+                        Commit::Forgotten => continue 'open,
+                    }
+                }
+                if pause {
                     let pause = busy
                         .next()
                         .ok_or(TransferError::Core(Error::UploadInProgress))?;
                     run.pause(pause)?;
                 }
-                match self.resume(run)? {
-                    Some(fresh) => plans = fresh,
-                    None => continue 'open,
+                match (self.resume(run)?, unplaced) {
+                    (Some(fresh), _) => plans = fresh,
+                    // The commit placed after all, and what it reported failed for good.
+                    (None, Some(committed)) => return Ok(self.settle(run, committed)),
+                    (None, None) => continue 'open,
                 }
             }
         }
@@ -322,6 +394,23 @@ impl Upload {
         }
     }
 
+    /// The bytes SpaceTerm Core holds according to `plans`.
+    fn held(&self, plans: &[EntryPlan]) -> u64 {
+        plans
+            .iter()
+            .map(|plan| match plan.plan {
+                Plan::Need { offset, .. } => offset,
+                Plan::Have => match self.entries.get(plan.entry as usize) {
+                    Some(Entry {
+                        kind: EntryKind::File { size, .. },
+                        ..
+                    }) => *size,
+                    _ => 0,
+                },
+            })
+            .sum()
+    }
+
     /// The files to send for `plans`, and whether some wait for another writer to let go.
     fn apply(
         &self,
@@ -340,12 +429,15 @@ impl Upload {
                 return Err(TransferError::Core(Error::InvalidEntry).into());
             };
             match plan.stopped {
-                Some(Error::UploadInProgress) => {
+                // Another writer holds the file, or SpaceTerm Core serves as many data streams
+                // as it allows: both pass.
+                Some(Error::UploadInProgress | Error::Capacity) => {
                     waiting = true;
                     continue;
                 }
-                // Verification failures come back from Commit, which restarts the file.
-                None | Some(Error::IntegrityFailed) => {}
+                // A stream that ended early says nothing more. Verification failures come
+                // back from Commit, which restarts the file.
+                None | Some(Error::IntegrityFailed | Error::Unavailable) => {}
                 Some(error) => return Err(core_error(error).into()),
             }
             match plan.plan {
@@ -415,49 +507,80 @@ impl Upload {
                     run.report(false);
                 }
                 WorkerEvent::Done => running -= 1,
+                // The link may be fine: the `Resume` that follows finds out.
                 WorkerEvent::Lost => {
                     self.stop.store(true, Ordering::Release);
-                    run.lost()?;
                     return Ok(Sent::Lost);
                 }
                 WorkerEvent::Local(error) => {
                     self.stop.store(true, Ordering::Release);
                     return Err(TransferError::Source(error).into());
                 }
-                WorkerEvent::Pulled(_) => {}
+                WorkerEvent::Ready { .. } | WorkerEvent::Pulled(_) => {}
             }
         }
         Ok(Sent::All)
     }
 
-    /// Commits, repeating the request across a lost reply. `None` when SpaceTerm Core forgot
-    /// the transfer; `Some(Err(entries))` when those entries failed verification and get their
-    /// one restart.
-    fn commit(
-        &mut self,
-        run: &mut Run<MachinePath>,
-    ) -> Result<Option<Result<TransferSummary, Vec<u32>>>, Halt> {
+    /// Commits, repeating the request across a lost reply.
+    fn commit(&mut self, run: &mut Run<MachinePath>) -> Result<Commit, Halt> {
         run.phase(TransferPhase::Verifying);
         let transfer = Self::transfer(run);
-        let Committed { roots, statuses } = match run.call(Request::Commit { transfer })? {
+        let committed = match run.call(Request::Commit { transfer })? {
             Ok(Reply::Committed(committed)) => committed,
             Ok(_) => return Err(TransferError::Core(Error::Unavailable).into()),
-            Err(Error::NotFound) => return Ok(None),
+            Err(Error::NotFound) => return Ok(Commit::Forgotten),
             Err(error) => return Err(core_error(error).into()),
         };
-        let restart = statuses
+        let failures = committed
+            .statuses
             .iter()
             .enumerate()
-            .filter(|(entry, status)| {
-                **status == EntryStatus::Failed(Error::IntegrityFailed)
-                    && self.restarts.get(*entry) < Some(&INTEGRITY_RESTARTS)
+            .filter_map(|(entry, status)| match status {
+                EntryStatus::Failed(error) => Some((entry, *error)),
+                _ => None,
             })
-            .map(|(entry, _)| entry as u32)
             .collect::<Vec<_>>();
-        if !restart.is_empty() {
-            return Ok(Some(Err(restart)));
+        if failures.is_empty() {
+            return Ok(Commit::Done(self.settle(run, committed)));
         }
-        run.board.complete();
+        // Whether sending again can help every failure. A commit that began placing is final
+        // whatever it reports, which the `Resume` that follows a retry finds out.
+        let (mut again, mut waiting, mut missing) = (true, false, false);
+        for (entry, error) in &failures {
+            match error {
+                Error::IntegrityFailed => {
+                    again &= self.restarts.get(*entry) < Some(&INTEGRITY_RESTARTS);
+                }
+                Error::Unavailable | Error::Capacity => missing = true,
+                Error::UploadInProgress => waiting = true,
+                _ => again = false,
+            }
+        }
+        if !again || (missing && self.resends >= MAX_RESENDS) {
+            return Ok(Commit::Done(self.settle(run, committed)));
+        }
+        if missing {
+            self.resends += 1;
+        }
+        for (entry, error) in failures {
+            if error == Error::IntegrityFailed {
+                self.restarts[entry] += 1;
+                run.board.confirmed(entry as u32, 0, true);
+            }
+        }
+        Ok(Commit::Again { committed, waiting })
+    }
+
+    /// Reports a final commit: where each top-level entry landed, and every entry's status.
+    fn settle(&self, run: &mut Run<MachinePath>, committed: Committed) -> TransferSummary {
+        let Committed { roots, statuses } = committed;
+        if !statuses
+            .iter()
+            .any(|status| matches!(status, EntryStatus::Failed(_)))
+        {
+            run.board.complete();
+        }
         run.phase(TransferPhase::Finishing);
         for root in roots {
             if (root.entry as usize) < run.board.len() {
@@ -468,7 +591,7 @@ impl Upload {
                 });
             }
         }
-        Ok(Some(Ok(summary(&run.board, &statuses))))
+        summary(&run.board, &statuses)
     }
 }
 

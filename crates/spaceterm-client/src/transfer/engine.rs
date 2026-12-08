@@ -92,6 +92,9 @@ pub(super) enum WorkerEvent {
     Lost,
     /// A local file failed.
     Local(Error),
+    /// A download worker holds the prefix of entry `entry` and awaits its data stream, so the
+    /// engine may send the `Pull`.
+    Ready { entry: u32 },
     /// A download worker finished reading one file.
     Pulled(Box<super::download::Pulled>),
 }
@@ -258,6 +261,11 @@ impl<P> Run<P> {
             return Err(Halt::Failed(TransferError::Disconnected));
         }
         Ok(())
+    }
+
+    /// SpaceTerm Core answered on the live link, so a later loss starts a new reconnect window.
+    pub(super) fn alive(&mut self) {
+        self.lost_since = None;
     }
 
     fn follow(&self, link: &Arc<dyn TransferLink>, transfer: TransferId) {

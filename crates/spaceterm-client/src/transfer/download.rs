@@ -3,9 +3,12 @@
 //! the hash SpaceTerm Core sends after its last byte, and placed.
 //!
 //! The hash covers the whole file, so a resumed file's prefix is read back and hashed first. A
-//! mismatch starts that file over once. A lost link reconnects within
-//! [`super::ResumePolicy::reconnect_for`] and pulls again from the bytes written. Placement stops
-//! at the first failure. The finished download is released with `Cancel`.
+//! file's worker does that and takes its data stream before the engine sends the `Pull`, so
+//! SpaceTerm Core never waits for a client that is still reading. A mismatch starts that file
+//! over once. A lost link reconnects within [`super::ResumePolicy::reconnect_for`] and pulls
+//! again from the bytes written, and so does a data stream that ended early, a few times in a
+//! row without a byte. Placement stops at the first failure. The finished download is released
+//! with `Cancel`.
 use super::engine::{CHUNK, Halt, Msg, Run, WorkerEvent, core_error, retry_busy, summary};
 use super::route::{Answer, DataPaths, LinkFailure};
 use super::sink::{DownloadSink, SinkFile, SinkPlaced, SinkPlan};
@@ -22,7 +25,11 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration, Instant};
 
 /// How long a worker waits for SpaceTerm Core's data stream after a `Pull`.
-const RECEIVE_WAIT: Duration = Duration::from_secs(30);
+const RECEIVE_WAIT: Duration = Duration::from_secs(10);
+/// How often in a row a pull may end without a byte before its file fails.
+const MAX_STALLS: u8 = 5;
+/// The pause after a pull that ended without a byte, times how many did in a row.
+const STALL_PAUSE: Duration = Duration::from_millis(200);
 /// How long a worker retries a data stream the route reports busy.
 const STREAM_BUSY_FOR: Duration = Duration::from_secs(10);
 /// How often a file starts over after its hash failed verification.
@@ -112,6 +119,7 @@ fn download(
         attempts: 0,
         parallel: usize::from(capabilities.parallel_streams.max(1)),
         stop: Arc::new(AtomicBool::new(false)),
+        stalls: 0,
         failed: false,
     };
     for (index, (entry, plan)) in manifest.iter().zip(&plans).enumerate() {
@@ -173,6 +181,8 @@ struct Pulls<'a> {
     attempts: u64,
     parallel: usize,
     stop: Arc<AtomicBool>,
+    /// Pulls in a row that ended without a byte.
+    stalls: u8,
     /// Placement stopped at a failure.
     failed: bool,
 }
@@ -180,9 +190,29 @@ struct Pulls<'a> {
 struct Pending {
     attempt: u64,
     offset: u64,
-    seq: u64,
+    /// The `Pull`, once the worker was ready for it.
+    seq: Option<u64>,
     answer: Option<Answer>,
     pulled: Option<Pulled>,
+}
+
+/// Whether pulling again can get past `error`: SpaceTerm Core serves as many data streams as it
+/// allows, or the stream and its `Pull` missed each other.
+fn passing(error: Error) -> bool {
+    matches!(error, Error::Capacity | Error::Unavailable)
+}
+
+impl Pending {
+    /// Whether the pull is over. One that may run again waits for its worker, which writes
+    /// the same partial file.
+    fn settled(&self) -> bool {
+        match (&self.answer, &self.pulled) {
+            (Some(Ok(Err(error))), None) => !passing(*error),
+            (Some(_), Some(_)) => true,
+            (None, Some(_)) => self.seq.is_none(),
+            _ => false,
+        }
+    }
 }
 
 impl Pulls<'_> {
@@ -216,8 +246,31 @@ impl Pulls<'_> {
             }
             match run.next(None)? {
                 Some(Msg::Reply { seq, answer }) => {
-                    if let Some(pending) = self.pending.values_mut().find(|p| p.seq == seq) {
+                    if let Some(pending) = self.pending.values_mut().find(|p| p.seq == Some(seq)) {
+                        if answer.is_ok() {
+                            run.alive();
+                        }
                         pending.answer = Some(answer);
+                    }
+                }
+                Some(Msg::Worker {
+                    generation,
+                    event: WorkerEvent::Ready { entry },
+                }) => {
+                    if let Some(offset) = self
+                        .pending
+                        .get(&entry)
+                        .filter(|p| p.attempt == generation && p.seq.is_none())
+                        .map(|p| p.offset)
+                    {
+                        let seq = run.send(Request::Pull {
+                            transfer: self.transfer,
+                            entry,
+                            offset,
+                        })?;
+                        if let Some(pending) = self.pending.get_mut(&entry) {
+                            pending.seq = Some(seq);
+                        }
                     }
                 }
                 Some(Msg::Worker {
@@ -229,6 +282,7 @@ impl Pulls<'_> {
                         .get(&entry)
                         .is_some_and(|p| p.attempt == generation)
                     {
+                        self.stalls = 0;
                         run.board.confirmed(entry, position, false);
                         run.report(false);
                     }
@@ -248,10 +302,7 @@ impl Pulls<'_> {
             let ready = self
                 .pending
                 .iter()
-                .filter(|(_, p)| {
-                    matches!(p.answer, Some(Ok(Err(_))))
-                        || (p.answer.is_some() && p.pulled.is_some())
-                })
+                .filter(|(_, pending)| pending.settled())
                 .map(|(entry, _)| *entry)
                 .collect::<Vec<_>>();
             for entry in ready {
@@ -279,11 +330,6 @@ impl Pulls<'_> {
             }
         };
         let (size, stream) = self.file(entry);
-        let seq = run.send(Request::Pull {
-            transfer: self.transfer,
-            entry,
-            offset,
-        })?;
         let data = run.link()?.data();
         self.attempts += 1;
         let reader = Reader {
@@ -308,7 +354,7 @@ impl Pulls<'_> {
             Pending {
                 attempt: self.attempts,
                 offset,
-                seq,
+                seq: None,
                 answer: None,
                 pulled: None,
             },
@@ -328,25 +374,18 @@ impl Pulls<'_> {
         entry: u32,
         pending: Pending,
     ) -> Result<(), Halt> {
-        let answer = pending.answer.expect("settled pulls have an answer");
-        let resume_at = pending.offset + pending.pulled.as_ref().map_or(0, |p| p.written);
-        match (answer, pending.pulled) {
-            (Ok(Err(error)), _) => self.fail(entry, error),
-            (Err(LinkFailure::Unsupported), _) => {
+        let written = pending.pulled.as_ref().map_or(0, |pulled| pulled.written);
+        let resume_at = pending.offset + written;
+        match (pending.answer, pending.pulled) {
+            (Some(Ok(Err(error))), _) if !passing(error) => self.fail(entry, error),
+            (Some(Err(LinkFailure::Unsupported)), _) => {
                 return Err(TransferError::Unsupported.into());
             }
-            (Err(LinkFailure::Busy), _) => {
+            (Some(Err(LinkFailure::Busy)), _) => {
                 run.pause(BUSY_PAUSE)?;
                 self.queue.push_front((entry, resume_at));
             }
-            (Err(LinkFailure::Lost), _)
-            | (
-                _,
-                Some(Pulled {
-                    result: Err(Failure::Lost),
-                    ..
-                }),
-            ) => {
+            (Some(Err(LinkFailure::Lost)), _) => {
                 run.lost()?;
                 self.queue.push_front((entry, resume_at));
             }
@@ -357,14 +396,53 @@ impl Pulls<'_> {
                     ..
                 }),
             ) => self.fail(entry, error),
-            (Ok(Ok(Reply::Pulled { hash })), Some(pulled)) => {
-                let Ok(digest) = pulled.result else {
-                    unreachable!("failed reads settled above");
-                };
-                self.verified(run, sink, entry, &hash, digest, pulled.file);
-            }
-            (Ok(Ok(_)), _) => self.fail(entry, Error::Unavailable),
+            (
+                Some(Ok(Ok(Reply::Pulled { hash }))),
+                Some(Pulled {
+                    result: Ok(digest),
+                    file,
+                    ..
+                }),
+            ) => self.verified(run, sink, entry, &hash, digest, file),
+            // The data stream ended early, or it and the `Pull` missed each other.
+            (Some(Ok(Err(error))), _) => self.again(run, entry, resume_at, written, error)?,
+            (
+                None | Some(Ok(Ok(Reply::Pulled { .. }))),
+                Some(Pulled {
+                    result: Err(Failure::Lost),
+                    ..
+                }),
+            ) => self.again(run, entry, resume_at, written, Error::Unavailable)?,
+            (Some(Ok(Ok(_))), _) | (None, _) => self.fail(entry, Error::Unavailable),
         }
+        Ok(())
+    }
+
+    /// Queues `entry` to pull again from `resume_at`, or fails it with `error` once too many
+    /// pulls in a row ended without a byte.
+    fn again(
+        &mut self,
+        run: &mut Run<PathBuf>,
+        entry: u32,
+        resume_at: u64,
+        written: u64,
+        error: Error,
+    ) -> Result<(), Halt> {
+        // The stream may have ended with its link: the route says, and reconnects if so.
+        run.lost()?;
+        if written > 0 {
+            self.stalls = 0;
+        } else {
+            self.stalls += 1;
+        }
+        if self.stalls > MAX_STALLS {
+            self.fail(entry, error);
+            return Ok(());
+        }
+        if self.stalls > 0 {
+            run.pause(STALL_PAUSE * u32::from(self.stalls))?;
+        }
+        self.queue.push_front((entry, resume_at));
         Ok(())
     }
 
@@ -454,6 +532,11 @@ impl Reader {
             stopped,
         )
         .map_err(|_| Failure::Lost)?;
+        // The prefix is hashed and the stream awaited: now the `Pull` may go out.
+        let _ = self.inbox.send(Msg::Worker {
+            generation: self.attempt,
+            event: WorkerEvent::Ready { entry: self.entry },
+        });
         let remaining = self.size - self.offset;
         while *written < remaining {
             if stopped() {

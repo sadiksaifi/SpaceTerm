@@ -213,7 +213,12 @@ struct State {
     work: Option<crate::protocol::version::ProtocolVersion>,
     /// The link's Transfer data streams, on a carrier that has them.
     data: Option<super::data::DataTable>,
+    /// Who follows each Transfer's progress.
+    transfers: HashMap<crate::transfer::TransferId, TransferFollower>,
 }
+
+/// Receives one Transfer's progress on the I/O thread.
+type TransferFollower = Arc<dyn Fn(crate::transfer::Progress) + Send + Sync>;
 
 struct Queued {
     frame: Vec<u8>,
@@ -254,6 +259,7 @@ impl CoreLink {
                     received_bytes: 0,
                     work: None,
                     data: None,
+                    transfers: HashMap::new(),
                 }),
                 revisions: Condvar::new(),
                 wake,
@@ -314,8 +320,26 @@ impl CoreLink {
         self.lock().data.clone()
     }
 
-    /// I/O thread: allows data streams on `carrier` when it has them and the selected work
-    /// version carries Transfers.
+    /// Delivers the progress SpaceTerm Core pushes for `transfer` to `progress`, replacing an
+    /// earlier follower of it, until [`Self::unfollow_transfer`] or the link ends. `progress`
+    /// runs on the I/O thread and must not block.
+    pub fn follow_transfer(
+        &self,
+        transfer: crate::transfer::TransferId,
+        progress: impl Fn(crate::transfer::Progress) + Send + Sync + 'static,
+    ) {
+        let mut state = self.lock();
+        if state.closed.is_none() {
+            state.transfers.insert(transfer, Arc::new(progress));
+        }
+    }
+
+    pub fn unfollow_transfer(&self, transfer: crate::transfer::TransferId) {
+        self.lock().transfers.remove(&transfer);
+    }
+
+    /// Allows data streams on `carrier` when it has them and the selected work version carries
+    /// Transfers. Called once, before the I/O thread starts.
     pub(crate) fn start_data(
         &self,
         carrier: &mut dyn super::carrier::Carrier,
@@ -640,12 +664,20 @@ impl CoreLink {
                 self.fail(LinkError::Goodbye(fatal));
                 return Err(LinkError::Goodbye(fatal));
             }
-            // No Transfer runs on this link yet, so no one follows its progress. A Core that
-            // pushes progress on a connection that lacks Transfers broke the protocol.
-            CoreMessage::TransferProgress(_) => {
-                if !crate::protocol::version::transfers(self.lock().selected_work()) {
-                    self.fail(LinkError::Violation);
-                    return Err(LinkError::Violation);
+            // Progress of a Transfer nobody follows any more is dropped. A Core that pushes
+            // progress on a connection that lacks Transfers broke the protocol.
+            CoreMessage::TransferProgress(progress) => {
+                let follower = {
+                    let state = self.lock();
+                    if !crate::protocol::version::transfers(state.selected_work()) {
+                        drop(state);
+                        self.fail(LinkError::Violation);
+                        return Err(LinkError::Violation);
+                    }
+                    state.transfers.get(&progress.transfer).cloned()
+                };
+                if let Some(follower) = follower {
+                    follower(*progress);
                 }
             }
         }
@@ -721,6 +753,7 @@ impl CoreLink {
             state.l0.clear();
             state.l1.clear();
             state.releases.clear();
+            state.transfers.clear();
             let unconfirmed = state
                 .channels
                 .iter_mut()
@@ -1393,6 +1426,58 @@ mod tests {
             channel.view(true, 60),
             Err(LinkError::Unclaimed),
             "every other message still refuses an ended channel"
+        );
+    }
+    #[test]
+    fn transfer_progress_reaches_only_the_follower_of_its_transfer_until_it_unfollows() {
+        use crate::transfer::{EntryProgress, Phase, Progress, TransferId};
+
+        let now = Instant::now();
+        let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+        link.select_work(crate::protocol::version::WORK);
+        let push = |transfer: u8, confirmed: u64| {
+            let progress = encode_core(&CoreMessage::TransferProgress(Box::new(Progress {
+                transfer: TransferId([transfer; 16]),
+                entries: vec![EntryProgress {
+                    entry: 0,
+                    confirmed,
+                    phase: Phase::Receiving,
+                }],
+            })))
+            .unwrap();
+            for bytes in &progress.frames {
+                link.receive(RawFrame::parse(bytes).unwrap(), now).unwrap();
+            }
+        };
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        for transfer in [1, 2] {
+            let seen = Arc::clone(&seen);
+            link.follow_transfer(TransferId([transfer; 16]), move |progress| {
+                seen.lock()
+                    .unwrap()
+                    .push((transfer, progress.entries[0].confirmed));
+            });
+        }
+        push(1, 10);
+        push(2, 20);
+        // Progress of a transfer nobody follows is dropped.
+        push(3, 30);
+        link.unfollow_transfer(TransferId([1; 16]));
+        push(1, 11);
+        push(2, 21);
+        assert_eq!(*seen.lock().unwrap(), [(1, 10), (2, 20), (2, 21)]);
+
+        // A connection without Transfers never carries their progress.
+        let older = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+        older.select_work(crate::protocol::version::ProtocolVersion { major: 3, minor: 1 });
+        let progress = encode_core(&CoreMessage::TransferProgress(Box::new(Progress {
+            transfer: TransferId([1; 16]),
+            entries: Vec::new(),
+        })))
+        .unwrap();
+        assert_eq!(
+            older.receive(RawFrame::parse(&progress.frames[0]).unwrap(), now),
+            Err(LinkError::Violation)
         );
     }
     #[test]

@@ -521,9 +521,13 @@ impl Reply {
         }
     }
 
-    /// Whether the reply travels as a bulk reply, so it never holds up smaller ones.
+    /// Whether the reply travels as a bulk reply, so it never holds up smaller ones. Every
+    /// reply that grows with the manifest does.
     pub fn bulk(&self) -> bool {
-        matches!(self, Self::Manifest { .. } | Self::Committed(_))
+        matches!(
+            self,
+            Self::Planned { .. } | Self::Manifest { .. } | Self::Committed(_)
+        )
     }
 }
 

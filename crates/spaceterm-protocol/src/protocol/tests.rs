@@ -1431,7 +1431,8 @@ fn transfer_messages_have_frozen_wire_bytes() {
             stopped: Some(Error::IntegrityFailed),
         }],
     }))));
-    assert_eq!(plans[..9], [0, 0, 0, 27, 0x41, 7, 0, 12, 0]);
+    // Plans grow with the manifest, so they travel as a bulk reply.
+    assert_eq!(plans[..9], [0, 0, 0, 27, 0x42, 7, 0, 12, 0]);
     assert_eq!(plans[9], 1, "Planned");
     assert_eq!(
         plans[26..],

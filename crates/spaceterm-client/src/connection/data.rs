@@ -185,6 +185,9 @@ struct TableState {
     outgoing: Vec<(Option<DataStream>, Arc<Pipe>)>,
     /// Streams the peer opened that no worker took yet.
     accepted: VecDeque<DataReader>,
+    /// Streams the peer opened whose first header a worker read on its way to its own stream,
+    /// oldest first.
+    named: VecDeque<(StreamHeader, DataReader)>,
 }
 
 impl DataTable {
@@ -223,6 +226,11 @@ impl DataTable {
         })
     }
 
+    /// Whether the connection ended, so nothing more opens or arrives.
+    pub fn is_closed(&self) -> bool {
+        self.state().closed
+    }
+
     /// The next data stream the peer opened, waiting until `deadline` for one. `None` at the
     /// deadline or once the connection ended. For an end that takes the peer's streams itself
     /// instead of in [`Self::pump`]'s callback.
@@ -236,6 +244,59 @@ impl DataTable {
             if state.closed {
                 return None;
             }
+            state = self
+                .shared
+                .arrived
+                .wait_timeout(state, left)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    /// The stream the peer opened whose first item is `header`, positioned after that header
+    /// frame of `kind`, waiting until `deadline` for it. `None` at the deadline or once the
+    /// connection ended. Several workers may wait at once, each for its own stream: whoever
+    /// takes a stream reads its header and leaves it for the worker that asked for it. A
+    /// stream with the same token and another offset answers an earlier request and is
+    /// abandoned.
+    pub fn receive(
+        &self,
+        kind: Kind,
+        header: StreamHeader,
+        deadline: Instant,
+    ) -> Option<DataReader> {
+        let mut state = self.state();
+        loop {
+            while let Some(index) = state
+                .named
+                .iter()
+                .position(|(named, _)| named.stream == header.stream)
+            {
+                let (named, reader) = state.named.remove(index)?;
+                if named.offset == header.offset {
+                    return Some(reader);
+                }
+            }
+            if state.closed {
+                return None;
+            }
+            if let Some(mut reader) = state.accepted.pop_front() {
+                drop(state);
+                // The header is the stream's first bytes, so this read ends with them or
+                // with the stream.
+                let named = read_item_header(kind, &mut reader);
+                state = self.state();
+                if let Ok(Some(named)) = named {
+                    // Streams nobody asks for any more make room for those that follow.
+                    if state.named.len() >= 2 * MAX_DATA_STREAMS {
+                        state.named.pop_front();
+                    }
+                    state.named.push_back((named, reader));
+                    self.shared.arrived.notify_all();
+                }
+                continue;
+            }
+            let left = deadline.checked_duration_since(Instant::now())?;
             state = self
                 .shared
                 .arrived
@@ -376,6 +437,7 @@ impl DataTable {
             pipe.break_off();
         }
         state.accepted.clear();
+        state.named.clear();
         self.shared.arrived.notify_all();
     }
 }

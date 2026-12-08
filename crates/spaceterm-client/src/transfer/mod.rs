@@ -21,6 +21,7 @@ mod download;
 mod engine;
 mod fs_sink;
 mod fs_source;
+mod link;
 mod local;
 mod rate;
 mod route;
@@ -33,6 +34,7 @@ mod tests;
 
 pub use fs_sink::FsDownloadSink;
 pub use fs_source::{FsUploadSource, UploadRoot};
+pub use link::{SideDial, WorkLink};
 pub use route::{
     Answer, DataError, DataPaths, DownloadStream, LinkFailure, ProgressSink, ReplySink,
     TransferLink, TransferRoute, UploadStream,

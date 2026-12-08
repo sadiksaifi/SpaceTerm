@@ -280,17 +280,22 @@ pub(crate) fn spawn_link_with_work(
         link.select_work(work);
     }
     let weak = link.downgrade();
+    let mut carrier = carrier;
+    // Before the link is handed out, so whoever gets it finds its data streams at once.
+    let data = link.start_data(carrier.as_mut());
     std::thread::Builder::new()
         .name("spaceterm-link".into())
-        .spawn(move || run_link(carrier, &weak, &waker))?;
+        .spawn(move || run_link(carrier, &weak, &waker, data))?;
     Ok(link)
 }
 
-fn run_link(mut carrier: Box<dyn Carrier>, weak: &WeakLink, waker: &Waker) {
+fn run_link(
+    mut carrier: Box<dyn Carrier>,
+    weak: &WeakLink,
+    waker: &Waker,
+    data: Option<super::data::DataTable>,
+) {
     let mut held = Vec::new();
-    let data = weak
-        .upgrade()
-        .and_then(|link| link.start_data(carrier.as_mut()));
     loop {
         let Some(link) = weak.upgrade() else {
             break;

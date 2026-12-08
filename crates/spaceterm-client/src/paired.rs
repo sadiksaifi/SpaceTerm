@@ -196,6 +196,13 @@ impl PairedMachine {
         crate::workspace::WorkspaceEditor::new(self.clone(), journal)
     }
 
+    /// Starts Transfers (ADR 0070) with this Machine. File bytes travel on the work link's own
+    /// QUIC data streams. A work link that selected a version without Transfers answers
+    /// [`crate::transfer::TransferError::Unsupported`].
+    pub fn transfers(&self, policy: crate::transfer::ResumePolicy) -> crate::transfer::Transfers {
+        crate::transfer::Transfers::new(Arc::new(self.clone()), policy)
+    }
+
     pub fn refresh(&self) -> Result<AuthenticatedStatus, CoreError> {
         let work = self.link()?.work().ok_or(CoreError::Protocol)?;
         Ok(AuthenticatedStatus { work })
@@ -218,5 +225,16 @@ impl PairedMachine {
             self.agent.clone(),
             self.work.admitted_lanes(),
         )
+    }
+}
+
+impl crate::transfer::TransferRoute for PairedMachine {
+    fn connect(
+        &self,
+        deadline: Instant,
+    ) -> Result<Arc<dyn crate::transfer::TransferLink>, CoreError> {
+        Ok(crate::transfer::WorkLink::with_streams(
+            self.link_by(deadline)?,
+        ))
     }
 }

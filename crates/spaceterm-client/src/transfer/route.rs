@@ -57,11 +57,11 @@ pub trait DataPaths: Send + Sync {
     /// Opens a new upload data stream: a label-3 QUIC stream, or a Transfer-lane side
     /// connection. Blocks at most a few seconds.
     fn open_upload(&self) -> Result<Box<dyn UploadStream>, DataError>;
-    /// The download stream whose next item names `header.stream`, positioned after that
-    /// header. On QUIC SpaceTerm Core opens it in answer to `Pull`, and a stream that arrives
-    /// before this call waits for it. Over IPC this dials a side connection and writes
-    /// `header`. Waits at most until `deadline`. The engine calls it before or right after
-    /// sending the `Pull`, so both orders must work.
+    /// Takes the download stream for the item `header` names, before the engine sends the
+    /// item's `Pull`, and returns without waiting for SpaceTerm Core. On QUIC SpaceTerm Core
+    /// opens the stream in answer to the `Pull`, and the first read waits for it at most until
+    /// `deadline`. Over IPC this dials a side connection and writes `header`, and SpaceTerm
+    /// Core answers on it once the `Pull` arrives.
     fn receive(
         &self,
         header: StreamHeader,
@@ -86,8 +86,8 @@ pub trait DownloadStream: Send {
     /// Reads the item's next bytes, blocking until some arrive. `Ok(0)` means the stream ended
     /// early. The engine never reads past the item's size.
     fn read(&mut self, into: &mut [u8]) -> Result<usize, DataError>;
-    /// The engine read the whole item. The stream may carry another item after it, which the
-    /// route hands to the [`DataPaths::receive`] that names its token.
+    /// The engine read the whole item, which for an item without bytes means no read at all.
+    /// Waits for what SpaceTerm Core still sends to end the item.
     fn done(self: Box<Self>);
 }
 
