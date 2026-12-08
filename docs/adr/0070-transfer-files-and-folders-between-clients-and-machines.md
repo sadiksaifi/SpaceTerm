@@ -1,0 +1,68 @@
+# Transfer files and folders between clients and Machines
+
+A SpaceTerm Client could not move a file to or from a remote Machine: a drop on a Remote Pane was refused, and people fell back to `scp`. SpaceTerm adds one permanent Transfer primitive to the work protocol, SpaceTerm Core and libspaceterm. It copies files and folder trees in both directions, to the Core (upload) and from the Core (download), with progress, resume and cancel. Every client uses the same primitive: the desktop uploads dropped files into Upload Staging, the CLI copies either way with `spaceterm cp`, and a mobile client builds on libspaceterm later. [The transfer module](../../crates/spaceterm-protocol/src/transfer.rs) owns the wire types and their bounds.
+
+Any paired client may transfer, under [ADR 0027](0027-trust-paired-clients-equally.md), because a paired client can already run commands in any shell. Files dropped on a Pane are the person's explicit grant of local authority over those files. A path that the Core returns grants none: the desktop only pastes it as text into the Pane.
+
+## Requests
+
+`Operation::Transfer` carries one transfer request, and `ReplyBody::Transfer` answers it with a reply or a typed error.
+
+- `Capabilities` reports the directions, destination kinds, hash algorithms and entry kinds the Core knows, and its limits: parallel data streams, open transfers per client, entries and manifest bytes per transfer, and the retention of Staged Uploads and partial files. The limits belong to the Core, not to the protocol, so a client reads them here.
+- `Upload` opens an upload with a destination and the first part of a manifest. Each manifest entry is a relative path and a file (size, hash, mode and modification time), a directory (mode and modification time) or a symlink (target). A manifest that does not fit in one request continues in `Append` requests.
+- The destination is Upload Staging for a Pane or for the client, or a chosen path with `refuse` or `replace` for what exists there. A chosen path names an existing parent directory, and the manifest's top-level names are the final names. So `spaceterm cp a.png :~/p/hero.png` uploads the root `hero.png` into `~/p`.
+- The reply to `Upload`, `Append` and `Resume` plans each file entry that has bytes: `Need` with an offset and a stream token, or `Have` when the Core already holds the file. Directories, symlinks and empty files need no plan, and the Core handles two entries with the same content itself.
+- `Resume` returns fresh plans after a reconnect, a lost data stream, or the one restart after a hash mismatch. Each plan also says why that entry's last data stream stopped, if it did. Replies are authoritative for errors; progress is not.
+- `Commit` asks the Core to verify every entry's hash, then place the entries. Its reply names the placed path of each top-level entry and gives each entry a status: `Placed`, `Existed` (kept under `refuse`), `NotPlaced` or `Failed` with its error. Placement stops at the first failure, except for entries that already exist under `refuse`. Repeating `Commit` returns the same outcome, which resolves a lost reply.
+- `Download` names Machine paths and whether to recurse. Its reply is a manifest that lists each entry under the index of its requested path, with a source token and a stream token for each file. The client names each root after the path it requested, never after the manifest. `Pull` asks for one file from an offset, and its reply carries the file's hash after the last byte. A source that changed during the copy fails with `source_changed`.
+- `Cancel` discards the transfer's partial files. A client also sends it to release a finished download.
+
+The Core pushes `CoreMessage::TransferProgress` at most about four times a second. For each entry it carries the bytes the Core has written durably and a phase: receiving, verifying or finishing. Progress only feeds a progress display.
+
+## Open kinds
+
+postcard cannot decode an enum variant it does not know, and the work protocol treats an unknown variant as a protocol violation. Destination kinds and entry kinds are therefore open: each travels as a tag and a length-prefixed body, and an unknown tag decodes as unknown. A hash is `<algorithm>:<hex digest>`, and only `blake3` is known. The Core refuses an unknown destination kind, entry kind or hash algorithm with a typed `unsupported`, and `Capabilities` lists the tags it knows. A known tag's body never changes; a new shape takes a new tag.
+
+## Validation
+
+The protocol bounds bytes only: path lengths, the tag alphabet `[a-z0-9_]` and length, hash length and encoded sizes. Breaking those is a protocol violation, like an undecodable frame. A manifest whose content is wrong is refused at open with the typed `invalid_entry`, never as a violation: an absolute path, an empty, `.` or `..` component, a NUL byte, a duplicate path, or an entry below an entry that is not a directory. Entry counts, manifest bytes, open transfers and parallel streams are Core limits, exceeded as `capacity`.
+
+## Data streams
+
+File bytes never travel in work frames. A data stream carries one or more items back to back: a header frame with a stream token and an offset, then exactly the file's size minus that offset in raw bytes, then the next header or the end. The client writes upload headers as frame kind `0x0b` and the Core writes download headers as frame kind `0x4f`. Both carriers use the same framing, and errors travel in replies on the work connection, never on the data stream. The Core stops a stream that goes past the size it declared.
+
+- **Paired QUIC:** each data stream is its own one-way QUIC stream, labelled `3`, and terminal input on L0 stays ahead of it. A Core and a client allow these streams only after an admission that selected work 3.2.
+- **Account-local IPC:** each data stream is a short-lived second connection on the same socket, admitted on the Transfer lane of [ADR 0035](0035-negotiate-protocol-versions-per-connection.md). It carries nothing else. The Transfer lane has its own small connection budget, apart from the 64 work slots, and a client that finds it full tries again.
+
+## The Core's storage
+
+Upload Staging lives at `~/.local/state/<identity>/core/uploads`. A Staged Upload lands at `uploads/<pane>/<upload>/<name>`. `<pane>` is the first 16 hex characters of the Pane ID, or `cli-` and the first 16 hex characters of the Client Identity for an upload with no Pane. `<upload>` is a Core-created 16-hex-character ID that sorts by creation time. Upload Staging is a disposable cache: it is no Data Generation root, has no migration, and a format change deletes it.
+
+- Partial files live at `uploads/.partial/<digest>-<size>`. A retry of the same file resumes from the last byte the Core wrote durably, from any client. Only one writer writes a partial at a time, and another gets `upload_in_progress`; only a `Resume` of the same transfer takes a partial over.
+- Sending the same file to the same owner again returns the existing Staged Upload, unless that Staged Upload expires within a day.
+- The Core checks the hash before it places a file. A mismatch discards the partial, and the client restarts that file once.
+- A file never appears half-written at its destination, also across filesystems: the Core copies into a short temporary name beside the destination and renames it into place.
+- `Cancel` discards partial files. A dropped connection, sleep or a deadline keeps them.
+- The Core deletes Staged Uploads after 7 days and partial files after 24 hours, skipping partials a live transfer uses. It never deletes files sent to a chosen path.
+- The Core refuses a transfer that would exhaust free space on the staging disk or the destination disk, counting bytes other transfers still owe, with `insufficient_space`.
+- Placement walks every folder relative to an open directory without following links, refuses a symlink among an entry's ancestors, and `replace` replaces a symlink at the destination itself, never its target. Transfers keep permissions without setuid and setgid, and modification times, but never ownership. A client writing a download applies the same rules, because a manifest from the Core is untrusted input there too.
+- A symlink named as a source is followed. Links inside a folder are copied as links. Devices, FIFOs and sockets are skipped.
+- Transfers live in the Core's memory. After a Core restart a client opens the transfer again, and its partial files still resume. Only open, uncommitted transfers count toward a client's limit, and a running transfer counts as Core activity for an idle restart.
+
+## Directory entries
+
+The existing directory `List` read returns at most 1024 child directories, so a client could not expand a remote pattern such as `:~/logs/*.txt`. The `Entries` directory read lists every entry of one directory, bounded, with each name as bytes and its kind from `lstat`: file, directory, symlink, or other. For a symlink it also says whether the target is a directory, so pattern expansion can descend through it. The CLI expands remote patterns on the client with it.
+
+## Errors
+
+Transfer errors are typed codes: `insufficient_space`, `integrity_failed`, `upload_in_progress`, `destination_exists`, `parent_missing`, `not_a_directory`, `not_permitted`, `source_changed`, `unsupported`, `cancelled`, `not_found`, `invalid_entry`, `capacity` and `unavailable`. They never carry paths, names or contents, and every type that holds a path redacts it from its debug output.
+
+## The desktop
+
+A drop on a Remote Pane whose Core supports transfers uploads into that Pane's Upload Staging. Once every item is placed, the desktop pastes the quoted remote paths into the Pane when the Pane has Terminal Input Focus on the same Terminal Session. Local Panes keep pasting local paths. A Pane may run several uploads at once.
+
+A progress capsule at the bottom right of the Pane shows the uploads together: count, size, percentage and rate, with Cancel, and Try Again after a failure. It appears only if an upload is still running 500 ms after the drop, hashing included, and once shown it stays at least 1 second. A failure shows it at once, Cancel dismisses it at once, and Try Again keeps it visible.
+
+## Compatibility
+
+Transfers ship as work 3.2 under ADR 0035. A 3.1 client and a 3.2 Core still work together in both directions, with transfers unavailable. Senders gate every new message on the negotiated minor.
