@@ -358,3 +358,84 @@ fn data_connections_have_their_own_budget_beside_the_work_connections() {
     );
     drop((joined, working));
 }
+
+/// A client's `Transfers` over this account's own route: the engine, the work link and its
+/// data connections against a running Core.
+#[cfg(feature = "client")]
+mod engine {
+    use super::*;
+    use crate::transfer::scenarios;
+
+    struct Local {
+        fixture: Arc<Fixture>,
+        core: Arc<Mutex<Option<ChildGuard>>>,
+        connection: crate::MachineConnection,
+        scratch: PathBuf,
+    }
+
+    fn local() -> Local {
+        let fixture = Arc::new(Fixture::new());
+        let core = Arc::new(Mutex::new(Some(fixture.start())));
+        drop(connect_when_ready(&fixture));
+        let connection = crate::MachineConnection::with_paths(fixture.paths.clone()).unwrap();
+        connection.setup().unwrap();
+        let scratch = fixture.root.join("scratch");
+        fs::create_dir_all(&scratch).unwrap();
+        Local {
+            fixture,
+            core,
+            connection,
+            scratch,
+        }
+    }
+
+    impl Local {
+        fn transfers(&self) -> spaceterm_client::transfer::Transfers {
+            self.connection.transfers(Default::default())
+        }
+    }
+
+    #[test]
+    fn a_local_client_uploads_to_staging_and_to_a_path_and_gets_the_staged_path_again() {
+        let local = local();
+        scenarios::uploads_to_staging_and_to_a_path(
+            &local.transfers(),
+            &local.scratch,
+            &local.fixture.paths.uploads(),
+        );
+    }
+
+    #[test]
+    fn a_local_client_downloads_a_file_and_a_folder_tree() {
+        let local = local();
+        scenarios::downloads_a_file_and_a_tree(&local.transfers(), &local.scratch);
+    }
+
+    /// The Core is killed mid-upload and started again. Its transfers are gone with it, so the
+    /// upload opens again, and its partial file still continues by digest.
+    #[test]
+    fn a_local_upload_resumes_its_partial_file_after_the_core_restarts() {
+        let local = local();
+        let (fixture, core) = (Arc::clone(&local.fixture), Arc::clone(&local.core));
+        scenarios::an_upload_resumes_after_its_connection_is_severed(
+            &local.transfers(),
+            &local.scratch,
+            move || {
+                let mut core = core.lock().unwrap();
+                // Killed and reaped before its successor starts.
+                *core = None;
+                *core = Some(fixture.start());
+            },
+        );
+    }
+
+    #[test]
+    fn cancelling_a_local_upload_discards_its_partial_file() {
+        let local = local();
+        scenarios::cancel_discards_the_partial(
+            &local.transfers(),
+            &local.scratch,
+            &local.fixture.paths.uploads(),
+        );
+    }
+}

@@ -297,7 +297,15 @@ impl Fixture {
     pub(crate) fn serve_next_with_transfers(
         &self,
     ) -> std::thread::JoinHandle<Result<(), CoreError>> {
-        let mut environment = self.environment(service(Refusing));
+        self.serve_transfers(1, crate::protocol::version::WORK)
+    }
+    /// Serves the next `connections` connections on one host that runs Transfers and offers
+    /// the work version `work`. Each must arrive within the accept deadline.
+    pub(crate) fn serve_transfers(
+        &self,
+        connections: usize,
+        work: crate::protocol::version::ProtocolVersion,
+    ) -> std::thread::JoinHandle<Result<(), CoreError>> {
         let transfers = crate::transfer::TransferHost::open(
             &self.paths.uploads(),
             Arc::new(crate::transfer::SystemClock),
@@ -305,13 +313,22 @@ impl Fixture {
             crate::transfer::Limits::default(),
         )
         .unwrap();
-        environment.transfers = Some(Arc::clone(&transfers));
-        let serving = self.serve_next_in(environment);
+        let serving: Vec<_> = (0..connections)
+            .map(|_| {
+                let mut environment = self.environment(service(Refusing));
+                environment.versions.work = work;
+                environment.transfers = Some(Arc::clone(&transfers));
+                self.serve_next_in(environment)
+            })
+            .collect();
         std::thread::spawn(move || {
-            let served = serving.join().unwrap();
+            let served = serving
+                .into_iter()
+                .map(|serving| serving.join().unwrap())
+                .collect::<Vec<_>>();
             // As a host does once its connections ended.
             transfers.stop();
-            served
+            served.into_iter().collect()
         })
     }
     fn serve_next_in(

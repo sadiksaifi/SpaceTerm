@@ -15,12 +15,14 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixStream;
 use std::time::Instant;
 
+#[cfg(any(test, feature = "client"))]
+pub(crate) use spaceterm_client::admission::admit_lane;
+#[cfg(test)]
+pub(crate) use spaceterm_client::admission::admit_transport;
 pub(crate) use spaceterm_client::admission::{
     CONNECTION_LIMIT, Caller, Preamble, Refused, Unsent, Wire, admit_service_lane,
     admit_transport_by, random,
 };
-#[cfg(test)]
-pub(crate) use spaceterm_client::admission::{admit_lane, admit_transport};
 
 #[cfg(test)]
 pub(crate) fn versions_for_tests() -> CoreVersions {

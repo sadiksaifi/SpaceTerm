@@ -393,3 +393,124 @@ fn a_work_3_1_client_is_served_without_transfers() {
     drop(link);
     let _ = core.join().unwrap();
 }
+
+/// A client's `Transfers` over a real pairing: the engine, the work link and its QUIC data
+/// streams against a Core that runs Transfers.
+struct Machine {
+    fixture: Fixture,
+    machine: spaceterm_client::PairedMachine,
+    scratch: std::path::PathBuf,
+    core: std::thread::JoinHandle<Result<(), CoreError>>,
+}
+
+struct Dial {
+    endpoint: String,
+    paired: PairedDevice,
+    credential: DeviceCredential,
+}
+
+impl DirectConnector for Dial {
+    fn connect(&self) -> Result<DirectConnection, DirectError> {
+        DirectConnection::connect(&self.endpoint, &self.paired, &self.credential)
+    }
+
+    fn connect_with(
+        &self,
+        _wait: &spaceterm_client::WaitLimit,
+    ) -> Result<DirectConnection, DirectError> {
+        self.connect()
+    }
+}
+
+/// A paired Machine whose Core serves `connections` connections at work version `work`.
+fn machine(connections: usize, work: ProtocolVersion) -> Machine {
+    let fixture = Fixture::new();
+    fixture.enable();
+    let credential = DeviceCredential::generate().unwrap();
+    let paired = fixture.enroll(&credential);
+    let core = fixture.serve_transfers(connections, work);
+    let build = paired.pin.build.clone();
+    let machine = spaceterm_client::PairedMachine::new(
+        &build,
+        [42; 32],
+        paired.clone(),
+        Arc::new(Dial {
+            endpoint: fixture.endpoint(),
+            paired,
+            credential,
+        }),
+        Arc::new(|| "Test".into()),
+        None,
+        Arc::new(|| None),
+    )
+    .unwrap();
+    let scratch = fixture.paths.state.join("scratch");
+    std::fs::create_dir_all(&scratch).unwrap();
+    Machine {
+        fixture,
+        machine,
+        scratch,
+        core,
+    }
+}
+
+impl Machine {
+    fn transfers(&self) -> spaceterm_client::transfer::Transfers {
+        self.machine.transfers(Default::default())
+    }
+
+    fn end(self) {
+        self.machine.disconnect();
+        drop(self.machine);
+        let _ = self.core.join().unwrap();
+        drop(self.fixture);
+    }
+}
+
+#[test]
+fn a_paired_client_uploads_to_staging_and_to_a_path_and_gets_the_staged_path_again() {
+    let machine = machine(1, WORK);
+    crate::transfer::scenarios::uploads_to_staging_and_to_a_path(
+        &machine.transfers(),
+        &machine.scratch,
+        &machine.fixture.paths.uploads(),
+    );
+    machine.end();
+}
+
+#[test]
+fn a_paired_client_downloads_a_file_and_a_folder_tree() {
+    let machine = machine(1, WORK);
+    crate::transfer::scenarios::downloads_a_file_and_a_tree(&machine.transfers(), &machine.scratch);
+    machine.end();
+}
+
+#[test]
+fn a_paired_upload_resumes_on_a_new_connection_after_its_connection_is_severed() {
+    let machine = machine(2, WORK);
+    let severed = machine.machine.clone();
+    crate::transfer::scenarios::an_upload_resumes_after_its_connection_is_severed(
+        &machine.transfers(),
+        &machine.scratch,
+        move || severed.disconnect(),
+    );
+    machine.end();
+}
+
+#[test]
+fn cancelling_a_paired_upload_discards_its_partial_file() {
+    let machine = machine(1, WORK);
+    crate::transfer::scenarios::cancel_discards_the_partial(
+        &machine.transfers(),
+        &machine.scratch,
+        &machine.fixture.paths.uploads(),
+    );
+    machine.end();
+}
+
+#[test]
+fn a_paired_core_at_work_3_1_answers_transfers_as_unsupported() {
+    let machine = machine(1, ProtocolVersion { major: 3, minor: 1 });
+    crate::transfer::scenarios::transfers_are_unsupported(&machine.transfers(), &machine.scratch);
+    machine.end();
+}

@@ -252,8 +252,9 @@ impl AdmittedConnection {
         transfers.request(
             request,
             crate::transfer::Reply::new(move |result| {
-                // A connection that ended meanwhile takes no reply.
-                let _ = outbox.reply(id, Ok(ReplyBody::Transfer(result)));
+                // A connection that ended meanwhile takes no reply. One too large for a reply
+                // is refused as capacity, so its request still ends.
+                let _ = outbox.reply_or_refuse(id, Ok(ReplyBody::Transfer(result)));
             }),
         );
         Ok(())

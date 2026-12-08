@@ -438,10 +438,9 @@ fn send(
         return Err(Error::SourceChanged);
     }
     let source_file = std::fs::File::from(source);
-    // The bytes the client already has, hashed so the reply covers the whole file.
-    let mut hasher = hash_prefix(&source_file, offset, transfer)?;
-    let mut buffer = vec![0; CHUNK];
-    let mut at = offset;
+    // The data stream opens and names its item before the prefix is read, so a client that
+    // resumes a large file sees its stream at once, and a data connection of its own never
+    // waits out a long read for its `Pull`.
     let mut sink = match opener {
         Some(opener) => opener.open().ok_or(Error::Capacity)?,
         None => take_sink(host, transfer, file.stream, offset)?,
@@ -452,6 +451,10 @@ fn send(
     };
     write_item_header(FrameKind::DownloadStream, &header, &mut sink)
         .map_err(|_| Error::Unavailable)?;
+    // The bytes the client already has, hashed so the reply covers the whole file.
+    let mut hasher = hash_prefix(&source_file, offset, transfer)?;
+    let mut buffer = vec![0; CHUNK];
+    let mut at = offset;
     while at < file.size {
         if transfer.cancelled() {
             return Err(Error::Cancelled);

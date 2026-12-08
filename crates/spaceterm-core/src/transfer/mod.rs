@@ -22,6 +22,8 @@ mod download;
 mod fs;
 mod layout;
 mod partial;
+#[cfg(test)]
+pub(crate) mod scenarios;
 mod sweep;
 #[cfg(test)]
 mod tests;
