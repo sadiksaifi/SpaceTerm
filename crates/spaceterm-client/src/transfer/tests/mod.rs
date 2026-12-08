@@ -1,4 +1,6 @@
+mod download;
 mod fake;
+mod fs_sink;
 mod fs_source;
 mod upload;
 

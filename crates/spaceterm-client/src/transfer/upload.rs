@@ -424,6 +424,7 @@ impl Upload {
                     self.stop.store(true, Ordering::Release);
                     return Err(TransferError::Source(error).into());
                 }
+                WorkerEvent::Pulled(_) => {}
             }
         }
         Ok(Sent::All)

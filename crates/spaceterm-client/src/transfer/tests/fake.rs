@@ -48,6 +48,18 @@ pub(super) struct Faults {
     pub(super) in_progress_until: Option<Instant>,
     /// Upload writes block once this many bytes arrived, until [`Core::release`].
     pub(super) gate_after: Option<u64>,
+    /// The first download of these entries serves corrupted bytes.
+    pub(super) serve_corrupt_once: HashSet<u32>,
+    /// Pulls of these entries fail with `source_changed`.
+    pub(super) source_changed: HashSet<u32>,
+    /// End the link once this many download bytes were served in total.
+    pub(super) drop_download_after: Option<u64>,
+    /// Download reads block once this many bytes were served, until [`Core::release`].
+    pub(super) download_gate_after: Option<u64>,
+}
+
+struct Serving {
+    entries: Vec<(SourceEntry, Vec<u8>)>,
 }
 
 struct Open {
@@ -63,6 +75,7 @@ pub(super) struct State {
     epoch: u64,
     next_id: u8,
     transfers: HashMap<TransferId, Open>,
+    downloads: HashMap<TransferId, Serving>,
     tokens: HashMap<StreamToken, (TransferId, u32)>,
     /// Partial files by digest and size; they survive a restart.
     pub(super) partials: HashMap<Hash, Vec<u8>>,
@@ -72,10 +85,21 @@ pub(super) struct State {
     /// Upload bytes received per entry index.
     pub(super) received: HashMap<u32, u64>,
     received_total: u64,
+    pub(super) served_total: u64,
     pub(super) faults: Faults,
     gate_reached: bool,
     gate_open: bool,
+    /// Download trees by requested path.
+    pub(super) trees: HashMap<Vec<u8>, Vec<(Option<&'static str>, FakeKind)>>,
     followers: HashMap<TransferId, Arc<ProgressSink>>,
+}
+
+/// A download entry the fake serves.
+#[derive(Clone)]
+pub(super) enum FakeKind {
+    File(Vec<u8>),
+    Directory,
+    Symlink(&'static [u8]),
 }
 
 #[derive(Default)]
@@ -238,9 +262,26 @@ impl Core {
                         }
                     }
                 }
+                state.downloads.remove(&transfer);
                 Ok(Reply::Cancelled)
             }
-            Request::Download(_) | Request::Pull { .. } => Err(Error::Unsupported),
+            Request::Download(download) => Self::download(&mut state, download),
+            Request::Pull {
+                transfer,
+                entry,
+                offset: _,
+            } => match state.downloads.get(&transfer) {
+                Some(serving) => match serving.entries.get(entry as usize) {
+                    Some(_) if state.faults.source_changed.contains(&entry) => {
+                        Err(Error::SourceChanged)
+                    }
+                    Some((_, bytes)) => Ok(Reply::Pulled {
+                        hash: blake3_hash(bytes),
+                    }),
+                    None => Err(Error::NotFound),
+                },
+                None => Err(Error::NotFound),
+            },
         })
     }
 
@@ -314,6 +355,58 @@ impl Core {
         Ok(committed)
     }
 
+    fn download(state: &mut State, download: Download) -> Result<Reply, Error> {
+        state.next_id = state.next_id.wrapping_add(1);
+        let transfer = TransferId([state.next_id; 16]);
+        let mut entries = Vec::new();
+        for (root, path) in download.paths.iter().enumerate() {
+            let tree = state.trees.get(&path.0).cloned().ok_or(Error::NotFound)?;
+            for (below, kind) in tree {
+                let index = entries.len() as u32;
+                let path = below.map(|below| EntryPath(below.as_bytes().to_vec()));
+                let mtime = Mtime {
+                    seconds: 1_700_000_000,
+                    nanos: 0,
+                };
+                let (kind, bytes) = match kind {
+                    FakeKind::File(bytes) => (
+                        SourceKind::File {
+                            size: bytes.len() as u64,
+                            mode: 0o640,
+                            mtime,
+                            source: SourceToken([index as u8; 16]),
+                            stream: Self::token(state, transfer, index),
+                        },
+                        bytes,
+                    ),
+                    FakeKind::Directory => {
+                        (SourceKind::Directory { mode: 0o750, mtime }, Vec::new())
+                    }
+                    FakeKind::Symlink(target) => (
+                        SourceKind::Symlink {
+                            target: LinkTarget(target.to_vec()),
+                        },
+                        Vec::new(),
+                    ),
+                };
+                entries.push((
+                    SourceEntry {
+                        root: root as u32,
+                        path,
+                        kind,
+                    },
+                    bytes,
+                ));
+            }
+        }
+        let manifest = entries.iter().map(|(entry, _)| entry.clone()).collect();
+        state.downloads.insert(transfer, Serving { entries });
+        Ok(Reply::Manifest {
+            transfer,
+            entries: manifest,
+        })
+    }
+
     fn push_progress(&self, state: &State, transfer: TransferId, entry: u32, confirmed: u64) {
         if let Some(sink) = state.followers.get(&transfer) {
             sink(Progress {
@@ -385,10 +478,26 @@ impl DataPaths for Data {
 
     fn receive(
         &self,
-        _header: StreamHeader,
+        header: StreamHeader,
         _deadline: Instant,
     ) -> Result<Box<dyn DownloadStream>, DataError> {
-        Err(DataError::Lost)
+        let mut state = self.core.state();
+        if state.epoch != self.epoch {
+            return Err(DataError::Lost);
+        }
+        let &(transfer, entry) = state.tokens.get(&header.stream).ok_or(DataError::Lost)?;
+        let mut bytes = state.downloads[&transfer].entries[entry as usize].1.clone();
+        if state.faults.serve_corrupt_once.remove(&entry) && !bytes.is_empty() {
+            let last = bytes.len() - 1;
+            bytes[last] ^= 0xff;
+        }
+        let rest = bytes.split_off(header.offset as usize);
+        Ok(Box::new(Served {
+            core: Arc::clone(&self.core),
+            epoch: self.epoch,
+            rest,
+            position: 0,
+        }))
     }
 }
 
@@ -483,4 +592,47 @@ impl UploadStream for Upload {
             Err(DataError::Lost)
         }
     }
+}
+
+struct Served {
+    core: Arc<Core>,
+    epoch: u64,
+    rest: Vec<u8>,
+    position: usize,
+}
+
+impl DownloadStream for Served {
+    fn read(&mut self, into: &mut [u8]) -> Result<usize, DataError> {
+        let mut state = self.core.state();
+        if let Some(after) = state.faults.download_gate_after
+            && state.served_total >= after
+        {
+            state.gate_reached = true;
+            self.core.changed.notify_all();
+            while !state.gate_open {
+                state = self.core.changed.wait(state).unwrap();
+            }
+        }
+        if state.epoch != self.epoch {
+            return Err(DataError::Lost);
+        }
+        let count = into
+            .len()
+            .min(self.rest.len() - self.position)
+            .min(64 * 1024);
+        into[..count].copy_from_slice(&self.rest[self.position..self.position + count]);
+        self.position += count;
+        state.served_total += count as u64;
+        if state
+            .faults
+            .drop_download_after
+            .is_some_and(|after| state.served_total >= after)
+        {
+            state.faults.drop_download_after = None;
+            state.epoch += 1;
+        }
+        Ok(count)
+    }
+
+    fn done(self: Box<Self>) {}
 }

@@ -17,25 +17,32 @@
 //! the filesystem adapters.
 pub use spaceterm_protocol::transfer::*;
 
+mod download;
 mod engine;
+mod fs_sink;
 mod fs_source;
 mod local;
 mod rate;
 mod route;
+mod sink;
 mod source;
+mod tree;
 mod upload;
 
 #[cfg(test)]
 mod tests;
 
+pub use fs_sink::FsDownloadSink;
 pub use fs_source::{FsUploadSource, UploadRoot};
 pub use route::{
     Answer, DataError, DataPaths, DownloadStream, LinkFailure, ProgressSink, ReplySink,
     TransferLink, TransferRoute, UploadStream,
 };
+pub use sink::{DownloadSink, SinkFile, SinkPlaced, SinkPlan};
 pub use source::{LocalKind, SourceFile, SourceItem, UploadSource};
 
 use crate::CoreError;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -229,6 +236,24 @@ impl Transfers {
     ) -> Transfer<MachinePath> {
         engine::spawn(Arc::clone(&self.route), self.policy, move |run| {
             upload::run(run, source, destination)
+        })
+    }
+
+    /// Downloads `paths` into `sink`, each with its contents when `recurse`. Each
+    /// [`TransferEvent::Placed`] names where a requested path landed locally. Cancelling also
+    /// discards the sink's partial files; detaching keeps them, so the same download resumes.
+    pub fn download(
+        &self,
+        paths: Vec<MachinePath>,
+        recurse: bool,
+        mut sink: Box<dyn DownloadSink>,
+    ) -> Transfer<PathBuf> {
+        engine::spawn(Arc::clone(&self.route), self.policy, move |run| {
+            let outcome = download::run(run, paths, recurse, sink.as_mut());
+            if matches!(outcome, Err(engine::Halt::Stopped(engine::Stop::Cancel))) {
+                sink.discard();
+            }
+            outcome
         })
     }
 }

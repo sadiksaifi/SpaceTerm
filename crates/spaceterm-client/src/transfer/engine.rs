@@ -92,6 +92,8 @@ pub(super) enum WorkerEvent {
     Lost,
     /// A local file failed.
     Local(Error),
+    /// A download worker finished reading one file.
+    Pulled(Box<super::download::Pulled>),
 }
 
 /// Why the engine stopped short of an outcome.
