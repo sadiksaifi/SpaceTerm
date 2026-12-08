@@ -498,6 +498,73 @@ fn protocol_order_violations_end_the_connection() {
     );
 }
 
+/// Below work 3.2 a client never sends a Transfer or an `Entries` read, SpaceTerm Core ends a
+/// connection that does, and the client ends one whose Core pushes Transfer progress.
+#[test]
+fn transfers_stay_off_a_connection_below_work_3_2() {
+    use crate::protocol::frame::{encode_client, encode_core};
+    use spaceterm_client::transfer;
+    let harness = Harness::new(None);
+    harness
+        .link
+        .select_work(crate::protocol::version::ProtocolVersion { major: 3, minor: 1 });
+    let operations = [
+        Operation::Transfer(transfer::Request::Capabilities),
+        Operation::DirectoryRead(crate::pane::directories::Operation::Entries {
+            path: transfer::MachinePath(b"/".to_vec()),
+        }),
+    ];
+    for operation in &operations {
+        assert_eq!(
+            harness.link.request(operation.clone()).err(),
+            Some(LinkError::Unsupported)
+        );
+    }
+    assert!(harness.link.next_frame().is_none(), "nothing was queued");
+    // The link stays usable.
+    harness
+        .link
+        .request(Operation::WorktreeRead(crate::worktree::Read::Settings))
+        .unwrap();
+
+    for operation in operations {
+        let mut harness = Harness::selecting(
+            None,
+            crate::protocol::version::ProtocolVersion { major: 3, minor: 1 },
+        );
+        let request = crate::protocol::ClientMessage::Request(Box::new(crate::protocol::Request {
+            id: RequestId(1),
+            operation,
+        }));
+        harness
+            .client
+            .offer(
+                &encode_client(&request).unwrap().frames[0],
+                super::carrier::Priority::L0,
+            )
+            .unwrap();
+        let frame = harness.core.receive().unwrap().unwrap();
+        assert_eq!(
+            harness
+                .connection
+                .receive(frame, Instant::now())
+                .unwrap_err(),
+            Fatal::ProtocolViolation
+        );
+    }
+
+    let progress = crate::protocol::CoreMessage::TransferProgress(Box::new(transfer::Progress {
+        transfer: transfer::TransferId([1; 16]),
+        entries: Vec::new(),
+    }));
+    let frame =
+        crate::protocol::RawFrame::parse(&encode_core(&progress).unwrap().frames[0]).unwrap();
+    assert_eq!(
+        harness.link.receive(frame, Instant::now()).err(),
+        Some(LinkError::Violation)
+    );
+}
+
 #[test]
 fn revocation_ends_a_live_paired_connection() {
     struct Severed(Arc<Mutex<bool>>);

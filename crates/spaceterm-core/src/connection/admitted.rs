@@ -94,6 +94,10 @@ impl AdmittedConnection {
         }
         Ok(match message {
             ClientMessage::Request(request) => {
+                // The selected minor lacks it, so to this connection it is an unknown variant.
+                if !request.operation.supported_at(self.outbox.work()) {
+                    return Err(Fatal::ProtocolViolation);
+                }
                 self.outbox.begin(request.id)?;
                 let close_uses_correct_operation = match &request.operation {
                     Operation::CloseIfIdle { confirmation, .. } => confirmation.is_close_if_idle(),

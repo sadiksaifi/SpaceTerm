@@ -795,6 +795,9 @@ impl State {
             },
             operation => operation,
         };
+        if !operation.supported_at(self.selected_work()) {
+            return Err(LinkError::Unsupported);
+        }
         if self.requests.len() >= limits::MAX_REQUESTS_IN_FLIGHT {
             return Err(LinkError::Busy);
         }
