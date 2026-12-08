@@ -278,7 +278,7 @@ fn refuse_keeps_what_exists_and_replace_swaps_a_symlink_itself_not_its_target() 
 }
 
 #[test]
-fn a_partial_planted_as_a_hard_link_to_another_file_is_refused() {
+fn a_partial_planted_as_a_hard_link_to_another_file_is_never_continued_or_written_through() {
     let scratch = Scratch::new();
     let manifest = vec![file(0, None, 10, 1)];
     let mut probe = sink(&scratch, &["data.bin"], IfExists::Replace);
@@ -289,12 +289,21 @@ fn a_partial_planted_as_a_hard_link_to_another_file_is_refused() {
     let victim = scratch.write("victim", b"precious");
     std::fs::hard_link(&victim, &partial).unwrap();
 
+    // The planted bytes are not this download's, so the plan starts the file over.
     let mut planted = sink(&scratch, &["data.bin"], IfExists::Replace);
     assert_eq!(
         planted.prepare(&manifest).unwrap(),
-        [SinkPlan::Write { offset: 8 }]
+        [SinkPlan::Write { offset: 0 }]
     );
     assert_eq!(planted.open(0, 8).err(), Some(Error::InvalidEntry));
-    assert_eq!(planted.open(0, 0).err(), Some(Error::InvalidEntry));
+    // Starting over replaces the planted name by a new file and leaves the other file alone.
+    let mut fresh = planted.open(0, 0).unwrap();
+    fresh.write(b"0123456789").unwrap();
+    assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+    assert_eq!(planted.place(0, fresh), Ok(SinkPlaced::Placed));
+    assert_eq!(
+        std::fs::read(scratch.path("data.bin")).unwrap(),
+        b"0123456789"
+    );
     assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
 }

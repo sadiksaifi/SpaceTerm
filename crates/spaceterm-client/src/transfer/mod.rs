@@ -26,7 +26,6 @@ mod rate;
 mod route;
 mod sink;
 mod source;
-mod tree;
 mod upload;
 
 #[cfg(test)]

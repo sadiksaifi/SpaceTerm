@@ -4,7 +4,8 @@
 //!   it, never a name from the manifest.
 //! - The manifest is untrusted. Before anything is written, every entry must sit below its
 //!   root, below an entry that is a directory, and appear once. Writing walks folders relative
-//!   to open descriptors and never follows a link (see [`super::tree`]).
+//!   to open descriptors and never follows a link, through the [`TreeWriter`] SpaceTerm Core
+//!   places uploads with.
 //! - A file downloads into a hidden partial `.spaceterm-<16 hex>.part` beside its destination,
 //!   named from the destination and the source's identity, so a rerun of the same download
 //!   resumes it. Placing a file renames its partial into place atomically and removes stale
@@ -13,8 +14,8 @@
 //!   modification time.
 use super::local::plain_name;
 use super::sink::{DownloadSink, SinkFile, SinkPlaced, SinkPlan};
-use super::tree::{DirTree, KEPT_MODE, Node, TreeWriter};
-use super::{EntryPath, Error, IfExists, Mtime, SourceEntry, SourceKind};
+use super::{EntryPath, Error, IfExists, SourceEntry, SourceKind};
+use crate::tree_writer::{Attributes, Existing, Placed, Reuse, Staged, TempName, TreeWriter};
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs::File;
@@ -22,45 +23,24 @@ use std::io::{Seek, SeekFrom, Write};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
-
-const PARTIAL_PREFIX: &[u8] = b".spaceterm-";
-const PARTIAL_SUFFIX: &[u8] = b".part";
-const LINK_SUFFIX: &[u8] = b".link";
 
 /// Writes a download below `parent`. Requested path `i` lands at `parent/names[i]`.
 pub struct FsDownloadSink {
     parent: PathBuf,
     names: Vec<OsString>,
     if_exists: IfExists,
-    tree: Option<Box<dyn TreeWriter>>,
+    tree: Option<TreeWriter>,
     entries: Vec<Planned>,
-    /// Open partial files by entry.
-    open: HashMap<u32, File>,
-    /// Partial files written and not yet placed.
-    partials: HashSet<u32>,
-    /// Directories this download created, for their final mode and time.
-    created: Vec<u32>,
+    /// Partial files opened and not yet placed, by entry.
+    staged: HashMap<u32, Staged>,
 }
 
 struct Planned {
-    /// Every component from the parent folder down, starting with the requested name.
-    path: Vec<Vec<u8>>,
+    /// The path below the parent folder, starting with the requested name.
+    path: EntryPath,
     kind: SourceKind,
     /// The partial's name, for a file.
-    partial: Option<Vec<u8>>,
-}
-
-impl Planned {
-    fn components(&self) -> Vec<&[u8]> {
-        self.path.iter().map(Vec::as_slice).collect()
-    }
-
-    fn split(&self) -> (Vec<&[u8]>, &[u8]) {
-        let mut components = self.components();
-        let leaf = components.pop().expect("a path has a name");
-        (components, leaf)
-    }
+    partial: Option<TempName>,
 }
 
 impl FsDownloadSink {
@@ -73,21 +53,19 @@ impl FsDownloadSink {
             if_exists,
             tree: None,
             entries: Vec::new(),
-            open: HashMap::new(),
-            partials: HashSet::new(),
-            created: Vec::new(),
+            staged: HashMap::new(),
         }
     }
 
-    fn tree(&self) -> Result<&dyn TreeWriter, Error> {
-        self.tree.as_deref().ok_or(Error::NotFound)
+    fn tree(&mut self) -> Result<&mut TreeWriter, Error> {
+        self.tree.as_mut().ok_or(Error::NotFound)
     }
 
     fn entry(&self, entry: u32) -> Result<&Planned, Error> {
         self.entries.get(entry as usize).ok_or(Error::NotFound)
     }
 
-    /// Checks the manifest and resolves each entry to its local components.
+    /// Checks the manifest and resolves each entry to its path below the parent folder.
     fn resolve(&self, manifest: &[SourceEntry]) -> Result<Vec<Planned>, Error> {
         let names = self
             .names
@@ -107,18 +85,17 @@ impl FsDownloadSink {
         let mut planned = Vec::with_capacity(manifest.len());
         for entry in manifest {
             let name = names.get(entry.root as usize).ok_or(Error::InvalidEntry)?;
-            let mut path = vec![name.clone()];
-            match &entry.path {
-                None => {}
-                Some(below) => {
-                    let components = EntryPath::components(below)?;
-                    for component in components {
-                        // Every ancestor of an entry is a directory entry listed before it.
-                        if !directories.contains(&path) {
-                            return Err(Error::InvalidEntry);
-                        }
-                        path.push(component.to_vec());
+            let mut path = name.clone();
+            let mut leaf = name.as_slice();
+            if let Some(below) = &entry.path {
+                for component in below.components()? {
+                    // Every ancestor of an entry is a directory entry listed before it.
+                    if !directories.contains(&path) {
+                        return Err(Error::InvalidEntry);
                     }
+                    path.push(b'/');
+                    path.extend_from_slice(component);
+                    leaf = component;
                 }
             }
             if !seen.insert(path.clone()) {
@@ -129,78 +106,65 @@ impl FsDownloadSink {
                     directories.insert(path.clone());
                     None
                 }
-                SourceKind::File { size, source, .. } => Some(partial_name(
-                    path.last().expect("a path has a name"),
-                    &source.0,
-                    *size,
-                )),
+                SourceKind::File { size, source, .. } => Some(partial_name(leaf, &source.0, *size)),
                 SourceKind::Symlink { .. } => None,
                 SourceKind::Unknown(_) => return Err(Error::Unsupported),
             };
             planned.push(Planned {
-                path,
+                path: EntryPath(path),
                 kind: entry.kind.clone(),
                 partial,
             });
         }
         Ok(planned)
     }
-
-    fn mtime(mtime: Mtime) -> SystemTime {
-        let since = Duration::new(mtime.seconds.unsigned_abs(), mtime.nanos.min(999_999_999));
-        if mtime.seconds >= 0 {
-            UNIX_EPOCH + since
-        } else {
-            UNIX_EPOCH - since
-        }
-    }
 }
 
-/// The hidden partial for a destination named `leaf`: fixed length, so a long name never
-/// exceeds the filesystem's name limit. Its first half depends on the destination alone, so
-/// placing it can find stale partials of the same destination.
-fn partial_name(leaf: &[u8], source: &[u8], size: u64) -> Vec<u8> {
+/// The hidden partial for a destination named `leaf`. Its first half depends on the destination
+/// alone, so placing it can find stale partials of the same destination. Its second half
+/// depends on the source's identity, so a changed source never continues an old partial.
+fn partial_name(leaf: &[u8], source: &[u8], size: u64) -> TempName {
     let mut version = blake3::Hasher::new();
     version.update(source);
     version.update(&size.to_le_bytes());
     version.update(leaf);
-    let version = version.finalize();
-    let mut name = partial_prefix(leaf);
-    for byte in &version.as_bytes()[..4] {
-        name.extend_from_slice(format!("{byte:02x}").as_bytes());
-    }
-    name.extend_from_slice(PARTIAL_SUFFIX);
-    name
+    let mut name = [0; 8];
+    name[..4].copy_from_slice(&destination_half(leaf));
+    name[4..].copy_from_slice(&version.finalize().as_bytes()[..4]);
+    TempName::from_bytes(name)
 }
 
-fn partial_prefix(leaf: &[u8]) -> Vec<u8> {
-    let mut name = PARTIAL_PREFIX.to_vec();
-    for byte in &blake3::hash(leaf).as_bytes()[..4] {
-        name.extend_from_slice(format!("{byte:02x}").as_bytes());
+fn destination_half(leaf: &[u8]) -> [u8; 4] {
+    let mut half = [0; 4];
+    half.copy_from_slice(&blake3::hash(leaf).as_bytes()[..4]);
+    half
+}
+
+fn placed(placed: Placed) -> SinkPlaced {
+    match placed {
+        Placed::Placed => SinkPlaced::Placed,
+        Placed::Existed => SinkPlaced::Existed,
     }
-    name
 }
 
 impl DownloadSink for FsDownloadSink {
     fn prepare(&mut self, manifest: &[SourceEntry]) -> Result<Vec<SinkPlan>, Error> {
         let entries = self.resolve(manifest)?;
-        let tree = DirTree::open(&self.parent)?;
+        let mut tree = TreeWriter::open(&self.parent)?;
         let mut plans = Vec::with_capacity(entries.len());
         for entry in &entries {
-            let components = entry.components();
-            let existing = tree.node(&components)?;
+            let existing = tree.existing(&entry.path)?;
             let refuse = self.if_exists == IfExists::Refuse && existing.is_some();
             let plan = match &entry.kind {
                 SourceKind::Directory { .. } => match existing {
-                    None | Some(Node::Directory) => SinkPlan::Write { offset: 0 },
+                    None | Some(Existing::Directory) => SinkPlan::Write { offset: 0 },
                     // Never write below a link, and never turn a file into a folder.
-                    Some(Node::Symlink) => return Err(Error::InvalidEntry),
-                    Some(Node::File | Node::Other) => return Err(Error::NotADirectory),
+                    Some(Existing::Symlink) => return Err(Error::InvalidEntry),
+                    Some(Existing::File | Existing::Other) => return Err(Error::NotADirectory),
                 },
                 SourceKind::File { size, .. } if !refuse => {
-                    let (parent, _) = entry.split();
-                    let partial = entry.partial.as_deref().expect("a file has a partial");
-                    let held = tree.temp_len(&parent, partial)?.unwrap_or(0);
+                    let partial = entry.partial.expect("a file has a partial");
+                    let held = tree.resumable(&entry.path, partial)?;
                     SinkPlan::Write {
                         offset: if held <= *size { held } else { 0 },
                     }
@@ -208,7 +172,7 @@ impl DownloadSink for FsDownloadSink {
                 SourceKind::Symlink { .. } if !refuse => SinkPlan::Write { offset: 0 },
                 _ => SinkPlan::Keep,
             };
-            if existing == Some(Node::Directory)
+            if existing == Some(Existing::Directory)
                 && !matches!(entry.kind, SourceKind::Directory { .. })
                 && plan != SinkPlan::Keep
             {
@@ -217,27 +181,23 @@ impl DownloadSink for FsDownloadSink {
             plans.push(plan);
         }
         self.entries = entries;
-        self.tree = Some(Box::new(tree));
+        self.tree = Some(tree);
         Ok(plans)
     }
 
     fn create(&mut self, entry: u32) -> Result<SinkPlaced, Error> {
+        let if_exists = self.if_exists;
         let planned = self.entry(entry)?;
-        match &planned.kind {
-            SourceKind::Directory { .. } => {
-                let created = self.tree()?.directory(&planned.components())?;
-                if created {
-                    self.created.push(entry);
-                }
+        let (path, kind) = (planned.path.clone(), planned.kind.clone());
+        match kind {
+            SourceKind::Directory { mode, mtime } => {
+                // A folder that exists takes the entries below it, so it counts as placed.
+                self.tree()?
+                    .directory(&path, Attributes { mode, mtime }, if_exists)?;
                 Ok(SinkPlaced::Placed)
             }
             SourceKind::Symlink { target } => {
-                let (parent, leaf) = planned.split();
-                let mut temp = partial_prefix(leaf);
-                temp.extend_from_slice(LINK_SUFFIX);
-                self.tree()?.directory(&parent)?;
-                self.tree()?
-                    .symlink(&parent, leaf, &target.0, &temp, self.if_exists)
+                self.tree()?.symlink(&path, &target, if_exists).map(placed)
             }
             _ => Err(Error::InvalidEntry),
         }
@@ -245,51 +205,47 @@ impl DownloadSink for FsDownloadSink {
 
     fn open(&mut self, entry: u32, offset: u64) -> Result<Box<dyn SinkFile>, Error> {
         let planned = self.entry(entry)?;
-        let (parent, _) = planned.split();
-        let partial = planned.partial.clone().ok_or(Error::InvalidEntry)?;
-        self.tree()?.directory(&parent)?;
-        let mut file = self.tree()?.temp(&parent, &partial, offset)?;
-        file.seek(SeekFrom::Start(offset))
-            .map_err(|error| super::local::io_error(&error))?;
-        let writer = file
-            .try_clone()
-            .map_err(|error| super::local::io_error(&error))?;
-        self.open.insert(entry, file);
-        self.partials.insert(entry);
-        Ok(Box::new(FsSinkFile { file: writer }))
+        let partial = planned.partial.ok_or(Error::InvalidEntry)?;
+        let path = planned.path.clone();
+        // A file opened again, as after a lost link, continues the partial it holds.
+        if !self.staged.contains_key(&entry) {
+            let staged = self.tree()?.stage(&path, partial, Reuse::Resume)?;
+            self.staged.insert(entry, staged);
+        }
+        let staged = self.staged.get_mut(&entry).ok_or(Error::NotFound)?;
+        // Bytes an earlier attempt never wrote cannot be this file's prefix.
+        if staged.len()? < offset {
+            return Err(Error::InvalidEntry);
+        }
+        let io = |error: std::io::Error| super::local::io_error(&error);
+        staged.file().set_len(offset).map_err(io)?;
+        let mut file = staged.file().try_clone().map_err(io)?;
+        file.seek(SeekFrom::Start(offset)).map_err(io)?;
+        Ok(Box::new(FsSinkFile { file }))
     }
 
     fn place(&mut self, entry: u32, file: Box<dyn SinkFile>) -> Result<SinkPlaced, Error> {
         drop(file);
-        let open = self.open.remove(&entry).ok_or(Error::NotFound)?;
+        let if_exists = self.if_exists;
+        let staged = self.staged.remove(&entry).ok_or(Error::NotFound)?;
         let planned = self.entry(entry)?;
         let SourceKind::File { mode, mtime, .. } = planned.kind else {
             return Err(Error::InvalidEntry);
         };
-        use std::os::unix::fs::PermissionsExt;
-        let io = |error: std::io::Error| super::local::io_error(&error);
-        open.set_permissions(std::fs::Permissions::from_mode(mode & KEPT_MODE))
-            .map_err(io)?;
-        open.set_times(std::fs::FileTimes::new().set_modified(Self::mtime(mtime)))
-            .map_err(io)?;
-        open.sync_all().map_err(io)?;
-        drop(open);
-        let (parent, leaf) = planned.split();
-        let partial = planned.partial.as_deref().ok_or(Error::InvalidEntry)?;
-        let placed = self.tree()?.place(&parent, partial, leaf, self.if_exists)?;
-        self.tree()?
-            .sweep(&parent, &partial_prefix(leaf), PARTIAL_SUFFIX);
-        self.partials.remove(&entry);
-        Ok(placed)
+        let path = planned.path.clone();
+        let family = planned.partial.map(|partial| partial.bytes());
+        let tree = self.tree()?;
+        let result = tree.place(staged, Attributes { mode, mtime }, if_exists)?;
+        // Partials of the same destination from other versions of the source.
+        tree.sweep(&path, |name| {
+            family.is_some_and(|family| name.bytes()[..4] == family[..4])
+        });
+        Ok(placed(result))
     }
 
     fn finish(&mut self) -> Result<Vec<PathBuf>, Error> {
-        for &entry in self.created.iter().rev() {
-            let planned = self.entry(entry)?;
-            if let SourceKind::Directory { mode, mtime } = planned.kind {
-                self.tree()?
-                    .finish_directory(&planned.components(), mode, Self::mtime(mtime))?;
-            }
+        if let Some(tree) = self.tree.take() {
+            tree.finish()?;
         }
         Ok(self
             .names
@@ -299,17 +255,8 @@ impl DownloadSink for FsDownloadSink {
     }
 
     fn discard(&mut self) {
-        self.open.clear();
-        let Some(tree) = self.tree.as_deref() else {
-            return;
-        };
-        for entry in self.partials.drain() {
-            if let Some(planned) = self.entries.get(entry as usize)
-                && let Some(partial) = &planned.partial
-            {
-                let (parent, _) = planned.split();
-                tree.discard(&parent, partial);
-            }
+        for (_, staged) in self.staged.drain() {
+            staged.discard();
         }
     }
 }

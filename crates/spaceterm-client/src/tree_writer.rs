@@ -104,6 +104,17 @@ pub struct Attributes {
     pub mtime: Mtime,
 }
 
+/// What a path names before anything is placed there.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Existing {
+    File,
+    Directory,
+    /// A symlink itself, whatever it points to.
+    Symlink,
+    /// A device, FIFO or socket.
+    Other,
+}
+
 /// What became of an entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placed {
@@ -140,6 +151,32 @@ impl TempName {
     /// The name `bytes` spell, so a writer finds its temporary file again to resume it.
     pub fn from_bytes(bytes: [u8; 8]) -> Self {
         Self(bytes)
+    }
+
+    /// The eight bytes the name spells.
+    pub fn bytes(self) -> [u8; 8] {
+        self.0
+    }
+
+    /// The temporary file name `name` spells, if it is one.
+    fn parse(name: &[u8]) -> Option<Self> {
+        let hex = name.strip_prefix(b".spaceterm-")?.strip_suffix(b".part")?;
+        let (pairs, []) = hex.as_chunks::<2>() else {
+            return None;
+        };
+        let mut bytes = [0; 8];
+        if pairs.len() != bytes.len() {
+            return None;
+        }
+        let digit = |byte: u8| match byte {
+            b'0'..=b'9' => Some(byte - b'0'),
+            b'a'..=b'f' => Some(byte - b'a' + 10),
+            _ => None,
+        };
+        for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
+            *byte = digit(*high)? << 4 | digit(*low)?;
+        }
+        Some(Self(bytes))
     }
 
     fn file_name(self) -> CString {
@@ -404,6 +441,53 @@ impl TreeWriter {
         }
     }
 
+    /// What `path` names now, never following a link. Claims and creates nothing. `None` when
+    /// nothing is there, also when a directory above it is missing. A symlink above it is
+    /// [`Error::InvalidEntry`], and a file above it [`Error::NotADirectory`].
+    pub fn existing(&mut self, path: &EntryPath) -> Result<Option<Existing>, Error> {
+        let Some((parent, leaf)) = self.locate(path, false)? else {
+            return Ok(None);
+        };
+        Ok(kind_at(parent.as_fd(), &leaf).map(|kind| match kind {
+            libc::S_IFREG => Existing::File,
+            libc::S_IFDIR => Existing::Directory,
+            libc::S_IFLNK => Existing::Symlink,
+            _ => Existing::Other,
+        }))
+    }
+
+    /// The bytes a [`Self::stage`] of `path` under `name` would continue with
+    /// [`Reuse::Resume`]: zero when no temporary file is there or it is not this writer's own
+    /// plain file. Claims and creates nothing.
+    pub fn resumable(&mut self, path: &EntryPath, name: TempName) -> Result<u64, Error> {
+        let Some((parent, _)) = self.locate(path, false)? else {
+            return Ok(0);
+        };
+        match resume(parent.as_fd(), &name.file_name())? {
+            Some(file) => file
+                .metadata()
+                .map(|metadata| metadata.len())
+                .map_err(|_| Error::Unavailable),
+            None => Ok(0),
+        }
+    }
+
+    /// Removes the temporary files beside `path` that `stale` picks: what earlier writers of
+    /// the same destination left. Best effort, and only plain files go.
+    pub fn sweep(&mut self, path: &EntryPath, stale: impl Fn(TempName) -> bool) {
+        let Ok(Some((parent, _))) = self.locate(path, false) else {
+            return;
+        };
+        for name in temporary_names(parent.as_fd()) {
+            if stale(name) {
+                let name = name.file_name();
+                if kind_at(parent.as_fd(), &name) == Some(libc::S_IFREG) {
+                    let _ = unlink_at(parent.as_fd(), &name, false);
+                }
+            }
+        }
+    }
+
     /// Gives every directory [`Self::directory`] placed its mode and modification time, deepest
     /// first, so writing below a directory never changes the time it ends with.
     pub fn finish(mut self) -> Result<(), Error> {
@@ -423,6 +507,16 @@ impl TreeWriter {
     /// The open directory `path` lies in, and its last component. Missing directories on the
     /// way are created.
     fn enter(&mut self, path: &EntryPath) -> Result<(Arc<OwnedFd>, CString), Error> {
+        self.locate(path, true)?.ok_or(Error::Unavailable)
+    }
+
+    /// The open directory `path` lies in, and its last component. A missing directory on the
+    /// way is created with `create`, and otherwise the result is `None`.
+    fn locate(
+        &mut self,
+        path: &EntryPath,
+        create: bool,
+    ) -> Result<Option<(Arc<OwnedFd>, CString)>, Error> {
         let components = path.components()?;
         let (leaf, above) = components.split_last().ok_or(Error::InvalidEntry)?;
         let leaf = CString::new(*leaf).map_err(|_| Error::InvalidEntry)?;
@@ -431,15 +525,18 @@ impl TreeWriter {
         if let Some((cached, directory)) = &self.parent
             && cached == parent
         {
-            return Ok((Arc::clone(directory), leaf));
+            return Ok(Some((Arc::clone(directory), leaf)));
         }
         let mut directory = Arc::clone(&self.root);
         for component in above {
             let name = CString::new(*component).map_err(|_| Error::InvalidEntry)?;
-            directory = Arc::new(descend(directory.as_fd(), &name)?);
+            directory = match descend(directory.as_fd(), &name, create)? {
+                Some(below) => Arc::new(below),
+                None => return Ok(None),
+            };
         }
         self.parent = Some((parent.to_vec(), Arc::clone(&directory)));
-        Ok((directory, leaf))
+        Ok(Some((directory, leaf)))
     }
 }
 
@@ -518,16 +615,18 @@ fn kind_at(directory: BorrowedFd<'_>, name: &CStr) -> Option<libc::mode_t> {
     (result == 0).then_some(stat.st_mode & libc::S_IFMT)
 }
 
-/// Opens the directory `name` without following a link, creating it when it is missing. A
-/// symlink there is [`Error::InvalidEntry`], and a file [`Error::NotADirectory`].
-fn descend(directory: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd, Error> {
+/// Opens the directory `name` without following a link. A missing one is created with `create`,
+/// and otherwise the result is `None`. A symlink there is [`Error::InvalidEntry`], and a file
+/// [`Error::NotADirectory`].
+fn descend(directory: BorrowedFd<'_>, name: &CStr, create: bool) -> Result<Option<OwnedFd>, Error> {
     let refused = |code| match kind_at(directory, name) {
         Some(libc::S_IFLNK) => Error::InvalidEntry,
         Some(kind) if kind != libc::S_IFDIR => Error::NotADirectory,
         _ => classify(code),
     };
     match open_at(directory, name, DIRECTORY_FLAGS, 0) {
-        Ok(opened) => Ok(opened),
+        Ok(opened) => Ok(Some(opened)),
+        Err(libc::ENOENT) if !create => Ok(None),
         Err(libc::ENOENT) => {
             match make_directory(directory, name) {
                 Ok(()) => sync(directory),
@@ -535,10 +634,43 @@ fn descend(directory: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd, Error> {
                 Err(libc::EEXIST) => {}
                 Err(code) => return Err(classify(code)),
             }
-            open_at(directory, name, DIRECTORY_FLAGS, 0).map_err(refused)
+            open_at(directory, name, DIRECTORY_FLAGS, 0)
+                .map(Some)
+                .map_err(refused)
         }
         Err(code) => Err(refused(code)),
     }
+}
+
+/// The temporary file names in `directory`.
+fn temporary_names(directory: BorrowedFd<'_>) -> Vec<TempName> {
+    let mut names = Vec::new();
+    // A stream owns its descriptor, so it gets one of its own, opened anew: a duplicate
+    // would share the directory's read position with every other listing.
+    let Ok(listing) = open_at(directory, c".", DIRECTORY_FLAGS, 0) else {
+        return names;
+    };
+    // SAFETY: `listing` is an open directory descriptor, which fdopendir takes over when it
+    // succeeds.
+    let stream = unsafe { libc::fdopendir(listing.as_raw_fd()) };
+    if stream.is_null() {
+        return names;
+    }
+    std::mem::forget(listing);
+    loop {
+        // SAFETY: `stream` is the open stream from above.
+        let entry = unsafe { libc::readdir(stream) };
+        if entry.is_null() {
+            break;
+        }
+        // SAFETY: readdir returned an entry whose name is NUL-terminated and lives until the
+        // next call on the stream.
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        names.extend(TempName::parse(name.to_bytes()));
+    }
+    // SAFETY: `stream` is open and closed exactly once, which also closes its descriptor.
+    unsafe { libc::closedir(stream) };
+    names
 }
 
 fn unlink_at(directory: BorrowedFd<'_>, name: &CStr, is_directory: bool) -> Result<(), i32> {
