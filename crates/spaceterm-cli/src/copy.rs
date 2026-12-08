@@ -3,6 +3,8 @@
 //! Every usage error is found before any effect: [`operand`] validates the paths. The transfer
 //! itself needs SpaceTerm Core's Transfer primitive, so until a route offers it the command
 //! reports `unsupported`.
+pub mod backend;
+pub mod glob;
 pub mod operand;
 pub mod plan;
 
