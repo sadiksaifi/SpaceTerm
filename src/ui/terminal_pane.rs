@@ -2562,16 +2562,20 @@ impl TerminalPane {
             }
             TerminalSessionEvent::ClientEffectsReady => return self.sync_client_effects(cx),
             TerminalSessionEvent::SelectionCopyReady => {
-                if let Some(copy) = self
+                match self
                     .terminal_session
                     .session
                     .as_ref()
-                    .and_then(|session| session.take_prepared_pointer_copy())
+                    .map(|session| session.take_prepared_pointer_copy())
                 {
-                    if let Some(primary) = &self.primary_selection {
-                        primary.publish(&copy, cx);
+                    Some(Ok(Some(copy))) => {
+                        if let Some(primary) = &self.primary_selection {
+                            primary.publish(&copy, cx);
+                        }
+                        self.publish_selection_copy(Ok(Some(copy)), None, cx);
                     }
-                    self.publish_selection_copy(Ok(Some(copy)), None, cx);
+                    Some(Err(error)) => self.publish_selection_copy(Err(error), None, cx),
+                    Some(Ok(None)) | None => {}
                 }
             }
             TerminalSessionEvent::ClientEffect(request) => {
@@ -3502,6 +3506,15 @@ impl TerminalPane {
                     TerminalFailure::emulator("format-terminal-selection"),
                     true,
                     None,
+                );
+                cx.notify();
+                None
+            }
+            Err(SelectionCopyError::RowsUnavailable) => {
+                self.present_failure(
+                    TerminalFailure::presentation("read-selection-scrollback"),
+                    true,
+                    Some(RecoveryAction::CopySelection),
                 );
                 cx.notify();
                 None

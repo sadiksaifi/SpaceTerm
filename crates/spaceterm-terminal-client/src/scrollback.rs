@@ -120,6 +120,21 @@ pub enum CopyOutcome {
     /// Some selected rows are not cached yet. Their pages are requested.
     Pending,
     Ready(SelectionCopy),
+    /// A selected row cannot be read: the server refused its page, or it left the readable
+    /// history. The next copy starts over and asks for its rows again.
+    Failed,
+}
+
+/// The copy of one Selection, kept while its rows arrive.
+struct Copying<C> {
+    /// The Selection revision and options it copies.
+    revision: u64,
+    options: SelectionCopyOptions,
+    builder: selection::CopyBuilder<C>,
+    /// The completed copy and the visible content it read: the selected-content revision and
+    /// the history total.
+    ready: Option<((u64, u64), CopyOutcome)>,
+    failed: bool,
 }
 
 /// One Pane's Scrollback Cache and this client's view of it.
@@ -131,10 +146,8 @@ pub struct Scrollback<S: Snapshot = ScreenSnapshot> {
     screen: Option<Arc<S>>,
     /// Asks for the rows just above the screen once after attaching.
     warm: bool,
-    /// The copy asked for while its rows were missing, and the copy prepared for it, with the
-    /// revisions it was prepared at.
-    copying: Option<SelectionCopyOptions>,
-    prepared: Option<((u64, u64, u64), SelectionCopyOptions, CopyOutcome)>,
+    /// The latest copy of the Selection, complete or waiting for rows.
+    copying: Option<Copying<S::Color>>,
     /// Increases when a frame rewrites a visible row inside the Selection.
     selected_content: u64,
     /// Rows earlier frames showed that scrolled into history before their page arrived. They
@@ -187,7 +200,6 @@ impl<S: Snapshot> Default for Scrollback<S> {
             screen: None,
             warm: false,
             copying: None,
-            prepared: None,
             selected_content: 0,
             placeholders: BTreeMap::new(),
             shown: view::Shown::default(),
@@ -212,7 +224,6 @@ impl<S: Snapshot> Scrollback<S> {
         self.cache.forget_in_flight();
         self.find = find::LocalFind::default();
         self.copying = None;
-        self.prepared = None;
     }
 
     /// Applies the newest decoded frame and the history it reports.
@@ -230,15 +241,22 @@ impl<S: Snapshot> Scrollback<S> {
         }
         self.prune_placeholders();
         let alternate = screen.screen().active_screen == ActiveScreenSnapshot::Alternate;
-        let columns = screen.screen().size.cols;
         self.screen = Some(screen);
         if alternate {
             self.view.follow();
         } else {
             self.view.observe(history);
         }
+        self.observe_selection();
+    }
+
+    /// Keeps the Selection within the rows Find and copying read.
+    fn observe_selection(&mut self) {
+        let Some(columns) = self.screen.as_ref().map(|screen| screen.screen().size.cols) else {
+            return;
+        };
         let readable = self.lines_range();
-        let floor = if alternate {
+        let floor = if self.alternate() {
             readable.start
         } else {
             self.floor()
@@ -387,30 +405,71 @@ impl<S: Snapshot> Scrollback<S> {
         self.find.end(generation)
     }
 
-    /// Copies the Selection. Missing rows are requested, and a later call completes the copy.
+    /// Copies the Selection. Missing rows are requested, and a later call completes the copy. A
+    /// failure is reported once; the next call starts the copy over.
     pub fn copy(&mut self, options: SelectionCopyOptions) -> CopyOutcome {
+        let copy = self.prepare_copy(options);
+        if copy == CopyOutcome::Failed {
+            self.copying = None;
+        }
+        copy
+    }
+
+    /// Advances the copy of the current Selection with `options`, starting it when the
+    /// Selection or the options changed.
+    fn prepare_copy(&mut self, options: SelectionCopyOptions) -> CopyOutcome {
         let Some(screen) = self.screen.clone() else {
             return CopyOutcome::Nothing;
         };
-        let key = (
-            self.selection.revision(),
-            self.cache.revision(),
-            self.selected_content,
-        );
-        if let Some((saved_key, saved, copy)) = &self.prepared
-            && *saved_key == key
-            && *saved == options
+        let revision = self.selection.revision();
+        if self
+            .copying
+            .as_ref()
+            .is_none_or(|copying| copying.revision != revision || copying.options != options)
+        {
+            let Some(builder) = self.selection.begin_copy(screen.palette(), options) else {
+                self.copying = None;
+                return CopyOutcome::Nothing;
+            };
+            // A new copy asks again for rows an earlier page refused.
+            self.cache.forget_refused(builder.remaining());
+            self.copying = Some(Copying {
+                revision,
+                options,
+                builder,
+                ready: None,
+                failed: false,
+            });
+        }
+        let content = (self.selected_content, self.cache.history().total);
+        let lines = lines(&self.cache, screen.as_ref());
+        let Some(copying) = self.copying.as_mut() else {
+            return CopyOutcome::Nothing;
+        };
+        if copying.failed {
+            return CopyOutcome::Failed;
+        }
+        if let Some((read, copy)) = &copying.ready
+            && *read == content
         {
             return copy.clone();
         }
-        let copy = self.selection.copy(
-            lines(&self.cache, screen.as_ref()),
-            screen.palette(),
-            options,
-        );
-        self.copying = (copy == CopyOutcome::Pending).then_some(options);
-        self.prepared = Some((key, options, copy.clone()));
-        copy
+        match copying.builder.advance(lines) {
+            Ok(copy) => {
+                copying.ready = Some((content, copy.clone()));
+                copy
+            }
+            Err(line) => {
+                copying.ready = None;
+                let readable = lines.range();
+                if !readable.contains(&line) || self.cache.refused(line) {
+                    copying.failed = true;
+                    CopyOutcome::Failed
+                } else {
+                    CopyOutcome::Pending
+                }
+            }
+        }
     }
 
     /// The view and Selection for assistive technology.
@@ -484,51 +543,104 @@ impl<S: Snapshot> Scrollback<S> {
         }
     }
 
-    /// Whether a pending copy can now complete.
-    pub fn copy_ready(&mut self) -> bool {
-        let Some(options) = self.copying else {
+    /// Whether a copy waiting for rows can now complete, or failed. [`Self::copy`] then returns
+    /// its outcome.
+    pub fn copy_settled(&mut self) -> bool {
+        let Some(options) = self
+            .copying
+            .as_ref()
+            .filter(|copying| copying.ready.is_none() && !copying.failed)
+            .map(|copying| copying.options)
+        else {
             return false;
         };
-        matches!(self.copy(options), CopyOutcome::Ready(_))
+        matches!(
+            self.prepare_copy(options),
+            CopyOutcome::Ready(_) | CopyOutcome::Failed
+        )
     }
 
-    /// Pages to ask the server for now. Rows the view, an open Find or a pending copy needs come
-    /// first; at most four pages are ever in flight.
+    /// Pages to ask the server for now: the rows a pending copy still needs first, then the
+    /// view's rows, then Find's. Only rows the cache keeps are asked for, so a page never pushes
+    /// out a row another reader needs. At most four pages are ever in flight.
     pub fn requests(&mut self) -> Vec<PageRequest> {
         if self.alternate() || self.screen.is_none() {
             return Vec::new();
         }
         let history = self.cache.history();
         let focus = self.focus();
-        let floor = self.floor();
+        let keep = self.keep();
         let mut requests = Vec::new();
-        if let Some((start, end)) = self.selection.range().filter(|_| self.copying.is_some()) {
-            requests.extend(
-                self.cache
-                    .request(start.line.max(floor)..end.line + 1, focus),
-            );
+        if let Some(copy) = &keep.copy {
+            requests.extend(self.cache.request(std::slice::from_ref(copy), copy.start));
         }
         if !self.view.following() {
-            // The view's rows, and a page beyond each edge for the next steps.
-            let top = self.view.top(history);
-            let page = u64::from(MAX_PAGE_ROWS);
-            let end = top + u64::from(self.rows());
-            requests.extend(
-                self.cache
-                    .request(top.saturating_sub(page)..end + page, focus),
-            );
+            requests.extend(self.cache.request(std::slice::from_ref(&keep.view), focus));
         }
         if self.warm {
             self.warm = false;
-            requests.extend(self.cache.request(
-                history.total.saturating_sub(u64::from(FIRST_PAGE_ROWS))..history.total,
-                focus,
-            ));
+            let warm = history.total.saturating_sub(u64::from(FIRST_PAGE_ROWS))..history.total;
+            requests.extend(self.cache.request(std::slice::from_ref(&warm), focus));
         }
-        if self.find.active() {
-            requests.extend(self.cache.request(floor..history.total, focus));
-        }
+        requests.extend(self.cache.request(&keep.find, focus));
         requests
+    }
+
+    /// The rows the cache keeps, together at most [`MAX_CACHED_ROWS`]: the view's rows and a
+    /// page beyond each edge, or the page above the screen while the view follows it; then the
+    /// rows a pending copy still needs, from the first it has not copied; then an open Find's
+    /// rows nearest the view.
+    fn keep(&self) -> Keep {
+        let history = self.cache.history();
+        let retained = |range: Range<u64>| {
+            let start = range.start.max(history.oldest);
+            start..range.end.min(history.total).max(start)
+        };
+        let page = u64::from(MAX_PAGE_ROWS);
+        let top = self.view.top(history);
+        let view = if self.view.following() {
+            retained(history.total.saturating_sub(page)..history.total)
+        } else {
+            retained(top.saturating_sub(page)..top + u64::from(self.rows()) + page)
+        };
+        let mut kept = vec![view.clone()];
+        let mut left = (MAX_CACHED_ROWS as u64).saturating_sub(view.end - view.start);
+        let copy = self
+            .copying
+            .as_ref()
+            .filter(|copying| copying.ready.is_none() && !copying.failed)
+            .and_then(|copying| {
+                let remaining = copying.builder.remaining();
+                let wanted = retained(remaining.start.max(self.floor())..remaining.end);
+                let mut parts = take(&mut kept, &mut left, wanted.clone(), wanted.start);
+                // The copy reads its rows in order, so it needs the kept rows from its first one
+                // up to the first it cannot keep.
+                parts.sort_by_key(|part| part.start);
+                let mut end = wanted.start;
+                for part in parts {
+                    if part.start > end {
+                        break;
+                    }
+                    end = end.max(part.end);
+                }
+                (end > wanted.start).then_some(wanted.start..end)
+            });
+        let find = if self.find.active() {
+            take(
+                &mut kept,
+                &mut left,
+                retained(self.floor()..history.total),
+                top,
+            )
+        } else {
+            Vec::new()
+        };
+        Keep {
+            view,
+            copy,
+            find,
+            kept,
+        }
     }
 
     /// Forgets requests the link could not send.
@@ -536,20 +648,36 @@ impl<S: Snapshot> Scrollback<S> {
         self.cache.unsent(requests);
     }
 
-    /// Whether the Selection's rows are all cached, so copying needs no page.
+    /// Whether copying the Selection needs no page: its rows are all cached, or its copy
+    /// completed and the rows it read are unchanged.
     pub fn copy_available(&self) -> bool {
         let Some((start, end)) = self.selection.range() else {
             return false;
         };
-        self.screen.is_some() && self.cache.covers(start.line..end.line + 1)
+        let content = (self.selected_content, self.cache.history().total);
+        let completed = self.copying.as_ref().is_some_and(|copying| {
+            copying.revision == self.selection.revision()
+                && copying
+                    .ready
+                    .as_ref()
+                    .is_some_and(|(read, _)| *read == content)
+        });
+        self.screen.is_some() && (completed || self.cache.covers(start.line..end.line + 1))
     }
 
     /// Settles a page request. `page` is the reply's epoch, start and rows, or `None` when the
     /// server refused it or the connection ended.
     pub fn page(&mut self, request: PageRequest, page: Option<DecodedPage<S::Link, S::Color>>) {
         let focus = self.focus();
-        self.cache.page(request, page, focus);
+        let keep = self.keep();
+        let oldest = self.cache.history().oldest;
+        self.cache.page(request, page, &keep.kept, focus);
         self.prune_placeholders();
+        // A page that starts later than asked moved the oldest retained row.
+        if self.cache.history().oldest != oldest {
+            self.view.observe(self.cache.history());
+            self.observe_selection();
+        }
     }
 
     /// The screen this client presents: the newest frame, moved to the view's position, with
@@ -583,7 +711,6 @@ impl<S: Snapshot> Scrollback<S> {
         self.selection.clear();
         self.find.invalidate();
         self.copying = None;
-        self.prepared = None;
     }
 
     fn lines_range(&self) -> Range<u64> {
@@ -617,6 +744,58 @@ impl<S: Snapshot> Scrollback<S> {
     fn focus(&self) -> u64 {
         self.view.top(self.cache.history())
     }
+}
+
+/// The rows the cache keeps, by the reader that needs them.
+struct Keep {
+    view: Range<u64>,
+    /// The rows a pending copy needs next, in order from the first it has not copied.
+    copy: Option<Range<u64>>,
+    find: Vec<Range<u64>>,
+    /// Every kept range.
+    kept: Vec<Range<u64>>,
+}
+
+/// Takes up to `left` positions of `wanted` that `kept` does not hold yet, nearest `near` first,
+/// and adds them to `kept`. Returns every kept part of `wanted`.
+fn take(
+    kept: &mut Vec<Range<u64>>,
+    left: &mut u64,
+    wanted: Range<u64>,
+    near: u64,
+) -> Vec<Range<u64>> {
+    let distance = |run: &Range<u64>| {
+        if near < run.start {
+            run.start - near
+        } else {
+            near.saturating_sub(run.end.saturating_sub(1))
+        }
+    };
+    let mut held = kept
+        .iter()
+        .map(|range| range.start.max(wanted.start)..range.end.min(wanted.end))
+        .filter(|range| !range.is_empty())
+        .collect::<Vec<_>>();
+    let mut runs = cache::subtract(wanted, kept);
+    runs.sort_by_key(distance);
+    let mut taken = Vec::new();
+    for run in runs {
+        if *left == 0 {
+            break;
+        }
+        let length = (run.end - run.start).min(*left);
+        // Keep the end of the run nearest `near`.
+        let part = if near < run.end {
+            run.start..run.start + length
+        } else {
+            run.end - length..run.end
+        };
+        *left -= length;
+        taken.push(part);
+    }
+    kept.extend(taken.iter().cloned());
+    held.extend(taken);
+    held
 }
 
 /// A validated page's epoch, first position and packed rows.

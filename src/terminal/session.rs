@@ -300,6 +300,12 @@ pub struct StartedTerminalSession {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SelectionCopyError {
     Formatting,
+    /// A selected Scrollback row cannot be read: its page was refused or it left the history.
+    #[cfg_attr(
+        not(feature = "desktop"),
+        allow(dead_code, reason = "only the desktop's Core sessions read Scrollback")
+    )]
+    RowsUnavailable,
 }
 
 /// Server-backed delivery for native accessibility requests, which the server Pane's
@@ -594,8 +600,9 @@ pub trait TerminalSessionHandle {
         decision: PasteDecision,
     ) -> async_channel::Receiver<Result<PasteResolution, String>>;
     fn copy_selection(&self) -> Result<Option<SelectionCopy>, SelectionCopyError>;
-    fn take_prepared_pointer_copy(&self) -> Option<SelectionCopy> {
-        None
+    /// The copy that waited for rows, once `SelectionCopyReady` reports it completed or failed.
+    fn take_prepared_pointer_copy(&self) -> Result<Option<SelectionCopy>, SelectionCopyError> {
+        Ok(None)
     }
     /// Copy the Selection, or forward the host Copy chord to enhanced keyboard applications.
     fn copy_or_forward(

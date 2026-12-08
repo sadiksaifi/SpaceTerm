@@ -48,6 +48,9 @@ pub struct CellSnapshot<L = Hyperlink, C = Rgb> {
     pub overline: bool,
     pub selected: bool,
     pub spacer_tail: bool,
+    /// The blank cell that ends a soft-wrapped row because the wide character after it did not
+    /// fit. Copying and Find skip it.
+    pub spacer_head: bool,
     pub semantic_content: CellSemanticSnapshot,
     pub hyperlink: Option<Arc<L>>,
 }

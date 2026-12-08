@@ -57,6 +57,7 @@ fn blank() -> CellSnapshot {
         overline: false,
         selected: false,
         spacer_tail: false,
+        spacer_head: false,
         semantic_content: CellSemanticSnapshot::Output,
         hyperlink: None,
     }

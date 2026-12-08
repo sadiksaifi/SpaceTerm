@@ -38,7 +38,7 @@ impl Session {
     fn new(columns: u16, rows: u16) -> Self {
         Self {
             emulator: TerminalEmulator::new(geometry(columns, rows)).unwrap(),
-            encoder: ScreenEncoder::default(),
+            encoder: ScreenEncoder::new(true),
             decoder: ScreenDecoder::new(Arc::default()),
             presenter: Presenter::default(),
             appearance: crate::terminal::test_terminal_appearance_update(),
@@ -146,7 +146,7 @@ fn scrolling_back_moves_a_live_image_with_its_row() {
 struct SentCell {
     text: String,
     colors: [TerminalColor; 3],
-    flags: [bool; 10],
+    flags: [bool; 11],
     underline: TerminalUnderlineSnapshot,
     link: Option<String>,
 }
@@ -182,6 +182,7 @@ fn sent(cell: &CellSnapshot) -> SentCell {
             cell.overline,
             cell.selected,
             cell.spacer_tail,
+            cell.spacer_head,
         ],
         underline: cell.underline,
         link: cell
@@ -467,7 +468,7 @@ fn random_terminal_output_round_trips_through_every_frame() {
                 }
                 // A new encoder does not know the client's frame, so it sends every row.
                 1 => {
-                    session.encoder = ScreenEncoder::default();
+                    session.encoder = ScreenEncoder::new(true);
                     session.sync();
                 }
                 _ => {
@@ -806,6 +807,36 @@ fn malformed_updates_are_refused_and_reset_the_decoder() {
 }
 
 #[test]
+fn spacer_heads_reach_a_work_3_1_client_and_stay_blanks_for_older_ones() {
+    let mut session = Session::new(8, 3);
+    // 界 does not fit after seven narrow characters, so it wraps and leaves a spacer head.
+    session.emulator.feed("abcdefg界x".as_bytes());
+    let (_, _, update) = session.next_against(None).unwrap();
+    let first = update.rows.iter().find(|row| row.index == 0).unwrap();
+    assert!(first.wrapped);
+    assert_eq!(first.runs.last().unwrap().cells, Cells::SpacerHead);
+    let decoded = session.sync_against(None).unwrap();
+    assert!(decoded.rows[0][7].spacer_head);
+    assert!(!decoded.rows[0][6].spacer_head);
+
+    // A work 3.0 connection receives the cell as a trailing blank.
+    let capture = session.capture();
+    let older = ScreenEncoder::new(false).encode(&capture, 1, None).unwrap();
+    let first = older.rows.iter().find(|row| row.index == 0).unwrap();
+    assert!(first.runs.iter().all(|run| run.cells != Cells::SpacerHead));
+    let screen = capture.screen.as_ref();
+    let rows = screen
+        .rows
+        .iter()
+        .zip(screen.row_soft_wrapped.iter())
+        .map(|(row, wrapped)| (row.as_ref(), *wrapped));
+    let page = encode_page(0, 0, rows.clone(), true);
+    assert!(decode_page(&page, 8, None).unwrap()[0].0[7].spacer_head);
+    let page = encode_page(0, 0, rows, false);
+    assert!(!decode_page(&page, 8, None).unwrap()[0].0[7].spacer_head);
+}
+
+#[test]
 fn pages_round_trip_with_their_own_tables() {
     let mut session = Session::new(40, 5);
     session.emulator.feed(
@@ -822,6 +853,7 @@ fn pages_round_trip_with_their_own_tables() {
             .iter()
             .zip(screen.row_soft_wrapped.iter())
             .map(|(row, wrapped)| (row.as_ref(), *wrapped)),
+        true,
     );
     let decoded = decode_page(&page, 40, None).unwrap();
     assert_eq!(decoded.len(), 5);

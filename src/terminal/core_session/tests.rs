@@ -602,6 +602,7 @@ fn scrollback_copy_readiness_and_page_decoding() {
             history.epoch,
             request.start,
             rows.iter().map(|row| (row.as_ref(), false)),
+            true,
         );
         state.reading.lock().unwrap().page(request, Some(page));
     }
@@ -648,6 +649,7 @@ fn blank_test_cell(text: &str) -> CellSnapshot {
         overline: false,
         selected: false,
         spacer_tail: false,
+        spacer_head: false,
         semantic_content: CellSemanticSnapshot::Output,
         hyperlink: None,
     }

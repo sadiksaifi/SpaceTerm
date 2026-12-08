@@ -9,7 +9,8 @@ use crate::snapshot::{
 };
 use spaceterm_protocol::pane::{self, effects::Hyperlink, graphics};
 use spaceterm_protocol::protocol::screen::{
-    Colors, Cursor, Geometry, History, Modes, Page, Row, ScreenUpdate, Style, StyleRef, flags,
+    Cells, Colors, Cursor, Geometry, History, Modes, Page, Row, ScreenUpdate, Style, StyleRef,
+    flags,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -283,6 +284,14 @@ fn decode_row<L: Clone, C: ColorValue>(
         if cells.len() + run.width() > columns {
             return Err(UpdateError::Malformed);
         }
+        if run.cells == Cells::SpacerHead {
+            cells.push(CellSnapshot {
+                spacer_head: true,
+                hyperlink: link,
+                ..template.clone()
+            });
+            continue;
+        }
         for range in run.cells() {
             let spacer_tail = range.is_empty();
             cells.push(CellSnapshot {
@@ -332,6 +341,7 @@ fn template<L, C: ColorValue>(style: &Style) -> CellSnapshot<L, C> {
         overline: flag(flags::OVERLINE),
         selected: flag(flags::SELECTED),
         spacer_tail: false,
+        spacer_head: false,
         semantic_content: CellSemanticSnapshot::Output,
         hyperlink: None,
     }

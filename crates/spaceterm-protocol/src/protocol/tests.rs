@@ -1054,6 +1054,44 @@ fn screen_updates_refuse_inconsistent_tables_cells_and_cursors() {
             cells: Cells::Narrow,
         }
     }));
+    assert!(refused(&|update| {
+        update.rows[0].runs[0] = Run {
+            style: StyleRef::Default,
+            link: None,
+            text: " ".into(),
+            cells: Cells::SpacerHead,
+        }
+    }));
+}
+
+#[test]
+fn a_spacer_head_is_one_empty_cell_that_only_work_3_1_carries() {
+    let run = Run {
+        style: StyleRef::Default,
+        link: None,
+        text: String::new(),
+        cells: Cells::SpacerHead,
+    };
+    assert_eq!(run.width(), 1);
+    let cells = run.cells().collect::<Vec<_>>();
+    assert_eq!(cells.len(), 1);
+    assert!(cells[0].is_empty());
+    let page = Page {
+        epoch: 1,
+        start: 0,
+        rows: vec![Row {
+            index: 0,
+            wrapped: true,
+            runs: vec![run],
+        }],
+        styles: Vec::new(),
+        links: Vec::new(),
+    };
+    assert!(page.validate().is_ok());
+    let version = |minor| crate::version::ProtocolVersion { major: 3, minor };
+    assert!(!crate::version::spacer_heads(version(0)));
+    assert!(crate::version::spacer_heads(version(1)));
+    assert!(crate::version::spacer_heads(crate::version::WORK));
 }
 
 #[test]

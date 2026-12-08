@@ -1766,6 +1766,54 @@ fn resize_changes_the_visible_grid() {
     assert!(!snapshot.damage.active_screen);
 }
 
+/// Runs `seq 1 50`, an optional saved cursor (ESC 7), `clear` and `seq 1 5` on a 36-row grid,
+/// then shrinks it to 20 rows.
+fn shrink_after_clear(save_cursor: bool) -> TerminalEmulator {
+    let mut emulator = emulator(40, 36);
+    for line in 1..=50 {
+        emulator.feed(format!("{line}\r\n").as_bytes());
+    }
+    if save_cursor {
+        emulator.feed(b"\x1b7");
+    }
+    // What ncurses `clear` writes.
+    emulator.feed(b"\x1b[H\x1b[2J\x1b[3J");
+    for line in 1..=5 {
+        emulator.feed(format!("{line}\r\n").as_bytes());
+    }
+    let _ = emulator.snapshot().unwrap();
+    emulator.resize(geometry(40, 20, 10.0, 20.0)).unwrap();
+    emulator
+}
+
+fn assert_shrink_kept_cursor_line(emulator: &mut TerminalEmulator) {
+    let snapshot = emulator.snapshot().unwrap().unwrap();
+    let rows = (0..6)
+        .map(|row| row_text(&snapshot, row).trim_end().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(rows, ["1", "2", "3", "4", "5", ""]);
+    let cursor = snapshot.cursor.position.unwrap();
+    assert_eq!((cursor.row, cursor.column), (5, 0));
+}
+
+#[test]
+fn shrink_keeps_the_cursor_line_on_screen_past_a_saved_cursor() {
+    let mut emulator = shrink_after_clear(true);
+    assert_shrink_kept_cursor_line(&mut emulator);
+
+    // The saved cursor stays on screen, on the new bottom row.
+    emulator.feed(b"\x1b8");
+    let snapshot = emulator.snapshot().unwrap().unwrap();
+    let cursor = snapshot.cursor.position.unwrap();
+    assert_eq!((cursor.row, cursor.column), (19, 0));
+}
+
+#[test]
+fn shrink_without_a_saved_cursor_keeps_the_cursor_line_on_screen() {
+    let mut emulator = shrink_after_clear(false);
+    assert_shrink_kept_cursor_line(&mut emulator);
+}
+
 #[test]
 fn grid_resize_reflows_logical_content_and_advances_the_presentation() {
     let mut emulator = emulator(8, 3);

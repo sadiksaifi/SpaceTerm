@@ -259,7 +259,7 @@ impl Corpus {
             };
             let mut pending = Vec::new();
             for column in 0..row.columns() {
-                if row.spacer_tail(column) {
+                if row.spacer_tail(column) || row.spacer_head(column) {
                     continue;
                 }
                 let point = Point { line, column };

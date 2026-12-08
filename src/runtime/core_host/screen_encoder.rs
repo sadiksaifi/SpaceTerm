@@ -31,6 +31,8 @@ pub struct ScreenCapture {
 pub(crate) struct ScreenEncoder {
     tables: Tables,
     baseline: Option<Baseline>,
+    /// The connection's work minor carries `Cells::SpacerHead`.
+    spacer_heads: bool,
     /// Rows the last `encode` call encoded.
     #[cfg(test)]
     encoded_rows: usize,
@@ -87,6 +89,8 @@ struct RunStart<'a> {
     cell: usize,
     style: Style,
     link: Option<&'a HyperlinkTarget>,
+    /// The run is one spacer head, sent as `Cells::SpacerHead`.
+    head: bool,
 }
 
 /// One row's content without its index. Style and link ids refer to the encoder's tables.
@@ -107,6 +111,14 @@ enum Mode {
 }
 
 impl ScreenEncoder {
+    /// An encoder for a channel whose work minor carries spacer heads when `spacer_heads`.
+    pub(crate) fn new(spacer_heads: bool) -> Self {
+        Self {
+            spacer_heads,
+            ..Self::default()
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn encoded_rows(&self) -> usize {
         self.encoded_rows
@@ -185,7 +197,7 @@ impl ScreenEncoder {
                         scan: None,
                     },
                     None => {
-                        let scan = Scan::of(source, &mut starts);
+                        let scan = Scan::of(source, self.spacer_heads, &mut starts);
                         Pending {
                             source,
                             wrapped,
@@ -225,7 +237,7 @@ impl ScreenEncoder {
                     }
                     let scan = match &new.scan {
                         Some(scan) => scan.clone(),
-                        None => Scan::of(new.source, &mut starts),
+                        None => Scan::of(new.source, self.spacer_heads, &mut starts),
                     };
                     Arc::new(Line::build(
                         new.source,
@@ -331,10 +343,12 @@ impl Baseline {
 }
 
 /// Encodes Scrollback rows with page-local tables, so a page never depends on frame order.
+/// Spacer heads travel as `Cells::SpacerHead` when `spacer_heads`, and as blanks otherwise.
 pub(crate) fn encode_page<'a>(
     epoch: u64,
     start: u64,
     rows: impl IntoIterator<Item = (&'a [CellSnapshot], bool)>,
+    spacer_heads: bool,
 ) -> Page {
     let mut tables = Tables::default();
     let rows = rows
@@ -342,7 +356,7 @@ pub(crate) fn encode_page<'a>(
         .take(usize::from(limits::MAX_PAGE_ROWS))
         .enumerate()
         .map(|(index, (cells, wrapped))| {
-            let line = Line::encode(cells, wrapped, &mut tables);
+            let line = Line::encode(cells, wrapped, spacer_heads, &mut tables);
             wire::Row {
                 index: index as u16,
                 wrapped: line.wrapped,
@@ -487,20 +501,30 @@ impl Pending<'_> {
 
 impl Scan {
     /// Scans `cells`, appending its run starts to `starts`. Trailing blank cells are skipped
-    /// first, as the encoding omits them.
-    fn of<'a>(cells: &'a [CellSnapshot], starts: &mut Vec<RunStart<'a>>) -> Self {
+    /// first, as the encoding omits them. Each spacer head is a run of its own when
+    /// `spacer_heads`, and a blank otherwise.
+    fn of<'a>(
+        cells: &'a [CellSnapshot],
+        spacer_heads: bool,
+        starts: &mut Vec<RunStart<'a>>,
+    ) -> Self {
         let end = cells
             .iter()
-            .rposition(|cell| !blank(cell))
+            .rposition(|cell| !blank(cell, spacer_heads))
             .map_or(0, |last| last + 1);
         let first = starts.len();
         let mut hash = RowHasher::default();
         // Equal fields give equal styles, so styles are made only where the fields change.
         let mut current: Option<(StyleFields, Option<&HyperlinkTarget>)> = None;
+        let mut after_head = false;
         for (index, cell) in cells[..end].iter().enumerate() {
             let fields = StyleFields::of(cell);
             let link = sent_link(cell);
-            if current.is_none_or(|(last, last_link)| last != fields || !same_link(last_link, link))
+            let head = spacer_heads && cell.spacer_head;
+            if head
+                || after_head
+                || current
+                    .is_none_or(|(last, last_link)| last != fields || !same_link(last_link, link))
             {
                 let style = fields.style();
                 hash.style(style);
@@ -509,10 +533,16 @@ impl Scan {
                     cell: index,
                     style,
                     link,
+                    head,
                 });
                 current = Some((fields, link));
             }
-            hash.text(text(cell));
+            after_head = head;
+            if head {
+                hash.word(RowHasher::SPACER_HEAD);
+            } else {
+                hash.text(text(cell));
+            }
         }
         Self {
             end,
@@ -546,6 +576,7 @@ fn same_cell(a: &CellSnapshot, b: &CellSnapshot) -> bool {
         overline,
         selected,
         spacer_tail,
+        spacer_head,
         semantic_content,
         hyperlink,
     } = a;
@@ -560,6 +591,7 @@ fn same_cell(a: &CellSnapshot, b: &CellSnapshot) -> bool {
         *overline,
         *selected,
         *spacer_tail,
+        *spacer_head,
     ] == [
         b.inverse,
         b.bold,
@@ -571,6 +603,7 @@ fn same_cell(a: &CellSnapshot, b: &CellSnapshot) -> bool {
         b.overline,
         b.selected,
         b.spacer_tail,
+        b.spacer_head,
     ];
     flags
         && *foreground_source == b.foreground_source
@@ -609,6 +642,7 @@ struct RowHasher(u64);
 
 impl RowHasher {
     const RUN: u64 = u64::MAX;
+    const SPACER_HEAD: u64 = u64::MAX - 1;
 
     fn word(&mut self, word: u64) {
         self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x517c_c1b7_2722_0a95);
@@ -674,14 +708,19 @@ impl Line {
 
     /// Encodes `cells` without trailing blank cells. A style that does not fit the table travels
     /// inline. A link that does not fit loses its target and sets `overflowed`.
-    fn encode(cells: &[CellSnapshot], wrapped: bool, tables: &mut Tables) -> Self {
+    fn encode(
+        cells: &[CellSnapshot],
+        wrapped: bool,
+        spacer_heads: bool,
+        tables: &mut Tables,
+    ) -> Self {
         let mut starts = Vec::new();
-        let scan = Scan::of(cells, &mut starts);
+        let scan = Scan::of(cells, spacer_heads, &mut starts);
         Self::build(cells, wrapped, &scan, &starts, tables)
     }
 
     /// Encodes `cells` from their `scan`, whose run starts are in `starts`. Runs whose style and
-    /// link ids are equal, because a link lost its target, merge.
+    /// link ids are equal, because a link lost its target, merge, except a spacer head's.
     fn build(
         cells: &[CellSnapshot],
         wrapped: bool,
@@ -712,9 +751,10 @@ impl Line {
                     id
                 }
             };
-            if runs
-                .last()
-                .is_none_or(|run| run.style != style || run.link != link)
+            if start.head
+                || runs.last().is_none_or(|run| {
+                    run.style != style || run.link != link || run.cells == Cells::SpacerHead
+                })
             {
                 finish(runs.last_mut(), &cells[first..start.cell], narrow);
                 first = start.cell;
@@ -722,9 +762,17 @@ impl Line {
                 runs.push(Run {
                     style,
                     link,
-                    text: String::with_capacity(stop - start.cell),
-                    cells: Cells::Narrow,
+                    text: String::with_capacity(if start.head { 0 } else { stop - start.cell }),
+                    cells: if start.head {
+                        Cells::SpacerHead
+                    } else {
+                        Cells::Narrow
+                    },
                 });
+            }
+            if start.head {
+                // A spacer head sends no text, and `narrow` keeps `finish` from replacing it.
+                continue;
             }
             if let Some(run) = runs.last_mut() {
                 for cell in &cells[start.cell..stop] {
@@ -765,10 +813,11 @@ fn text(cell: &CellSnapshot) -> &str {
     &text[..end]
 }
 
-/// A cell a row may omit after its last run.
-fn blank(cell: &CellSnapshot) -> bool {
+/// A cell a row may omit after its last run. A spacer head the connection carries is sent.
+fn blank(cell: &CellSnapshot, spacer_heads: bool) -> bool {
     cell.text == " "
         && !cell.spacer_tail
+        && !(spacer_heads && cell.spacer_head)
         && cell.hyperlink.is_none()
         && StyleFields::of(cell) == StyleFields::DEFAULT
 }

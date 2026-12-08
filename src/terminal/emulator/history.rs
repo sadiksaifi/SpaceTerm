@@ -217,7 +217,8 @@ impl TerminalEmulator {
             let reference = self.terminal.grid_ref(point(PointCoordinate { x, y }))?;
             let cell = reference.cell()?;
             let style = reference.style()?;
-            let spacer_tail = cell.wide()? == CellWide::SpacerTail;
+            let wide = cell.wide()?;
+            let spacer_tail = wide == CellWide::SpacerTail;
             let mut text = CellText::default();
             if !spacer_tail && cell.has_text()? {
                 let count = match reference.graphemes(&mut graphemes) {
@@ -261,6 +262,7 @@ impl TerminalEmulator {
                 overline: style.overline,
                 selected: false,
                 spacer_tail,
+                spacer_head: wide == CellWide::SpacerHead,
                 semantic_content: cell_semantic(cell.semantic_content()?),
                 hyperlink: match links.as_deref_mut() {
                     Some(links) if cell.has_hyperlink()? => {

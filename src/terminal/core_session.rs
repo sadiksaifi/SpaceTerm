@@ -1404,7 +1404,7 @@ impl TerminalSessionHandle for PresentationHandle {
         modifiers: InputModifiers,
     ) -> Result<Option<super::SelectionCopy>, super::SelectionCopyError> {
         if self.selection_present() {
-            return Ok(self.copy());
+            return self.copy();
         }
         self.send(Input::CopyOrForward(modifiers));
         Ok(None)
@@ -1620,9 +1620,11 @@ impl TerminalSessionHandle for PresentationHandle {
         rx
     }
     fn copy_selection(&self) -> Result<Option<super::SelectionCopy>, SelectionCopyError> {
-        Ok(self.copy())
+        self.copy()
     }
-    fn take_prepared_pointer_copy(&self) -> Option<super::SelectionCopy> {
+    fn take_prepared_pointer_copy(
+        &self,
+    ) -> Result<Option<super::SelectionCopy>, SelectionCopyError> {
         self.take_deferred_copy()
     }
     /// The Selection is this client's own and keeps its rows while output arrives, so the copy
@@ -1631,7 +1633,7 @@ impl TerminalSessionHandle for PresentationHandle {
         &self,
         _generation: PresentationGeneration,
     ) -> Result<Option<super::SelectionCopy>, SelectionCopyError> {
-        Ok(self.copy())
+        self.copy()
     }
     fn update_appearance(&self, update: TerminalAppearanceUpdate) {
         let style = encode_style(&update);

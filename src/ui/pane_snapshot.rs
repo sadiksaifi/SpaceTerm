@@ -128,6 +128,7 @@ mod tests {
             overline: false,
             selected: false,
             spacer_tail: false,
+            spacer_head: false,
             semantic_content: Default::default(),
             hyperlink: None,
         }

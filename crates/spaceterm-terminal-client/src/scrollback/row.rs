@@ -29,6 +29,7 @@ pub(super) fn blank_cell<L, C>() -> CellSnapshot<L, C> {
         overline: false,
         selected: false,
         spacer_tail: false,
+        spacer_head: false,
         semantic_content: CellSemanticSnapshot::Output,
         hyperlink: None,
     }
@@ -41,7 +42,7 @@ pub struct CachedRow<L, C> {
     wrapped: bool,
     text: Box<str>,
     cells: Box<[Packed]>,
-    /// Every field of a cell except its text, `selected` and `spacer_tail`.
+    /// Every field of a cell except its text, `selected`, `spacer_tail` and `spacer_head`.
     styles: Box<[CellSnapshot<L, C>]>,
     /// The style of the blank cells after `cells`.
     fill: u16,
@@ -53,6 +54,7 @@ struct Packed {
     end: u32,
     style: u16,
     spacer_tail: bool,
+    spacer_head: bool,
 }
 
 impl<L: Clone + Eq, C: Copy + Eq> CachedRow<L, C> {
@@ -61,13 +63,17 @@ impl<L: Clone + Eq, C: Copy + Eq> CachedRow<L, C> {
             text: CellText::default(),
             selected: false,
             spacer_tail: false,
+            spacer_head: false,
             ..cell.clone()
         };
         let fill_template = template(cells.last().unwrap_or(&blank_cell()));
         let kept = cells
             .iter()
             .rposition(|cell| {
-                cell.spacer_tail || cell.text != BLANK || template(cell) != fill_template
+                cell.spacer_tail
+                    || cell.spacer_head
+                    || cell.text != BLANK
+                    || template(cell) != fill_template
             })
             .map_or(0, |last| last + 1);
         let mut styles: Vec<CellSnapshot<L, C>> = Vec::new();
@@ -90,6 +96,7 @@ impl<L: Clone + Eq, C: Copy + Eq> CachedRow<L, C> {
                 end: u32::try_from(text.len()).unwrap_or(u32::MAX),
                 style: style_of(template(cell)),
                 spacer_tail: cell.spacer_tail,
+                spacer_head: cell.spacer_head,
             });
         }
         Self {
@@ -109,6 +116,7 @@ impl<L: Clone + Eq, C: Copy + Eq> CachedRow<L, C> {
                 let mut cell = self.style(column).clone();
                 cell.text = self.text(column).into();
                 cell.spacer_tail = self.spacer_tail(column);
+                cell.spacer_head = self.spacer_head(column);
                 cell
             })
             .collect::<Vec<_>>()
@@ -131,6 +139,12 @@ impl<L: Clone + Eq, C: Copy + Eq> CachedRow<L, C> {
         self.cells
             .get(usize::from(column))
             .is_some_and(|cell| cell.spacer_tail)
+    }
+
+    fn spacer_head(&self, column: u16) -> bool {
+        self.cells
+            .get(usize::from(column))
+            .is_some_and(|cell| cell.spacer_head)
     }
 
     fn style(&self, column: u16) -> &CellSnapshot<L, C> {
@@ -186,6 +200,17 @@ impl<'a, L: Clone + Eq, C: Copy + Eq> RowRef<'a, L, C> {
             Self::Visible(cells, _) => cells
                 .get(usize::from(column))
                 .is_some_and(|cell| cell.spacer_tail),
+        }
+    }
+
+    /// Whether the cell is the spacer head that ends a soft-wrapped row because the wide
+    /// character after it did not fit.
+    pub(super) fn spacer_head(self, column: u16) -> bool {
+        match self {
+            Self::Cached(row) => row.spacer_head(column),
+            Self::Visible(cells, _) => cells
+                .get(usize::from(column))
+                .is_some_and(|cell| cell.spacer_head),
         }
     }
 

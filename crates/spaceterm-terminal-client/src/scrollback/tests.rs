@@ -613,10 +613,10 @@ fn a_selection_across_uncached_rows_copies_once_their_pages_arrive() {
         CopyOutcome::Pending,
         "rows between the view and the screen are not cached"
     );
-    assert!(!scrollback.copy_ready());
+    assert!(!scrollback.copy_settled());
     let pages = core.serve(&mut scrollback);
     assert!(pages >= 3);
-    assert!(scrollback.copy_ready());
+    assert!(scrollback.copy_settled());
     let copy = ready(scrollback.copy(SelectionCopyOptions::default()));
     let text = copy.plain_text.as_ref();
     assert!(text.starts_with("line1\nline2\n"));
@@ -990,4 +990,181 @@ fn a_scrolled_view_keeps_each_cached_rows_snapshot_between_presents() {
         .unwrap()
         .screen;
     assert!(Arc::ptr_eq(&selected.state.rows[0], &again.state.rows[0]));
+}
+
+/// Answers requests until none remain, with `answer` deciding each reply, and checks that the
+/// cache stays within its limit. Panics when the requests never end.
+fn serve_with(
+    scrollback: &mut Scrollback,
+    mut answer: impl FnMut(PageRequest) -> Option<DecodedPage>,
+) -> usize {
+    let mut pages = 0;
+    for _ in 0..1000 {
+        let requests = scrollback.requests();
+        if requests.is_empty() {
+            return pages;
+        }
+        for request in requests {
+            pages += 1;
+            scrollback.page(request, answer(request));
+            assert!(scrollback.cache.len() <= MAX_CACHED_ROWS);
+        }
+    }
+    panic!("the requests never settle");
+}
+
+#[test]
+fn a_copy_larger_than_the_room_left_completes_while_the_view_and_find_need_rows() {
+    let core = Core::new(30_000);
+    let mut scrollback = attached(&core, &["$ end", "", "", ""]);
+    // The view at the oldest row and an open Find take room the copy would need.
+    scrollback.scroll(ScrollbackMovement::Top);
+    scrollback.set_find_query(FindQueryGeneration::from_counter(1), "line".into());
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.cache.get(0).is_some());
+    // Every row copying reads: the newest 10,000 history rows and the screen.
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (20_000, 0),
+        end: (30_000, 4),
+    })));
+    let mut outcome = scrollback.copy(SelectionCopyOptions::default());
+    let pages = serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(
+        pages > 0,
+        "the copy needs rows the cache dropped or never held"
+    );
+    if outcome == CopyOutcome::Pending {
+        assert!(scrollback.copy_settled());
+        outcome = scrollback.copy(SelectionCopyOptions::default());
+    }
+    let copy = ready(outcome);
+    let text = copy.plain_text.as_ref();
+    // Rows are eight columns wide, so `line20000` reads `line2000`.
+    let lines = text.lines().collect::<Vec<_>>();
+    assert_eq!(lines.len(), 10_001);
+    assert_eq!(lines[..2], ["line2000", "line2000"]);
+    assert_eq!(lines[9_999..], ["line2999", "$ end"]);
+    // The rows on and next to the view stayed through the copy.
+    for line in 0..u64::from(MAX_PAGE_ROWS) + u64::from(ROWS) {
+        assert!(
+            scrollback.cache.get(line).is_some(),
+            "line {line} left the cache"
+        );
+    }
+}
+
+#[test]
+fn rows_the_cache_dropped_are_asked_for_again_when_the_view_returns() {
+    let core = Core::new(30_000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    scrollback.set_find_query(FindQueryGeneration::from_counter(1), "line".into());
+    assert!(scrollback.scroll_to(15_000));
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.cache.get(15_000).is_some());
+    // Find follows the view to the newest rows and fills the cache, dropping the old view's.
+    scrollback.scroll(ScrollbackMovement::Bottom);
+    assert!(scrollback.scroll_to(29_000));
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.cache.get(15_000).is_none());
+    assert!(scrollback.scroll_to(15_000));
+    let requests = scrollback.requests();
+    assert!(
+        requests.iter().any(
+            |request| (request.start..request.start + u64::from(request.rows)).contains(&15_000)
+        ),
+        "a dropped row in view is asked for again: {requests:?}"
+    );
+    for request in requests {
+        scrollback.page(request, core.answer(request));
+    }
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert_eq!(presented(&mut scrollback)[0], "line1500");
+}
+
+#[test]
+fn a_copy_whose_rows_the_server_refuses_fails_and_the_next_copy_asks_again() {
+    let core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (2000, 0),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    // The server refuses the first page the copy needs.
+    let mut refused = false;
+    serve_with(&mut scrollback, |request| {
+        if request.start == 100 {
+            refused = true;
+            None
+        } else {
+            core.answer(request)
+        }
+    });
+    assert!(refused);
+    assert!(scrollback.copy_settled());
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Failed
+    );
+    // Copying again starts over and asks for the refused rows once more.
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.copy_settled());
+    let copy = ready(scrollback.copy(SelectionCopyOptions::default()));
+    assert!(copy.plain_text.starts_with("line100\nline101\n"));
+}
+
+/// A soft-wrapped row of seven narrow characters whose wide character did not fit, so its last
+/// cell is a spacer head, and the row the character wrapped to.
+fn wrapped_wide(first: &str, second: &str) -> (RowSnapshot, RowSnapshot) {
+    let mut cells = row(first).to_vec();
+    cells[usize::from(COLUMNS) - 1].spacer_head = true;
+    (cells.into(), row(second))
+}
+
+#[test]
+fn a_wide_character_that_wrapped_copies_and_finds_without_a_space() {
+    let (head, tail) = wrapped_wide("abcdefg", "界x");
+    let mut screen = Arc::unwrap_or_clone(screen_of(
+        &[("", true), ("", false), ("", false), ("$", false)],
+        false,
+    ));
+    screen.state.rows = vec![head.clone(), tail.clone(), row(""), row("$")].into();
+    let core = Core::new(0);
+    screen.state.history = core.history();
+    let mut scrollback = Scrollback::default();
+    scrollback.attach(SESSION);
+    scrollback.screen(Arc::new(screen));
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (0, 0),
+        end: (1, 2),
+    })));
+    let copy = ready(scrollback.copy(SelectionCopyOptions::default()));
+    assert_eq!(copy.plain_text.as_ref(), "abcdefg界x");
+    let kept = ready(scrollback.copy(SelectionCopyOptions {
+        unwrap_soft_wraps: false,
+        ..SelectionCopyOptions::default()
+    }));
+    assert_eq!(kept.plain_text.as_ref(), "abcdefg\n界x");
+    // A cached row keeps its spacer head.
+    assert_eq!(CachedRow::new(&head, true).snapshot(), head);
+    scrollback.set_find_query(FindQueryGeneration::from_counter(1), "g界".into());
+    let find = scrollback
+        .present(PresentationGeneration::from_counter(1))
+        .unwrap()
+        .screen
+        .state
+        .find
+        .clone()
+        .unwrap();
+    assert_eq!(find.total_matches, 1);
 }

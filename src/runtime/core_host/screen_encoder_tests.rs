@@ -390,8 +390,8 @@ fn pages_carry_their_own_tables() {
         .iter()
         .zip(screen.row_soft_wrapped.iter())
         .map(|(row, wrapped)| (row.as_ref(), *wrapped));
-    let first = encode_page(3, 100, rows.clone());
-    let second = encode_page(3, 100, rows);
+    let first = encode_page(3, 100, rows.clone(), true);
+    let second = encode_page(3, 100, rows, true);
     assert_eq!(first, second);
     assert_eq!((first.epoch, first.start), (3, 100));
     assert_eq!(first.rows.len(), 4);
