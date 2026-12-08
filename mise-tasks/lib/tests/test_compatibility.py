@@ -1,5 +1,6 @@
 """The release workflow pairs this commit with every paired published release, both ways."""
 
+import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -10,6 +11,7 @@ from spaceterm_tasks.compatibility import (
     PROTOCOLS,
     candidate_tag,
     exercise,
+    exercise_copy,
     expected,
     older_cli_state,
     plan,
@@ -271,6 +273,50 @@ class CompatibilityPlanTests(unittest.TestCase):
         with self.assertRaises(TaskError):
             expected("core", protocols(3, 2), current, previous, older_state=True)
 
+    def test_cp_follows_the_work_version_the_pair_selects_when_its_cli_has_cp(self):
+        def protocols(major, minor):
+            return {"work": {"major": major, "minor": minor}, "service": {"major": 2, "minor": 4}}
+
+        previous = {"work": None, "service": 1}
+        works = {"list": "ok", "status": "ok"}
+        cases = [
+            # This commit's CLI has cp, and only a Core at work 3.2 or later carries Transfers.
+            ("client", (3, 2), (3, 2), {**works, "cp": "ok"}),
+            ("client", (3, 2), (3, 1), {**works, "cp": "unsupported"}),
+            ("client", (3, 2), (3, 0), {**works, "cp": "unsupported"}),
+            ("client", (3, 3), (3, 2), {**works, "cp": "ok"}),
+            # That release's CLI has cp only from work 3.2.
+            ("core", (3, 2), (3, 2), {**works, "cp": "ok"}),
+            ("core", (3, 3), (3, 2), {**works, "cp": "ok"}),
+            ("core", (3, 2), (3, 1), works),
+            # A build before Transfers has no cp to run.
+            ("client", (3, 1), (3, 1), works),
+            ("client", (3, 1), (3, 0), works),
+        ]
+        for candidate, mine, theirs, outcome in cases:
+            with self.subTest(candidate=candidate, mine=mine, theirs=theirs):
+                self.assertEqual(
+                    expected(candidate, protocols(*theirs), protocols(*mine), previous), outcome
+                )
+        # A work 4 CLI that keeps work 3 selects the release's work 3 minor.
+        for theirs, copy in (((3, 2), "ok"), ((3, 1), "unsupported")):
+            with self.subTest(theirs=theirs):
+                self.assertEqual(
+                    expected(
+                        "client", protocols(*theirs), protocols(4, 0), {**previous, "work": 3}
+                    ),
+                    {**works, "cp": copy},
+                )
+        # Without a working work admission, or with refused CLI state, cp never runs.
+        self.assertEqual(
+            expected("client", protocols(2, 9), protocols(3, 2), previous),
+            {"list": "core_too_old", "status": "ok"},
+        )
+        self.assertEqual(
+            expected("core", protocols(3, 2), protocols(3, 2), previous, older_state=True),
+            {"list": "incompatible_state", "status": "incompatible_state"},
+        )
+
     def test_a_release_writes_older_cli_state_only_below_this_commits_generation(self):
         def source(cli_state):
             return "".join(
@@ -428,3 +474,92 @@ class PaneCompatibilityTests(unittest.TestCase):
         ):
             exercise("client", {}, {"list": "cli_too_old", "status": "ok"})
         envelope.assert_not_called()
+
+
+class CopyCompatibilityTests(unittest.TestCase):
+    """`cp` against the Core on the same host, so a Machine path is a local one."""
+
+    def copying(self, change=lambda data, download: data):
+        """A CLI whose `cp` copies on this host through `change`, and whose other commands
+        succeed. Returns it and the `cp` arguments it saw."""
+        copies = []
+
+        def cli(client, arguments, environment):
+            if arguments[:2] == ["pane", "run"]:
+                marker = "spaceterm-compatibility-output"
+                output = {"rows": [], "screen": {"rows": [marker]}}
+                return {"data": {"run": {"state": "finished", "exit_status": 0}, "output": output}}
+            if arguments[0] == "cp":
+                copies.append(arguments[1:])
+                source, destination = (Path(path.removeprefix(":")) for path in arguments[1:])
+                data = change(source.read_bytes(), arguments[1].startswith(":"))
+                Path(destination).write_bytes(data)
+            return {"data": {}}
+
+        return cli, copies
+
+    def test_a_pair_with_transfers_copies_a_file_to_the_core_and_back_unchanged(self):
+        cli, copies = self.copying()
+        with (
+            patch("spaceterm_tasks.compatibility._outcome", return_value="ok"),
+            patch("spaceterm_tasks.compatibility._envelope", side_effect=cli),
+        ):
+            exercise("client", {}, {"list": "ok", "status": "ok", "cp": "ok"})
+        (upload_source, upload_destination), (download_source, download_destination) = copies
+        self.assertFalse(upload_source.startswith(":"))
+        self.assertTrue(upload_destination.startswith(":/"))
+        self.assertEqual(download_source, upload_destination)
+        self.assertFalse(download_destination.startswith(":"))
+
+    def test_a_copy_that_changes_or_loses_the_file_fails_the_pair(self):
+        def lose(client, arguments, environment):
+            return {"data": {}}
+
+        changed, _ = self.copying(lambda data, download: data[:-1] + b"x" if download else data)
+        truncated, _ = self.copying(lambda data, download: data[:-1])
+        for cli in (changed, truncated, lose):
+            with (
+                self.subTest(cli=cli),
+                patch("spaceterm_tasks.compatibility._envelope", side_effect=cli),
+                self.assertRaises(TaskError),
+            ):
+                exercise_copy("client", {}, "ok")
+
+    def test_a_pair_without_transfers_must_refuse_cp_as_unsupported_with_exit_5(self):
+        with (
+            patch("spaceterm_tasks.compatibility._result", return_value=("unsupported", 5)) as run,
+            patch("spaceterm_tasks.compatibility._envelope") as envelope,
+        ):
+            exercise_copy("client", {}, "unsupported")
+        self.assertEqual(run.call_args.args[1][0], "cp")
+        envelope.assert_not_called()
+        for result in (("unsupported", 1), ("ok", 0), ("not_found", 4), ("timed out", None)):
+            with (
+                self.subTest(result=result),
+                patch("spaceterm_tasks.compatibility._result", return_value=result),
+                self.assertRaises(TaskError),
+            ):
+                exercise_copy("client", {}, "unsupported")
+
+    def test_a_refusing_cli_must_copy_nothing(self):
+        def refuse_after_copying(client, arguments, environment):
+            source, destination = (Path(path.removeprefix(":")) for path in arguments[1:])
+            shutil.copyfile(source, destination)
+            return ("unsupported", 5)
+
+        with (
+            patch("spaceterm_tasks.compatibility._result", side_effect=refuse_after_copying),
+            self.assertRaises(TaskError),
+        ):
+            exercise_copy("client", {}, "unsupported")
+
+    def test_a_pair_that_expects_no_cp_runs_none(self):
+        cli, copies = self.copying()
+        with (
+            patch("spaceterm_tasks.compatibility._outcome", return_value="ok"),
+            patch("spaceterm_tasks.compatibility._envelope", side_effect=cli),
+            patch("spaceterm_tasks.compatibility._result") as run,
+        ):
+            exercise("client", {}, {"list": "ok", "status": "ok"})
+        self.assertEqual(copies, [])
+        run.assert_not_called()
