@@ -15,6 +15,7 @@ use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
 /// What exists at a path, without following a final symlink.
@@ -309,7 +310,9 @@ impl TreeWriter for DirTree {
         // SAFETY: `openat` returned a new descriptor the file now owns.
         let file = File::from(unsafe { OwnedFd::from_raw_fd(fd) });
         let metadata = file.metadata().map_err(|error| io_error(&error))?;
-        if !metadata.is_file() || metadata.len() < offset {
+        // A second name for the file means someone else could read it, or planted it to make
+        // this write land in another file.
+        if !metadata.is_file() || metadata.nlink() != 1 || metadata.len() < offset {
             return Err(Error::InvalidEntry);
         }
         file.set_len(offset).map_err(|error| io_error(&error))?;

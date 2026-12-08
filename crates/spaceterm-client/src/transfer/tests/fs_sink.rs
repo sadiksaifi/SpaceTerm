@@ -276,3 +276,25 @@ fn refuse_keeps_what_exists_and_replace_swaps_a_symlink_itself_not_its_target() 
             .all(|name| !name.starts_with(".spaceterm-"))
     );
 }
+
+#[test]
+fn a_partial_planted_as_a_hard_link_to_another_file_is_refused() {
+    let scratch = Scratch::new();
+    let manifest = vec![file(0, None, 10, 1)];
+    let mut probe = sink(&scratch, &["data.bin"], IfExists::Replace);
+    probe.prepare(&manifest).unwrap();
+    drop(probe.open(0, 0).unwrap());
+    let partial = scratch.path(&listing(&scratch)[0]);
+    std::fs::remove_file(&partial).unwrap();
+    let victim = scratch.write("victim", b"precious");
+    std::fs::hard_link(&victim, &partial).unwrap();
+
+    let mut planted = sink(&scratch, &["data.bin"], IfExists::Replace);
+    assert_eq!(
+        planted.prepare(&manifest).unwrap(),
+        [SinkPlan::Write { offset: 8 }]
+    );
+    assert_eq!(planted.open(0, 8).err(), Some(Error::InvalidEntry));
+    assert_eq!(planted.open(0, 0).err(), Some(Error::InvalidEntry));
+    assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
+}
