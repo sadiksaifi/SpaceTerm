@@ -31,6 +31,8 @@ mod background_image;
     )
 )]
 mod bundled_font;
+/// Byte counts for people, shared by the desktop and `spaceterm cp`.
+pub mod byte_count;
 mod cancellation;
 #[cfg_attr(
     not(feature = "desktop"),

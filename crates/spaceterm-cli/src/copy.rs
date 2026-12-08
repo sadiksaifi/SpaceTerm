@@ -8,6 +8,7 @@ pub mod glob;
 pub mod operand;
 pub mod output;
 pub mod plan;
+pub mod progress;
 
 use crate::args::{Cli, Command};
 use crate::contract::{Code, Failure};
