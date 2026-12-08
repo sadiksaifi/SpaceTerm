@@ -32,6 +32,8 @@ pub mod service;
 mod startup;
 mod storage;
 mod transfer;
+#[cfg(feature = "test-support")]
+pub use transfer::testing as transfer_testing;
 pub mod update;
 pub mod workspace_order;
 pub mod worktree;

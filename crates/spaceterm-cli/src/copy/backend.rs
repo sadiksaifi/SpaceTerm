@@ -105,6 +105,8 @@ pub struct Listing {
 /// What a transfer is doing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Phase {
+    /// The sending side reads its files to hash them. `bytes` counts what it read.
+    Preparing,
     /// Bytes are moving.
     Transferring,
     /// The receiving side checks every file's hash.

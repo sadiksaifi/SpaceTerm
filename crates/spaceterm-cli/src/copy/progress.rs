@@ -76,6 +76,10 @@ impl<W: Write> Line<W> {
 fn describe(verb: &str, progress: &Progress) -> String {
     let total = format_bytes(progress.total_bytes);
     match progress.phase {
+        Phase::Preparing => format!(
+            "Preparing \u{b7} {} of {total}",
+            format_bytes(progress.bytes)
+        ),
         Phase::Verifying => format!("Verifying \u{b7} {total}"),
         Phase::Finishing => format!("Finishing \u{b7} {total}"),
         Phase::Transferring => {

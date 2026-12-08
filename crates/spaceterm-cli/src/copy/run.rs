@@ -158,7 +158,7 @@ fn follow<W: Write>(
         match transfer.next(wait) {
             None => {}
             Some(Event::Progress(progress)) => {
-                placing = progress.phase != Phase::Transferring;
+                placing = matches!(progress.phase, Phase::Verifying | Phase::Finishing);
                 if settle.is_none() {
                     line.update(Instant::now(), &progress);
                 }
