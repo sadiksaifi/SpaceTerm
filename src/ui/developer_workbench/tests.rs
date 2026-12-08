@@ -932,3 +932,109 @@ fn state_matrices_and_their_text_fit_the_default_window_at_every_density(cx: &mu
         }
     }
 }
+
+#[gpui::test]
+fn upload_capsules_rest_bottom_right_and_narrow_panes_keep_only_the_percentage(
+    cx: &mut TestAppContext,
+) {
+    install(cx);
+    let (_, cx) = open_workbench_window(cx);
+    click(
+        "workbench-navigation-workbench-section-floating-surfaces",
+        cx,
+    );
+
+    for (key, stage, capsule) in [
+        (
+            "running",
+            "workbench-upload-stage-running",
+            "workbench-upload-running",
+        ),
+        (
+            "single",
+            "workbench-upload-stage-single",
+            "workbench-upload-single",
+        ),
+        (
+            "preparing",
+            "workbench-upload-stage-preparing",
+            "workbench-upload-preparing",
+        ),
+        (
+            "failed",
+            "workbench-upload-stage-failed",
+            "workbench-upload-failed",
+        ),
+        (
+            "done",
+            "workbench-upload-stage-done",
+            "workbench-upload-done",
+        ),
+        (
+            "narrow",
+            "workbench-upload-stage-narrow",
+            "workbench-upload-narrow",
+        ),
+        (
+            "narrow-failed",
+            "workbench-upload-stage-narrow-failed",
+            "workbench-upload-narrow-failed",
+        ),
+    ] {
+        let stage = cx
+            .debug_bounds(stage)
+            .unwrap_or_else(|| panic!("the {key} stage was not rendered"));
+        let capsule = cx
+            .debug_bounds(capsule)
+            .unwrap_or_else(|| panic!("the {key} capsule was not rendered"));
+        assert!(
+            stage.left() < capsule.left()
+                && capsule.right() < stage.right()
+                && stage.top() < capsule.top()
+                && capsule.bottom() < stage.bottom(),
+            "{key}: the capsule {capsule:?} must stay inside its stage {stage:?}"
+        );
+        assert!(
+            stage.right() - capsule.right() < px(24.0)
+                && stage.bottom() - capsule.bottom() < px(24.0),
+            "{key}: the capsule {capsule:?} must rest at the stage's bottom right {stage:?}"
+        );
+    }
+
+    for (selector, expected) in [
+        ("workbench-upload-running-size", true),
+        ("workbench-upload-running-percent", true),
+        ("workbench-upload-running-rate", true),
+        ("workbench-upload-running-cancel", true),
+        ("workbench-upload-narrow-size", false),
+        ("workbench-upload-narrow-rate", false),
+        ("workbench-upload-narrow-percent", true),
+        ("workbench-upload-narrow-cancel", true),
+        ("workbench-upload-preparing-preparing", true),
+        ("workbench-upload-preparing-percent", false),
+        ("workbench-upload-failed-try-again", true),
+        ("workbench-upload-failed-cancel", true),
+        ("workbench-upload-narrow-failed-try-again", true),
+        ("workbench-upload-done-done", true),
+        ("workbench-upload-done-cancel", false),
+    ] {
+        assert_eq!(cx.debug_bounds(selector).is_some(), expected, "{selector}");
+    }
+
+    // A narrow failure keeps its actions in the capsule by moving them under the sentence.
+    let capsule = cx.debug_bounds("workbench-upload-narrow-failed").unwrap();
+    let sentence = cx
+        .debug_bounds("workbench-upload-narrow-failed-failure")
+        .unwrap();
+    let retry = cx
+        .debug_bounds("workbench-upload-narrow-failed-try-again")
+        .unwrap();
+    assert!(
+        retry.top() >= sentence.bottom(),
+        "{retry:?} under {sentence:?}"
+    );
+    assert!(
+        retry.right() <= capsule.right(),
+        "{retry:?} inside {capsule:?}"
+    );
+}
