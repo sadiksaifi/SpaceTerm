@@ -4786,7 +4786,6 @@ impl TerminalPane {
             .into_any_element(),
         )
     }
-
 }
 
 fn floating_shell(role: FloatingRole, cx: &App) -> FloatingShell {

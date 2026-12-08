@@ -186,7 +186,11 @@ impl TerminalPane {
         let paths = placed
             .staged
             .iter()
-            .map(|staged| staged.as_ref().and_then(|path| std::str::from_utf8(&path.0).ok()))
+            .map(|staged| {
+                staged
+                    .as_ref()
+                    .and_then(|path| std::str::from_utf8(&path.0).ok())
+            })
             .collect::<Option<Vec<_>>>();
         match paths
             .ok_or("Couldn\u{2019}t paste these paths.")

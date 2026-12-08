@@ -120,9 +120,14 @@ mod tests {
 
     #[test]
     fn dropped_items_of_one_name_go_to_separate_transfers_in_drop_order() {
-        let paths = ["/a/notes.txt", "/b/notes.txt", "/a/photo.png", "/c/notes.txt"]
-            .map(PathBuf::from)
-            .to_vec();
+        let paths = [
+            "/a/notes.txt",
+            "/b/notes.txt",
+            "/a/photo.png",
+            "/c/notes.txt",
+        ]
+        .map(PathBuf::from)
+        .to_vec();
         assert_eq!(
             batches(&paths),
             [

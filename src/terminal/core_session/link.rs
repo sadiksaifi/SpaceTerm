@@ -1458,8 +1458,7 @@ impl TerminalSessionFactory for CoreSessionFactory {
     fn remote_uploads(&self) -> Option<crate::terminal::pane_upload::RemoteUploads> {
         self.accepts_uploads().then(|| {
             crate::terminal::pane_upload::RemoteUploads::new(
-                self.core
-                    .transfers(crate::terminal::pane_upload::policy()),
+                self.core.transfers(crate::terminal::pane_upload::policy()),
                 self.pane_id,
             )
         })

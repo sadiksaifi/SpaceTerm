@@ -6,9 +6,9 @@ use crate::terminal::pane_upload::RemoteUploads;
 use spaceterm_client::CoreError;
 use spaceterm_client::transfer::{
     Capabilities, Committed, DataError, DataPaths, DownloadStream, EntryKind, EntryPlan,
-    EntryStatus, Error, MachinePath, Plan, ProgressSink, Reply, ReplySink, Request,
-    ResumePolicy, Root, StreamHeader, Tag, TransferId, TransferLink, TransferRoute, Transfers,
-    UploadStream, tags,
+    EntryStatus, Error, MachinePath, Plan, ProgressSink, Reply, ReplySink, Request, ResumePolicy,
+    Root, StreamHeader, Tag, TransferId, TransferLink, TransferRoute, Transfers, UploadStream,
+    tags,
 };
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -116,9 +116,9 @@ impl TransferLink for Link {
                     .entries
                     .iter()
                     .enumerate()
-                    .filter(|(_, entry)| {
-                        matches!(entry.kind, EntryKind::File { size, .. } if size > 0)
-                    })
+                    .filter(
+                        |(_, entry)| matches!(entry.kind, EntryKind::File { size, .. } if size > 0),
+                    )
                     .map(|(entry, _)| EntryPlan {
                         entry: entry as u32,
                         plan: Plan::Have,
@@ -229,7 +229,11 @@ impl Drop for Dropped {
 }
 
 /// Runs the app until `done`, while the transfer's own threads work.
-fn until(cx: &mut VisualTestContext, what: &str, mut done: impl FnMut(&mut VisualTestContext) -> bool) {
+fn until(
+    cx: &mut VisualTestContext,
+    what: &str,
+    mut done: impl FnMut(&mut VisualTestContext) -> bool,
+) {
     let deadline = Instant::now() + Duration::from_secs(20);
     loop {
         cx.run_until_parked();
@@ -275,9 +279,7 @@ fn a_drop_on_a_remote_pane_uploads_and_pastes_the_quoted_staged_paths(cx: &mut T
 }
 
 #[gpui::test]
-fn a_drop_on_a_local_pane_still_pastes_its_local_path_and_uploads_nothing(
-    cx: &mut TestAppContext,
-) {
+fn a_drop_on_a_local_pane_still_pastes_its_local_path_and_uploads_nothing(cx: &mut TestAppContext) {
     let (_files, paths) = Dropped::new(&["notes.txt"]);
     // This computer's own Pane keeps the local path paste.
     let (pane, local, records) = connected_terminal_pane(cx);
@@ -313,7 +315,9 @@ fn staged_paths_wait_for_terminal_input_focus_and_never_reach_another_terminal_s
     let (pane, cx, records) = remote_pane(cx, Some(&machine));
     let (_files, paths) = Dropped::new(&["a.txt"]);
     cx.update(|window, cx| {
-        pane.update(cx, |pane, cx| pane.upload_dropped_file_paths(&paths, window, cx));
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
     });
     until(cx, "the upload waits for its commit", |_| {
         !machine.state.lock().unwrap().held.is_empty()
@@ -325,7 +329,10 @@ fn staged_paths_wait_for_terminal_input_focus_and_never_reach_another_terminal_s
     until(cx, "the upload is placed", |cx| {
         pane.read_with(cx, |pane, _| !pane.pending_upload_pastes.is_empty())
     });
-    assert!(pastes(&records).is_empty(), "nothing is pasted without focus");
+    assert!(
+        pastes(&records).is_empty(),
+        "nothing is pasted without focus"
+    );
     cx.update(|window, cx| pane.update(cx, |pane, cx| pane.focus(window, cx)));
     until(cx, "the paste follows the focus", |_| {
         !pastes(&records).is_empty()
@@ -335,7 +342,9 @@ fn staged_paths_wait_for_terminal_input_focus_and_never_reach_another_terminal_s
     // A drop whose Terminal Session ended before its upload did pastes nothing.
     machine.hold_commits();
     cx.update(|window, cx| {
-        pane.update(cx, |pane, cx| pane.upload_dropped_file_paths(&paths, window, cx));
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
     });
     until(cx, "the second upload waits for its commit", |_| {
         !machine.state.lock().unwrap().held.is_empty()
@@ -353,16 +362,16 @@ fn staged_paths_wait_for_terminal_input_focus_and_never_reach_another_terminal_s
 }
 
 #[gpui::test]
-fn cancel_cancels_the_transfer_and_try_again_starts_the_failed_one_over(
-    cx: &mut TestAppContext,
-) {
+fn cancel_cancels_the_transfer_and_try_again_starts_the_failed_one_over(cx: &mut TestAppContext) {
     let machine = Arc::new(Machine::default());
     machine.hold_commits();
     let (pane, cx, records) = remote_pane(cx, Some(&machine));
     let (_files, paths) = Dropped::new(&["a.txt"]);
     let drop_files = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| {
-            pane.update(cx, |pane, cx| pane.upload_dropped_file_paths(&paths, window, cx));
+            pane.update(cx, |pane, cx| {
+                pane.upload_dropped_file_paths(&paths, window, cx)
+            });
         });
     };
     drop_files(cx);
@@ -372,22 +381,30 @@ fn cancel_cancels_the_transfer_and_try_again_starts_the_failed_one_over(
     pane.update(cx, |pane, cx| pane.cancel_uploads(cx));
     assert!(pane.read_with(cx, |pane, _| pane.uploads.is_none()
         && pane.upload_transfers.is_empty()));
-    until(cx, "the Core is told to cancel", |_| machine.cancelled() == 1);
+    until(cx, "the Core is told to cancel", |_| {
+        machine.cancelled() == 1
+    });
     machine.release_commits();
     cx.run_until_parked();
-    assert!(pastes(&records).is_empty(), "a cancelled upload pastes nothing");
+    assert!(
+        pastes(&records).is_empty(),
+        "a cancelled upload pastes nothing"
+    );
 
     // A failure keeps the capsule with Try Again, which sends the same items again.
     machine.fail_next_commit(Error::InsufficientSpace);
     drop_files(cx);
     until(cx, "the failure shows", |cx| {
         pane.read_with(cx, |pane, _| {
-            pane.uploads.as_ref().and_then(|uploads| uploads.view()).is_some_and(|view| {
-                view.state
-                    == crate::terminal::pane_upload_view::UploadState::Failed(
-                        crate::terminal::pane_upload_view::UploadFailure::InsufficientSpace,
-                    )
-            })
+            pane.uploads
+                .as_ref()
+                .and_then(|uploads| uploads.view())
+                .is_some_and(|view| {
+                    view.state
+                        == crate::terminal::pane_upload_view::UploadState::Failed(
+                            crate::terminal::pane_upload_view::UploadFailure::InsufficientSpace,
+                        )
+                })
         })
     });
     assert!(
