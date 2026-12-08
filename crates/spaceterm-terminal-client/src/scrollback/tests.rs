@@ -1107,10 +1107,7 @@ fn a_copy_whose_rows_the_server_refuses_fails_and_the_next_copy_asks_again() {
     });
     assert!(refused);
     assert!(scrollback.copy_settled());
-    assert_eq!(
-        scrollback.copy(SelectionCopyOptions::default()),
-        CopyOutcome::Failed
-    );
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Failed);
     // Copying again starts over and asks for the refused rows once more.
     assert_eq!(
         scrollback.copy(SelectionCopyOptions::default()),
@@ -1231,13 +1228,58 @@ fn the_page_above_the_live_screen_stays_while_the_view_shows_the_oldest_rows() {
 }
 
 #[test]
-fn a_settled_copy_is_taken_for_its_own_selection_only() {
+fn a_settled_copy_belongs_to_the_selection_it_was_asked_for() {
     let core = Core::new(2000);
+    let select = |scrollback: &mut Scrollback, start: u64, end: (u64, u16)| {
+        assert!(scrollback.select(Some(EpochSelection {
+            epoch: 1,
+            start: (start, 0),
+            end,
+        })));
+    };
+    // A Selection made before the copy settles ends it with nothing to copy.
     let mut scrollback = attached(&core, &["$ end", "", "", ""]);
+    select(&mut scrollback, 100, (110, 7));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    select(&mut scrollback, 2000, (2000, 4));
+    assert!(scrollback.copy_settled());
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Nothing);
+    assert!(
+        scrollback
+            .requests()
+            .iter()
+            .all(|request| request.start >= 1000)
+    );
+
+    // Once settled, the copy is taken as it completed, whatever changes after.
+    let mut scrollback = attached(&core, &["$ end", "", "", ""]);
+    select(&mut scrollback, 100, (110, 7));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.copy_settled());
+    select(&mut scrollback, 2000, (2000, 4));
+    let copy = ready(scrollback.take_settled_copy());
+    assert!(copy.plain_text.starts_with("line100\n"));
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Nothing);
+}
+
+#[test]
+fn a_pending_copy_of_blank_rows_settles_with_nothing_to_copy() {
+    let mut core = Core::new(200);
+    for row in &mut core.rows[50..60] {
+        row.0.clear();
+    }
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
     assert!(scrollback.select(Some(EpochSelection {
         epoch: 1,
-        start: (100, 0),
-        end: (110, 7),
+        start: (50, 0),
+        end: (59, 7),
     })));
     assert_eq!(
         scrollback.copy(SelectionCopyOptions::default()),
@@ -1245,13 +1287,38 @@ fn a_settled_copy_is_taken_for_its_own_selection_only() {
     );
     serve_with(&mut scrollback, |request| core.answer(request));
     assert!(scrollback.copy_settled());
-    // The person selects something else before the settled copy is taken.
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Nothing);
+}
+
+#[test]
+fn a_fresh_copy_reads_the_selection_as_narrowed_after_rows_left() {
+    let mut core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
     assert!(scrollback.select(Some(EpochSelection {
         epoch: 1,
-        start: (2000, 0),
-        end: (2000, 4),
+        start: (100, 0),
+        end: (160, 7),
     })));
-    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Nothing);
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.copy_settled());
+    assert!(
+        ready(scrollback.take_settled_copy())
+            .plain_text
+            .starts_with("line100\n")
+    );
+    // Core discards rows before 150; the next frame narrows the Selection.
+    core.oldest = 150;
+    scrollback.screen(screen(&["$", "", "", ""], core.history()));
+    let copy = ready(scrollback.copy(SelectionCopyOptions::default()));
+    assert!(
+        copy.plain_text.starts_with("line150\n"),
+        "{:?}",
+        copy.plain_text
+    );
 }
 
 #[test]

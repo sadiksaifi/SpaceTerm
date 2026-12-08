@@ -286,6 +286,11 @@ pub(super) struct CopyBuilder<C> {
 }
 
 impl<C: ColorValue> CopyBuilder<C> {
+    /// The Selection it copies.
+    pub(super) fn range(&self) -> (Point, Point) {
+        (self.start, self.end)
+    }
+
     /// The lines the copy still reads, history and visible.
     pub(super) fn remaining(&self) -> std::ops::Range<u64> {
         self.next..self.end.line + 1

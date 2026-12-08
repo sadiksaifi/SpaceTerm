@@ -837,6 +837,33 @@ fn spacer_heads_reach_a_work_3_1_client_and_stay_blanks_for_older_ones() {
 }
 
 #[test]
+fn a_wrapped_wide_character_keeps_its_spacer_head_in_scrollback_pages() {
+    let mut session = Session::new(8, 2);
+    session.emulator.feed("abcdefg界x\r\ny\r\nz".as_bytes());
+    let history = session.capture().screen.history;
+    let page = session
+        .emulator
+        .scrollback_page(history.epoch, history.oldest, 2)
+        .unwrap()
+        .unwrap();
+    let encoded = encode_page(
+        history.epoch,
+        page.start,
+        page.rows
+            .iter()
+            .map(|(cells, wrapped)| (cells.as_ref(), *wrapped)),
+        true,
+    );
+    let decoded = decode_page(&encoded, 8, None).unwrap();
+    let (head, wrapped) = &decoded[0];
+    assert!(*wrapped);
+    assert!(head[7].spacer_head);
+    let cached = spaceterm_terminal_client::scrollback::CachedRow::new(head, true);
+    assert!(cached.snapshot()[7].spacer_head);
+    assert_eq!(decoded[1].0[0].text, "界");
+}
+
+#[test]
 fn pages_round_trip_with_their_own_tables() {
     let mut session = Session::new(40, 5);
     session.emulator.feed(

@@ -125,15 +125,21 @@ pub enum CopyOutcome {
     Failed,
 }
 
-/// The copy of one Selection, kept while its rows arrive.
+/// The copy of one Selection, kept while its rows arrive and reused while the Selection stays.
 struct Copying<C> {
-    /// The Selection revision and options it copies.
+    /// The Selection revision it belongs to. Narrowing the Selection to readable rows moves it
+    /// along; any other change of the Selection ends a pending copy.
     revision: u64,
     options: SelectionCopyOptions,
     builder: selection::CopyBuilder<C>,
     /// The completed copy and the visible content it read: the selected-content revision and
     /// the history total.
     ready: Option<((u64, u64), CopyOutcome)>,
+    /// A caller waits for this copy to settle.
+    pending: bool,
+    /// The outcome [`Scrollback::copy_settled`] reported, until [`Scrollback::take_settled_copy`]
+    /// takes it.
+    settled: Option<CopyOutcome>,
     failed: bool,
 }
 
@@ -267,9 +273,7 @@ impl<S: Snapshot> Scrollback<S> {
             .filter(|copying| copying.revision == before && revision != before)
         {
             copying.revision = revision;
-            if copying.ready.is_none()
-                && (!present || copying.builder.remaining().start < readable.start)
-            {
+            if copying.pending && (!present || copying.builder.remaining().start < readable.start) {
                 copying.failed = true;
             }
         }
@@ -415,28 +419,21 @@ impl<S: Snapshot> Scrollback<S> {
         self.find.end(generation)
     }
 
-    /// Copies the Selection. Missing rows are requested, and a later call completes the copy. A
-    /// failure is reported once; the next call starts the copy over.
+    /// Copies the Selection. Missing rows are requested, and [`Self::copy_settled`] reports when
+    /// the copy completes or fails. A failure is reported once; the next call starts over.
     pub fn copy(&mut self, options: SelectionCopyOptions) -> CopyOutcome {
-        let copy = self.prepare_copy(options);
-        if copy == CopyOutcome::Failed {
-            self.copying = None;
-        }
-        copy
-    }
-
-    /// Advances the copy of the current Selection with `options`, starting it when the
-    /// Selection or the options changed.
-    fn prepare_copy(&mut self, options: SelectionCopyOptions) -> CopyOutcome {
         let Some(screen) = self.screen.clone() else {
             return CopyOutcome::Nothing;
         };
         let revision = self.selection.revision();
-        if self
-            .copying
-            .as_ref()
-            .is_none_or(|copying| copying.revision != revision || copying.options != options)
-        {
+        let range = self.selection.range();
+        let current = self.copying.as_ref().is_some_and(|copying| {
+            copying.revision == revision
+                && Some(copying.builder.range()) == range
+                && copying.options == options
+                && !copying.failed
+        });
+        if !current {
             let Some(builder) = self.selection.begin_copy(screen.palette(), options) else {
                 self.copying = None;
                 return CopyOutcome::Nothing;
@@ -448,9 +445,29 @@ impl<S: Snapshot> Scrollback<S> {
                 options,
                 builder,
                 ready: None,
+                pending: false,
+                settled: None,
                 failed: false,
             });
         }
+        let copy = self.advance_copy();
+        match &copy {
+            CopyOutcome::Failed => self.copying = None,
+            outcome => {
+                if let Some(copying) = self.copying.as_mut() {
+                    copying.pending = *outcome == CopyOutcome::Pending;
+                    copying.settled = None;
+                }
+            }
+        }
+        copy
+    }
+
+    /// Copies the rows of the current copy that are readable now.
+    fn advance_copy(&mut self) -> CopyOutcome {
+        let Some(screen) = self.screen.clone() else {
+            return CopyOutcome::Nothing;
+        };
         let content = (self.selected_content, self.cache.history().total);
         let lines = lines(&self.cache, screen.as_ref());
         let Some(copying) = self.copying.as_mut() else {
@@ -553,37 +570,43 @@ impl<S: Snapshot> Scrollback<S> {
         }
     }
 
-    /// Whether a copy waiting for rows can now complete, or failed. [`Self::copy`] then returns
-    /// its outcome.
+    /// Whether a copy waiting for rows completed or failed; [`Self::take_settled_copy`] then
+    /// returns its outcome. It never starts a copy. A Selection made while the copy waited ends
+    /// it with nothing to copy.
     pub fn copy_settled(&mut self) -> bool {
-        let Some(copying) = self.copying.as_ref() else {
+        let revision = self.selection.revision();
+        let Some(copying) = self.copying.as_mut().filter(|copying| copying.pending) else {
             return false;
         };
-        if copying.failed {
-            return true;
+        let outcome = if copying.revision != revision {
+            CopyOutcome::Nothing
+        } else {
+            match self.advance_copy() {
+                CopyOutcome::Pending => return false,
+                outcome => outcome,
+            }
+        };
+        if let Some(copying) = self.copying.as_mut() {
+            copying.pending = false;
+            copying.settled = Some(outcome);
         }
-        if copying.ready.is_some() {
-            return false;
-        }
-        let options = copying.options;
-        matches!(
-            self.prepare_copy(options),
-            CopyOutcome::Ready(_) | CopyOutcome::Failed
-        )
+        true
     }
 
-    /// The outcome of the copy that [`Self::copy_settled`] reported, without starting a copy of
-    /// a Selection made since. A failure is reported once.
+    /// Takes the outcome [`Self::copy_settled`] reported. It never copies again, so a Selection
+    /// or output that changed since leaves it as it was.
     pub fn take_settled_copy(&mut self) -> CopyOutcome {
-        let Some(options) = self
+        let Some(outcome) = self
             .copying
-            .as_ref()
-            .filter(|copying| copying.revision == self.selection.revision())
-            .map(|copying| copying.options)
+            .as_mut()
+            .and_then(|copying| copying.settled.take())
         else {
             return CopyOutcome::Nothing;
         };
-        self.copy(options)
+        if outcome == CopyOutcome::Failed {
+            self.copying = None;
+        }
+        outcome
     }
 
     /// Pages to ask the server for now: the rows a pending copy still needs first, then the
@@ -637,7 +660,7 @@ impl<S: Snapshot> Scrollback<S> {
         let copy = self
             .copying
             .as_ref()
-            .filter(|copying| copying.ready.is_none() && !copying.failed)
+            .filter(|copying| copying.pending && !copying.failed)
             .and_then(|copying| {
                 let wanted = retained(copying.builder.remaining());
                 let mut parts = take(&mut kept, &mut left, wanted.clone(), wanted.start);
@@ -685,6 +708,7 @@ impl<S: Snapshot> Scrollback<S> {
         let content = (self.selected_content, self.cache.history().total);
         let completed = self.copying.as_ref().is_some_and(|copying| {
             copying.revision == self.selection.revision()
+                && Some(copying.builder.range()) == self.selection.range()
                 && copying
                     .ready
                     .as_ref()
@@ -740,7 +764,7 @@ impl<S: Snapshot> Scrollback<S> {
         self.selection.clear();
         self.find.invalidate();
         match self.copying.as_mut() {
-            Some(copying) if copying.ready.is_none() => {
+            Some(copying) if copying.pending => {
                 copying.failed = true;
                 copying.revision = self.selection.revision();
             }
