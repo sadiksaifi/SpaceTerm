@@ -124,16 +124,16 @@ impl<L, C> ScrollbackCache<L, C> {
     /// Settles a page this cache asked for. A page still in flight can fill rows only for the
     /// current session and epoch. A page that starts later than asked shows the server discarded
     /// the rows before it. Rows the page fills that leave the cache at once, because `keep`
-    /// leaves no room for them, can be asked for again.
+    /// leaves no room for them, can be asked for again. Returns the positions the reply refused.
     pub(super) fn page(
         &mut self,
         request: PageRequest,
         page: Option<DecodedPage<L, C>>,
         keep: &[Range<u64>],
         focus: u64,
-    ) {
+    ) -> Vec<Range<u64>> {
         let Some(index) = self.in_flight.iter().position(|sent| *sent == request) else {
-            return;
+            return Vec::new();
         };
         self.in_flight.swap_remove(index);
         let abandoned = self
@@ -143,24 +143,26 @@ impl<L, C> ScrollbackCache<L, C> {
             .map(|index| self.abandoned.swap_remove(index))
             .is_some();
         if request.epoch != self.history.epoch {
-            return;
+            return Vec::new();
         }
         let Some((_, start, rows)) = page.filter(|(epoch, _, _)| *epoch == self.history.epoch)
         else {
-            if !abandoned {
-                self.refused.push(request.range());
+            if abandoned {
+                return Vec::new();
             }
-            return;
+            self.refused.push(request.range());
+            return vec![request.range()];
         };
         let delivered = start..start.saturating_add(rows.len() as u64);
-        self.refused
-            .extend(subtract(request.range(), std::slice::from_ref(&delivered)));
+        let refused = subtract(request.range(), std::slice::from_ref(&delivered));
+        self.refused.extend(refused.iter().cloned());
         if start > request.start && start > self.history.oldest {
             self.history.oldest = start.min(self.history.total);
             let oldest = self.history.oldest;
             self.rows.retain(|position, _| *position >= oldest);
         }
         self.insert(start, rows, keep, focus);
+        refused
     }
 
     /// Whether the server answered `position` without its row, so waiting for it is futile.

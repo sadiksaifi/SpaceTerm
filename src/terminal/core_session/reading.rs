@@ -380,12 +380,11 @@ impl PresentationHandle {
                 .copy_available
     }
 
-    /// The copy a pointer release or an earlier request left waiting for rows, or its failure.
-    /// A Selection made since is not copied.
+    /// The copy a pointer release or an earlier request left waiting for rows, or its failure,
+    /// once it settled.
     pub(super) fn take_deferred_copy(&self) -> CopyResult {
-        if self.reading_mapping().is_none() {
-            return Ok(None);
-        }
+        // A copy that settled stays this presentation's to take, even after its connection
+        // ended.
         self.local(|reading| {
             let copy = match reading.scrollback.take_settled_copy() {
                 CopyOutcome::Ready(copy) => Ok(Some(copy)),

@@ -1409,3 +1409,73 @@ fn a_copy_after_a_reconnect_asks_the_new_connection_for_its_rows() {
             .starts_with("line100\n")
     );
 }
+
+#[test]
+fn a_refusal_fails_a_pending_copy_even_when_new_history_follows() {
+    let mut core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (110, 7),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    for request in scrollback.requests() {
+        let refuse = request.start <= 100 && 100 < request.start + u64::from(request.rows);
+        scrollback.page(request, (!refuse).then(|| core.answer(request)).flatten());
+    }
+    // Output arrives before the worker asks whether the copy settled.
+    core.rows.push(("more".into(), false));
+    scrollback.screen(screen(&["$", "", "", ""], core.history()));
+    assert!(scrollback.copy_settled());
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Failed);
+}
+
+#[test]
+fn the_rows_in_view_are_asked_for_before_a_pending_copys() {
+    let core = Core::new(30_000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (20_000, 0),
+        end: (29_999, 7),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    assert!(scrollback.scroll_to(5_000));
+    let requests = scrollback.requests();
+    assert!(
+        requests.iter().any(
+            |request| (request.start..request.start + u64::from(request.rows)).contains(&5_000)
+        ),
+        "{requests:?}"
+    );
+}
+
+#[test]
+fn a_new_copy_request_drops_a_settled_copy_nobody_took() {
+    let core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (110, 7),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.copy_settled());
+    assert!(scrollback.select(None));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Nothing
+    );
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Nothing);
+}

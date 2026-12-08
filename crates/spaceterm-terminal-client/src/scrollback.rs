@@ -434,6 +434,8 @@ impl<S: Snapshot> Scrollback<S> {
     /// Copies the Selection. Missing rows are requested, and [`Self::copy_settled`] reports when
     /// the copy completes or fails. A failure is reported once; the next call starts over.
     pub fn copy(&mut self, options: SelectionCopyOptions) -> CopyOutcome {
+        // This request supersedes a copy that settled and was not taken.
+        self.settled_copy = None;
         let Some(screen) = self.screen.clone() else {
             return CopyOutcome::Nothing;
         };
@@ -461,8 +463,6 @@ impl<S: Snapshot> Scrollback<S> {
                 failed: false,
             });
         }
-        // This request supersedes a copy that settled and was not taken.
-        self.settled_copy = None;
         let copy = self.advance_copy();
         match &copy {
             CopyOutcome::Failed => self.copying = None,
@@ -613,8 +613,8 @@ impl<S: Snapshot> Scrollback<S> {
         self.settled_copy.take().unwrap_or(CopyOutcome::Nothing)
     }
 
-    /// Pages to ask the server for now: the rows a pending copy still needs first, then the
-    /// view's rows, then Find's. Only rows the cache keeps are asked for, so a page never pushes
+    /// Pages to ask the server for now: the view's rows first, then the rows a pending copy
+    /// still needs, then Find's. Only rows the cache keeps are asked for, so a page never pushes
     /// out a row another reader needs. At most four pages are ever in flight.
     pub fn requests(&mut self) -> Vec<PageRequest> {
         if self.alternate() || self.screen.is_none() {
@@ -624,11 +624,12 @@ impl<S: Snapshot> Scrollback<S> {
         let focus = self.focus();
         let keep = self.keep();
         let mut requests = Vec::new();
-        if let Some(copy) = &keep.copy {
-            requests.extend(self.cache.request(std::slice::from_ref(copy), copy.start));
-        }
+        // The rows on screen come first, so a long copy never leaves the view blank.
         if !self.view.following() {
             requests.extend(self.cache.request(std::slice::from_ref(&keep.view), focus));
+        }
+        if let Some(copy) = &keep.copy {
+            requests.extend(self.cache.request(std::slice::from_ref(copy), copy.start));
         }
         if self.warm {
             self.warm = false;
@@ -727,7 +728,19 @@ impl<S: Snapshot> Scrollback<S> {
         let focus = self.focus();
         let keep = self.keep();
         let oldest = self.cache.history().oldest;
-        self.cache.page(request, page, &keep.kept, focus);
+        let refused = self.cache.page(request, page, &keep.kept, focus);
+        // A refusal the copy waits on fails it now; a later frame with new history would
+        // forget the refusal and ask again.
+        if let Some(copying) = self.copying.as_mut().filter(|copying| copying.pending) {
+            let remaining = copying.builder.remaining();
+            let cache = &self.cache;
+            if refused.iter().any(|range| {
+                (range.start.max(remaining.start)..range.end.min(remaining.end))
+                    .any(|line| cache.get(line).is_none())
+            }) {
+                copying.failed = true;
+            }
+        }
         self.prune_placeholders();
         // A page that starts later than asked moved the oldest retained row.
         if self.cache.history().oldest != oldest {
