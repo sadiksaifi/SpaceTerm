@@ -298,16 +298,21 @@ impl Fixture {
         &self,
     ) -> std::thread::JoinHandle<Result<(), CoreError>> {
         let mut environment = self.environment(service(Refusing));
-        environment.transfers = Some(
-            crate::transfer::TransferHost::open(
-                &self.paths.uploads(),
-                Arc::new(crate::transfer::SystemClock),
-                Arc::new(crate::transfer::SystemSpace),
-                crate::transfer::Limits::default(),
-            )
-            .unwrap(),
-        );
-        self.serve_next_in(environment)
+        let transfers = crate::transfer::TransferHost::open(
+            &self.paths.uploads(),
+            Arc::new(crate::transfer::SystemClock),
+            Arc::new(crate::transfer::SystemSpace),
+            crate::transfer::Limits::default(),
+        )
+        .unwrap();
+        environment.transfers = Some(Arc::clone(&transfers));
+        let serving = self.serve_next_in(environment);
+        std::thread::spawn(move || {
+            let served = serving.join().unwrap();
+            // As a host does once its connections ended.
+            transfers.stop();
+            served
+        })
     }
     fn serve_next_in(
         &self,

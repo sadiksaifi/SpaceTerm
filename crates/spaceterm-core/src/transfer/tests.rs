@@ -83,6 +83,11 @@ impl Fixture {
     }
 
     fn with(limits: Limits) -> Self {
+        Self::on(limits, None)
+    }
+
+    /// A host that reads its filesystems from `system`, or from the test's own table.
+    fn on(limits: Limits, system: Option<Arc<dyn FreeSpace>>) -> Self {
         let scratch = Scratch::new();
         let clock = Arc::new(TestClock(Mutex::new(SystemTime::now())));
         let space = Arc::new(TestSpace {
@@ -92,7 +97,7 @@ impl Fixture {
         let host = TransferHost::open(
             &scratch.0.join("uploads"),
             Arc::clone(&clock) as _,
-            Arc::clone(&space) as _,
+            system.unwrap_or_else(|| Arc::clone(&space) as _),
             limits,
         )
         .unwrap();
@@ -965,6 +970,50 @@ fn a_file_crosses_filesystems_through_a_temporary_copy() {
     let metadata = std::fs::metadata(parent.join("moved")).unwrap();
     assert_eq!(metadata.permissions().mode() & 0o7777, 0o640);
     assert_eq!(metadata.mtime(), 1_700_000_000);
+}
+
+#[test]
+fn the_system_reports_the_filesystem_of_a_directory_and_its_room() {
+    let scratch = Scratch::new();
+    let directory = std::fs::File::open(&scratch.0).unwrap();
+    let space = SystemSpace.space(directory.as_fd()).unwrap();
+    assert_eq!(
+        space.filesystem,
+        std::fs::metadata(&scratch.0).unwrap().dev()
+    );
+    assert!(space.total > 0);
+    assert!(space.available <= space.total);
+}
+
+/// On Linux `/dev/shm` is a filesystem of its own, so a file placed there from Upload Staging
+/// crosses filesystems for real, read from the system and not from a table.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_crosses_real_filesystems_through_a_temporary_copy() {
+    let fixture = Fixture::on(Limits::default(), Some(Arc::new(SystemSpace)));
+    let shared = Path::new("/dev/shm");
+    let device = |path: &Path| std::fs::metadata(path).map(|metadata| metadata.dev()).ok();
+    if device(shared).is_none() || device(shared) == device(&fixture.uploads()) {
+        eprintln!("skipped: /dev/shm is no second filesystem here");
+        return;
+    }
+    let parent = Scratch(shared.join(format!(
+        "spaceterm-transfer-{:x}",
+        u128::from_ne_bytes(random().unwrap())
+    )));
+    std::fs::create_dir(&parent.0).unwrap();
+    let client = caller(1, 1);
+    let bytes = content(17, 3_000_000);
+    let files: [(&str, &[u8]); 2] = [("crossed", &bytes), ("tree/second", b"second")];
+    let committed = fixture.upload_all(&client, to(&parent.0, IfExists::Refuse), &files);
+    assert_eq!(committed.statuses, [EntryStatus::Placed; 2]);
+    assert_eq!(std::fs::read(parent.0.join("crossed")).unwrap(), bytes);
+    assert_eq!(
+        std::fs::read(parent.0.join("tree/second")).unwrap(),
+        b"second"
+    );
+    assert_eq!(names(&parent.0), ["crossed", "tree", "tree/second"]);
+    assert_eq!(fixture.partials(), [] as [&str; 0]);
 }
 
 #[test]
