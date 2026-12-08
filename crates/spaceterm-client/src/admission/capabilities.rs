@@ -24,6 +24,8 @@ impl Admissions {
         match lane {
             Lane::Work => self.work = Some(outcome),
             Lane::Service => self.service = Some(outcome),
+            // A data stream changes no capability.
+            Lane::Transfer => return,
         }
         if let Some(core) = core {
             self.core = Some(core.clone());

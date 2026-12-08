@@ -269,6 +269,7 @@ fn read(operation: Operation, cancelled: &AtomicBool) -> Result<Value, Error> {
                 truncated: listing.truncated,
             })
         }
+        Operation::Entries { .. } => Err(Error::Unavailable),
     }
 }
 /// Cancellation never removes created parents, even if the result is no longer observed.

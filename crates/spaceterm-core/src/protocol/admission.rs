@@ -248,6 +248,10 @@ fn admit_core_transport(
         client,
     })?;
     let selected = negotiated.map_err(CoreError::IncompatibleProtocol)?;
+    // No Transfer runs here yet, so a data stream has nothing to join.
+    if hello.lane == Lane::Transfer {
+        return Err(CoreError::Unsupported);
+    }
     if hello.lane == Lane::Service {
         stream.admitted();
         return Ok(Admission::Service(AdmittedLane {
@@ -389,6 +393,21 @@ mod tests {
         );
         assert_eq!(admitted.status.work, version::WORK);
         assert_eq!(admitted.offered, Lane::Work.offered());
+    }
+
+    /// A Transfer lane Hello negotiates the work protocol. With no Transfer to join, the Core
+    /// admits it neither as a data stream nor as a work connection.
+    #[test]
+    fn a_transfer_lane_negotiates_the_work_protocol_and_is_never_admitted_as_work() {
+        let (client, admitted) = admit(Lane::Transfer, &Lane::Transfer.offered(), versions());
+        assert_eq!(
+            client,
+            Ok(Negotiated {
+                selected: version::WORK,
+                core: versions()
+            })
+        );
+        assert_eq!(admitted.err(), Some(CoreError::Unsupported));
     }
 
     /// A client one major ahead still speaks the Core's major, at the lower of the two minors.

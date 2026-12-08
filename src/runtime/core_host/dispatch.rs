@@ -1580,9 +1580,11 @@ impl<H: HostCommands> Served<H> {
             Operation::Shutdown => body(self.command(peer, Request::Shutdown)),
             // Scrollback pages reply from the terminal worker. Direct-network administration never
             // reaches the service.
+            // The connection answers Transfers itself, on work 3.2 and later.
             Operation::ScrollbackPage { .. }
             | Operation::Direct(_)
-            | Operation::Sessions { .. } => Err(Refusal::Unsupported),
+            | Operation::Sessions { .. }
+            | Operation::Transfer(_) => Err(Refusal::Unsupported),
             Operation::Observe {
                 channel,
                 pane,

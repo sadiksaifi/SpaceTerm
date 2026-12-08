@@ -117,6 +117,8 @@ pub enum Operation {
     /// A client sends it for an interaction that never reaches SpaceTerm Core, such as scrolling
     /// its Scrollback Cache. A channel claimed without a size never becomes Active.
     Activate { channel: Channel },
+    /// One Transfer request (ADR 0070), replied `ReplyBody::Transfer`. Work 3.2 and later only.
+    Transfer(crate::transfer::Request),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -149,6 +151,7 @@ pub enum ReplyBody {
     /// The live Terminal Session IDs, for `Operation::Sessions`.
     Sessions(Vec<crate::hierarchy::Id>),
     PanePreviews(Vec<super::preview::PanePreview>),
+    Transfer(Result<crate::transfer::Reply, crate::transfer::Error>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -272,7 +275,20 @@ impl Operation {
             Self::PanePreviews { panes } | Self::PanePreviewsWithPalette { panes } => {
                 super::preview::validate_request(panes)
             }
+            Self::DirectoryRead(directories::Operation::Entries { path }) => path.validate(),
+            Self::Transfer(request) => request.validate(),
             _ => Ok(()),
+        }
+    }
+
+    /// Whether a connection whose admission selected `selected` carries this operation. A client
+    /// never sends one it doesn't, and SpaceTerm Core treats one as a protocol violation.
+    pub fn supported_at(&self, selected: super::version::ProtocolVersion) -> bool {
+        match self {
+            Self::Transfer(_) | Self::DirectoryRead(directories::Operation::Entries { .. }) => {
+                super::version::transfers(selected)
+            }
+            _ => true,
         }
     }
 
@@ -292,16 +308,20 @@ impl Operation {
 impl ReplyBody {
     /// Bulk replies travel at L2 in chunks of at most [`limits::BULK_CHUNK_BYTES`].
     pub fn bulk(&self) -> bool {
-        matches!(
-            self,
-            Self::Page(_) | Self::Graphics(_) | Self::PanePreviews(_)
-        )
+        match self {
+            Self::Page(_) | Self::Graphics(_) | Self::PanePreviews(_) => true,
+            Self::Directory(Ok(directories::Value::Entries { .. })) => true,
+            Self::Transfer(Ok(reply)) => reply.bulk(),
+            _ => false,
+        }
     }
 
     pub fn validate(&self) -> Result<(), Fatal> {
         match self {
             Self::Page(page) => page.validate(),
             Self::PanePreviews(previews) => super::preview::validate_reply(previews),
+            Self::Directory(Ok(value)) => directories::validate(value),
+            Self::Transfer(Ok(reply)) => reply.validate(),
             _ => Ok(()),
         }
     }

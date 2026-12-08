@@ -604,6 +604,14 @@ impl CoreLink {
                 self.fail(LinkError::Goodbye(fatal));
                 return Err(LinkError::Goodbye(fatal));
             }
+            // No Transfer runs on this link yet, so no one follows its progress. A Core that
+            // pushes progress on a connection that lacks Transfers broke the protocol.
+            CoreMessage::TransferProgress(_) => {
+                if !crate::protocol::version::transfers(self.lock().selected_work()) {
+                    self.fail(LinkError::Violation);
+                    return Err(LinkError::Violation);
+                }
+            }
         }
         Ok(())
     }
@@ -735,6 +743,16 @@ impl CoreLink {
 }
 
 impl State {
+    /// The work version this link's admission selected, or the first minor of this build's work
+    /// major before its owner recorded one.
+    fn selected_work(&self) -> crate::protocol::version::ProtocolVersion {
+        self.work
+            .unwrap_or(crate::protocol::version::ProtocolVersion {
+                major: crate::protocol::version::WORK.major,
+                minor: 0,
+            })
+    }
+
     fn remove_channel(&mut self, id: Channel) -> Option<ChannelState> {
         let channel = self.channels.get_mut(&id)?;
         let remaining = std::mem::take(&mut channel.input)

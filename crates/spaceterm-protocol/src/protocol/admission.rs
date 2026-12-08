@@ -35,11 +35,15 @@ pub struct Hello {
 }
 
 /// What an admitted connection carries. Each lane negotiates its own protocol version: the work
-/// protocol or the service lane.
+/// protocol or the service lane. The Transfer lane negotiates the work protocol.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Lane {
     Work,
     Service,
+    /// One account-local data stream of a Transfer (ADR 0070). A client opens it only to a Core
+    /// whose work admission selected a version with [`version::transfers`]. Older Cores can't
+    /// read this Hello.
+    Transfer,
 }
 
 impl Lane {
@@ -47,7 +51,7 @@ impl Lane {
     /// previous major when one exists.
     pub fn offered(self) -> Vec<ProtocolVersion> {
         let (current, previous) = match self {
-            Self::Work => (version::WORK, version::PREVIOUS_WORK),
+            Self::Work | Self::Transfer => (version::WORK, version::PREVIOUS_WORK),
             Self::Service => (version::SERVICE, version::PREVIOUS_SERVICE),
         };
         std::iter::once(current).chain(previous).collect()
@@ -90,7 +94,7 @@ impl CoreVersions {
     /// The version the Core listens with on `lane`.
     pub fn of(&self, lane: Lane) -> ProtocolVersion {
         match lane {
-            Lane::Work => self.work,
+            Lane::Work | Lane::Transfer => self.work,
             Lane::Service => self.service,
         }
     }

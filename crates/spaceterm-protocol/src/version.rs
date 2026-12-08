@@ -13,6 +13,7 @@ pub struct ProtocolVersion {
 /// This build's work protocol version. Work 3.0 lets every client use every Pane and sizes each
 /// Terminal Session by its Active Client under ADR 0069. It carries everything work 2.1 had and
 /// replaces work 2 in place. Work 3.1 adds the spacer-head cells of [`MINOR_SPACER_HEADS`].
+/// Work 3.2 will add the Transfers of [`MINOR_TRANSFERS`].
 pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 1 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
@@ -80,6 +81,17 @@ pub fn spacer_heads(selected: ProtocolVersion) -> bool {
         || (selected.major == WORK.major && selected.minor >= MINOR_SPACER_HEADS)
 }
 
+/// Work minor that carries Transfers under ADR 0070: `Operation::Transfer`, `ReplyBody::Transfer`,
+/// `CoreMessage::TransferProgress`, the data stream header kinds, `Lane::Transfer` and the
+/// `Entries` directory read. A sender never sends them on an older connection.
+pub const MINOR_TRANSFERS: u16 = 2;
+
+/// Whether a work connection at `selected` carries Transfers.
+pub fn transfers(selected: ProtocolVersion) -> bool {
+    selected.major > WORK.major
+        || (selected.major == WORK.major && selected.minor >= MINOR_TRANSFERS)
+}
+
 /// Service minor that adds the Stop grant.
 pub const MINOR_IDLE_RESTART: u16 = 3;
 
@@ -104,6 +116,15 @@ mod tests {
         assert_eq!(negotiate(&[v(2, 3), v(1, 7)], v(2, 1)), Ok(v(2, 1)));
         assert_eq!(negotiate(&[v(2, 3), v(1, 7)], v(2, 5)), Ok(v(2, 3)));
         assert_eq!(negotiate(&[v(2, 3), v(1, 7)], v(1, 9)), Ok(v(1, 7)));
+    }
+
+    #[test]
+    fn only_work_3_2_and_later_carry_transfers() {
+        assert!(!transfers(v(3, 0)));
+        assert!(!transfers(v(3, 1)));
+        assert!(transfers(v(3, 2)));
+        assert!(transfers(v(3, 7)));
+        assert!(!transfers(v(2, 9)));
     }
 
     #[test]

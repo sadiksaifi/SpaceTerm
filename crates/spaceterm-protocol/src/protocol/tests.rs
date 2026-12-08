@@ -1363,3 +1363,564 @@ fn the_detailed_snapshot_has_the_service_lane_field_order() {
         .unwrap();
     assert!(matches!(decoded, CoreMessage::DetailedUpdateFacts(found) if *found == snapshot));
 }
+
+fn transfer(transfer: crate::transfer::Request) -> ClientMessage {
+    request(Operation::Transfer(transfer))
+}
+
+/// Decodes one whole client frame, as SpaceTerm Core does.
+fn decode_client(bytes: &[u8]) -> Result<Option<ClientMessage>, DecodeError> {
+    Assembler::default().client(RawFrame::parse(bytes).unwrap())
+}
+
+/// Work 3.2's Transfer bytes, derived by hand from postcard's rules: varint lengths and indices,
+/// zigzag signed integers, fixed-width arrays, and each open kind as a tag and a length-prefixed
+/// body.
+#[test]
+fn transfer_messages_have_frozen_wire_bytes() {
+    use crate::transfer::*;
+    assert_eq!(
+        client_bytes(&transfer(Request::Capabilities)),
+        [0, 0, 0, 4, 0x01, 7, 26, 0]
+    );
+    let upload = transfer(Request::Upload(Upload {
+        destination: Destination::Path {
+            path: MachinePath(b"/t".to_vec()),
+            if_exists: IfExists::Replace,
+        },
+        entries: vec![Entry {
+            path: EntryPath(b"d".to_vec()),
+            kind: EntryKind::Directory {
+                mode: 0o755,
+                mtime: Mtime {
+                    seconds: 1,
+                    nanos: 2,
+                },
+            },
+        }],
+        more: false,
+    }));
+    let mut expected = vec![0, 0, 0, 33, 0x01, 7, 26, 1]; // header, id, Transfer, Upload
+    expected.extend_from_slice(b"\x04path\x04\x02/t\x01"); // tag "path", body: "/t", Replace
+    expected.extend_from_slice(b"\x01\x01d"); // one entry at "d"
+    expected.extend_from_slice(b"\x09directory\x04\xed\x03\x02\x02"); // 0o755, 1 s, 2 ns
+    expected.push(0); // no more entries
+    assert_eq!(client_bytes(&upload), expected);
+    assert_eq!(
+        client_bytes(&transfer(Request::Pull {
+            transfer: TransferId([3; 16]),
+            entry: 2,
+            offset: 300,
+        }))[..8],
+        [0, 0, 0, 23, 0x01, 7, 26, 5]
+    );
+
+    assert_eq!(
+        core_bytes(&reply(ReplyBody::Transfer(Ok(Reply::Cancelled)))),
+        [0, 0, 0, 6, 0x41, 7, 0, 12, 0, 5]
+    );
+    assert_eq!(
+        core_bytes(&reply(ReplyBody::Transfer(Err(Error::UploadInProgress)))),
+        [0, 0, 0, 6, 0x41, 7, 0, 12, 1, 2]
+    );
+    let plans = core_bytes(&reply(ReplyBody::Transfer(Ok(Reply::Planned {
+        transfer: TransferId([1; 16]),
+        plans: vec![EntryPlan {
+            entry: 4,
+            plan: Plan::Have,
+            stopped: Some(Error::IntegrityFailed),
+        }],
+    }))));
+    assert_eq!(plans[..9], [0, 0, 0, 27, 0x41, 7, 0, 12, 0]);
+    assert_eq!(plans[9], 1, "Planned");
+    assert_eq!(
+        plans[26..],
+        [1, 4, 1, 1, 1],
+        "entry 4, Have, IntegrityFailed"
+    );
+
+    let mut progress = vec![0, 0, 0, 22, 0x4e];
+    progress.extend_from_slice(&[1; 16]);
+    progress.extend_from_slice(&[1, 0, 0xac, 0x02, 1]); // entry 0, 300 bytes, Verifying
+    assert_eq!(
+        core_bytes(&CoreMessage::TransferProgress(Box::new(Progress {
+            transfer: TransferId([1; 16]),
+            entries: vec![EntryProgress {
+                entry: 0,
+                confirmed: 300,
+                phase: Phase::Verifying,
+            }],
+        }))),
+        progress
+    );
+
+    let header = StreamHeader {
+        stream: StreamToken([2; 16]),
+        offset: 300,
+    };
+    for kind in [Kind::UploadStream, Kind::DownloadStream] {
+        let mut expected = vec![0, 0, 0, 19, kind as u8];
+        expected.extend_from_slice(&[2; 16]);
+        expected.extend_from_slice(&[0xac, 0x02]);
+        assert_eq!(
+            super::frame::encode_stream_header(kind, &header).unwrap(),
+            expected
+        );
+    }
+    assert_eq!(
+        (Kind::UploadStream as u8, Kind::DownloadStream as u8),
+        (0x0b, 0x4f)
+    );
+
+    assert_eq!(
+        client_bytes(&request(Operation::DirectoryRead(
+            directories::Operation::Entries {
+                path: MachinePath(b"/a".to_vec())
+            }
+        ))),
+        [0, 0, 0, 7, 0x01, 7, 12, 5, 2, b'/', b'a']
+    );
+    assert_eq!(
+        core_bytes(&reply(ReplyBody::Directory(Ok(
+            directories::Value::Entries {
+                entries: vec![directories::DirectoryEntry {
+                    name: b"a".to_vec(),
+                    kind: directories::EntryType::Symlink { directory: true },
+                }],
+                truncated: false,
+            }
+        )))),
+        [0, 0, 0, 12, 0x42, 7, 0, 5, 0, 3, 1, 1, b'a', 2, 1, 0],
+        "a listing travels as a bulk reply"
+    );
+}
+
+#[test]
+fn every_transfer_message_round_trips() {
+    use crate::transfer::*;
+    let id = TransferId([1; 16]);
+    let mtime = Mtime {
+        seconds: -1,
+        nanos: 999_999_999,
+    };
+    let entries = vec![
+        Entry {
+            path: EntryPath(b"a.png".to_vec()),
+            kind: EntryKind::File {
+                size: 3,
+                hash: Hash::from_blake3(&[7; 32]),
+                mode: 0o644,
+                mtime,
+            },
+        },
+        Entry {
+            path: EntryPath(b"dir".to_vec()),
+            kind: EntryKind::Directory { mode: 0o700, mtime },
+        },
+        Entry {
+            path: EntryPath(b"dir/link".to_vec()),
+            kind: EntryKind::Symlink {
+                target: LinkTarget(b"../a.png".to_vec()),
+            },
+        },
+        Entry {
+            path: EntryPath(b"dir/pipe".to_vec()),
+            kind: EntryKind::Unknown(Tag::new("fifo")),
+        },
+    ];
+    let requests = [
+        Request::Capabilities,
+        Request::Upload(Upload {
+            destination: Destination::Staging {
+                owner: Owner::Pane([2; 32]),
+            },
+            entries: entries.clone(),
+            more: true,
+        }),
+        Request::Upload(Upload {
+            destination: Destination::Staging {
+                owner: Owner::Client,
+            },
+            entries: Vec::new(),
+            more: false,
+        }),
+        Request::Upload(Upload {
+            destination: Destination::Path {
+                path: MachinePath(b"/home/a/\xff".to_vec()),
+                if_exists: IfExists::Refuse,
+            },
+            entries: Vec::new(),
+            more: false,
+        }),
+        Request::Upload(Upload {
+            destination: Destination::Unknown(Tag::new("cloud")),
+            entries: Vec::new(),
+            more: false,
+        }),
+        Request::Download(Download {
+            paths: vec![MachinePath(b"/var/log".to_vec())],
+            recurse: true,
+        }),
+        Request::Append {
+            transfer: id,
+            entries,
+            more: false,
+        },
+        Request::Resume { transfer: id },
+        Request::Pull {
+            transfer: id,
+            entry: 1,
+            offset: u64::MAX,
+        },
+        Request::Commit { transfer: id },
+        Request::Cancel { transfer: id },
+    ];
+    for request in requests {
+        let message = transfer(request.clone());
+        client_round_trip(message.clone());
+        let Some(ClientMessage::Request(decoded)) = decode_client(&client_bytes(&message)).unwrap()
+        else {
+            panic!("a request decodes as a request");
+        };
+        assert!(matches!(decoded.operation, Operation::Transfer(ref back) if *back == request));
+    }
+
+    let stream = StreamToken([5; 16]);
+    let replies = [
+        Reply::Capabilities(Capabilities {
+            directions: vec![Tag::new(tags::TO_CORE), Tag::new(tags::FROM_CORE)],
+            destinations: vec![Tag::new(tags::STAGING), Tag::new(tags::PATH)],
+            hashes: vec![Tag::new(tags::BLAKE3)],
+            entries: vec![
+                Tag::new(tags::FILE),
+                Tag::new(tags::DIRECTORY),
+                Tag::new(tags::SYMLINK),
+            ],
+            parallel_streams: 4,
+            max_transfers: 16,
+            max_entries: 100_000,
+            max_manifest_bytes: 8 << 20,
+            staged_retention_seconds: 604_800,
+            partial_retention_seconds: 86_400,
+        }),
+        Reply::Planned {
+            transfer: id,
+            plans: vec![
+                EntryPlan {
+                    entry: 0,
+                    plan: Plan::Need { offset: 9, stream },
+                    stopped: None,
+                },
+                EntryPlan {
+                    entry: 3,
+                    plan: Plan::Have,
+                    stopped: Some(Error::Unavailable),
+                },
+            ],
+        },
+        Reply::Manifest {
+            transfer: id,
+            entries: vec![
+                SourceEntry {
+                    root: 0,
+                    path: None,
+                    kind: SourceKind::Directory { mode: 0o755, mtime },
+                },
+                SourceEntry {
+                    root: 0,
+                    path: Some(EntryPath(b"f".to_vec())),
+                    kind: SourceKind::File {
+                        size: 1,
+                        mode: 0o600,
+                        mtime,
+                        source: SourceToken([6; 16]),
+                        stream,
+                    },
+                },
+                SourceEntry {
+                    root: 1,
+                    path: None,
+                    kind: SourceKind::Symlink {
+                        target: LinkTarget(b"/etc".to_vec()),
+                    },
+                },
+                SourceEntry {
+                    root: 1,
+                    path: Some(EntryPath(b"x".to_vec())),
+                    kind: SourceKind::Unknown(Tag::new("door")),
+                },
+            ],
+        },
+        Reply::Pulled {
+            hash: Hash::from_blake3(&[1; 32]),
+        },
+        Reply::Committed(Committed {
+            roots: vec![Root {
+                entry: 0,
+                path: MachinePath(b"/home/a/.local/state/x".to_vec()),
+            }],
+            statuses: vec![
+                EntryStatus::Placed,
+                EntryStatus::Existed,
+                EntryStatus::NotPlaced,
+                EntryStatus::Failed(Error::NotPermitted),
+            ],
+        }),
+        Reply::Cancelled,
+    ];
+    for reply_value in replies {
+        core_round_trip(reply(ReplyBody::Transfer(Ok(reply_value))));
+    }
+    for (index, error) in [
+        Error::InsufficientSpace,
+        Error::IntegrityFailed,
+        Error::UploadInProgress,
+        Error::DestinationExists,
+        Error::ParentMissing,
+        Error::NotADirectory,
+        Error::NotPermitted,
+        Error::SourceChanged,
+        Error::Unsupported,
+        Error::Cancelled,
+        Error::NotFound,
+        Error::InvalidEntry,
+        Error::Capacity,
+        Error::Unavailable,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let wire = core_bytes(&reply(ReplyBody::Transfer(Err(error))));
+        assert_eq!(wire[9], index as u8, "{error:?} keeps its index");
+        core_round_trip(reply(ReplyBody::Transfer(Err(error))));
+    }
+    for phase in [Phase::Receiving, Phase::Verifying, Phase::Finishing] {
+        core_round_trip(CoreMessage::TransferProgress(Box::new(Progress {
+            transfer: id,
+            entries: vec![EntryProgress {
+                entry: 1,
+                confirmed: 2,
+                phase,
+            }],
+        })));
+    }
+    for kind in [
+        directories::EntryType::File,
+        directories::EntryType::Directory,
+        directories::EntryType::Symlink { directory: false },
+        directories::EntryType::Other,
+    ] {
+        core_round_trip(reply(ReplyBody::Directory(Ok(
+            directories::Value::Entries {
+                entries: vec![directories::DirectoryEntry {
+                    name: b"\xff".to_vec(),
+                    kind,
+                }],
+                truncated: true,
+            },
+        ))));
+    }
+}
+
+/// A kind this build doesn't know decodes as `Unknown`, so SpaceTerm Core can refuse it with a
+/// typed error instead of ending the connection. A known kind's body must decode whole.
+#[test]
+fn unknown_transfer_kinds_decode_and_malformed_known_ones_do_not() {
+    use crate::transfer::*;
+    let mut bytes = vec![0, 0, 0, 0, 0x01, 7, 26, 1]; // header, id, Transfer, Upload
+    bytes.extend_from_slice(b"\x05cloud\x03\x01\x02\x03"); // a destination from a newer build
+    bytes.extend_from_slice(b"\x01\x01x\x04fifo\x00"); // one entry of an unknown kind
+    bytes.push(0);
+    let length = (bytes.len() - 4) as u32;
+    bytes[..4].copy_from_slice(&length.to_be_bytes());
+    let Some(ClientMessage::Request(decoded)) = decode_client(&bytes).unwrap() else {
+        panic!("an unknown kind still decodes");
+    };
+    let Operation::Transfer(Request::Upload(upload)) = decoded.operation else {
+        panic!("an upload decodes as an upload");
+    };
+    assert_eq!(upload.destination, Destination::Unknown(Tag::new("cloud")));
+    assert_eq!(upload.entries[0].kind, EntryKind::Unknown(Tag::new("fifo")));
+
+    let frame = |destination: &[u8]| {
+        let mut bytes = vec![0, 0, 0, 0, 0x01, 7, 26, 1];
+        bytes.extend_from_slice(destination);
+        bytes.extend_from_slice(&[0, 0]); // no entries, no more
+        let length = (bytes.len() - 4) as u32;
+        bytes[..4].copy_from_slice(&length.to_be_bytes());
+        bytes
+    };
+    assert!(decode_client(&frame(b"\x04path\x04\x02/t\x01")).is_ok());
+    assert_eq!(
+        decode_client(&frame(b"\x04path\x05\x02/t\x01\x00")).unwrap_err(),
+        DecodeError::Malformed,
+        "a known body has no bytes left over"
+    );
+    assert_eq!(
+        decode_client(&frame(b"\x04path\x01\x02")).unwrap_err(),
+        DecodeError::Malformed,
+        "a known body decodes whole"
+    );
+    assert_eq!(
+        decode_client(&frame(b"\x04Path\x00")).unwrap_err(),
+        DecodeError::OutOfBounds,
+        "a tag is lowercase letters, digits and underscores"
+    );
+}
+
+/// The protocol bounds bytes only. Content such as `..` or a relative Machine path decodes, and
+/// SpaceTerm Core refuses it with a typed error.
+#[test]
+fn transfer_validation_bounds_bytes_and_leaves_content_to_typed_errors() {
+    use crate::transfer::*;
+    let upload = |path: Vec<u8>, kind: EntryKind| {
+        transfer(Request::Upload(Upload {
+            destination: Destination::Path {
+                path: MachinePath(b"relative".to_vec()),
+                if_exists: IfExists::Refuse,
+            },
+            entries: vec![Entry {
+                path: EntryPath(path),
+                kind,
+            }],
+            more: false,
+        }))
+    };
+    let directory = EntryKind::Directory {
+        mode: 0,
+        mtime: Mtime {
+            seconds: 0,
+            nanos: 0,
+        },
+    };
+    assert!(
+        decode_client(&client_bytes(&upload(
+            b"../../etc".to_vec(),
+            directory.clone()
+        )))
+        .is_ok()
+    );
+    let file = |hash: String| EntryKind::File {
+        size: 0,
+        hash: Hash(hash),
+        mode: 0,
+        mtime: Mtime {
+            seconds: 0,
+            nanos: 0,
+        },
+    };
+    assert!(
+        decode_client(&client_bytes(&upload(
+            b"a".to_vec(),
+            file("sha1:00".into())
+        )))
+        .is_ok()
+    );
+    for refused in [
+        upload(vec![b'a'; limits::MAX_PATH_BYTES + 1], directory.clone()),
+        upload(b"a".to_vec(), file("b".repeat(MAX_HASH_BYTES + 1))),
+        upload(
+            b"a".to_vec(),
+            EntryKind::Symlink {
+                target: LinkTarget(vec![b'a'; limits::MAX_PATH_BYTES + 1]),
+            },
+        ),
+        upload(b"a".to_vec(), EntryKind::Unknown(Tag::new(&"a".repeat(33)))),
+        upload(b"a".to_vec(), EntryKind::Unknown(Tag::new(""))),
+        transfer(Request::Download(Download {
+            paths: vec![MachinePath(vec![b'/'; limits::MAX_PATH_BYTES + 1])],
+            recurse: false,
+        })),
+        request(Operation::DirectoryRead(directories::Operation::Entries {
+            path: MachinePath(vec![b'/'; limits::MAX_PATH_BYTES + 1]),
+        })),
+    ] {
+        assert_eq!(
+            decode_client(&client_bytes(&refused)).unwrap_err(),
+            DecodeError::OutOfBounds
+        );
+    }
+
+    let listing = |rows: usize, name: usize| {
+        let wire = encode_core(&reply(ReplyBody::Directory(Ok(
+            directories::Value::Entries {
+                entries: vec![
+                    directories::DirectoryEntry {
+                        name: vec![b'a'; name],
+                        kind: directories::EntryType::File,
+                    };
+                    rows
+                ],
+                truncated: true,
+            },
+        ))))
+        .unwrap();
+        let mut assembler = Assembler::default();
+        let mut decoded = Ok(None);
+        for frame in &wire.frames {
+            decoded = assembler.core(RawFrame::parse(frame).unwrap());
+        }
+        decoded.map(|message| message.is_some())
+    };
+    assert_eq!(listing(directories::MAX_ENTRY_ROWS, 1), Ok(true));
+    assert_eq!(
+        listing(directories::MAX_ENTRY_ROWS + 1, 1),
+        Err(DecodeError::OutOfBounds)
+    );
+    assert_eq!(
+        listing(2, directories::MAX_ENTRIES_BYTES / 2 + 1),
+        Err(DecodeError::OutOfBounds)
+    );
+}
+
+/// A data stream's header is its own frame, never a work message, and the item's raw bytes
+/// start right after it.
+#[test]
+fn stream_headers_decode_only_on_data_streams() {
+    use super::frame::{decode_stream_header, encode_stream_header};
+    use crate::transfer::{StreamHeader, StreamToken};
+    let header = StreamHeader {
+        stream: StreamToken([2; 16]),
+        offset: 7,
+    };
+    let mut stream = encode_stream_header(Kind::UploadStream, &header).unwrap();
+    let used = stream.len();
+    stream.extend_from_slice(b"raw bytes");
+    for partial in 0..used {
+        assert_eq!(
+            decode_stream_header(Kind::UploadStream, &stream[..partial]),
+            Ok(None)
+        );
+    }
+    assert_eq!(
+        decode_stream_header(Kind::UploadStream, &stream),
+        Ok(Some((header, used)))
+    );
+    assert_eq!(
+        decode_stream_header(Kind::DownloadStream, &stream),
+        Err(DecodeError::Malformed),
+        "each direction has its own kind"
+    );
+    assert_eq!(
+        decode_stream_header(Kind::UploadStream, &[0, 0, 1, 2, 0x0b]),
+        Err(DecodeError::Oversized),
+        "a header is bounded before its body arrives"
+    );
+    assert_eq!(
+        encode_stream_header(Kind::Request, &header),
+        Err(super::frame::EncodeError::Unencodable)
+    );
+
+    let upload = RawFrame::parse(&stream[..used]).unwrap();
+    assert_eq!(
+        Assembler::default().client(upload).unwrap_err(),
+        DecodeError::WrongDirection,
+        "a header on a work connection is a violation"
+    );
+    let download =
+        RawFrame::parse(&encode_stream_header(Kind::DownloadStream, &header).unwrap()).unwrap();
+    assert_eq!(
+        Assembler::default().core(download).unwrap_err(),
+        DecodeError::WrongDirection
+    );
+}
