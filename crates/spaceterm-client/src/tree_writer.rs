@@ -1,0 +1,779 @@
+//! Tree-safe filesystem writes below one root directory, under ADR 0070.
+//!
+//! A manifest is untrusted input on both sides of a Transfer: SpaceTerm Core places what a client
+//! uploads, and a client places what SpaceTerm Core lets it download. A [`TreeWriter`] places
+//! files, directories and symlinks named by manifest paths below one root, and never writes
+//! outside it:
+//!
+//! - Every path is relative, and no component is empty, `.` or `..` ([`EntryPath::components`]).
+//! - No path repeats, no entry lies below an entry that is not a directory, and a directory is
+//!   named before the entries below it ([`Claims`]).
+//! - Every folder is opened relative to its parent's descriptor without following links, so a
+//!   symlink among an entry's ancestors is refused, also one planted while the writer runs.
+//! - A file is written under a short temporary name beside its destination, synced, given its
+//!   mode and modification time, and then renamed into place, so it never appears half-written.
+//!   A symlink is placed the same way.
+//! - [`IfExists::Refuse`] never replaces what exists. [`IfExists::Replace`] replaces a symlink
+//!   itself, never its target.
+//! - Modes lose setuid and setgid, and ownership is never set.
+//!
+//! How to write one tree:
+//!
+//! 1. [`TreeWriter::open`] the root, or wrap a directory with [`TreeWriter::new`].
+//! 2. For each entry, a directory before the entries below it: [`TreeWriter::directory`],
+//!    [`TreeWriter::symlink`], or for a file
+//!    [`TreeWriter::stage`], write its bytes to [`Staged::file`], then [`TreeWriter::place`].
+//!    A file that already lies in another directory of the same filesystem moves in with
+//!    [`TreeWriter::adopt`].
+//! 3. [`TreeWriter::finish`], which gives each directory its mode and modification time.
+//!
+//! Failures are typed [`Error`]s and never carry a path. This module only needs a Unix system
+//! with the `*at` calls, so it builds for iOS and Android too.
+use crate::transfer::{EntryPath, Error, IfExists, LinkTarget, Mtime};
+use std::collections::{HashMap, HashSet};
+use std::ffi::{CStr, CString};
+use std::fs::File;
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Mode bits a placed file keeps: permissions, without setuid, setgid and the sticky bit.
+const FILE_MODE: u32 = 0o777;
+/// Mode bits a placed directory keeps: permissions and the sticky bit, without setuid and setgid.
+const DIRECTORY_MODE: u32 = 0o1777;
+
+/// The manifest rules that need no filesystem: no path repeats, and no entry lies below an entry
+/// that is not a directory. SpaceTerm Core checks an upload's manifest with it when the upload
+/// opens, and a [`TreeWriter`] checks every path it is given.
+#[derive(Default)]
+pub struct Claims {
+    /// Each claimed path, and whether it is a directory.
+    entries: HashMap<Vec<u8>, bool>,
+    /// Every ancestor of a claimed path.
+    parents: HashSet<Vec<u8>>,
+}
+
+impl Claims {
+    /// Claims `path` for one entry. [`Error::InvalidEntry`] when the path breaks a rule of
+    /// [`EntryPath::components`], repeats a claimed path, lies below a claimed entry that is
+    /// not a directory, or is claimed after an entry below it. So a manifest names a directory
+    /// before the entries below it, or not at all.
+    pub fn claim(&mut self, path: &EntryPath, directory: bool) -> Result<(), Error> {
+        let components = path.components()?;
+        if self.entries.contains_key(path.0.as_slice()) || self.parents.contains(path.0.as_slice())
+        {
+            return Err(Error::InvalidEntry);
+        }
+        let ancestors = ancestors(&path.0, &components);
+        if ancestors
+            .iter()
+            .any(|ancestor| self.entries.get(*ancestor) == Some(&false))
+        {
+            return Err(Error::InvalidEntry);
+        }
+        for ancestor in ancestors {
+            if !self.parents.contains(ancestor) {
+                self.parents.insert(ancestor.to_vec());
+            }
+        }
+        self.entries.insert(path.0.clone(), directory);
+        Ok(())
+    }
+}
+
+/// Every strict prefix of `path` that ends at a component boundary, shortest first.
+fn ancestors<'a>(path: &'a [u8], components: &[&[u8]]) -> Vec<&'a [u8]> {
+    let mut end = 0;
+    components[..components.len() - 1]
+        .iter()
+        .map(|component| {
+            end += component.len();
+            let ancestor = &path[..end];
+            end += 1;
+            ancestor
+        })
+        .collect()
+}
+
+/// The mode and modification time a placed entry gets.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Attributes {
+    /// Permission bits. Setuid and setgid are dropped, and for a file the sticky bit too.
+    pub mode: u32,
+    pub mtime: Mtime,
+}
+
+/// What became of an entry.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Placed {
+    Placed,
+    /// The destination existed under [`IfExists::Refuse`] and stays.
+    Existed,
+}
+
+/// What became of a file offered to [`TreeWriter::adopt`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Adopted {
+    Placed,
+    /// The destination existed under [`IfExists::Refuse`] and stays. The offered file stays
+    /// where it was.
+    Existed,
+    /// The file lies on another filesystem and stays where it was. Copy it into a
+    /// [`TreeWriter::stage`]d file instead.
+    CrossDevice,
+}
+
+/// The name of a temporary file: `.spaceterm-<16 hex digits>.part`. Short and of one length, so
+/// it fits beside a destination whose own name is as long as the filesystem allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct TempName([u8; 8]);
+
+impl TempName {
+    /// A name no other writer uses.
+    pub fn random() -> Result<Self, Error> {
+        let mut bytes = [0; 8];
+        getrandom::fill(&mut bytes).map_err(|_| Error::Unavailable)?;
+        Ok(Self(bytes))
+    }
+
+    /// The name `bytes` spell, so a writer finds its temporary file again to resume it.
+    pub fn from_bytes(bytes: [u8; 8]) -> Self {
+        Self(bytes)
+    }
+
+    fn file_name(self) -> CString {
+        let mut name = String::from(".spaceterm-");
+        for byte in self.0 {
+            name.push_str(&format!("{byte:02x}"));
+        }
+        name.push_str(".part");
+        // Hex digits and ASCII letters hold no NUL.
+        CString::new(name).unwrap_or_default()
+    }
+}
+
+/// Whether [`TreeWriter::stage`] may continue a temporary file that exists.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reuse {
+    /// Create the file. One that exists under the name is replaced by an empty file.
+    Fresh,
+    /// Keep the bytes of a file that exists under the name, when this account alone owns it
+    /// and nothing else links to it. Otherwise it is replaced by an empty file.
+    Resume,
+}
+
+/// A temporary file beside its destination. It appears under its final name only through
+/// [`TreeWriter::place`]. Dropping it leaves the temporary file, which a later
+/// [`Reuse::Resume`] continues; [`Staged::discard`] removes it.
+pub struct Staged {
+    parent: Arc<OwnedFd>,
+    leaf: CString,
+    temp: CString,
+    file: File,
+}
+
+impl Staged {
+    /// The file to write. It opens for reading and writing, positioned at its start.
+    pub fn file(&mut self) -> &mut File {
+        &mut self.file
+    }
+
+    /// The bytes the temporary file holds: zero when fresh, and what an earlier writer left
+    /// under [`Reuse::Resume`].
+    pub fn len(&self) -> Result<u64, Error> {
+        self.file
+            .metadata()
+            .map(|metadata| metadata.len())
+            .map_err(|_| Error::Unavailable)
+    }
+
+    /// Whether the temporary file holds no bytes.
+    pub fn is_empty(&self) -> Result<bool, Error> {
+        self.len().map(|len| len == 0)
+    }
+
+    /// Removes the temporary file.
+    pub fn discard(self) {
+        let _ = unlink_at(self.parent.as_fd(), &self.temp, false);
+    }
+}
+
+/// Places entries below one root directory. See the [module](self).
+pub struct TreeWriter {
+    root: Arc<OwnedFd>,
+    claims: Claims,
+    /// The parent directory of the last entry, since a manifest lists a directory's entries
+    /// together.
+    parent: Option<(Vec<u8>, Arc<OwnedFd>)>,
+    /// The directories whose mode and modification time [`Self::finish`] sets.
+    directories: Vec<(EntryPath, Attributes)>,
+}
+
+impl TreeWriter {
+    /// Opens the existing directory `root`. The root itself may be a symlink or lie below one:
+    /// the person named it. [`Error::ParentMissing`] when nothing is there, and
+    /// [`Error::NotADirectory`] when it is no directory.
+    pub fn open(root: &Path) -> Result<Self, Error> {
+        let path = CString::new(root.as_os_str().as_bytes()).map_err(|_| Error::InvalidEntry)?;
+        loop {
+            // SAFETY: `path` is a live NUL-terminated string, and open returns a new
+            // descriptor or -1.
+            let fd = unsafe {
+                libc::open(
+                    path.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                )
+            };
+            if fd >= 0 {
+                // SAFETY: `fd` is a descriptor this call just opened and nothing else owns.
+                return Ok(Self::new(unsafe { OwnedFd::from_raw_fd(fd) }));
+            }
+            match errno() {
+                libc::EINTR => {}
+                libc::ENOENT => return Err(Error::ParentMissing),
+                code => return Err(classify(code)),
+            }
+        }
+    }
+
+    /// Places entries below the open directory `root`.
+    pub fn new(root: OwnedFd) -> Self {
+        Self {
+            root: Arc::new(root),
+            claims: Claims::default(),
+            parent: None,
+            directories: Vec::new(),
+        }
+    }
+
+    /// Creates the directory `path`, and any missing directory above it. A directory that
+    /// exists stays: under [`IfExists::Refuse`] untouched, and under [`IfExists::Replace`]
+    /// [`Self::finish`] gives it `attributes`. `Replace` also replaces a symlink there by the
+    /// directory. [`Error::NotADirectory`] when a file is in the way.
+    pub fn directory(
+        &mut self,
+        path: &EntryPath,
+        attributes: Attributes,
+        if_exists: IfExists,
+    ) -> Result<Placed, Error> {
+        check_time(attributes.mtime)?;
+        self.claims.claim(path, true)?;
+        let (parent, leaf) = self.enter(path)?;
+        let mut tries = 0;
+        let placed = loop {
+            // Something keeps replacing the name between the two calls below.
+            tries += 1;
+            if tries > 8 {
+                return Err(Error::Unavailable);
+            }
+            match make_directory(parent.as_fd(), &leaf) {
+                Ok(()) => {
+                    sync(parent.as_fd());
+                    break Placed::Placed;
+                }
+                Err(libc::EEXIST) => {}
+                Err(code) => return Err(classify(code)),
+            }
+            match kind_at(parent.as_fd(), &leaf) {
+                Some(libc::S_IFDIR) if if_exists == IfExists::Refuse => break Placed::Existed,
+                Some(libc::S_IFDIR) => break Placed::Placed,
+                Some(libc::S_IFLNK) if if_exists == IfExists::Replace => {
+                    unlink_at(parent.as_fd(), &leaf, false).map_err(classify)?;
+                }
+                Some(libc::S_IFLNK) => break Placed::Existed,
+                Some(_) => return Err(Error::NotADirectory),
+                // Removed since the refusal: create it again.
+                None => {}
+            }
+        };
+        if placed == Placed::Placed {
+            self.directories.push((path.clone(), attributes));
+        }
+        Ok(placed)
+    }
+
+    /// Places a symlink to `target` at `path`. The target is kept as given and never followed.
+    pub fn symlink(
+        &mut self,
+        path: &EntryPath,
+        target: &LinkTarget,
+        if_exists: IfExists,
+    ) -> Result<Placed, Error> {
+        if target.0.is_empty() {
+            return Err(Error::InvalidEntry);
+        }
+        let target = CString::new(target.0.as_slice()).map_err(|_| Error::InvalidEntry)?;
+        self.claims.claim(path, false)?;
+        let (parent, leaf) = self.enter(path)?;
+        let temp = loop {
+            let temp = TempName::random()?.file_name();
+            // SAFETY: both names are live NUL-terminated strings, and `parent` is an open
+            // directory.
+            let result =
+                unsafe { libc::symlinkat(target.as_ptr(), parent.as_raw_fd(), temp.as_ptr()) };
+            if result == 0 {
+                break temp;
+            }
+            match errno() {
+                libc::EEXIST | libc::EINTR => {}
+                code => return Err(classify(code)),
+            }
+        };
+        finish_rename(parent.as_fd(), &temp, parent.as_fd(), &leaf, if_exists).inspect_err(|_| {
+            let _ = unlink_at(parent.as_fd(), &temp, false);
+        })
+    }
+
+    /// Opens the temporary file `name` in the directory `path` will lie in, creating any
+    /// missing directory above it. Write the file's bytes to it, then [`Self::place`] it.
+    pub fn stage(
+        &mut self,
+        path: &EntryPath,
+        name: TempName,
+        reuse: Reuse,
+    ) -> Result<Staged, Error> {
+        self.claims.claim(path, false)?;
+        let (parent, leaf) = self.enter(path)?;
+        let temp = name.file_name();
+        let file = match reuse {
+            Reuse::Resume => resume(parent.as_fd(), &temp)?,
+            Reuse::Fresh => None,
+        };
+        let file = match file {
+            Some(file) => file,
+            None => create(parent.as_fd(), &temp)?,
+        };
+        Ok(Staged {
+            parent,
+            leaf,
+            temp,
+            file,
+        })
+    }
+
+    /// Syncs `staged`, gives it `attributes`, and renames it to its path. Under
+    /// [`IfExists::Refuse`] a destination that exists stays, and the temporary file is removed.
+    /// A failure removes the temporary file too.
+    pub fn place(
+        &mut self,
+        staged: Staged,
+        attributes: Attributes,
+        if_exists: IfExists,
+    ) -> Result<Placed, Error> {
+        let result = seal(&staged.file, attributes).and_then(|()| {
+            finish_rename(
+                staged.parent.as_fd(),
+                &staged.temp,
+                staged.parent.as_fd(),
+                &staged.leaf,
+                if_exists,
+            )
+        });
+        if result.is_err() {
+            let _ = unlink_at(staged.parent.as_fd(), &staged.temp, false);
+        }
+        result
+    }
+
+    /// Moves the whole file `name` of the directory `source` to `path`, after syncing it and
+    /// giving it `attributes` through `file`, its open descriptor. The file keeps its place
+    /// when it lies on another filesystem or the destination stays under
+    /// [`IfExists::Refuse`]; see [`Adopted`].
+    pub fn adopt(
+        &mut self,
+        source: BorrowedFd<'_>,
+        name: &CStr,
+        file: &File,
+        path: &EntryPath,
+        attributes: Attributes,
+        if_exists: IfExists,
+    ) -> Result<Adopted, Error> {
+        check_time(attributes.mtime)?;
+        self.claims.claim(path, false)?;
+        let (parent, leaf) = self.enter(path)?;
+        seal(file, attributes)?;
+        match rename(source, name, parent.as_fd(), &leaf, if_exists) {
+            Ok(Placed::Placed) => {
+                sync(parent.as_fd());
+                Ok(Adopted::Placed)
+            }
+            Ok(Placed::Existed) => Ok(Adopted::Existed),
+            Err(libc::EXDEV) => Ok(Adopted::CrossDevice),
+            Err(code) => Err(classify(code)),
+        }
+    }
+
+    /// Gives every directory [`Self::directory`] placed its mode and modification time, deepest
+    /// first, so writing below a directory never changes the time it ends with.
+    pub fn finish(mut self) -> Result<(), Error> {
+        let mut directories = std::mem::take(&mut self.directories);
+        directories.sort_by_key(|(path, _)| std::cmp::Reverse(path.0.len()));
+        self.parent = None;
+        for (path, attributes) in directories {
+            let (parent, leaf) = self.enter(&path)?;
+            let directory = open_at(parent.as_fd(), &leaf, DIRECTORY_FLAGS, 0).map_err(classify)?;
+            set_mode(directory.as_fd(), attributes.mode & DIRECTORY_MODE)?;
+            set_time(directory.as_fd(), attributes.mtime)?;
+            sync(directory.as_fd());
+        }
+        Ok(())
+    }
+
+    /// The open directory `path` lies in, and its last component. Missing directories on the
+    /// way are created.
+    fn enter(&mut self, path: &EntryPath) -> Result<(Arc<OwnedFd>, CString), Error> {
+        let components = path.components()?;
+        let (leaf, above) = components.split_last().ok_or(Error::InvalidEntry)?;
+        let leaf = CString::new(*leaf).map_err(|_| Error::InvalidEntry)?;
+        let parent = &path.0[..path.0.len() - leaf.as_bytes().len()];
+        let parent = parent.strip_suffix(b"/").unwrap_or(parent);
+        if let Some((cached, directory)) = &self.parent
+            && cached == parent
+        {
+            return Ok((Arc::clone(directory), leaf));
+        }
+        let mut directory = Arc::clone(&self.root);
+        for component in above {
+            let name = CString::new(*component).map_err(|_| Error::InvalidEntry)?;
+            directory = Arc::new(descend(directory.as_fd(), &name)?);
+        }
+        self.parent = Some((parent.to_vec(), Arc::clone(&directory)));
+        Ok((directory, leaf))
+    }
+}
+
+const DIRECTORY_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW;
+
+fn errno() -> i32 {
+    std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
+}
+
+/// The typed failure of an operating system error.
+fn classify(code: i32) -> Error {
+    match code {
+        libc::ENOTDIR | libc::EISDIR => Error::NotADirectory,
+        libc::EEXIST | libc::ENOTEMPTY => Error::DestinationExists,
+        libc::EACCES | libc::EPERM | libc::EROFS => Error::NotPermitted,
+        libc::ENOSPC | libc::EDQUOT => Error::InsufficientSpace,
+        // A link where none may be followed, or a name the filesystem cannot hold.
+        libc::ELOOP | libc::ENAMETOOLONG | libc::EILSEQ => Error::InvalidEntry,
+        _ => Error::Unavailable,
+    }
+}
+
+/// `openat` with `O_CLOEXEC`, again after an interruption.
+fn open_at(
+    directory: BorrowedFd<'_>,
+    name: &CStr,
+    flags: libc::c_int,
+    mode: libc::c_uint,
+) -> Result<OwnedFd, i32> {
+    loop {
+        // SAFETY: `name` is a live NUL-terminated string and `directory` an open descriptor.
+        // openat returns a new descriptor or -1.
+        let fd = unsafe {
+            libc::openat(
+                directory.as_raw_fd(),
+                name.as_ptr(),
+                flags | libc::O_CLOEXEC,
+                mode,
+            )
+        };
+        if fd >= 0 {
+            // SAFETY: `fd` is a descriptor this call just opened and nothing else owns.
+            return Ok(unsafe { OwnedFd::from_raw_fd(fd) });
+        }
+        match errno() {
+            libc::EINTR => {}
+            code => return Err(code),
+        }
+    }
+}
+
+/// Creates the directory `name`. The process's umask applies, so [`TreeWriter::finish`] sets
+/// the mode an entry asked for.
+fn make_directory(directory: BorrowedFd<'_>, name: &CStr) -> Result<(), i32> {
+    // SAFETY: `name` is a live NUL-terminated string and `directory` an open descriptor.
+    if unsafe { libc::mkdirat(directory.as_raw_fd(), name.as_ptr(), 0o777) } == 0 {
+        Ok(())
+    } else {
+        Err(errno())
+    }
+}
+
+/// The file type bits of `name` itself, never of a link's target. `None` when nothing is there.
+fn kind_at(directory: BorrowedFd<'_>, name: &CStr) -> Option<libc::mode_t> {
+    // SAFETY: an all-zero `stat` is valid, and fstatat writes one into the live local.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` is a live NUL-terminated string and `directory` an open descriptor.
+    let result = unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    (result == 0).then_some(stat.st_mode & libc::S_IFMT)
+}
+
+/// Opens the directory `name` without following a link, creating it when it is missing. A
+/// symlink there is [`Error::InvalidEntry`], and a file [`Error::NotADirectory`].
+fn descend(directory: BorrowedFd<'_>, name: &CStr) -> Result<OwnedFd, Error> {
+    let refused = |code| match kind_at(directory, name) {
+        Some(libc::S_IFLNK) => Error::InvalidEntry,
+        Some(kind) if kind != libc::S_IFDIR => Error::NotADirectory,
+        _ => classify(code),
+    };
+    match open_at(directory, name, DIRECTORY_FLAGS, 0) {
+        Ok(opened) => Ok(opened),
+        Err(libc::ENOENT) => {
+            match make_directory(directory, name) {
+                Ok(()) => sync(directory),
+                // Another writer made it first.
+                Err(libc::EEXIST) => {}
+                Err(code) => return Err(classify(code)),
+            }
+            open_at(directory, name, DIRECTORY_FLAGS, 0).map_err(refused)
+        }
+        Err(code) => Err(refused(code)),
+    }
+}
+
+fn unlink_at(directory: BorrowedFd<'_>, name: &CStr, is_directory: bool) -> Result<(), i32> {
+    let flags = if is_directory { libc::AT_REMOVEDIR } else { 0 };
+    // SAFETY: `name` is a live NUL-terminated string and `directory` an open descriptor.
+    if unsafe { libc::unlinkat(directory.as_raw_fd(), name.as_ptr(), flags) } == 0 {
+        Ok(())
+    } else {
+        Err(errno())
+    }
+}
+
+/// Syncs a directory, so a rename or a new name in it survives a crash. Best effort: some
+/// filesystems refuse to sync a directory.
+fn sync(directory: BorrowedFd<'_>) {
+    // SAFETY: `directory` is an open descriptor.
+    unsafe {
+        libc::fsync(directory.as_raw_fd());
+    }
+}
+
+/// Creates the temporary file `name` empty, replacing whatever holds the name.
+fn create(directory: BorrowedFd<'_>, name: &CStr) -> Result<File, Error> {
+    let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
+    loop {
+        match open_at(directory, name, flags, 0o600) {
+            Ok(file) => return Ok(File::from(file)),
+            Err(libc::EEXIST) => match unlink_at(directory, name, false) {
+                Ok(()) | Err(libc::ENOENT) => {}
+                Err(code) => return Err(classify(code)),
+            },
+            Err(code) => return Err(classify(code)),
+        }
+    }
+}
+
+/// Opens the temporary file `name` to continue it. `None` when nothing usable is there: a
+/// missing file, or one another account owns, something else links to, or that is no regular
+/// file, which could make this writer change a file it was never given.
+fn resume(directory: BorrowedFd<'_>, name: &CStr) -> Result<Option<File>, Error> {
+    let flags = libc::O_RDWR | libc::O_NOFOLLOW | libc::O_NONBLOCK;
+    let file = match open_at(directory, name, flags, 0) {
+        Ok(file) => File::from(file),
+        Err(libc::ENOENT | libc::ELOOP | libc::ENXIO) => return Ok(None),
+        Err(code) => return Err(classify(code)),
+    };
+    // SAFETY: an all-zero `stat` is valid, and fstat writes one into the live local for the
+    // open descriptor.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: as above.
+    if unsafe { libc::fstat(file.as_raw_fd(), &mut stat) } != 0 {
+        return Err(Error::Unavailable);
+    }
+    // SAFETY: geteuid has no preconditions.
+    let own = stat.st_uid == unsafe { libc::geteuid() };
+    if stat.st_mode & libc::S_IFMT != libc::S_IFREG || stat.st_nlink != 1 || !own {
+        return Ok(None);
+    }
+    Ok(Some(file))
+}
+
+fn check_time(mtime: Mtime) -> Result<(), Error> {
+    if mtime.nanos < 1_000_000_000 {
+        Ok(())
+    } else {
+        Err(Error::InvalidEntry)
+    }
+}
+
+fn set_mode(file: BorrowedFd<'_>, mode: u32) -> Result<(), Error> {
+    // SAFETY: `file` is an open descriptor.
+    if unsafe { libc::fchmod(file.as_raw_fd(), mode as libc::mode_t) } == 0 {
+        Ok(())
+    } else {
+        Err(classify(errno()))
+    }
+}
+
+/// Sets the modification time and leaves the access time.
+fn set_time(file: BorrowedFd<'_>, mtime: Mtime) -> Result<(), Error> {
+    check_time(mtime)?;
+    let times = [
+        libc::timespec {
+            tv_sec: 0,
+            tv_nsec: libc::UTIME_OMIT,
+        },
+        libc::timespec {
+            tv_sec: mtime.seconds as libc::time_t,
+            tv_nsec: mtime.nanos as _,
+        },
+    ];
+    // SAFETY: `times` holds the two entries futimens reads, and `file` is an open descriptor.
+    if unsafe { libc::futimens(file.as_raw_fd(), times.as_ptr()) } == 0 {
+        Ok(())
+    } else {
+        Err(classify(errno()))
+    }
+}
+
+/// Gives a finished file its mode and modification time and syncs it, so its bytes are durable
+/// before its name appears.
+fn seal(file: &File, attributes: Attributes) -> Result<(), Error> {
+    set_mode(file.as_fd(), attributes.mode & FILE_MODE)?;
+    set_time(file.as_fd(), attributes.mtime)?;
+    file.sync_all()
+        .map_err(|error| classify(error.raw_os_error().unwrap_or(0)))
+}
+
+/// Renames within one parent or into it, syncs the parent, and types the failure.
+fn finish_rename(
+    source: BorrowedFd<'_>,
+    from: &CStr,
+    parent: BorrowedFd<'_>,
+    leaf: &CStr,
+    if_exists: IfExists,
+) -> Result<Placed, Error> {
+    match rename(source, from, parent, leaf, if_exists) {
+        Ok(Placed::Placed) => {
+            sync(parent);
+            Ok(Placed::Placed)
+        }
+        Ok(Placed::Existed) => {
+            let _ = unlink_at(source, from, false);
+            Ok(Placed::Existed)
+        }
+        Err(code) => Err(classify(code)),
+    }
+}
+
+/// Renames `from` to `to`. [`IfExists::Replace`] replaces what `to` names, a symlink itself.
+/// [`IfExists::Refuse`] keeps it and reports [`Placed::Existed`], leaving `from`.
+fn rename(
+    source: BorrowedFd<'_>,
+    from: &CStr,
+    parent: BorrowedFd<'_>,
+    to: &CStr,
+    if_exists: IfExists,
+) -> Result<Placed, i32> {
+    if if_exists == IfExists::Replace {
+        // SAFETY: both names are live NUL-terminated strings and both descriptors are open.
+        let result = unsafe {
+            libc::renameat(
+                source.as_raw_fd(),
+                from.as_ptr(),
+                parent.as_raw_fd(),
+                to.as_ptr(),
+            )
+        };
+        return if result == 0 {
+            Ok(Placed::Placed)
+        } else {
+            Err(errno())
+        };
+    }
+    match rename_exclusive(source, from, parent, to) {
+        Ok(()) => return Ok(Placed::Placed),
+        Err(libc::EEXIST) => return Ok(Placed::Existed),
+        // The system or the filesystem has no exclusive rename.
+        Err(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => {}
+        Err(code) => return Err(code),
+    }
+    // A hard link is exclusive too: it fails when the name exists.
+    // SAFETY: both names are live NUL-terminated strings and both descriptors are open.
+    let linked = unsafe {
+        libc::linkat(
+            source.as_raw_fd(),
+            from.as_ptr(),
+            parent.as_raw_fd(),
+            to.as_ptr(),
+            0,
+        )
+    };
+    if linked == 0 {
+        let _ = unlink_at(source, from, false);
+        return Ok(Placed::Placed);
+    }
+    match errno() {
+        libc::EEXIST => Ok(Placed::Existed),
+        libc::EXDEV => Err(libc::EXDEV),
+        // A filesystem without hard links, where nothing exclusive is left: look, then rename.
+        // A name that appears in between is replaced.
+        _ if kind_at(parent, to).is_some() => Ok(Placed::Existed),
+        _ => rename(source, from, parent, to, IfExists::Replace),
+    }
+}
+
+/// A rename that fails with `EEXIST` when `to` exists.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn rename_exclusive(
+    source: BorrowedFd<'_>,
+    from: &CStr,
+    parent: BorrowedFd<'_>,
+    to: &CStr,
+) -> Result<(), i32> {
+    // The system call itself, since not every C library wraps it.
+    // SAFETY: both names are live NUL-terminated strings and both descriptors are open.
+    let result = unsafe {
+        libc::syscall(
+            libc::SYS_renameat2,
+            source.as_raw_fd(),
+            from.as_ptr(),
+            parent.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if result == 0 { Ok(()) } else { Err(errno()) }
+}
+
+/// A rename that fails with `EEXIST` when `to` exists.
+#[cfg(target_vendor = "apple")]
+fn rename_exclusive(
+    source: BorrowedFd<'_>,
+    from: &CStr,
+    parent: BorrowedFd<'_>,
+    to: &CStr,
+) -> Result<(), i32> {
+    // SAFETY: both names are live NUL-terminated strings and both descriptors are open.
+    let result = unsafe {
+        libc::renameatx_np(
+            source.as_raw_fd(),
+            from.as_ptr(),
+            parent.as_raw_fd(),
+            to.as_ptr(),
+            libc::RENAME_EXCL,
+        )
+    };
+    if result == 0 { Ok(()) } else { Err(errno()) }
+}
+
+/// No exclusive rename on this system, so the caller links instead.
+#[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+fn rename_exclusive(_: BorrowedFd<'_>, _: &CStr, _: BorrowedFd<'_>, _: &CStr) -> Result<(), i32> {
+    Err(libc::ENOSYS)
+}
+
+#[cfg(test)]
+mod tests;

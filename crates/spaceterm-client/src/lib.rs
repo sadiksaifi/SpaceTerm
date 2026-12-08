@@ -4,6 +4,7 @@ pub mod connection;
 pub mod direct;
 mod error;
 pub mod service;
+pub mod tree_writer;
 
 pub use error::{AuthenticatedStatus, CoreError};
 pub use spaceterm_protocol::{attachments, hierarchy, pane, protocol, transfer, update, worktree};
