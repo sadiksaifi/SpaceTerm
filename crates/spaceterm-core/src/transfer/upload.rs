@@ -75,8 +75,9 @@ struct File {
     plan: Option<(StreamToken, u64)>,
     /// Bytes of the partial file that are synced.
     confirmed: u64,
-    /// Whether a data stream writes this entry now.
-    writing: bool,
+    /// The token of the data stream that writes this entry now. A fresh plan clears it, so
+    /// the stream it superseded changes nothing more.
+    writing: Option<StreamToken>,
     /// Whether the bytes a data stream hashed as it wrote them all matched the entry's hash.
     hashed: Option<bool>,
     /// Why SpaceTerm Core stopped the entry's last data stream, until its next plan says so.
@@ -307,7 +308,7 @@ fn convert(upload: &mut Upload, index: u32, entry: &wire::Entry) -> Result<Kind,
                 source,
                 plan: None,
                 confirmed: 0,
-                writing: false,
+                writing: None,
                 hashed: None,
                 stopped: None,
                 phase: Phase::Receiving,
@@ -423,7 +424,11 @@ fn plan(
             }
         });
     }
-    if !again {
+    if again {
+        // What the upload still owes its partial files, now that their durable bytes are
+        // known again: more than before after a hash mismatch discarded one.
+        transfer.owed().insert(filesystems.0, owed);
+    } else {
         // Bytes the partial files still need, and for a destination on another filesystem
         // the whole files, which are copied there.
         host.reserve(transfer, host.partials.directory(), owed)?;
@@ -463,6 +468,7 @@ fn plan(
                 if let Some((old, _)) = file.plan.take() {
                     registry.tokens.remove(&old);
                 }
+                file.writing = None;
                 file.hashed = None;
                 if durable >= file.key.size {
                     Plan::Have
@@ -520,14 +526,20 @@ pub(super) fn receive(
     header: StreamHeader,
     data: &mut dyn Read,
 ) -> bool {
-    let stop = |error: Option<Error>| {
-        let mut state = transfer.state();
+    // This stream's own entry, unless a fresh plan superseded the stream meanwhile.
+    let own = |state: &mut super::State, change: &mut dyn FnMut(&mut File)| {
         if let Ok(upload) = upload(&mut state.body)
             && let Some(file) = upload.file_mut(entry)
+            && file.writing == Some(header.stream)
         {
-            file.writing = false;
-            file.stopped = file.stopped.or(error);
+            change(file);
         }
+    };
+    let stop = |error: Option<Error>| {
+        own(&mut transfer.state(), &mut |file| {
+            file.writing = None;
+            file.stopped = file.stopped.or(error);
+        });
         false
     };
     // The plan, which only its own token and offset may use, and only once.
@@ -540,14 +552,14 @@ pub(super) fn receive(
         let Some(file) = upload.file_mut(entry) else {
             return false;
         };
-        if file.plan.map(|(token, _)| token) != Some(header.stream) || file.writing {
+        if file.plan.map(|(token, _)| token) != Some(header.stream) || file.writing.is_some() {
             return false;
         }
         if committing || file.plan != Some((header.stream, header.offset)) {
             file.stopped = Some(Error::InvalidEntry);
             return false;
         }
-        file.writing = true;
+        file.writing = Some(header.stream);
         (file.key, staging)
     };
     let _stream = match host.stream(transfer, caller.connection) {
@@ -572,11 +584,7 @@ pub(super) fn receive(
         *synced = written;
         let mut state = transfer.state();
         state.received = true;
-        if let Ok(upload) = upload(&mut state.body)
-            && let Some(file) = upload.file_mut(entry)
-        {
-            file.confirmed = written;
-        }
+        own(&mut state, &mut |file| file.confirmed = written);
         drop(state);
         // A commit that waits for these bytes sees them arrive.
         transfer.quiet.notify_all();
@@ -624,15 +632,12 @@ pub(super) fn receive(
     drop(lease);
     match outcome {
         Ok(true) => {
-            let mut state = transfer.state();
-            if let Ok(upload) = upload(&mut state.body)
-                && let Some(file) = upload.file_mut(entry)
-            {
-                file.writing = false;
+            let hashed = hasher.map(|hasher| *hasher.finalize().as_bytes() == key.digest);
+            own(&mut transfer.state(), &mut |file| {
+                file.writing = None;
                 file.plan = None;
-                file.hashed = hasher.map(|hasher| *hasher.finalize().as_bytes() == key.digest);
-            }
-            drop(state);
+                file.hashed = hashed;
+            });
             host.registry().tokens.remove(&header.stream);
             true
         }
@@ -685,17 +690,21 @@ fn verify(
         if upload(&mut state.body)?.open {
             return Err(Error::InvalidEntry);
         }
-        let mut seen = None;
         loop {
-            let streams = state.streams;
-            let upload = upload(&mut state.body)?;
-            let owed = |file: &File| {
-                matches!(file.source, Source::Partial)
-                    && (file.writing || (file.confirmed < file.key.size && file.stopped.is_none()))
+            // Whether a data stream still owes bytes, and how much arrived so far.
+            let mark = |state: &mut super::State| -> Result<(bool, usize, u64), Error> {
+                let streams = state.streams;
+                let upload = upload(&mut state.body)?;
+                let owed = upload.files().any(|(_, file)| {
+                    matches!(file.source, Source::Partial)
+                        && (file.writing.is_some()
+                            || (file.confirmed < file.key.size && file.stopped.is_none()))
+                });
+                let arrived = upload.files().map(|(_, file)| file.confirmed).sum();
+                Ok((owed, streams, arrived))
             };
-            let arrived: u64 = upload.files().map(|(_, file)| file.confirmed).sum();
-            let waiting = upload.files().any(|(_, file)| owed(file));
-            if !waiting || transfer.cancelled() {
+            let before = mark(&mut state)?;
+            if !before.0 || transfer.cancelled() {
                 break;
             }
             let (next, waited) = transfer
@@ -703,10 +712,9 @@ fn verify(
                 .wait_timeout(state, host.limits.commit_wait)
                 .unwrap_or_else(|e| e.into_inner());
             state = next;
-            if waited.timed_out() && seen == Some((streams, arrived)) {
+            if waited.timed_out() && mark(&mut state)? == before {
                 break;
             }
-            seen = Some((streams, arrived));
         }
         upload(&mut state.body)?.committing = true;
         let upload = upload(&mut state.body)?;
@@ -716,7 +724,7 @@ fn verify(
             .map(|(entry, file)| Unverified {
                 entry,
                 key: file.key,
-                writing: file.writing,
+                writing: file.writing.is_some(),
                 hashed: file.hashed,
                 stopped: file.stopped,
             })
@@ -756,14 +764,19 @@ fn verify(
     let upload = upload(&mut state.body)?;
     upload.committing = false;
     let mut statuses = vec![EntryStatus::NotPlaced; upload.entries.len()];
+    // Nothing is placed, so every entry is back to receiving.
+    for entry in &mut upload.entries {
+        if let Kind::File(file) = &mut entry.kind {
+            file.phase = Phase::Receiving;
+        }
+    }
     for (entry, error) in &failures {
         statuses[*entry as usize] = EntryStatus::Failed(*error);
-        if let Some(file) = upload.file_mut(*entry) {
-            file.phase = Phase::Receiving;
-            if *error == Error::IntegrityFailed {
-                file.confirmed = 0;
-                file.hashed = None;
-            }
+        if *error == Error::IntegrityFailed
+            && let Some(file) = upload.file_mut(*entry)
+        {
+            file.confirmed = 0;
+            file.hashed = None;
         }
     }
     // An entry with the content of a failed one fails with it.

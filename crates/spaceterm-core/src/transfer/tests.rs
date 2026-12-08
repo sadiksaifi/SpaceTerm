@@ -591,15 +591,17 @@ fn a_resume_takes_the_transfers_own_partial_over() {
     let reconnected = caller(1, 2);
     let fresh = fixture.resume(&reconnected, transfer).unwrap();
     assert!(matches!(fresh[0].plan, Plan::Need { offset: 30_000, .. }));
+    // The old plan's token is void.
+    fixture.send(&reconnected, &plans[0], &bytes[30_000..]);
+    assert_eq!(std::fs::metadata(&partial).unwrap().len(), 30_000);
+    // The fresh stream writes at once, while the old one is still open.
+    fixture.send(&reconnected, &fresh[0], &bytes[30_000..]);
+    assert_eq!(std::fs::metadata(&partial).unwrap().len(), 100_000);
     // What the old stream still delivers is wrong, and never reaches the file.
     feed.send(vec![0xee; 70_000]).unwrap();
     drop(feed);
     writer.join().unwrap();
-    // The old plan's token is void too.
-    fixture.send(&reconnected, &plans[0], &bytes[30_000..]);
-    assert_eq!(std::fs::metadata(&partial).unwrap().len(), 30_000);
 
-    fixture.send(&reconnected, &fresh[0], &bytes[30_000..]);
     let committed = fixture.commit(&reconnected, transfer).unwrap();
     assert_eq!(committed.statuses, [EntryStatus::Placed]);
     assert_eq!(
