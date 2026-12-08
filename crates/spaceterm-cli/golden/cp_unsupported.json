@@ -1,0 +1,19 @@
+{
+  "command": "cp",
+  "data": {},
+  "error": {
+    "class": "unavailable",
+    "code": "unsupported",
+    "details": {},
+    "message": "This operation isn’t supported.",
+    "retryable": false
+  },
+  "machine": {
+    "id": "0909090909090909090909090909090909090909090909090909090909090909",
+    "name": "penguin",
+    "route": "id:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+  },
+  "schema": "spaceterm.cli.v3",
+  "status": "error",
+  "warnings": []
+}

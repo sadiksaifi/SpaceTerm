@@ -3,6 +3,7 @@
 pub mod admin;
 pub mod args;
 pub mod contract;
+pub mod copy;
 pub mod desktop;
 pub mod interrupt;
 pub mod io;

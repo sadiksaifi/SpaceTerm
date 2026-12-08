@@ -1,0 +1,27 @@
+{
+  "command": "cp",
+  "data": {
+    "bytes": 68700000,
+    "direction": "download",
+    "files": 1,
+    "items": [
+      {
+        "bytes": 68700000,
+        "destination": "/client/cwd/app.log",
+        "error": null,
+        "kind": "file",
+        "source": "/var/log/app.log",
+        "status": "placed"
+      }
+    ]
+  },
+  "error": null,
+  "machine": {
+    "id": "0909090909090909090909090909090909090909090909090909090909090909",
+    "name": "fixture",
+    "route": "local"
+  },
+  "schema": "spaceterm.cli.v3",
+  "status": "ok",
+  "warnings": []
+}
