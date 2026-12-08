@@ -1,0 +1,43 @@
+{
+  "command": "cp",
+  "data": {
+    "bytes": 1200,
+    "direction": "upload",
+    "files": 1,
+    "items": [
+      {
+        "bytes": 1200,
+        "destination": "/srv/a.png",
+        "error": null,
+        "kind": "file",
+        "source": "a.png",
+        "status": "placed"
+      },
+      {
+        "bytes": 0,
+        "destination": "/srv/big.iso",
+        "error": null,
+        "kind": "file",
+        "source": "big.iso",
+        "status": "not_placed"
+      }
+    ]
+  },
+  "error": {
+    "class": "deadline",
+    "code": "timeout",
+    "details": {
+      "elapsed_ms": 30004
+    },
+    "message": "The deadline passed.",
+    "retryable": true
+  },
+  "machine": {
+    "id": "0909090909090909090909090909090909090909090909090909090909090909",
+    "name": "penguin",
+    "route": "id:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+  },
+  "schema": "spaceterm.cli.v3",
+  "status": "error",
+  "warnings": []
+}

@@ -2305,6 +2305,59 @@ pub struct Shown {
     pub target: Vec<TargetStep>,
 }
 
+/// `cp`. Paths are requested operational data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Copied {
+    pub direction: CopyDirection,
+    /// One item per source, in argument order after patterns expand.
+    pub items: Vec<CopiedItem>,
+    /// Files placed, counting those inside folders.
+    pub files: u64,
+    /// Bytes placed.
+    pub bytes: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyDirection {
+    /// To the selected machine.
+    Upload,
+    /// From the selected machine.
+    Download,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyKind {
+    File,
+    Directory,
+    Symlink,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CopyStatus {
+    Placed,
+    /// `-n` kept what was there.
+    Skipped,
+    Failed,
+    /// The copy ended before this item was placed or failed.
+    NotPlaced,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct CopiedItem {
+    pub source: String,
+    /// Where the copy goes, on the other side.
+    pub destination: String,
+    pub kind: CopyKind,
+    /// Bytes placed.
+    pub bytes: u64,
+    pub status: CopyStatus,
+    /// The code of a `failed` item, otherwise null.
+    pub error: Option<Code>,
+}
+
 #[cfg(test)]
 pub(crate) mod golden {
     //! Golden envelopes in `crates/spaceterm-cli/golden/`. Set `SPACETERM_GOLDEN_UPDATE=1` to
@@ -2479,6 +2532,25 @@ mod tests {
             for code in codes {
                 assert_eq!(code.exit(), exit, "{code}");
             }
+        }
+    }
+
+    #[test]
+    fn transfer_codes_keep_their_table_rows() {
+        for (name, exit, retryable) in [
+            ("insufficient_space", 1, false),
+            ("integrity_failed", 1, true),
+            ("upload_in_progress", 5, true),
+            ("destination_exists", 4, false),
+            ("parent_missing", 4, false),
+            ("not_a_directory", 4, false),
+            ("not_permitted", 1, false),
+            ("source_changed", 1, true),
+            ("cancelled", 1, false),
+            ("invalid_entry", 1, false),
+        ] {
+            let code = Code::parse(name).unwrap_or_else(|| panic!("{name}"));
+            assert_eq!((code.exit(), code.retryable()), (exit, retryable), "{name}");
         }
     }
 

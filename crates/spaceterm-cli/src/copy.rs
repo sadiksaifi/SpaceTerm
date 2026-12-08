@@ -6,6 +6,7 @@
 pub mod backend;
 pub mod glob;
 pub mod operand;
+pub mod output;
 pub mod plan;
 
 use crate::args::{Cli, Command};
