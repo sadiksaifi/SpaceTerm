@@ -523,6 +523,14 @@ pub enum UsageKind {
     ControlCharacter,
     /// A reserved or duplicate name.
     ReservedName,
+    /// `cp` with no path on the selected machine.
+    NoMachineSide,
+    /// `cp` with paths on the selected machine on both sides of the copy.
+    BothMachineSides,
+    /// `cp` with local sources and sources on the selected machine together.
+    MixedSources,
+    /// `cp` of a folder without `-r`.
+    FolderWithoutRecursive,
     Other,
 }
 
@@ -988,6 +996,17 @@ codes! {
     Conflict = "conflict", Target, true, "Another change came first. Review it and try again.";
     InvalidTarget = "invalid_target", Target, false, "The target can\u{2019}t take this change.";
     LimitReached = "limit_reached", Failed, false, "SpaceTerm Core reached a limit for this change.";
+    // Transfers.
+    InsufficientSpace = "insufficient_space", Failed, false, "There isn\u{2019}t enough free space for the copy.";
+    IntegrityFailed = "integrity_failed", Failed, true, "A copied file didn\u{2019}t match its source.";
+    UploadInProgress = "upload_in_progress", Unavailable, true, "Another transfer is writing this file. Try again.";
+    DestinationExists = "destination_exists", Target, false, "The destination already exists.";
+    ParentMissing = "parent_missing", Target, false, "The destination\u{2019}s folder doesn\u{2019}t exist.";
+    NotADirectory = "not_a_directory", Target, false, "The destination isn\u{2019}t a folder.";
+    NotPermitted = "not_permitted", Failed, false, "The account can\u{2019}t read or write this path.";
+    SourceChanged = "source_changed", Failed, true, "A source changed during the copy.";
+    Cancelled = "cancelled", Failed, false, "The transfer was cancelled.";
+    InvalidEntry = "invalid_entry", Failed, false, "A folder holds an entry SpaceTerm can\u{2019}t copy.";
 }
 
 impl Code {

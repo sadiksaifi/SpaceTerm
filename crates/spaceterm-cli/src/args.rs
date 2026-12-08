@@ -55,6 +55,7 @@ Work on the selected machine:
   worktree          Create and remove Worktrees
   tab               Create and close Tabs
   pane              Split, close, run in, type into and read Panes
+  cp                Copy files and folders to or from the selected machine
 
 The desktop on this machine. These commands reject --machine.
   open              Open a local file, or its File Preview, in the desktop showing this Terminal Session
@@ -116,6 +117,18 @@ pub enum Command {
     /// Split, close, run in, type into and read Panes.
     #[command(subcommand)]
     Pane(PaneCommand),
+    /// Copy files and folders to or from the selected machine.
+    ///
+    /// Works like cp and scp. A leading ':' marks a path on the machine that --machine selects,
+    /// such as ':~/notes.md' or ':/srv/logs'. Every SOURCE is on one side and DEST on the other.
+    /// Paths on the machine are absolute or start with '~/'. Quote them, as in ':~/logs/*.txt',
+    /// so your shell doesn't expand '~' or a pattern; the pattern then matches on the machine.
+    /// Write a local name that starts with ':' as './:name'.
+    ///
+    /// When DEST is an existing folder, each SOURCE is copied into it. Otherwise DEST names the
+    /// copy of the one SOURCE, and its folder must exist. A SOURCE ending in '/' still copies
+    /// the folder itself. Existing files are replaced unless -n is given.
+    Cp(CpArgs),
     /// Open a local file, or its File Preview, in the desktop showing this Terminal Session.
     Open(OpenArgs),
     /// Bring the desktop's own view to a Workspace, Tab or Pane.
@@ -607,6 +620,22 @@ pub struct ReadArgs {
 }
 
 #[derive(Debug, Args)]
+pub struct CpArgs {
+    /// Copy folders and their contents.
+    #[arg(short = 'r', long = "recursive")]
+    pub recursive: bool,
+    /// Keep existing files instead of replacing them, and report them as skipped.
+    #[arg(short = 'n', long = "no-clobber")]
+    pub no_clobber: bool,
+    /// Files or folders to copy. A leading ':' marks a path on the selected machine.
+    #[arg(value_name = "SOURCE", required = true, num_args = 1..)]
+    pub sources: Vec<std::ffi::OsString>,
+    /// Where the copies go. A leading ':' marks a path on the selected machine.
+    #[arg(value_name = "DEST", required = true)]
+    pub destination: std::ffi::OsString,
+}
+
+#[derive(Debug, Args)]
 pub struct OpenArgs {
     /// A local file. Relative paths start at the current directory.
     #[arg(value_name = "PATH")]
@@ -699,6 +728,7 @@ impl Command {
                 WorktreeCommand::Create { .. } => "worktree.create",
                 WorktreeCommand::Remove { .. } => "worktree.remove",
             },
+            Self::Cp(_) => "cp",
             Self::Open(_) => "open",
             Self::Show(_) => "show",
             Self::Diagnostics => "diagnostics",
@@ -936,6 +966,8 @@ mod tests {
             &["worktree", "remove", "--workspace", "feature-x"],
             &["open", "notes.md", "--preview"],
             &["show", "--tab", "id:0be4f3"],
+            &["cp", "-r", "-n", "a.png", "b", ":~/assets"],
+            &["cp", ":/var/log/app.log", "."],
             &["completion", "zsh"],
             &["--as", "agent-1", "--json", "--timeout", "30s", "list"],
         ] {
@@ -1074,6 +1106,8 @@ mod tests {
             &["pane", "send", "x", "--take-over"],
             &["pane", "release"],
             &["list", "--pane", "id:abc"],
+            &["cp"],
+            &["cp", "-r", ":~/only-a-source"],
         ] {
             let error = parse(args).expect_err(&format!("{args:?}"));
             assert_eq!(usage_failure(&error).code.exit(), 2, "{args:?}");
@@ -1136,8 +1170,19 @@ mod tests {
             );
             listed += 1;
         }
-        assert_eq!(listed, 22);
+        assert_eq!(listed, 23);
         assert!(help.contains("--machine <NAME|id:ROUTE>"));
+    }
+
+    #[test]
+    fn cp_takes_its_last_path_as_dest() {
+        let cli = parse(&["cp", "-n", "a", "b", ":~/c"]).unwrap();
+        let Command::Cp(args) = cli.command else {
+            panic!("not cp");
+        };
+        assert_eq!(args.sources, ["a", "b"]);
+        assert_eq!(args.destination, ":~/c");
+        assert!(args.no_clobber && !args.recursive);
     }
 
     #[test]
