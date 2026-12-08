@@ -565,6 +565,45 @@ fn transfers_stay_off_a_connection_below_work_3_2() {
     );
 }
 
+/// Progress is sent only on a connection whose work version carries Transfers, and it never
+/// stalls one: with half of L1 taken it is dropped, since it only feeds a display.
+#[test]
+fn transfer_progress_reaches_only_a_work_3_2_connection_and_never_fills_its_queue() {
+    use spaceterm_client::transfer;
+    let progress = || transfer::Progress {
+        transfer: transfer::TransferId([1; 16]),
+        entries: vec![transfer::EntryProgress {
+            entry: 0,
+            confirmed: 5,
+            phase: transfer::Phase::Receiving,
+        }],
+    };
+    let at = |minor| Outbox::new(Arc::new(|| {}), ProtocolVersion { major: 3, minor });
+    use crate::protocol::version::ProtocolVersion;
+
+    let before = at(1);
+    before.transfer_progress(progress()).unwrap();
+    assert!(before.next_frame().is_none());
+
+    let outbox = at(2);
+    outbox.transfer_progress(progress()).unwrap();
+    let (frame, priority) = outbox.next_frame().unwrap();
+    assert_eq!(priority, super::carrier::Priority::L1);
+    assert_eq!(frame[4], crate::protocol::Kind::TransferProgress as u8);
+
+    // Far more progress than L1 holds leaves the connection open, and room for a reply.
+    for _ in 0..10_000 {
+        outbox.transfer_progress(progress()).unwrap();
+    }
+    assert!(!outbox.is_closing());
+    let mut queued = 0;
+    while outbox.next_frame().is_some() {
+        queued += 1;
+    }
+    // L1 holds 4096 messages.
+    assert_eq!(queued, 2048);
+}
+
 #[test]
 fn revocation_ends_a_live_paired_connection() {
     struct Severed(Arc<Mutex<bool>>);

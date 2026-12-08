@@ -11,7 +11,7 @@
 //!   it lies on another filesystem or another transfer still needs it.
 use super::layout::{self, PartialKey, UploadId};
 use super::partial::{Taken, WriteError};
-use super::{Body, CHUNK, COMMIT_WAIT, Reply, Transfer, TransferHost, fs, random, sweep};
+use super::{Body, CHUNK, Reply, Transfer, TransferHost, fs, random, sweep};
 use spaceterm_client::tree_writer::{
     Adopted, Attributes, Claims, Placed, Reuse, TempName, TreeWriter,
 };
@@ -578,6 +578,8 @@ pub(super) fn receive(
             file.confirmed = written;
         }
         drop(state);
+        // A commit that waits for these bytes sees them arrive.
+        transfer.quiet.notify_all();
         host.progressed(transfer, entry);
         Ok(())
     };
@@ -675,27 +677,38 @@ fn verify(
     host: &TransferHost,
     transfer: &Arc<Transfer>,
 ) -> Result<Option<Vec<EntryStatus>>, Error> {
-    // New data streams are refused from here on. Those that run get a bounded time to end.
+    // A commit may overtake the last bytes of its own data streams, which send behind every
+    // work frame. It waits for them while bytes still arrive, and gives up on an entry after
+    // a whole wait without one. From then on new data streams are refused.
     let files = {
         let mut state = transfer.state();
-        {
+        if upload(&mut state.body)?.open {
+            return Err(Error::InvalidEntry);
+        }
+        let mut seen = None;
+        loop {
+            let streams = state.streams;
             let upload = upload(&mut state.body)?;
-            if upload.open {
-                return Err(Error::InvalidEntry);
-            }
-            upload.committing = true;
-        }
-        let deadline = Instant::now() + COMMIT_WAIT;
-        while state.streams > 0 && !transfer.cancelled() {
-            let Some(left) = deadline.checked_duration_since(Instant::now()) else {
-                break;
+            let owed = |file: &File| {
+                matches!(file.source, Source::Partial)
+                    && (file.writing || (file.confirmed < file.key.size && file.stopped.is_none()))
             };
-            state = transfer
+            let arrived: u64 = upload.files().map(|(_, file)| file.confirmed).sum();
+            let waiting = upload.files().any(|(_, file)| owed(file));
+            if !waiting || transfer.cancelled() {
+                break;
+            }
+            let (next, waited) = transfer
                 .quiet
-                .wait_timeout(state, left)
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
+                .wait_timeout(state, host.limits.commit_wait)
+                .unwrap_or_else(|e| e.into_inner());
+            state = next;
+            if waited.timed_out() && seen == Some((streams, arrived)) {
+                break;
+            }
+            seen = Some((streams, arrived));
         }
+        upload(&mut state.body)?.committing = true;
         let upload = upload(&mut state.body)?;
         let files: Vec<Unverified> = upload
             .files()

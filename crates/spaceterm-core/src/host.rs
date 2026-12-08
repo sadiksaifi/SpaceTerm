@@ -115,7 +115,6 @@ impl Paths {
         self.runtime.join("s")
     }
     /// Upload Staging, a disposable cache under ADR 0070.
-    #[expect(dead_code, reason = "the Transfer engine opens Upload Staging")]
     pub fn uploads(&self) -> PathBuf {
         self.state.join("uploads")
     }
@@ -264,6 +263,11 @@ pub(crate) struct Environment {
     pub(crate) facts: Option<Arc<dyn crate::update::source::FactsSource>>,
     /// The versions admission offers.
     pub(crate) versions: protocol::CoreVersions,
+    /// This host's Transfers. `None` when Upload Staging did not open: Transfer requests are
+    /// then answered as unavailable.
+    pub(crate) transfers: Option<Arc<crate::transfer::TransferHost>>,
+    /// The budget of account-local data connections, apart from the work connections'.
+    pub(crate) transfer_slots: crate::transfer::TransferSlots,
 }
 
 #[cfg(test)]
@@ -292,6 +296,8 @@ impl Environment {
             versions: protocol::CoreVersions::current(
                 crate::update::facts::Version::parse("1.4.0").unwrap_or_else(|_| unreachable!()),
             ),
+            transfers: None,
+            transfer_slots: Default::default(),
         }
     }
 }
@@ -548,9 +554,18 @@ struct HostLane {
     /// Refuses a silent restart while the Core's service holds a process outside the Core and
     /// the live Terminal Sessions that the given session IDs lead. [`confine_service`] reads it.
     confine: Confine,
+    /// A Transfer of a live connection counts as activity: no silent restart cuts it.
+    transfers: Option<Arc<crate::transfer::TransferHost>>,
 }
 type Confine = Arc<dyn Fn(&[i32]) -> Result<(), CoreError> + Send + Sync>;
 impl HostLane {
+    /// Whether a client is copying files now.
+    fn transferring(&self) -> bool {
+        self.transfers
+            .as_ref()
+            .is_some_and(|transfers| transfers.active())
+    }
+
     fn manage(
         &self,
         request: crate::direct::Management,
@@ -585,7 +600,7 @@ impl crate::service::lane::LaneHost for HostLane {
     ) -> Result<(), CoreError> {
         let panes = self.panes.lock().unwrap_or_else(|e| e.into_inner());
         let mut idle = self.idle.lock().unwrap_or_else(|e| e.into_inner());
-        if self.requested.load(Ordering::Acquire) || idle.lease.is_some() {
+        if self.requested.load(Ordering::Acquire) || idle.lease.is_some() || self.transferring() {
             return Err(CoreError::Changed);
         }
         let sessions = panes.sessions();
@@ -645,6 +660,7 @@ impl crate::service::lane::LaneHost for HostLane {
             || sessions != expected
             || self.requested.load(Ordering::Acquire)
             || self.stop.stopping()
+            || self.transferring()
         {
             if operation.lease.granted() {
                 operation.lease.refuse();
@@ -782,6 +798,14 @@ pub(crate) struct Running {
     wake: Arc<dyn Wake>,
 }
 impl Running {
+    /// Whether this is an account-local data connection of a Transfer, which holds a place in
+    /// that budget and none among the work connections.
+    fn transfer(&self) -> bool {
+        self.local
+            .as_ref()
+            .is_some_and(|local| local.phase.load(Ordering::Acquire) == capacity::TRANSFER)
+    }
+
     /// A connection still in admission sees its socket close. An admitted one stops reading,
     /// writes its pending replies and says goodbye.
     pub(crate) fn stop(self) -> std::thread::JoinHandle<()> {
@@ -928,6 +952,15 @@ fn serve_runtime_ready(
     }
     // The lane settles what an earlier run left in the service-operation ledger before any
     // connection is accepted. A server without service state answers no lane.
+    // Upload Staging is a disposable cache beside the data. A Core that cannot open it still
+    // serves everything but Transfers.
+    let transfers = crate::transfer::TransferHost::open(
+        &paths.uploads(),
+        Arc::new(crate::transfer::SystemClock),
+        Arc::new(crate::transfer::SystemSpace),
+        crate::transfer::Limits::default(),
+    )
+    .ok();
     let host_lane = Arc::new(HostLane {
         idle,
         requested: Arc::clone(&requested),
@@ -937,6 +970,7 @@ fn serve_runtime_ready(
         direct: direct.clone(),
         stop: Arc::clone(&stop),
         confine: Arc::new(confine_service),
+        transfers: transfers.clone(),
     });
     // One update engine per Core: the lane answers from it, and the watcher below drives it.
     let updates = crate::service::Service::for_paths(paths.clone())
@@ -968,6 +1002,8 @@ fn serve_runtime_ready(
             Arc::new(updates.clone()) as Arc<dyn crate::update::source::FactsSource>
         }),
         versions,
+        transfers,
+        transfer_slots: Default::default(),
     };
     SIGNAL_WAKE.store(ring.as_raw_fd(), Ordering::Release);
     // A supervised Core removes what a crash or a finished update left behind before it serves
@@ -1084,12 +1120,21 @@ fn serve_runtime_ready(
             if check_peer(&stream).is_err() {
                 continue;
             }
-            if connections.len() >= MAX_LOCAL_CONNECTIONS {
-                capacity.update(&connections);
-                protocol::reject_local_capacity(stream);
-                continue;
-            }
-            if let Ok(running) = spawn_local(stream, core, paths, &environment) {
+            // A connection counts as work until its Hello says otherwise. With every work
+            // place taken, a data connection of a Transfer may still join within its own
+            // budget, so a client at the limit can still copy files.
+            let working = connections.iter().filter(|held| !held.transfer()).count();
+            let slot = if working >= MAX_LOCAL_CONNECTIONS {
+                let Some(slot) = environment.transfer_slots.acquire() else {
+                    capacity.update(&connections);
+                    protocol::reject_local_capacity(stream);
+                    continue;
+                };
+                Some(slot)
+            } else {
+                None
+            };
+            if let Ok(running) = spawn_local(stream, core, paths, &environment, slot) {
                 connections.push(running);
                 capacity.update(&connections);
             }
@@ -1120,6 +1165,11 @@ fn serve_runtime_ready(
         .chain(network)
         .map(Running::stop)
         .collect();
+    // Open transfers stop at their next step and keep their partial files, which ends the
+    // data connections that the join below waits for.
+    if let Some(transfers) = &environment.transfers {
+        transfers.stop();
+    }
     for thread in threads {
         let _ = thread.join();
     }
@@ -1271,14 +1321,20 @@ impl Drop for Ended {
     }
 }
 
+/// `slot` is the place in the Transfer budget of a connection accepted while every work place
+/// was taken: it may only become a data connection.
 fn spawn_local(
     stream: UnixStream,
     core: [u8; 32],
     paths: &Paths,
     environment: &Environment,
+    slot: Option<crate::transfer::TransferSlot>,
 ) -> Result<Running, CoreError> {
     let local = capacity::LocalConnection::new(&stream);
     let phase = Arc::clone(&local.phase);
+    if slot.is_some() {
+        phase.store(capacity::TRANSFER, Ordering::Release);
+    }
     let (waker, wake) = Waker::new().map_err(|_| CoreError::Protocol)?;
     let cancel = stream.try_clone().map_err(|_| CoreError::Protocol)?;
     let identity = paths.identity.clone();
@@ -1301,6 +1357,7 @@ fn spawn_local(
                 outbox_wake,
                 &environment,
                 phase,
+                slot,
             );
         })
         .map_err(|_| CoreError::Protocol)?;
@@ -1315,6 +1372,7 @@ fn spawn_local(
     })
 }
 
+#[allow(clippy::too_many_arguments, reason = "one connection's whole context")]
 fn serve_local(
     mut stream: UnixStream,
     core: [u8; 32],
@@ -1323,13 +1381,48 @@ fn serve_local(
     wake: Arc<dyn Wake>,
     environment: &Environment,
     phase: Arc<std::sync::atomic::AtomicU8>,
+    mut slot: Option<crate::transfer::TransferSlot>,
 ) -> Result<(), CoreError> {
+    // A connection accepted past the work connections' limit may only carry a Transfer.
+    let only_transfer = slot.is_some();
+    let mut join = |lane| {
+        if lane != protocol::Lane::Transfer {
+            return if only_transfer {
+                Err(CoreError::Capacity)
+            } else {
+                Ok(())
+            };
+        }
+        if environment.transfers.is_none() {
+            return Err(CoreError::Unsupported);
+        }
+        if slot.is_none() {
+            slot = environment.transfer_slots.acquire();
+        }
+        slot.as_ref().map(drop).ok_or(CoreError::Capacity)
+    };
+    let admission = protocol::admit_core_with(
+        &mut stream,
+        &core,
+        identity,
+        &environment.versions,
+        &mut join,
+    )?;
     let protocol::Admitted {
         client,
         name,
         status,
         ..
-    } = match protocol::admit_core(&mut stream, &core, identity, &environment.versions)? {
+    } = match admission {
+        protocol::Admission::Transfer(admitted) => {
+            phase.store(capacity::TRANSFER, Ordering::Release);
+            let transfers = environment
+                .transfers
+                .as_ref()
+                .ok_or(CoreError::Unsupported)?;
+            crate::transfer::serve_side(transfers, admitted.client, stream);
+            return Ok(());
+        }
         protocol::Admission::Work(admitted) => admitted,
         // Account authority never changes while the server runs. Stopping severs this
         // socket's reading, which ends the lane's wait for a request.
@@ -1489,13 +1582,31 @@ pub(crate) fn serve_admitted(
         .unwrap_or_else(|e| e.into_inner())
         .admitted(&peer, name, outbox.clone());
 
-    let connection = AdmittedConnection::new(
+    let mut carrier = carrier;
+    let mut connection = AdmittedConnection::new(
         peer,
-        outbox,
+        outbox.clone(),
         environment.sync.clone(),
         environment.management.clone(),
         Instant::now(),
     );
+    // Transfers reach only a connection whose work version carries them. A carrier with data
+    // streams of its own allows them from here on; on any other the client opens each data
+    // stream as a connection on the Transfer lane.
+    if let Some(transfers) = &environment.transfers
+        && protocol::version::transfers(outbox.work())
+    {
+        let table = carrier.data_streams().map(|streams| {
+            streams.enable(spaceterm_client::connection::data::MAX_DATA_STREAMS);
+            spaceterm_client::connection::data::DataTable::new(outbox.waker())
+        });
+        connection = connection.with_transfers(crate::transfer::ConnectionTransfers::new(
+            Arc::clone(transfers),
+            &peer,
+            &outbox,
+            table,
+        ));
+    }
     crate::connection::io::serve(
         carrier,
         connection,
@@ -1976,7 +2087,7 @@ mod tests {
             }),
         });
         let (mut client, core) = UnixStream::pair().unwrap();
-        let running = spawn_local(core, [7; 32], &fixture.paths, &environment).unwrap();
+        let running = spawn_local(core, [7; 32], &fixture.paths, &environment, None).unwrap();
         protocol::admit_client(
             &mut client,
             (&[9; 32], &"Test".into()),
@@ -2081,7 +2192,7 @@ mod tests {
             }),
         });
         let (client, core) = UnixStream::pair().unwrap();
-        let running = spawn_local(core, [7; 32], &fixture.paths, &environment).unwrap();
+        let running = spawn_local(core, [7; 32], &fixture.paths, &environment, None).unwrap();
         // The peer leaves during admission, so the thread ends.
         drop(client);
         running.thread.join().unwrap();
@@ -2504,6 +2615,7 @@ mod startup_tests {
 
     #[cfg(feature = "client")]
     mod capacity_tests;
+    mod transfer_tests;
 
     #[test]
     #[ignore = "runs only as a child of the server startup tests"]
@@ -3551,6 +3663,7 @@ mod idle_restart_tests {
                     direct: None,
                     stop,
                     confine,
+                    transfers: None,
                 },
                 peer,
                 outbox,
@@ -3637,6 +3750,67 @@ mod idle_restart_tests {
                 .skip(1)
                 .all(|leaders| leaders == &[SHELL_SESSION])
         );
+    }
+    /// A client that copies files works on this Core, whatever its Terminal Sessions do: no
+    /// silent restart is admitted while its transfer is open, and one that opened after the
+    /// lease refuses the final grant.
+    #[test]
+    fn an_open_transfer_of_a_live_connection_defers_every_silent_restart() {
+        use spaceterm_protocol::transfer;
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "st-idle-transfer-{:x}",
+            u64::from_be_bytes(protocol::random().unwrap()[..8].try_into().unwrap())
+        ));
+        let transfers = crate::transfer::TransferHost::open(
+            &root.join("uploads"),
+            Arc::new(crate::transfer::SystemClock),
+            Arc::new(crate::transfer::SystemSpace),
+            crate::transfer::Limits::default(),
+        )
+        .unwrap();
+        let caller = crate::transfer::Caller {
+            client: [1; 32],
+            connection: [2; 32],
+            progress: None,
+            opener: None,
+        };
+        let open = || {
+            let (sent, opened) = std::sync::mpsc::channel();
+            transfers.request(
+                &caller,
+                transfer::Request::Upload(transfer::Upload {
+                    destination: transfer::Destination::Staging {
+                        owner: transfer::Owner::Client,
+                    },
+                    entries: Vec::new(),
+                    more: true,
+                }),
+                crate::transfer::Reply::new(move |reply| sent.send(reply).unwrap()),
+            );
+            assert!(matches!(
+                opened.recv().unwrap(),
+                Ok(transfer::Reply::Planned { .. })
+            ));
+        };
+        let world = || {
+            let mut world = World::with_native(true, true, false);
+            world.lane.transfers = Some(Arc::clone(&transfers));
+            world
+        };
+        // One that opened after the lease refuses the final grant.
+        let leased = world();
+        leased.lease().unwrap();
+        open();
+        assert_eq!(leased.grant([5; 32], [6; 32]), Err(CoreError::Changed));
+        assert_eq!(world().lease(), Err(CoreError::Changed));
+
+        // Once its connection ended, the transfer waits for its client and holds nothing up.
+        transfers.disconnected(caller.connection);
+        let quiet = world();
+        quiet.lease().unwrap();
+        quiet.grant([5; 32], [6; 32]).unwrap();
+        transfers.stop();
+        let _ = fs::remove_dir_all(root);
     }
     #[test]
     fn the_second_grant_rechecks_native_facts_and_thaws_on_refusal() {

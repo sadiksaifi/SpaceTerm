@@ -1,5 +1,4 @@
 //! Native and paired admission transport for SpaceTerm Core.
-#[cfg(test)]
 use super::version;
 #[cfg(test)]
 use super::version::Incompatible;
@@ -168,6 +167,8 @@ pub(crate) enum Admission {
     /// A service-lane connection. The caller serves the lane, or closes the connection when it
     /// has none.
     Service(AdmittedLane),
+    /// One account-local data stream of a Transfer (ADR 0070), which carries nothing else.
+    Transfer(Admitted),
 }
 
 #[cfg(test)]
@@ -176,21 +177,59 @@ impl Admission {
     pub(crate) fn work(self) -> Admitted {
         match self {
             Self::Work(admitted) => admitted,
-            Self::Service(_) => panic!("expected a work connection"),
+            Self::Service(_) | Self::Transfer(_) => panic!("expected a work connection"),
         }
     }
 }
 
 /// Both peers verify the owning account before accepting any protocol values. The client's
 /// identity and name are nonsecret and grant nothing beyond the connection's authority.
+#[cfg(test)]
 pub(crate) fn admit_core(
     stream: &mut UnixStream,
     core: &[u8; 32],
     build: &str,
     versions: &CoreVersions,
 ) -> Result<Admission, CoreError> {
+    admit_core_with(stream, core, build, versions, &mut |lane| {
+        refuse_transfers(lane)
+    })
+}
+
+/// The lane decision of a host without Transfers: every other lane joins.
+fn refuse_transfers(lane: Lane) -> Result<(), CoreError> {
+    if lane == Lane::Transfer {
+        Err(CoreError::Unsupported)
+    } else {
+        Ok(())
+    }
+}
+
+/// [`admit_core`] on a host that takes Transfer lane connections. `join` decides whether the
+/// connection may join its lane, once its Hello is read and before the Offer is written; for
+/// the Transfer lane it is asked only when the selected work version carries Transfers.
+/// `Err(Capacity)` answers with the capacity receipt in place of an Offer, so the client knows
+/// to try again.
+pub(crate) fn admit_core_with(
+    stream: &mut UnixStream,
+    core: &[u8; 32],
+    build: &str,
+    versions: &CoreVersions,
+    join: &mut dyn FnMut(Lane) -> Result<(), CoreError>,
+) -> Result<Admission, CoreError> {
     crate::host::check_peer(stream)?;
-    admit_core_transport(&mut LocalPreamble(stream), core, build, versions, None)
+    let admission = admit_core_transport(
+        &mut LocalPreamble(&mut *stream),
+        core,
+        build,
+        versions,
+        None,
+        join,
+    );
+    if admission == Err(CoreError::Capacity) {
+        let _ = stream.write_all(LOCAL_CAPACITY_RECEIPT);
+    }
+    admission
 }
 
 /// Only the paired host calls this after pinned-server and enrolled-device proof validation.
@@ -200,12 +239,14 @@ pub(crate) fn admit_direct_machine(
     paired: &crate::direct::PairedDevice,
     versions: &CoreVersions,
 ) -> Result<Admission, CoreError> {
+    // A paired connection carries its data streams itself, so it has no Transfer lane.
     admit_core_transport(
         stream,
         &paired.pin.core,
         &paired.pin.build,
         versions,
         Some((paired.client, paired.pairing)),
+        &mut |lane| refuse_transfers(lane),
     )
 }
 
@@ -215,6 +256,7 @@ fn admit_core_transport(
     build: &str,
     versions: &CoreVersions,
     paired: Option<([u8; 32], crate::direct::PairingId)>,
+    join: &mut dyn FnMut(Lane) -> Result<(), CoreError>,
 ) -> Result<Admission, CoreError> {
     let expected_client = paired.map(|(client, _)| client);
     let mut wire = Wire::new(stream);
@@ -240,6 +282,17 @@ fn admit_core_transport(
         .as_ref()
         .map_or(hello.client, |agent| agent.client(&hello.client));
     let negotiated = negotiate(&hello.versions, versions.of(hello.lane));
+    // A lane without room answers before any Offer, as a full host answers. A data stream
+    // joins only a connection whose work version carries Transfers.
+    let carries = negotiated.is_ok_and(version::transfers);
+    let joined = if hello.lane != Lane::Transfer || carries {
+        join(hello.lane)
+    } else {
+        Err(CoreError::Unsupported)
+    };
+    if joined == Err(CoreError::Capacity) {
+        return Err(CoreError::Capacity);
+    }
     wire.write(&Offer {
         selected: negotiated.ok(),
         versions: versions.clone(),
@@ -248,9 +301,15 @@ fn admit_core_transport(
         client,
     })?;
     let selected = negotiated.map_err(CoreError::IncompatibleProtocol)?;
-    // No Transfer runs here yet, so a data stream has nothing to join.
+    joined?;
     if hello.lane == Lane::Transfer {
-        return Err(CoreError::Unsupported);
+        return Ok(Admission::Transfer(Admitted {
+            status: AuthenticatedStatus { work: selected },
+            client,
+            agent: hello.agent,
+            name: hello.name,
+            offered: hello.versions,
+        }));
     }
     if hello.lane == Lane::Service {
         stream.admitted();
@@ -697,6 +756,7 @@ mod tests {
                 "spaceterm-development",
                 &versions(),
                 Some(([9; 32], [8; 32])),
+                &mut |lane| refuse_transfers(lane),
             )
         });
         let name: ClientName = "Build Mac CLI agent-1".into();

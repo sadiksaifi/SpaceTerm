@@ -9,8 +9,9 @@
 //!   copy fails as `source_changed`, and a client knows whether its partial copy still
 //!   continues the same file.
 use super::{Body, CHUNK, DataSink, Reply, SIDE_WAIT, Transfer, TransferHost, fs, layout, random};
+use spaceterm_client::connection::data::write_item_header;
+use spaceterm_protocol::protocol::Kind as FrameKind;
 use spaceterm_protocol::protocol::limits::MAX_PATH_BYTES;
-use spaceterm_protocol::protocol::{Kind as FrameKind, frame};
 use spaceterm_protocol::transfer::{
     self as wire, EntryPath, Error, LinkTarget, SourceEntry, SourceKind, SourceToken, StreamHeader,
     StreamToken,
@@ -445,15 +446,12 @@ fn send(
         Some(opener) => opener.open().ok_or(Error::Capacity)?,
         None => take_sink(host, transfer, file.stream, offset)?,
     };
-    let header = frame::encode_stream_header(
-        FrameKind::DownloadStream,
-        &StreamHeader {
-            stream: file.stream,
-            offset,
-        },
-    )
-    .map_err(|_| Error::Unavailable)?;
-    sink.write_all(&header).map_err(|_| Error::Unavailable)?;
+    let header = StreamHeader {
+        stream: file.stream,
+        offset,
+    };
+    write_item_header(FrameKind::DownloadStream, &header, &mut sink)
+        .map_err(|_| Error::Unavailable)?;
     while at < file.size {
         if transfer.cancelled() {
             return Err(Error::Cancelled);

@@ -13,8 +13,8 @@ pub struct ProtocolVersion {
 /// This build's work protocol version. Work 3.0 lets every client use every Pane and sizes each
 /// Terminal Session by its Active Client under ADR 0069. It carries everything work 2.1 had and
 /// replaces work 2 in place. Work 3.1 adds the spacer-head cells of [`MINOR_SPACER_HEADS`].
-/// Work 3.2 will add the Transfers of [`MINOR_TRANSFERS`].
-pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 1 };
+/// Work 3.2 adds the Transfers of [`MINOR_TRANSFERS`].
+pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 2 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
 

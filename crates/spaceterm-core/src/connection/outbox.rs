@@ -336,6 +336,34 @@ impl Outbox {
         })
     }
 
+    /// Queues a Transfer's progress (ADR 0070). A connection whose work version has no
+    /// Transfers is sent nothing. Progress only feeds a display, so it is dropped rather than
+    /// queued while half of L1 is taken: it never stalls a connection, and replies carry
+    /// every error.
+    pub fn transfer_progress(
+        &self,
+        progress: spaceterm_protocol::transfer::Progress,
+    ) -> Result<(), OutboxError> {
+        if !crate::protocol::version::transfers(self.shared.work) {
+            return Ok(());
+        }
+        let frames = encode(&CoreMessage::TransferProgress(Box::new(progress)))?;
+        self.with(|state| {
+            state.open()?;
+            if state.l1.len() >= limits::MAX_L1_MESSAGES / 2
+                || state.l1_bytes + size(&frames) > limits::MAX_L1_BYTES / 2
+            {
+                return Ok(());
+            }
+            state.push_l1(Entry::Message(frames, None))
+        })
+    }
+
+    /// The handle that wakes this connection's I/O thread.
+    pub(crate) fn waker(&self) -> Arc<dyn Wake> {
+        Arc::clone(&self.shared.wake)
+    }
+
     pub fn ping(&self, nonce: u64) -> Result<(), OutboxError> {
         self.with(|state| state.push_l0(&CoreMessage::Ping(Ping { nonce })))
     }

@@ -80,6 +80,19 @@ pub fn serve(
                 Err(None) => break,
             }
         }
+        // File bytes move after the frames, so a request never waits behind them on this
+        // thread. A stream that stopped at its bound for one turn continues without waiting.
+        if let Some(transfers) = connection.transfers()
+            && let Some(table) = transfers.table()
+            && let Some(streams) = carrier.data_streams()
+        {
+            let (received, again) =
+                table.pump(streams, Some(&mut |stream| transfers.serve(stream)));
+            more |= again;
+            if received > 0 {
+                connection.received_data(now);
+            }
+        }
         // A Terminal Session bound to this connection has something new. Publishing here, under
         // the `PaneService` lock, puts its frame in this turn's writes without the host's tick.
         // A closing connection still hands the request over, so the service can pass it on.

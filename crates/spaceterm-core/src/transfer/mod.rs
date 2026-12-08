@@ -17,6 +17,7 @@
 //!
 //! Lock order: the registry, then one transfer's state. Filesystem calls run under neither,
 //! only under one partial's own lock or the placement lock.
+mod attach;
 mod download;
 mod fs;
 mod layout;
@@ -27,7 +28,12 @@ mod tests;
 mod upload;
 
 use crate::CoreError;
+#[cfg(test)]
+pub(crate) use attach::MAX_TRANSFER_CONNECTIONS;
+pub(crate) use attach::{ConnectionTransfers, TransferSlot, TransferSlots, serve_side};
 use partial::{Holder, Partials};
+use spaceterm_client::connection::data::read_item_header;
+use spaceterm_protocol::protocol::Kind as FrameKind;
 use spaceterm_protocol::transfer as wire;
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::io;
@@ -36,7 +42,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use wire::{Error, StreamHeader, StreamToken, TransferId};
+use wire::{Error, StreamToken, TransferId};
 
 /// How long a Staged Upload stays.
 pub(crate) const STAGED_RETENTION: Duration = Duration::from_secs(7 * 86_400);
@@ -55,8 +61,6 @@ const MAX_ALL_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_COMMITTED: usize = 64;
 /// Data streams served at once across all connections.
 const MAX_STREAMS: usize = 32;
-/// How long a `Commit` waits for the transfer's data streams to end.
-const COMMIT_WAIT: Duration = Duration::from_secs(10);
 /// How long a `Pull` and its account-local data connection wait for each other.
 const SIDE_WAIT: Duration = Duration::from_secs(5);
 /// The least time between two progress messages of one host.
@@ -184,7 +188,7 @@ impl Drop for Reply {
     }
 }
 
-/// SpaceTerm Core's Transfer limits, which `Capabilities` advertises.
+/// SpaceTerm Core's Transfer policy. `Capabilities` advertises its limits.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct Limits {
     /// Data streams one connection runs at once.
@@ -195,15 +199,19 @@ pub(crate) struct Limits {
     pub max_entries: u32,
     /// Manifest bytes in one transfer.
     pub max_manifest_bytes: u64,
+    /// How long a `Commit` waits for bytes of its data streams without any arriving.
+    pub commit_wait: Duration,
 }
 
 impl Default for Limits {
     fn default() -> Self {
         Self {
-            parallel_streams: 4,
+            // What a carrier with data streams of its own lets each end open.
+            parallel_streams: spaceterm_client::connection::data::MAX_DATA_STREAMS as u16,
             max_transfers: 16,
             max_entries: 100_000,
             max_manifest_bytes: 8 * 1024 * 1024,
+            commit_wait: Duration::from_secs(10),
         }
     }
 }
@@ -886,7 +894,7 @@ impl TransferHost {
         input: &mut dyn io::Read,
         mut output: Option<&mut dyn FnMut() -> Option<Box<dyn DataSink>>>,
     ) {
-        while let Ok(Some(header)) = read_header(input) {
+        while let Ok(Some(header)) = read_item_header(FrameKind::UploadStream, input) {
             let Some((transfer, entry)) = self.registry().tokens.get(&header.stream).cloned()
             else {
                 return;
@@ -907,32 +915,6 @@ impl TransferHost {
                 return;
             }
         }
-    }
-}
-
-/// Reads the header frame before a data stream's next item. `None` at the stream's end.
-fn read_header(input: &mut dyn io::Read) -> io::Result<Option<StreamHeader>> {
-    use spaceterm_protocol::protocol::{frame, limits};
-    let mut bytes = vec![0; limits::HEADER_BYTES];
-    let mut filled = 0;
-    while filled < bytes.len() {
-        match input.read(&mut bytes[filled..]) {
-            Ok(0) if filled == 0 => return Ok(None),
-            Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
-            Ok(count) => filled += count,
-            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
-            Err(error) => return Err(error),
-        }
-    }
-    let length = u32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]) as usize;
-    if length == 0 || length - 1 > limits::MAX_CONTROL_BYTES {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
-    bytes.resize(4 + length, 0);
-    input.read_exact(&mut bytes[limits::HEADER_BYTES..])?;
-    match frame::decode_stream_header(frame::Kind::UploadStream, &bytes) {
-        Ok(Some((header, _))) => Ok(Some(header)),
-        _ => Err(io::ErrorKind::InvalidData.into()),
     }
 }
 

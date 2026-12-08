@@ -74,8 +74,12 @@ struct Fixture {
 }
 
 impl Fixture {
+    /// A host whose commits give up on missing bytes soon.
     fn new() -> Self {
-        Self::with(Limits::default())
+        Self::with(Limits {
+            commit_wait: Duration::from_millis(200),
+            ..Limits::default()
+        })
     }
 
     fn with(limits: Limits) -> Self {
@@ -294,15 +298,21 @@ fn local(path: &MachinePath) -> PathBuf {
     PathBuf::from(std::ffi::OsStr::from_bytes(&path.0))
 }
 
-/// Every name below `root`, sorted.
+/// Every name below `root`, sorted. A name the host removes during the listing is left out.
 fn names(root: &Path) -> Vec<String> {
     let mut names = Vec::new();
     let mut pending = vec![root.to_path_buf()];
     while let Some(directory) = pending.pop() {
-        for entry in std::fs::read_dir(&directory).unwrap() {
-            let entry = entry.unwrap().path();
+        let Ok(entries) = std::fs::read_dir(&directory) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let entry = entry.path();
+            let Ok(metadata) = entry.symlink_metadata() else {
+                continue;
+            };
             names.push(entry.strip_prefix(root).unwrap().display().to_string());
-            if entry.symlink_metadata().unwrap().is_dir() {
+            if metadata.is_dir() {
                 pending.push(entry);
             }
         }
@@ -679,6 +689,29 @@ fn a_commit_before_every_byte_arrived_places_nothing() {
     // The bytes that arrived still count.
     let plans = fixture.resume(&client, transfer).unwrap();
     assert!(matches!(plans[0].plan, Plan::Need { offset: 4_000, .. }));
+}
+
+/// A commit travels ahead of file bytes, so it may arrive before its own data stream.
+#[test]
+fn a_commit_that_overtook_its_data_stream_waits_for_it() {
+    let fixture = Fixture::with(Limits::default());
+    let client = caller(1, 1);
+    let bytes = content(16, 60_000);
+    let (transfer, plans) = fixture
+        .upload(&client, pane(1), vec![file("f", &bytes)])
+        .unwrap();
+    let (sent, committed) = mpsc::channel();
+    fixture.host.request(
+        &client,
+        Request::Commit { transfer },
+        Reply::new(move |result| sent.send(result).unwrap()),
+    );
+    assert!(committed.recv_timeout(Duration::from_millis(100)).is_err());
+    fixture.send(&client, &plans[0], &bytes);
+    let Ok(wire::Reply::Committed(committed)) = committed.recv().unwrap() else {
+        panic!("the commit was answered");
+    };
+    assert_eq!(committed.statuses, [EntryStatus::Placed]);
 }
 
 #[test]
@@ -1415,6 +1448,7 @@ fn capabilities_advertise_the_cores_limits() {
         max_transfers: 5,
         max_entries: 7,
         max_manifest_bytes: 11,
+        ..Limits::default()
     });
     let Ok(wire::Reply::Capabilities(capabilities)) =
         fixture.ask(&caller(1, 1), Request::Capabilities)

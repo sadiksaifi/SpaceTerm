@@ -290,8 +290,30 @@ impl Fixture {
         &self,
         panes: SharedPaneService,
     ) -> std::thread::JoinHandle<Result<(), CoreError>> {
+        self.serve_next_in(self.environment(panes))
+    }
+    /// Serves the next connection on a host that runs Transfers, with Upload Staging below
+    /// the fixture's state root.
+    pub(crate) fn serve_next_with_transfers(
+        &self,
+    ) -> std::thread::JoinHandle<Result<(), CoreError>> {
+        let mut environment = self.environment(service(Refusing));
+        environment.transfers = Some(
+            crate::transfer::TransferHost::open(
+                &self.paths.uploads(),
+                Arc::new(crate::transfer::SystemClock),
+                Arc::new(crate::transfer::SystemSpace),
+                crate::transfer::Limits::default(),
+            )
+            .unwrap(),
+        );
+        self.serve_next_in(environment)
+    }
+    fn serve_next_in(
+        &self,
+        environment: crate::host::Environment,
+    ) -> std::thread::JoinHandle<Result<(), CoreError>> {
         let state = Arc::clone(&self.state);
-        let environment = self.environment(panes);
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
@@ -4466,6 +4488,8 @@ mod quic_connections {
         drop(link);
         let _ = core.join().unwrap();
     }
+
+    mod transfers;
 }
 
 #[test]
