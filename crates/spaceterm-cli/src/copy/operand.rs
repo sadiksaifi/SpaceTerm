@@ -63,6 +63,8 @@ pub struct Options {
 pub struct LocalSource {
     /// As given, for the result.
     pub path: PathBuf,
+    /// Below the working directory when given relative.
+    pub absolute: PathBuf,
     /// The name its copy takes inside a destination folder.
     pub name: OsString,
     pub directory: bool,
@@ -220,6 +222,7 @@ fn local_source(path: &Path, cwd: &Path, recursive: bool) -> Result<LocalSource,
     };
     Ok(LocalSource {
         path: path.to_path_buf(),
+        absolute,
         name,
         directory: metadata.is_dir(),
     })
