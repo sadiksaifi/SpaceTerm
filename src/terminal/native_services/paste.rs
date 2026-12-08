@@ -272,13 +272,6 @@ impl PastePayload {
 
     /// Quotes paths on a Machine, such as a finished upload's staged paths, for a POSIX shell.
     /// A Machine path grants no local authority, so it never passes through `LocalFileAccess`.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "a drop upload pastes its staged paths once transfers land"
-        )
-    )]
     pub(crate) fn remote_paths(paths: &[&str]) -> Result<Self, &'static str> {
         const REFUSED: &str = "Couldn\u{2019}t paste these paths.";
         if paths.is_empty()

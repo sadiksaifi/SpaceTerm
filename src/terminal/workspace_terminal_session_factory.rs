@@ -79,6 +79,23 @@ impl WorkspaceTerminalSessionFactory {
             .is_some_and(|factory| factory.local_file_authority().is_some())
     }
 
+    /// Whether a file drop uploads to the Pane's Upload Staging on its Machine. Never while
+    /// the Pane takes local paths.
+    pub(crate) fn accepts_uploads(&self) -> bool {
+        self.file_insertion_capabilities() == TerminalLocalFileCapabilities::Disabled
+            && self
+                .session_factory
+                .as_ref()
+                .is_some_and(|factory| factory.accepts_uploads())
+    }
+
+    pub(crate) fn remote_uploads(&self) -> Option<super::pane_upload::RemoteUploads> {
+        if !self.accepts_uploads() {
+            return None;
+        }
+        self.session_factory.as_ref()?.remote_uploads()
+    }
+
     pub(crate) fn file_insertion_capabilities(&self) -> TerminalLocalFileCapabilities {
         if self
             .session_factory

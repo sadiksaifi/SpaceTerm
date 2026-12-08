@@ -1,6 +1,7 @@
 mod report;
 mod repository;
 pub(super) mod upload_capsule;
+mod uploads;
 
 use super::pane_lifecycle::PaneLifecycleDependencies;
 use super::terminal_focus::TerminalFocusBlocker;
@@ -597,6 +598,14 @@ pub(crate) struct TerminalPane {
     repository_status: repository::PaneRepositoryStatus,
     /// The uploads this Pane's drops started, while any remains to show.
     uploads: Option<crate::terminal::pane_upload_view::PaneUploads>,
+    /// The transfers behind them, each until it is placed or cancelled.
+    upload_transfers: Vec<uploads::UploadTransfer>,
+    next_upload: u64,
+    /// Staged paths of finished uploads that wait for Terminal Input Focus, each with the
+    /// Terminal Session its files were dropped on.
+    pending_upload_pastes: Vec<(PastePayload, u64)>,
+    /// Wakes the Pane when the upload capsule is due to appear or leave.
+    _upload_wake: Option<Task<()>>,
 }
 
 impl TerminalPane {
@@ -881,6 +890,10 @@ impl TerminalPane {
             _visibility_task: Some(visibility_task),
             repository_status: repository::PaneRepositoryStatus::default(),
             uploads: None,
+            upload_transfers: Vec::new(),
+            next_upload: 0,
+            pending_upload_pastes: Vec::new(),
+            _upload_wake: None,
         }
     }
 
@@ -3711,6 +3724,7 @@ impl TerminalPane {
         if !self.terminal_input_focus || self.terminal_session.session.is_none() {
             return;
         }
+        self.flush_upload_pastes(cx);
         let Some((insertion, generation)) = self.pending_file_insertion.take() else {
             return;
         };
@@ -4773,22 +4787,6 @@ impl TerminalPane {
         )
     }
 
-    /// Cancel in the upload capsule: it leaves at once.
-    fn cancel_uploads(&mut self, cx: &mut Context<Self>) {
-        if let Some(uploads) = &mut self.uploads {
-            let _cancelled = uploads.cancel();
-        }
-        self.uploads = None;
-        cx.notify();
-    }
-
-    /// Try Again in the upload capsule: the failed uploads prepare again, and it stays.
-    fn retry_uploads(&mut self, cx: &mut Context<Self>) {
-        if let Some(uploads) = &mut self.uploads {
-            let _restarted = uploads.retry(Instant::now());
-        }
-        cx.notify();
-    }
 }
 
 fn floating_shell(role: FloatingRole, cx: &App) -> FloatingShell {
@@ -5555,6 +5553,13 @@ impl Render for TerminalPane {
                     == TerminalLocalFileCapabilities::Enabled
                     && self.interactive_input_available(),
                 |root| root.on_drop(cx.listener(Self::insert_dropped_files)),
+            )
+            // A Pane on another Machine takes no local path. It uploads the drop instead, when
+            // that Machine's SpaceTerm Core takes Transfers.
+            .when(
+                self.terminal_session.session_factory.accepts_uploads()
+                    && self.interactive_input_available(),
+                |root| root.on_drop(cx.listener(Self::upload_dropped_files)),
             )
             .on_action(cx.listener(Self::show_repository_status))
             // The owning server clears its Terminal Session for the client whose input it takes.

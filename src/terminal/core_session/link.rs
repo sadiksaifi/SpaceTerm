@@ -1447,6 +1447,23 @@ impl TerminalSessionFactory for CoreSessionFactory {
     fn fallback_title(&self) -> String {
         "Terminal".into()
     }
+    fn accepts_uploads(&self) -> bool {
+        self.local_files.is_none()
+            && self
+                .core
+                .capabilities()
+                .check(spaceterm_core::protocol::capability::Capability::Transfers)
+                .is_ok()
+    }
+    fn remote_uploads(&self) -> Option<crate::terminal::pane_upload::RemoteUploads> {
+        self.accepts_uploads().then(|| {
+            crate::terminal::pane_upload::RemoteUploads::new(
+                self.core
+                    .transfers(crate::terminal::pane_upload::policy()),
+                self.pane_id,
+            )
+        })
+    }
     fn start(
         &self,
         geometry: TerminalGeometry,

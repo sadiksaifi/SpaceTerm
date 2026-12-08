@@ -238,6 +238,89 @@ fn paired_panes_have_no_local_file_authority_even_with_local_composition() {
     assert!(factory.local_file_authority().is_none());
 }
 
+/// Whether a Pane takes a file drop as an upload: only on another Machine, and only while its
+/// connection selected a work version with Transfers.
+#[test]
+fn only_a_paired_pane_whose_core_takes_transfers_accepts_uploads() {
+    use spaceterm_core::connection::loopback::Loopback;
+    use spaceterm_core::protocol::version::{ProtocolVersion, WORK};
+
+    struct Route;
+    impl spaceterm_core::direct::DirectConnector for Route {
+        fn connect(
+            &self,
+        ) -> Result<spaceterm_core::direct::DirectConnection, spaceterm_core::direct::DirectError>
+        {
+            panic!("asking never connects");
+        }
+    }
+    // Handles of one route share its link, so each case is a route of its own.
+    let paired = |route: u8, work: Option<ProtocolVersion>| {
+        let core = MachineConnection::direct(
+            "spaceterm-development",
+            [route; 32],
+            spaceterm_core::direct::PairedDevice {
+                pin: spaceterm_core::direct::MachinePin {
+                    build: "spaceterm-development".into(),
+                    core: [9; 32],
+                    public_key: [2; 32],
+                    certificate: [3; 32],
+                },
+                pairing: [5; 32],
+                client: [6; 32],
+            },
+            Arc::new(Route),
+        )
+        .unwrap();
+        // The Core's end stays open and silent, so the link stays live.
+        let core_end = work.map(|work| {
+            let (client_end, core_end) = Loopback::pair(8).unwrap();
+            let link = spaceterm_client::work::AdmittedWork {
+                carrier: Box::new(client_end),
+                selected: work,
+            }
+            .start(Arc::new(|_| {}))
+            .unwrap();
+            core.adopt(link.clone());
+            // An adopted link counts as this build's work version until told otherwise.
+            link.select_work(work);
+            core_end
+        });
+        let (factory, _) = CoreSessionFactory::for_remote_pane(
+            core,
+            &PaneControls::default(),
+            "Studio".into(),
+            [8; 32],
+            Arc::default(),
+        );
+        (factory, core_end)
+    };
+
+    let (current, _core) = paired(41, Some(WORK));
+    assert!(current.accepts_uploads());
+    assert!(current.remote_uploads().is_some());
+    assert!(!current.allows_local_file_insertion());
+
+    let (older, _core) = paired(42, Some(ProtocolVersion { major: 3, minor: 1 }));
+    assert!(!older.accepts_uploads());
+    assert!(older.remote_uploads().is_none());
+
+    let (disconnected, _) = paired(43, None);
+    assert!(!disconnected.accepts_uploads());
+
+    // This computer's own Pane pastes local paths, whatever its Core takes.
+    let (local, _) = CoreSessionFactory::for_pane(
+        MachineConnection::for_identity("spaceterm-development").unwrap(),
+        &PaneControls::default(),
+        crate::platform::runtime_local_filesystem(),
+        [8; 32],
+        Arc::default(),
+    );
+    assert!(local.allows_local_file_insertion());
+    assert!(!local.accepts_uploads());
+    assert!(local.remote_uploads().is_none());
+}
+
 #[test]
 fn a_closed_windows_view_returns_with_the_next_presentation_of_the_same_session() {
     use super::super::pointer_input::*;
