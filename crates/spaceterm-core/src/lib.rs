@@ -31,6 +31,11 @@ pub mod service;
 #[cfg(feature = "client")]
 mod startup;
 mod storage;
+#[allow(
+    dead_code,
+    reason = "connections reach the Transfer engine once work 3.2 carries Transfers"
+)]
+mod transfer;
 pub mod update;
 pub mod workspace_order;
 pub mod worktree;

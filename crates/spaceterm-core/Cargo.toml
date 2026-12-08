@@ -18,6 +18,7 @@ native-tests = []
 spaceterm-client = { path = "../spaceterm-client", features = ["core-transport"] }
 getrandom = { version = "=0.4.3", optional = true }
 base64 = "=0.22.1"
+blake3 = { version = "=1.8.7", default-features = false, features = ["std"] }
 flate2 = "=1.1.10"
 tar = { version = "=0.4.46", default-features = false }
 libc = "=0.2.189"
