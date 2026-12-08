@@ -4,6 +4,7 @@
 //! itself needs SpaceTerm Core's Transfer primitive, so until a route offers it the command
 //! reports `unsupported`.
 pub mod operand;
+pub mod plan;
 
 use crate::args::{Cli, Command};
 use crate::contract::{Code, Failure};
