@@ -1046,6 +1046,10 @@ fn an_upload_that_would_exhaust_the_disk_is_refused_counting_what_others_owe() {
             .err(),
         Some(Error::InsufficientSpace)
     );
+    assert!(
+        fixture.partials().is_empty(),
+        "a refused upload leaves no empty partial file behind"
+    );
     let (held, _) = fixture
         .upload(&first, pane(1), vec![sized("fits", 30 * megabyte, 2)])
         .unwrap();

@@ -165,8 +165,9 @@ impl Partials {
         })
     }
 
-    /// Ends `holder`'s hold on the partial of `key`. With `discard` the file is removed when
-    /// no other transfer holds it or writes it.
+    /// Ends `holder`'s hold on the partial of `key`. When no other transfer holds or writes
+    /// it, the file is removed with `discard`, and also when it holds no byte: such a file has
+    /// nothing to continue, as after an upload that was refused before any byte arrived.
     pub(super) fn release(&self, key: PartialKey, holder: Holder, discard: bool) {
         self.with(key, |state, _| {
             state.holders.retain(|held| *held != holder);
@@ -174,8 +175,17 @@ impl Partials {
                 state.writer = None;
                 state.generation += 1;
             }
-            if discard && state.holders.is_empty() && state.writer.is_none() {
-                let _ = fs::remove_at(self.directory(), &key.name(), false);
+            if !state.holders.is_empty() || state.writer.is_some() {
+                return;
+            }
+            let name = key.name();
+            let empty = || {
+                self.open(&name, false)
+                    .and_then(|file| file.metadata())
+                    .is_ok_and(|metadata| metadata.len() == 0)
+            };
+            if discard || empty() {
+                let _ = fs::remove_at(self.directory(), &name, false);
                 fs::sync(self.directory());
             }
         });
