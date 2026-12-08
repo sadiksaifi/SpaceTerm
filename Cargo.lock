@@ -6238,11 +6238,13 @@ version = "0.0.0"
 dependencies = [
  "async-channel",
  "base64 0.22.1",
+ "blake3",
  "bytes",
  "getrandom 0.4.3",
  "libc",
  "noq-proto",
  "noq-udp",
+ "postcard",
  "rcgen",
  "ring",
  "rustls",
