@@ -12,8 +12,8 @@ pub struct ProtocolVersion {
 
 /// This build's work protocol version. Work 3.0 lets every client use every Pane and sizes each
 /// Terminal Session by its Active Client under ADR 0069. It carries everything work 2.1 had and
-/// replaces work 2 in place.
-pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 0 };
+/// replaces work 2 in place. Work 3.1 adds the spacer-head cells of [`MINOR_SPACER_HEADS`].
+pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 1 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
 
@@ -67,6 +67,17 @@ pub fn negotiate(
     } else {
         Err(Incompatible::ListenerTooOld)
     }
+}
+
+/// Work minor that sends a wide character's spacer head as a `Cells::SpacerHead` run, so a
+/// client copies and finds a soft-wrapped line without a space where the character did not fit.
+/// An older connection receives the cell as a blank.
+pub const MINOR_SPACER_HEADS: u16 = 1;
+
+/// Whether a work connection at `selected` carries spacer-head cells.
+pub fn spacer_heads(selected: ProtocolVersion) -> bool {
+    selected.major > WORK.major
+        || (selected.major == WORK.major && selected.minor >= MINOR_SPACER_HEADS)
 }
 
 /// Service minor that adds the Stop grant.

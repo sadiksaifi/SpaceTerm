@@ -1465,7 +1465,12 @@ impl<H: HostCommands> Served<H> {
             rows,
         } = operation
         {
-            let read = ScrollbackRead { epoch, start, rows };
+            let read = ScrollbackRead {
+                epoch,
+                start,
+                rows,
+                spacer_heads: false,
+            };
             return self.scrollback_page(peer, id, channel, read);
         }
         if let Some(channel) = channel_of(&operation)
@@ -1668,12 +1673,13 @@ impl<H: HostCommands> Served<H> {
         peer: &Peer,
         id: RequestId,
         channel: Channel,
-        read: ScrollbackRead,
+        mut read: ScrollbackRead,
     ) -> Dispatch {
         let Some(connection) = self.connections.get(&peer.connection) else {
             return Dispatch::reply(Err(Refusal::Stale));
         };
         let outbox = connection.outbox.clone();
+        read.spacer_heads = spaceterm_core::protocol::version::spacer_heads(outbox.work());
         let watched = connection
             .observers
             .get(&channel)

@@ -398,6 +398,9 @@ impl PaneTerminalSessionLifecycle {
                         for event in events {
                             changed |= this.handle_session_event(session_epoch, event, cx);
                         }
+                        // The bounded event queue can drop `SelectionCopyReady` behind newer
+                        // screens, so each wake takes a settled copy.
+                        this.publish_settled_copy(cx);
                         changed |= this.sync_client_effects(cx);
                         if changed && this.render_lifecycle.can_present() {
                             cx.notify();
@@ -485,6 +488,8 @@ pub(crate) struct TerminalPane {
     pane_state: PaneTerminalState,
     pending_recovery: Option<RecoveryToken>,
     recovery_retry_requested: Option<RecoveryToken>,
+    /// The Copy Selection retry whose copy waits for Scrollback rows.
+    deferred_copy_recovery: Option<RecoveryToken>,
     state_revision: u64,
     next_operation_id: u64,
     latest_presentation_operation: Option<u64>,
@@ -780,6 +785,7 @@ impl TerminalPane {
             pane_state: PaneTerminalState::default(),
             pending_recovery: None,
             recovery_retry_requested: None,
+            deferred_copy_recovery: None,
             state_revision: 0,
             next_operation_id: 0,
             latest_presentation_operation: None,
@@ -2561,19 +2567,7 @@ impl TerminalPane {
                 self.sync_scrollbar(cx);
             }
             TerminalSessionEvent::ClientEffectsReady => return self.sync_client_effects(cx),
-            TerminalSessionEvent::SelectionCopyReady => {
-                if let Some(copy) = self
-                    .terminal_session
-                    .session
-                    .as_ref()
-                    .and_then(|session| session.take_prepared_pointer_copy())
-                {
-                    if let Some(primary) = &self.primary_selection {
-                        primary.publish(&copy, cx);
-                    }
-                    self.publish_selection_copy(Ok(Some(copy)), None, cx);
-                }
-            }
+            TerminalSessionEvent::SelectionCopyReady => self.publish_settled_copy(cx),
             TerminalSessionEvent::ClientEffect(request) => {
                 if !request.grant.current() {
                     return false;
@@ -3445,6 +3439,29 @@ impl TerminalPane {
         }
     }
 
+    /// Publishes the copy that waited for Scrollback rows once it settled, or shows its failure.
+    fn publish_settled_copy(&mut self, cx: &mut Context<Self>) {
+        match self
+            .terminal_session
+            .session
+            .as_ref()
+            .map(|session| session.take_prepared_pointer_copy())
+        {
+            Some(Ok(Some(copy))) => {
+                if let Some(primary) = &self.primary_selection {
+                    primary.publish(&copy, cx);
+                }
+                let recovery = self.deferred_copy_recovery.take();
+                self.publish_selection_copy(Ok(Some(copy)), recovery, cx);
+            }
+            Some(Err(error)) => {
+                self.deferred_copy_recovery = None;
+                self.publish_selection_copy(Err(error), None, cx);
+            }
+            Some(Ok(None)) | None => {}
+        }
+    }
+
     fn copy_selection_with_recovery(
         &mut self,
         recovery: Option<RecoveryToken>,
@@ -3454,7 +3471,13 @@ impl TerminalPane {
         let Some(session) = self.terminal_session.session.as_ref() else {
             return;
         };
-        self.publish_selection_copy(session.copy_selection(), recovery, cx);
+        let result = session.copy_selection();
+        // A copy that waits for rows completes through `SelectionCopyReady`, which clears the
+        // failure this retry answers.
+        if matches!(result, Ok(None)) {
+            self.deferred_copy_recovery = recovery;
+        }
+        self.publish_selection_copy(result, recovery, cx);
     }
 
     fn publish_selection_copy(
@@ -3502,6 +3525,15 @@ impl TerminalPane {
                     TerminalFailure::emulator("format-terminal-selection"),
                     true,
                     None,
+                );
+                cx.notify();
+                None
+            }
+            Err(SelectionCopyError::RowsUnavailable) => {
+                self.present_failure(
+                    TerminalFailure::presentation("read-selection-scrollback"),
+                    true,
+                    Some(RecoveryAction::CopySelection),
                 );
                 cx.notify();
                 None

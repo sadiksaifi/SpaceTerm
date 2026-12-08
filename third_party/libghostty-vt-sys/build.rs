@@ -18,6 +18,7 @@ const SPACETERM_PATCHES: &[&str] = &[
     "patches/spaceterm-accessibility.patch",
     "patches/spaceterm-clear-screen.patch",
     "patches/spaceterm-prompt-resize.patch",
+    "patches/spaceterm-saved-cursor-resize.patch",
 ];
 
 #[derive(Clone, Copy)]

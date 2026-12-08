@@ -2293,7 +2293,8 @@ impl TerminalEmulator {
                             }
                             _ => terminal_color(style.bg_color),
                         };
-                        let spacer_tail = matches!(raw_cell.wide()?, CellWide::SpacerTail);
+                        let wide = raw_cell.wide()?;
+                        let spacer_tail = matches!(wide, CellWide::SpacerTail);
                         let mut selected = selection.is_some_and(|range| {
                             column_index >= range.start_x && column_index <= range.end_x
                         });
@@ -2372,6 +2373,7 @@ impl TerminalEmulator {
                             overline: style.overline,
                             selected,
                             spacer_tail,
+                            spacer_head: matches!(wide, CellWide::SpacerHead),
                             semantic_content: cell_semantic(raw_cell.semantic_content()?),
                             hyperlink,
                         });

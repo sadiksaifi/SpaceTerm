@@ -10,6 +10,9 @@ use super::scrollback::{
 };
 use super::*;
 use crate::terminal::selection::SelectionCopyOptions;
+use crate::terminal::session::SelectionCopyError;
+
+type CopyResult = Result<Option<super::super::SelectionCopy>, SelectionCopyError>;
 use spaceterm_core::protocol::Page;
 
 /// How often a selection drag past an edge scrolls one row, as Ghostty does.
@@ -41,7 +44,7 @@ pub(super) struct Reading {
 pub(super) struct Turn {
     /// The view changed and must be presented again.
     pub(super) present: bool,
-    /// A deferred copy completed.
+    /// A deferred copy completed or failed.
     pub(super) copy_ready: bool,
     /// When the next autoscroll step is due.
     pub(super) deadline: Option<std::time::Instant>,
@@ -53,6 +56,7 @@ impl Reading {
     pub(super) fn disconnect(&mut self) {
         self.router.cancel();
         self.scrollback.pointer_cancel();
+        self.scrollback.disconnect();
         self.deferred_copy = false;
         // Replies to pages of the ended connection still settle them, so they stop counting
         // toward the in-flight limit.
@@ -156,7 +160,7 @@ impl Reading {
         } else {
             self.autoscroll_due = None;
         }
-        let copy_ready = self.deferred_copy && self.scrollback.copy_ready();
+        let copy_ready = self.deferred_copy && self.scrollback.copy_settled();
         if copy_ready {
             self.deferred_copy = false;
         }
@@ -170,14 +174,15 @@ impl Reading {
 
     /// The Selection's text now, or `None`. A copy whose rows are missing waits, and the
     /// returned flag asks the worker to request their pages.
-    fn copy(&mut self) -> (Option<super::super::SelectionCopy>, bool) {
+    fn copy(&mut self) -> (CopyResult, bool) {
         match self.scrollback.copy(SelectionCopyOptions::default()) {
-            CopyOutcome::Ready(copy) => (Some(copy), false),
+            CopyOutcome::Ready(copy) => (Ok(Some(copy)), false),
             CopyOutcome::Pending => {
                 self.deferred_copy = true;
-                (None, true)
+                (Ok(None), true)
             }
-            CopyOutcome::Nothing => (None, false),
+            CopyOutcome::Nothing => (Ok(None), false),
+            CopyOutcome::Failed => (Err(SelectionCopyError::RowsUnavailable), false),
         }
     }
 }
@@ -250,10 +255,12 @@ impl PresentationHandle {
             let changed = reading
                 .scrollback
                 .pointer(event, grid, std::time::Instant::now());
+            // Copying on release is implicit, so a failure leaves nothing to show.
             let (copy, pending) = if phase == route::PointerPhase::Release
                 && reading.scrollback.selection_present()
             {
-                reading.copy()
+                let (copy, pending) = reading.copy();
+                (copy.ok().flatten(), pending)
             } else {
                 (None, false)
             };
@@ -354,9 +361,11 @@ impl PresentationHandle {
     }
 
     /// The Selection's text, or `None` while it has none or its rows are still arriving. A copy
-    /// that waits for rows reports `SelectionCopyReady` once it completes.
-    pub(super) fn copy(&self) -> Option<super::super::SelectionCopy> {
-        self.reading_mapping()?;
+    /// that waits for rows reports `SelectionCopyReady` once it completes or fails.
+    pub(super) fn copy(&self) -> CopyResult {
+        if self.reading_mapping().is_none() {
+            return Ok(None);
+        }
         self.local(|reading| reading.copy())
     }
 
@@ -371,13 +380,16 @@ impl PresentationHandle {
                 .copy_available
     }
 
-    /// The copy a pointer release or an earlier request left waiting for rows.
-    pub(super) fn take_deferred_copy(&self) -> Option<super::super::SelectionCopy> {
-        self.reading_mapping()?;
+    /// The copy a pointer release or an earlier request left waiting for rows, or its failure,
+    /// once it settled.
+    pub(super) fn take_deferred_copy(&self) -> CopyResult {
+        // A copy that settled stays this presentation's to take, even after its connection
+        // ended.
         self.local(|reading| {
-            let copy = match reading.scrollback.copy(SelectionCopyOptions::default()) {
-                CopyOutcome::Ready(copy) => Some(copy),
-                _ => None,
+            let copy = match reading.scrollback.take_settled_copy() {
+                CopyOutcome::Ready(copy) => Ok(Some(copy)),
+                CopyOutcome::Failed => Err(SelectionCopyError::RowsUnavailable),
+                CopyOutcome::Nothing | CopyOutcome::Pending => Ok(None),
             };
             (copy, false)
         })

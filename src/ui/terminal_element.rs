@@ -4091,6 +4091,7 @@ mod tests {
             overline: false,
             selected: false,
             spacer_tail: false,
+            spacer_head: false,
             semantic_content: crate::terminal::CellSemanticSnapshot::Output,
             hyperlink: None,
         }

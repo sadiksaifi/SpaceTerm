@@ -182,6 +182,11 @@ pub enum Cells {
     /// cell is followed by a zero-length spacer cell, which may start the next run when its
     /// style differs.
     Explicit(Vec<u16>),
+    /// One blank cell that ends a soft-wrapped row because the wide character after it did not
+    /// fit, Ghostty's spacer head. It is the row's last run, in its last column, and `text` is
+    /// empty. Copying and Find skip the cell. Work 3.1 adds it; an older connection receives the
+    /// cell as a blank.
+    SpacerHead,
 }
 
 /// Scrollback rows with page-local style and link tables, so a page never depends on the order in
@@ -293,7 +298,8 @@ impl ScrollShift {
 
 impl Run {
     /// The cells of this run as byte ranges of `text`, in order. An empty range is a spacer
-    /// cell. The ranges of a run that failed validation may fall outside `text`.
+    /// cell: a wide character's tail, or the spacer head of a [`Cells::SpacerHead`] run. The
+    /// ranges of a run that failed validation may fall outside `text`.
     pub fn cells(&self) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
         let narrow = match &self.cells {
             Cells::Narrow => Some(
@@ -301,7 +307,7 @@ impl Run {
                     .char_indices()
                     .map(|(start, c)| start..start + c.len_utf8()),
             ),
-            Cells::Explicit(_) => None,
+            Cells::Explicit(_) | Cells::SpacerHead => None,
         };
         let explicit = match &self.cells {
             Cells::Explicit(lengths) => {
@@ -311,12 +317,14 @@ impl Run {
                     Some(cell)
                 }))
             }
-            Cells::Narrow => None,
+            Cells::Narrow | Cells::SpacerHead => None,
         };
+        let head = matches!(self.cells, Cells::SpacerHead).then_some(0..0);
         narrow
             .into_iter()
             .flatten()
             .chain(explicit.into_iter().flatten())
+            .chain(head)
     }
 
     /// The number of cells in this run.
@@ -324,14 +332,18 @@ impl Run {
         match &self.cells {
             Cells::Narrow => self.text.chars().count(),
             Cells::Explicit(lengths) => lengths.len(),
+            Cells::SpacerHead => 1,
         }
     }
 
     /// Whether explicit lengths cover `text` exactly, on character boundaries and within
-    /// [`limits::MAX_CELL_BYTES`]. Walks the lengths without allocating.
+    /// [`limits::MAX_CELL_BYTES`], and a spacer head carries no text. Walks the lengths without
+    /// allocating.
     pub(super) fn covers_text(&self) -> bool {
-        let Cells::Explicit(lengths) = &self.cells else {
-            return true;
+        let lengths = match &self.cells {
+            Cells::Narrow => return true,
+            Cells::SpacerHead => return self.text.is_empty(),
+            Cells::Explicit(lengths) => lengths,
         };
         let mut end = 0;
         for length in lengths {
@@ -369,6 +381,13 @@ fn tables(
     for row in rows {
         check(row.index < max_rows)?;
         check(row.runs.len() <= usize::from(crate::pane::MAX_COLUMNS))?;
+        // A spacer head ends a soft-wrapped row.
+        check(
+            row.runs
+                .iter()
+                .position(|run| run.cells == Cells::SpacerHead)
+                .is_none_or(|index| row.wrapped && index + 1 == row.runs.len()),
+        )?;
         let mut columns = 0;
         for run in &row.runs {
             check(match run.style {

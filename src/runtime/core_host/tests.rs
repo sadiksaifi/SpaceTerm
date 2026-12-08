@@ -954,6 +954,7 @@ pub(super) fn history_text(
                 epoch: history.epoch,
                 start,
                 rows: spaceterm_core::protocol::limits::MAX_PAGE_ROWS,
+                spacer_heads: true,
             },
             Box::new(move |page| {
                 let _ = sent.send(page);

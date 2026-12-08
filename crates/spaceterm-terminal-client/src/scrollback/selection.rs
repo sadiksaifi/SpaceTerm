@@ -4,7 +4,7 @@
 //! single press clears the Selection and a drag selects cells past a 60% threshold, a double
 //! press selects words and a triple press selects lines, each extended by dragging. A drag past
 //! the top or bottom edge scrolls one row per autoscroll tick. Rows that are not cached end words
-//! and lines; copying waits until every selected row is cached.
+//! and lines; copying reads each selected row once it is cached.
 use super::{CopyOutcome, Lines, Point, row::RowRef};
 use crate::selection::{SelectionCopy, SelectionCopyOptions};
 use crate::snapshot::{
@@ -253,62 +253,123 @@ impl LocalSelection {
         true
     }
 
-    /// Copies the selected text as plain text and HTML.
-    pub(super) fn copy<L: Clone + Eq, C: ColorValue>(
+    /// Starts copying the Selection as plain text and HTML, or `None` without a Selection.
+    pub(super) fn begin_copy<C: ColorValue>(
         &self,
-        lines: Lines<'_, L, C>,
         palette: &[C; 256],
         options: SelectionCopyOptions,
-    ) -> CopyOutcome {
-        let Some((start, end)) = self.range else {
-            return CopyOutcome::Nothing;
-        };
-        if (start.line..=end.line).any(|line| lines.get(line).is_none()) {
-            return CopyOutcome::Pending;
-        }
-        let mut plain = Text::default();
-        let mut html = options.include_html.then(|| Html::new(palette));
-        for line in start.line..=end.line {
-            let Some(row) = lines.get(line) else {
-                return CopyOutcome::Pending;
-            };
-            let first = if line == start.line { start.column } else { 0 };
-            let last = if line == end.line {
-                end.column
-            } else {
-                row.columns().saturating_sub(1)
-            };
-            for column in first..=last.min(row.columns().saturating_sub(1)) {
-                if row.spacer_tail(column) {
-                    continue;
-                }
-                if row.has_text(column) {
-                    plain.text(row.text(column));
-                    if let Some(html) = &mut html {
-                        html.text(row, column);
-                    }
-                } else {
-                    plain.blank();
-                    if let Some(html) = &mut html {
-                        html.blank();
-                    }
-                }
-            }
-            let joined = line != end.line && row.wrapped() && options.unwrap_soft_wraps;
-            if !joined {
-                plain.line_end();
-                if let Some(html) = &mut html {
-                    html.line_end();
-                }
-            }
-        }
-        if plain.output.is_empty() {
-            return CopyOutcome::Nothing;
-        }
-        CopyOutcome::Ready(SelectionCopy {
-            plain_text: plain.output.into(),
-            html: html.map(Html::finish),
+    ) -> Option<CopyBuilder<C>> {
+        let (start, end) = self.range?;
+        Some(CopyBuilder {
+            start,
+            end,
+            next: start.line,
+            plain: Text::default(),
+            html: options.include_html.then(|| Html::new(palette)),
+            unwrap_soft_wraps: options.unwrap_soft_wraps,
         })
+    }
+}
+
+/// A copy of one Selection, built top to bottom as its history rows become cached. History rows
+/// of one epoch never change, so each is read once and then no longer needed. Visible rows can
+/// change, so they are read again whenever the copy completes.
+#[derive(Clone)]
+pub(super) struct CopyBuilder<C> {
+    start: Point,
+    end: Point,
+    /// The first line not copied yet.
+    next: u64,
+    plain: Text,
+    html: Option<Html<C>>,
+    unwrap_soft_wraps: bool,
+}
+
+impl<C: ColorValue> CopyBuilder<C> {
+    /// The Selection it copies.
+    pub(super) fn range(&self) -> (Point, Point) {
+        (self.start, self.end)
+    }
+
+    /// The lines the copy still reads, history and visible.
+    pub(super) fn remaining(&self) -> std::ops::Range<u64> {
+        self.next..self.end.line + 1
+    }
+
+    /// Copies every history row from the first one not copied yet that is cached, then the
+    /// visible rows. Returns the copy and whether it read history rows alone, or the first line
+    /// that is not readable yet. A copy of history rows alone hands over its text and is not
+    /// advanced again.
+    pub(super) fn advance<L: Clone + Eq>(
+        &mut self,
+        lines: Lines<'_, L, C>,
+    ) -> Result<(CopyOutcome, bool), u64> {
+        while self.next <= self.end.line && self.next < lines.total() {
+            let row = lines.get(self.next).ok_or(self.next)?;
+            self.copy_line(row, self.next);
+            self.next += 1;
+        }
+        let history_only = self.next > self.end.line;
+        let (plain, html) = if history_only {
+            (std::mem::take(&mut self.plain), self.html.take())
+        } else {
+            // Visible rows can change, so they are read on a copy of the history's text.
+            let mut rest = self.clone();
+            while rest.next <= rest.end.line {
+                let row = lines.get(rest.next).ok_or(rest.next)?;
+                rest.copy_line(row, rest.next);
+                rest.next += 1;
+            }
+            (rest.plain, rest.html)
+        };
+        if plain.output.is_empty() {
+            return Ok((CopyOutcome::Nothing, history_only));
+        }
+        Ok((
+            CopyOutcome::Ready(SelectionCopy {
+                plain_text: plain.output.into(),
+                html: html.map(Html::finish),
+            }),
+            history_only,
+        ))
+    }
+
+    fn copy_line<L: Clone + Eq>(&mut self, row: RowRef<'_, L, C>, line: u64) {
+        let first = if line == self.start.line {
+            self.start.column
+        } else {
+            0
+        };
+        let last = if line == self.end.line {
+            self.end.column
+        } else {
+            row.columns().saturating_sub(1)
+        };
+        for column in first..=last.min(row.columns().saturating_sub(1)) {
+            // A spacer head stands where a wide character did not fit; the character follows on
+            // the next row, so the cell adds no space.
+            if row.spacer_tail(column) || row.spacer_head(column) {
+                continue;
+            }
+            if row.has_text(column) {
+                self.plain.text(row.text(column));
+                if let Some(html) = &mut self.html {
+                    html.text(row, column);
+                }
+            } else {
+                self.plain.blank();
+                if let Some(html) = &mut self.html {
+                    html.blank();
+                }
+            }
+        }
+        let joined = line != self.end.line && row.wrapped() && self.unwrap_soft_wraps;
+        if !joined {
+            self.plain.line_end();
+            if let Some(html) = &mut self.html {
+                html.line_end();
+            }
+        }
     }
 }
 
@@ -421,7 +482,7 @@ fn step_right<L: Clone + Eq, C: ColorValue>(
 fn next_cell<L: Clone + Eq, C: ColorValue>(lines: Lines<'_, L, C>, point: Point) -> Option<Point> {
     let row = lines.get(point.line)?;
     let mut column = point.column + 1;
-    while column < row.columns() && row.spacer_tail(column) {
+    while column < row.columns() && (row.spacer_tail(column) || row.spacer_head(column)) {
         column += 1;
     }
     if column < row.columns() {
@@ -444,7 +505,7 @@ fn previous_cell<L: Clone + Eq, C: ColorValue>(
         (line, row.columns().checked_sub(1)?)
     };
     let row = lines.get(line)?;
-    while column > 0 && row.spacer_tail(column) {
+    while column > 0 && (row.spacer_tail(column) || row.spacer_head(column)) {
         column -= 1;
     }
     Some(Point { line, column })
@@ -590,7 +651,7 @@ fn drag_lines<L: Clone + Eq, C: ColorValue>(
 
 /// Plain text as Ghostty formats a Selection: blanks between text become spaces, trailing
 /// blanks and trailing blank lines are dropped.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Text {
     output: String,
     blanks: usize,
@@ -618,17 +679,19 @@ impl Text {
     }
 }
 
-/// HTML in the shape of Ghostty's formatter, with palette colors resolved to RGB.
-struct Html<'a, C> {
-    palette: &'a [C; 256],
+/// HTML in the shape of Ghostty's formatter, with palette colors resolved to RGB. It keeps the
+/// palette the copy started with.
+#[derive(Clone)]
+struct Html<C> {
+    palette: Box<[C; 256]>,
     text: Text,
     style: Option<String>,
 }
 
-impl<'a, C: ColorValue> Html<'a, C> {
-    fn new(palette: &'a [C; 256]) -> Self {
+impl<C: ColorValue> Html<C> {
+    fn new(palette: &[C; 256]) -> Self {
         Self {
-            palette,
+            palette: Box::new(*palette),
             text: Text {
                 output: String::from("<div style=\"font-family: monospace; white-space: pre;\">"),
                 ..Text::default()
