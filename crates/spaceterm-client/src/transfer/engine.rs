@@ -420,7 +420,9 @@ impl<P> Run<P> {
     }
 
     fn settle(&mut self, outcome: Result<TransferSummary, Halt>) {
-        self.report(true);
+        if !matches!(outcome, Err(Halt::Stopped(Stop::Detach))) {
+            self.report(true);
+        }
         match outcome {
             Ok(summary) => self.emit(TransferEvent::Finished(summary)),
             Err(Halt::Failed(error)) => self.emit(TransferEvent::Failed(error)),
