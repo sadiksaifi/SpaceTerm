@@ -250,19 +250,29 @@ impl<S: Snapshot> Scrollback<S> {
         self.observe_selection();
     }
 
-    /// Keeps the Selection within the rows Find and copying read.
+    /// Keeps the Selection within the readable rows. A copy of the Selection as it was keeps
+    /// copying the rows it started with; a pending one fails once rows it has not read leave.
     fn observe_selection(&mut self) {
         let Some(columns) = self.screen.as_ref().map(|screen| screen.screen().size.cols) else {
             return;
         };
+        let before = self.selection.revision();
         let readable = self.lines_range();
-        let floor = if self.alternate() {
-            readable.start
-        } else {
-            self.floor()
-        };
-        self.selection
-            .observe(floor.max(readable.start)..readable.end, columns);
+        self.selection.observe(readable.clone(), columns);
+        let revision = self.selection.revision();
+        let present = self.selection.range().is_some();
+        if let Some(copying) = self
+            .copying
+            .as_mut()
+            .filter(|copying| copying.revision == before && revision != before)
+        {
+            copying.revision = revision;
+            if copying.ready.is_none()
+                && (!present || copying.builder.remaining().start < readable.start)
+            {
+                copying.failed = true;
+            }
+        }
     }
 
     /// Moves the view by native wheel steps; positive steps move toward older rows.
@@ -546,18 +556,34 @@ impl<S: Snapshot> Scrollback<S> {
     /// Whether a copy waiting for rows can now complete, or failed. [`Self::copy`] then returns
     /// its outcome.
     pub fn copy_settled(&mut self) -> bool {
-        let Some(options) = self
-            .copying
-            .as_ref()
-            .filter(|copying| copying.ready.is_none() && !copying.failed)
-            .map(|copying| copying.options)
-        else {
+        let Some(copying) = self.copying.as_ref() else {
             return false;
         };
+        if copying.failed {
+            return true;
+        }
+        if copying.ready.is_some() {
+            return false;
+        }
+        let options = copying.options;
         matches!(
             self.prepare_copy(options),
             CopyOutcome::Ready(_) | CopyOutcome::Failed
         )
+    }
+
+    /// The outcome of the copy that [`Self::copy_settled`] reported, without starting a copy of
+    /// a Selection made since. A failure is reported once.
+    pub fn take_settled_copy(&mut self) -> CopyOutcome {
+        let Some(options) = self
+            .copying
+            .as_ref()
+            .filter(|copying| copying.revision == self.selection.revision())
+            .map(|copying| copying.options)
+        else {
+            return CopyOutcome::Nothing;
+        };
+        self.copy(options)
     }
 
     /// Pages to ask the server for now: the rows a pending copy still needs first, then the
@@ -587,9 +613,8 @@ impl<S: Snapshot> Scrollback<S> {
     }
 
     /// The rows the cache keeps, together at most [`MAX_CACHED_ROWS`]: the view's rows and a
-    /// page beyond each edge, or the page above the screen while the view follows it; then the
-    /// rows a pending copy still needs, from the first it has not copied; then an open Find's
-    /// rows nearest the view.
+    /// page beyond each edge, and the page above the live screen; then the rows a pending copy
+    /// still needs, from the first it has not copied; then an open Find's rows nearest the view.
     fn keep(&self) -> Keep {
         let history = self.cache.history();
         let retained = |range: Range<u64>| {
@@ -598,20 +623,23 @@ impl<S: Snapshot> Scrollback<S> {
         };
         let page = u64::from(MAX_PAGE_ROWS);
         let top = self.view.top(history);
+        // The page above the live screen stays even while the view shows older rows.
+        let live = retained(history.total.saturating_sub(page)..history.total);
         let view = if self.view.following() {
-            retained(history.total.saturating_sub(page)..history.total)
+            live.clone()
         } else {
             retained(top.saturating_sub(page)..top + u64::from(self.rows()) + page)
         };
-        let mut kept = vec![view.clone()];
-        let mut left = (MAX_CACHED_ROWS as u64).saturating_sub(view.end - view.start);
+        let mut kept = Vec::new();
+        let mut left = MAX_CACHED_ROWS as u64;
+        take(&mut kept, &mut left, view.clone(), top);
+        take(&mut kept, &mut left, live, history.total);
         let copy = self
             .copying
             .as_ref()
             .filter(|copying| copying.ready.is_none() && !copying.failed)
             .and_then(|copying| {
-                let remaining = copying.builder.remaining();
-                let wanted = retained(remaining.start.max(self.floor())..remaining.end);
+                let wanted = retained(copying.builder.remaining());
                 let mut parts = take(&mut kept, &mut left, wanted.clone(), wanted.start);
                 // The copy reads its rows in order, so it needs the kept rows from its first one
                 // up to the first it cannot keep.
@@ -704,13 +732,20 @@ impl<S: Snapshot> Scrollback<S> {
         self.view.following()
     }
 
+    /// Starts reading a new history. A pending copy fails, as its rows are gone.
     fn reset_reading(&mut self) {
         self.placeholders.clear();
         self.shown.clear();
         self.view.follow();
         self.selection.clear();
         self.find.invalidate();
-        self.copying = None;
+        match self.copying.as_mut() {
+            Some(copying) if copying.ready.is_none() => {
+                copying.failed = true;
+                copying.revision = self.selection.revision();
+            }
+            _ => self.copying = None,
+        }
     }
 
     fn lines_range(&self) -> Range<u64> {
@@ -731,8 +766,8 @@ impl<S: Snapshot> Scrollback<S> {
         })
     }
 
-    /// The oldest line Find and copying read: the cache holds at most the newest
-    /// [`MAX_CACHED_ROWS`] history rows at once.
+    /// The oldest line Find reads: the cache holds at most the newest [`MAX_CACHED_ROWS`]
+    /// history rows at once. Copying reads any retained row, as it needs each row only once.
     fn floor(&self) -> u64 {
         let history = self.cache.history();
         history

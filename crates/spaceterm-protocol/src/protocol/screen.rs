@@ -183,8 +183,9 @@ pub enum Cells {
     /// style differs.
     Explicit(Vec<u16>),
     /// One blank cell that ends a soft-wrapped row because the wide character after it did not
-    /// fit, Ghostty's spacer head. `text` is empty, and copying and Find skip the cell. Work 3.1
-    /// adds it; an older connection receives the cell as a blank.
+    /// fit, Ghostty's spacer head. It is the row's last run, in its last column, and `text` is
+    /// empty. Copying and Find skip the cell. Work 3.1 adds it; an older connection receives the
+    /// cell as a blank.
     SpacerHead,
 }
 
@@ -380,6 +381,13 @@ fn tables(
     for row in rows {
         check(row.index < max_rows)?;
         check(row.runs.len() <= usize::from(crate::pane::MAX_COLUMNS))?;
+        // A spacer head ends a soft-wrapped row.
+        check(
+            row.runs
+                .iter()
+                .position(|run| run.cells == Cells::SpacerHead)
+                .is_none_or(|index| row.wrapped && index + 1 == row.runs.len()),
+        )?;
         let mut columns = 0;
         for run in &row.runs {
             check(match run.style {

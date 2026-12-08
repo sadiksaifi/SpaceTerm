@@ -1168,3 +1168,109 @@ fn a_wide_character_that_wrapped_copies_and_finds_without_a_space() {
         .unwrap();
     assert_eq!(find.total_matches, 1);
 }
+
+#[test]
+fn a_pending_copy_fails_when_the_server_discards_rows_it_has_not_read() {
+    let mut core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (160, 0),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    // The server discarded rows before 150, so its page starts later than asked.
+    core.oldest = 150;
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.copy_settled());
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Failed);
+    // The next copy reads the Selection as it is now.
+    let copy = ready(scrollback.copy(SelectionCopyOptions::default()));
+    assert!(copy.plain_text.starts_with("line150\n"));
+}
+
+#[test]
+fn a_copy_reads_retained_rows_older_than_the_newest_ten_thousand() {
+    let core = Core::new(15_000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (160, 7),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    assert!(serve_with(&mut scrollback, |request| core.answer(request)) > 0);
+    assert!(scrollback.copy_settled());
+    let copy = ready(scrollback.take_settled_copy());
+    assert_eq!(copy.plain_text.lines().count(), 61);
+    assert!(copy.plain_text.starts_with("line100\n"));
+}
+
+#[test]
+fn the_page_above_the_live_screen_stays_while_the_view_shows_the_oldest_rows() {
+    let core = Core::new(15_000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.cache.get(14_999).is_some());
+    scrollback.scroll(ScrollbackMovement::Top);
+    scrollback.set_find_query(FindQueryGeneration::from_counter(1), "line".into());
+    serve_with(&mut scrollback, |request| core.answer(request));
+    for line in 15_000 - u64::from(MAX_PAGE_ROWS)..15_000 {
+        assert!(
+            scrollback.cache.get(line).is_some(),
+            "line {line} left the cache"
+        );
+    }
+    assert!(scrollback.cache.get(0).is_some());
+}
+
+#[test]
+fn a_settled_copy_is_taken_for_its_own_selection_only() {
+    let core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$ end", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (110, 7),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    serve_with(&mut scrollback, |request| core.answer(request));
+    assert!(scrollback.copy_settled());
+    // The person selects something else before the settled copy is taken.
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (2000, 0),
+        end: (2000, 4),
+    })));
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Nothing);
+}
+
+#[test]
+fn a_pending_copy_fails_when_its_history_ends() {
+    let core = Core::new(2000);
+    let mut scrollback = attached(&core, &["$", "", "", ""]);
+    assert!(scrollback.select(Some(EpochSelection {
+        epoch: 1,
+        start: (100, 0),
+        end: (2000, 0),
+    })));
+    assert_eq!(
+        scrollback.copy(SelectionCopyOptions::default()),
+        CopyOutcome::Pending
+    );
+    let mut history = core.history();
+    history.epoch += 1;
+    scrollback.screen(screen(&["$", "", "", ""], history));
+    assert!(scrollback.copy_settled());
+    assert_eq!(scrollback.take_settled_copy(), CopyOutcome::Failed);
+    assert!(!scrollback.copy_settled());
+}

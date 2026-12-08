@@ -197,7 +197,7 @@ impl ScreenEncoder {
                         scan: None,
                     },
                     None => {
-                        let scan = Scan::of(source, self.spacer_heads, &mut starts);
+                        let scan = Scan::of(source, self.spacer_heads && wrapped, &mut starts);
                         Pending {
                             source,
                             wrapped,
@@ -237,7 +237,7 @@ impl ScreenEncoder {
                     }
                     let scan = match &new.scan {
                         Some(scan) => scan.clone(),
-                        None => Scan::of(new.source, self.spacer_heads, &mut starts),
+                        None => Scan::of(new.source, self.spacer_heads && new.wrapped, &mut starts),
                     };
                     Arc::new(Line::build(
                         new.source,
@@ -501,17 +501,23 @@ impl Pending<'_> {
 
 impl Scan {
     /// Scans `cells`, appending its run starts to `starts`. Trailing blank cells are skipped
-    /// first, as the encoding omits them. Each spacer head is a run of its own when
-    /// `spacer_heads`, and a blank otherwise.
+    /// first, as the encoding omits them. A spacer head in the last column is a run of its own
+    /// when `spacer_heads`, which a soft-wrapped row of a work 3.1 connection sets; any other
+    /// cell marked so is a blank.
     fn of<'a>(
         cells: &'a [CellSnapshot],
         spacer_heads: bool,
         starts: &mut Vec<RunStart<'a>>,
     ) -> Self {
+        let head = cells
+            .len()
+            .checked_sub(1)
+            .filter(|last| spacer_heads && cells[*last].spacer_head);
         let end = cells
             .iter()
-            .rposition(|cell| !blank(cell, spacer_heads))
-            .map_or(0, |last| last + 1);
+            .rposition(|cell| !blank(cell))
+            .map_or(0, |last| last + 1)
+            .max(head.map_or(0, |last| last + 1));
         let first = starts.len();
         let mut hash = RowHasher::default();
         // Equal fields give equal styles, so styles are made only where the fields change.
@@ -520,7 +526,7 @@ impl Scan {
         for (index, cell) in cells[..end].iter().enumerate() {
             let fields = StyleFields::of(cell);
             let link = sent_link(cell);
-            let head = spacer_heads && cell.spacer_head;
+            let head = head == Some(index);
             if head
                 || after_head
                 || current
@@ -715,7 +721,7 @@ impl Line {
         tables: &mut Tables,
     ) -> Self {
         let mut starts = Vec::new();
-        let scan = Scan::of(cells, spacer_heads, &mut starts);
+        let scan = Scan::of(cells, spacer_heads && wrapped, &mut starts);
         Self::build(cells, wrapped, &scan, &starts, tables)
     }
 
@@ -813,11 +819,10 @@ fn text(cell: &CellSnapshot) -> &str {
     &text[..end]
 }
 
-/// A cell a row may omit after its last run. A spacer head the connection carries is sent.
-fn blank(cell: &CellSnapshot, spacer_heads: bool) -> bool {
+/// A cell a row may omit after its last run, unless it is a spacer head the row sends.
+fn blank(cell: &CellSnapshot) -> bool {
     cell.text == " "
         && !cell.spacer_tail
-        && !(spacer_heads && cell.spacer_head)
         && cell.hyperlink.is_none()
         && StyleFields::of(cell) == StyleFields::DEFAULT
 }

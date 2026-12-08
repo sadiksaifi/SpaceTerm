@@ -285,6 +285,10 @@ fn decode_row<L: Clone, C: ColorValue>(
             return Err(UpdateError::Malformed);
         }
         if run.cells == Cells::SpacerHead {
+            // Validation made it the row's last run; it fills the last column.
+            if cells.len() + 1 != columns {
+                return Err(UpdateError::Malformed);
+            }
             cells.push(CellSnapshot {
                 spacer_head: true,
                 hyperlink: link,

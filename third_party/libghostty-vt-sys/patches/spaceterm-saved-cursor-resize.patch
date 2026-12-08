@@ -1,22 +1,25 @@
 diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
 --- a/src/terminal/Screen.zig
 +++ b/src/terminal/Screen.zig
-@@ -2041,10 +2041,29 @@ pub inline fn resize(
+@@ -2041,10 +2041,32 @@ pub inline fn resize(
      const tw = resize_tw;
      defer self.assertIntegrity();
  
-+    // A saved cursor on a blank row below the cursor would stop a shrink
-+    // from trimming the blank rows under the cursor, because trimming stops
-+    // at any tracked row. Too few rows would be trimmed and the cursor's row
-+    // would move into history. We don't track it in that case; instead it
-+    // keeps its distance from the cursor after the resize, limited to the
-+    // new bottom row.
++    // A saved cursor among the blank rows at the bottom of the screen would
++    // stop a shrink from trimming them, because trimming stops at any
++    // tracked row. Too few rows would be trimmed and the cursor's row would
++    // move into history. We don't track it in that case; instead it keeps
++    // its distance from the cursor after the resize, limited to the new
++    // bottom row.
 +    const saved_cursor_offset: ?size.CellCountInt = offset: {
 +        const sc = self.saved_cursor orelse break :offset null;
 +        if (opts.rows >= self.pages.rows) break :offset null;
 +        if (sc.y <= self.cursor.y) break :offset null;
-+        const below = self.cursor.page_pin.down(1) orelse break :offset null;
-+        var it = below.rowIterator(.right_down, null);
++        const saved = self.pages.pin(.{ .active = .{
++            .x = 0,
++            .y = sc.y,
++        } }) orelse break :offset null;
++        var it = saved.rowIterator(.right_down, null);
 +        while (it.next()) |row_pin| {
 +            if (pagepkg.Cell.hasTextAny(row_pin.cells(.all))) break :offset null;
 +        }
@@ -31,7 +34,7 @@ diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
          const sc = self.saved_cursor orelse break :saved_cursor null;
          const pin = self.pages.pin(.{ .active = .{
              .x = sc.x,
-@@ -2167,6 +2186,18 @@ pub inline fn resize(
+@@ -2167,6 +2189,18 @@ pub inline fn resize(
          self.cursor.style_id = 0;
      };
  
@@ -50,7 +53,7 @@ diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
      // If we reflowed a saved cursor, update it.
      if (saved_cursor_pin) |p| {
          // This should never fail because a non-null saved_cursor_pin
-@@ -8215,6 +8246,63 @@ test "Screen: resize less rows moving cursor" {
+@@ -8215,6 +8249,93 @@ test "Screen: resize less rows moving cursor" {
      try testing.expectEqual(@as(size.CellCountInt, 0), s.cursor.y);
  }
  
@@ -82,6 +85,36 @@ diff --git a/src/terminal/Screen.zig b/src/terminal/Screen.zig
 +    try testing.expectEqual(@as(size.CellCountInt, 1), s.cursor.x);
 +    try testing.expectEqual(@as(size.CellCountInt, 2), s.cursor.y);
 +    try testing.expectEqual(@as(size.CellCountInt, 0), s.saved_cursor.?.x);
++    try testing.expectEqual(@as(size.CellCountInt, 4), s.saved_cursor.?.y);
++}
++
++test "Screen: resize less rows trims past a saved cursor below text under the cursor" {
++    const testing = std.testing;
++    const alloc = testing.allocator;
++    const io = testing.io;
++
++    var s = try init(io, alloc, .{ .cols = 5, .rows = 10, .max_scrollback_bytes = null });
++    defer s.deinit();
++    try s.testWriteString("1\n2\n3\n4");
++    s.cursorAbsolute(0, 2);
++    s.saved_cursor = .{
++        .x = 0,
++        .y = 9,
++        .style = .{},
++        .protected = false,
++        .pending_wrap = false,
++        .origin = false,
++        .charset = .{},
++    };
++
++    try s.resize(.{ .cols = 5, .rows = 5 });
++
++    {
++        const contents = try s.dumpStringAlloc(alloc, .{ .screen = .{} });
++        defer alloc.free(contents);
++        try testing.expectEqualStrings("1\n2\n3\n4", contents);
++    }
++    try testing.expectEqual(@as(size.CellCountInt, 2), s.cursor.y);
 +    try testing.expectEqual(@as(size.CellCountInt, 4), s.saved_cursor.?.y);
 +}
 +

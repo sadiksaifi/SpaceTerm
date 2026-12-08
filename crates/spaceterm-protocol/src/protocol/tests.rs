@@ -1062,6 +1062,22 @@ fn screen_updates_refuse_inconsistent_tables_cells_and_cursors() {
             cells: Cells::SpacerHead,
         }
     }));
+    let head = Run {
+        style: StyleRef::Default,
+        link: None,
+        text: String::new(),
+        cells: Cells::SpacerHead,
+    };
+    // A spacer head ends a soft-wrapped row.
+    assert!(refused(&|update| {
+        update.rows[0].wrapped = false;
+        update.rows[0].runs = vec![head.clone()];
+    }));
+    assert!(refused(&|update| {
+        update.rows[0].wrapped = true;
+        let text = update.rows[0].runs[0].clone();
+        update.rows[0].runs = vec![head.clone(), text];
+    }));
 }
 
 #[test]
