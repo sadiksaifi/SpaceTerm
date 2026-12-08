@@ -18,7 +18,7 @@ pub enum LaunchIntent {
 /// Stop.
 pub enum StartupOutcome {
     Ready {
-        core: MachineConnection,
+        core: Box<MachineConnection>,
         status: AuthenticatedStatus,
     },
     Stopped,
@@ -103,7 +103,7 @@ impl LocalStartup {
                 }
             };
             Ok(StartupOutcome::Ready {
-                core: self.core.clone(),
+                core: Box::new(self.core.clone()),
                 status,
             })
         })();

@@ -173,6 +173,7 @@ impl Fixture {
         let paths = crate::host::Paths {
             identity: "spaceterm-development".into(),
             data: root.join("data"),
+            state: root.join("state"),
             runtime: root.join("runtime"),
         };
         crate::storage::Directory::open(&paths.data, true)

@@ -1138,6 +1138,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let data = Directory::open(&paths.data, true).unwrap();
@@ -1185,6 +1186,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let machine_id = Directory::open(&paths.data, true)
@@ -1257,6 +1259,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let core = MachineConnection::with_paths(paths.clone()).unwrap();
@@ -1329,6 +1332,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let core = MachineConnection::with_paths(paths.clone()).unwrap();
@@ -1384,6 +1388,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let core = MachineConnection::with_paths(paths.clone()).unwrap();
@@ -1713,6 +1718,7 @@ mod tests {
         local.paths = Paths {
             identity: paired.pin.build.clone(),
             data: root.join("data"),
+            state: root.join("state"),
             runtime: root.join("runtime"),
         };
         local
@@ -1733,6 +1739,7 @@ mod tests {
             MachineConnection::with_paths(Paths {
                 identity: "spaceterm-development".into(),
                 data: path.clone(),
+                state: "/test-account-state".into(),
                 runtime: "/test-runtime".into(),
             })
         });
@@ -1765,6 +1772,7 @@ mod tests {
             MachineConnection::with_paths(Paths {
                 identity: "spaceterm-development".into(),
                 data: fixture_root.join("data"),
+                state: fixture_root.join("state"),
                 runtime: fixture_root.join("runtime"),
             })
         });
@@ -2024,6 +2032,7 @@ mod tests {
             connection.paths = Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("data"),
+                state: root.join("state"),
                 runtime: root.join("runtime"),
             };
             connection
@@ -2224,6 +2233,7 @@ mod tests {
             paths: Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("data"),
+                state: root.join("state"),
                 runtime: root.join("runtime"),
             },
             identity: "spaceterm-development".into(),
@@ -2262,6 +2272,7 @@ mod tests {
             paths: Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("data"),
+                state: root.join("state"),
                 runtime: root.join("runtime"),
             },
             identity: "spaceterm-development".into(),
@@ -2305,6 +2316,7 @@ mod tests {
             paths: Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("data"),
+                state: root.join("state"),
                 runtime: root.join("runtime"),
             },
             identity: "spaceterm-development".into(),

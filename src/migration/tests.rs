@@ -977,3 +977,49 @@ fn the_update_history_the_updaters_write_is_a_desktop_state_migration_file() {
     assert!(STATE.readable(path, &store.read(Area::Root, path).unwrap().unwrap()));
     std::fs::remove_dir_all(&root).unwrap();
 }
+
+/// Upload Staging sits in the desktop's default state directory as `core/uploads`, a cache SpaceTerm
+/// Core owns. Neither admission nor a confirmed reset of the desktop state root reads, moves or
+/// deletes it.
+#[test]
+fn the_desktop_state_root_leaves_upload_staging_to_spaceterm_core() {
+    use migration::{Area, Store};
+    let root = fixtures::scratch("desktop-state-upload-staging");
+    let staged = root.join("state/core/uploads/0123456789abcdef/0190f0e2a1b2c3d4");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("hero.png"), b"png").unwrap();
+    let store = desktop_state(&root);
+    store
+        .write(Area::Root, "generation.json", br#"{"generation":0}"#)
+        .unwrap();
+    store
+        .write(Area::Root, "core/desktop/view.json", br#"{"old":true}"#)
+        .unwrap();
+    assert!(
+        !store
+            .list(Area::Root)
+            .unwrap()
+            .iter()
+            .any(|path| path.starts_with("state/"))
+    );
+    // The rebuildable view resets on its own.
+    assert_eq!(
+        check_state(&store, "spaceterm-development"),
+        StateCheck::Ready {
+            reset: vec![DataKind::View]
+        }
+    );
+    assert_eq!(
+        store.read(Area::Root, "core/desktop/view.json").unwrap(),
+        None
+    );
+    assert_eq!(std::fs::read(staged.join("hero.png")).unwrap(), b"png");
+    assert!(
+        store
+            .list(Area::Reset)
+            .unwrap()
+            .iter()
+            .all(|path| !path.contains("uploads"))
+    );
+    std::fs::remove_dir_all(&root).unwrap();
+}

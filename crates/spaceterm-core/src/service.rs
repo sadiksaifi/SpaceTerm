@@ -1638,6 +1638,7 @@ mod tests {
             let paths = Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join(".local/share/spaceterm-development/core"),
+                state: root.join(".local/state/spaceterm-development/core"),
                 runtime: root.join("runtime"),
             };
             let data = Directory::open(&paths.data, true).unwrap();
@@ -2434,7 +2435,7 @@ mod tests {
             match outcome {
                 StartupOutcome::Ready { core, status } => {
                     assert_eq!(status.work, protocol::version::WORK);
-                    core
+                    *core
                 }
                 _ => panic!("launch did not connect"),
             }
@@ -2874,6 +2875,9 @@ mod tests {
             for choice in [Data::Keep, Data::Delete] {
                 let fixture = Fixture::new();
                 fresh(&fixture);
+                let staged = fixture.paths.state.join("uploads/0123456789abcdef");
+                std::fs::create_dir_all(&staged).unwrap();
+                std::fs::write(staged.join("hero.png"), b"png").unwrap();
                 let supervisor = AccountSupervisor::new(fixture.paths.clone());
                 let service = supervisor.service();
                 runtime::test_support::with_artifact(
@@ -2902,6 +2906,7 @@ mod tests {
                         assert!(!data.join("service.json").exists());
                         assert_eq!(data.join("identity.json").exists(), choice == Data::Keep);
                         assert_eq!(data.exists(), choice == Data::Keep);
+                        assert_eq!(fixture.paths.state.exists(), choice == Data::Keep);
                     },
                 );
             }

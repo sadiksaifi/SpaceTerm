@@ -3,8 +3,9 @@
 //!
 //! Uninstall removes the account service, the managed CLI launcher and every installed version.
 //! With [`Data::Keep`] the data root stays: Workspace organization, Machine Settings, pairings and
-//! the CLI's saved machines. With [`Data::Delete`] the data root goes too, still under the service
-//! lock. Remove Machine keeps the data and revokes every pairing.
+//! the CLI's saved machines. With [`Data::Delete`] the data root and the state root, which holds
+//! Upload Staging, go too, still under the service lock. Remove Machine keeps the data and revokes
+//! every pairing.
 use super::*;
 
 /// What uninstall does with the data root.
@@ -324,16 +325,24 @@ impl Service {
         }
     }
 
-    /// Deletes the data root. The caller holds the service lock inside it.
+    /// Deletes the state root, then the data root. The caller holds the service lock inside the
+    /// data root, so a failure leaves a data root that a repeated uninstall finishes.
     #[cfg(feature = "client")]
     fn remove_data_root(&self) -> Result<(), CoreError> {
-        match std::fs::symlink_metadata(&self.paths.data) {
-            Ok(metadata) if metadata.is_dir() => {
-                std::fs::remove_dir_all(&self.paths.data).map_err(|_| CoreError::StorageUnavailable)
-            }
-            Ok(_) => Err(CoreError::UnsafeStorage),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(_) => Err(CoreError::StorageUnavailable),
+        remove_root(&self.paths.state)?;
+        remove_root(&self.paths.data)
+    }
+}
+
+/// Deletes the directory `root` and everything in it. A link or file there is unsafe.
+#[cfg(feature = "client")]
+fn remove_root(root: &std::path::Path) -> Result<(), CoreError> {
+    match std::fs::symlink_metadata(root) {
+        Ok(metadata) if metadata.is_dir() => {
+            std::fs::remove_dir_all(root).map_err(|_| CoreError::StorageUnavailable)
         }
+        Ok(_) => Err(CoreError::UnsafeStorage),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(CoreError::StorageUnavailable),
     }
 }

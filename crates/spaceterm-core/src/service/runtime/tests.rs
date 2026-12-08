@@ -631,6 +631,7 @@ fn a_client_links_and_removes_the_launcher_the_installer_selects_and_keeps_other
     let service = Service::for_paths(crate::host::Paths {
         identity: "spaceterm-development".into(),
         data: home.join(".local/share/spaceterm-development/core"),
+        state: home.join(".local/state/spaceterm-development/core"),
         runtime: home.join("runtime"),
     })
     .unwrap();
@@ -735,6 +736,7 @@ fn a_removal_that_cannot_inspect_the_launcher_fails_and_keeps_it() {
     let service = Service::for_paths(crate::host::Paths {
         identity: "spaceterm-development".into(),
         data: home.join(".local/share/spaceterm-development/core"),
+        state: home.join(".local/state/spaceterm-development/core"),
         runtime: home.join("runtime"),
     })
     .unwrap();
@@ -1522,6 +1524,9 @@ fn installing_and_staging_hold_the_same_transient_memory_for_any_package_size() 
                 data: root
                     .join(name)
                     .join(".local/share/spaceterm-development/core"),
+                state: root
+                    .join(name)
+                    .join(".local/state/spaceterm-development/core"),
                 runtime: root.join(name).join("runtime"),
             })
             .unwrap()

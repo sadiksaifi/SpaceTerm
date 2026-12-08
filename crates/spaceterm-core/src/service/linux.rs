@@ -681,6 +681,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-preflight".into(),
             data: "/home/owner/.local/share/spaceterm-preflight/core".into(),
+            state: "/home/owner/.local/state/spaceterm-preflight/core".into(),
             runtime: "/tmp/spaceterm-preflight-core-1000".into(),
         };
         let service = UserService::new(&paths, "spaceterm-preflight").unwrap();

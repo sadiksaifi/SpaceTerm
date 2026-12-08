@@ -70,6 +70,8 @@ pub(crate) fn install_shutdown_signals() -> Result<(), CoreError> {
 pub(crate) struct Paths {
     pub identity: String,
     pub data: PathBuf,
+    /// Disposable Core state that no Data Generation covers.
+    pub state: PathBuf,
     pub runtime: PathBuf,
 }
 
@@ -105,11 +107,17 @@ impl Paths {
         Ok(Self {
             identity: identity.to_owned(),
             data: directories.data,
+            state: directories.state,
             runtime: directories.runtime,
         })
     }
     pub fn socket(&self) -> PathBuf {
         self.runtime.join("s")
+    }
+    /// Upload Staging, a disposable cache under ADR 0070.
+    #[expect(dead_code, reason = "the Transfer engine opens Upload Staging")]
+    pub fn uploads(&self) -> PathBuf {
+        self.state.join("uploads")
     }
 }
 
@@ -2140,6 +2148,7 @@ mod tests {
             paths: Paths {
                 identity: "spaceterm-development".into(),
                 data: "/nonexistent/d".into(),
+                state: "/nonexistent/s".into(),
                 runtime: "/nonexistent/r".into(),
             },
             stop: Arc::new(Stop {
@@ -2215,6 +2224,7 @@ mod tests {
             paths: Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("d"),
+                state: root.join("state"),
                 runtime: root.join("r"),
             },
             stop: Arc::new(Stop {
@@ -2274,6 +2284,7 @@ mod startup_tests {
         Paths {
             identity: "spaceterm-development".into(),
             data: root.join(".local/share/spaceterm-development/core"),
+            state: root.join(".local/state/spaceterm-development/core"),
             runtime: root.join("r"),
         }
     }
@@ -3500,6 +3511,7 @@ mod idle_restart_tests {
                 paths: Paths {
                     identity: "spaceterm-development".into(),
                     data: "/nonexistent/d".into(),
+                    state: "/nonexistent/s".into(),
                     runtime: "/nonexistent/r".into(),
                 },
                 stop: stop.clone(),

@@ -6,6 +6,9 @@ use crate::DirectoryError;
 #[derive(Clone)]
 pub struct CoreDirectories {
     pub data: PathBuf,
+    /// Disposable state, such as Upload Staging. It sits in the desktop's own default state
+    /// root, `~/.local/state/<identity>`, as its `core` child.
+    pub state: PathBuf,
     pub runtime: PathBuf,
 }
 
@@ -26,6 +29,7 @@ impl CoreDirectories {
         let temporary = Path::new("/tmp");
         Ok(Self {
             data: home.join(".local/share").join(identity).join("core"),
+            state: home.join(".local/state").join(identity).join("core"),
             runtime: temporary.join(format!("{identity}-core-{uid}")),
         })
     }
@@ -114,6 +118,10 @@ mod tests {
         assert_eq!(
             other.data,
             Path::new("/home/other/.local/share/spaceterm-development/core")
+        );
+        assert_eq!(
+            development.state,
+            Path::new("/home/owner/.local/state/spaceterm-development/core")
         );
         #[cfg(target_os = "macos")]
         let runtime = "/private/tmp/spaceterm-development-core-501";
