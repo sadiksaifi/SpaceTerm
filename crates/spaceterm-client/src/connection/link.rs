@@ -211,6 +211,8 @@ struct State {
     received_bytes: u64,
     /// The work version this link's admission selected, once its owner records it.
     work: Option<crate::protocol::version::ProtocolVersion>,
+    /// The link's Transfer data streams, on a carrier that has them.
+    data: Option<super::data::DataTable>,
 }
 
 struct Queued {
@@ -251,6 +253,7 @@ impl CoreLink {
                     detailed_update_facts: None,
                     received_bytes: 0,
                     work: None,
+                    data: None,
                 }),
                 revisions: Condvar::new(),
                 wake,
@@ -300,6 +303,39 @@ impl CoreLink {
     /// The work version this link's admission selected, when its owner recorded it.
     pub fn work(&self) -> Option<crate::protocol::version::ProtocolVersion> {
         self.lock().work
+    }
+
+    /// The link's Transfer data streams (ADR 0070), on which a client opens upload streams and
+    /// takes the download streams SpaceTerm Core opens. `None` when the link's carrier has no
+    /// data streams of its own, as on account-local IPC, where each data stream is a second
+    /// connection on the Transfer lane; and `None` unless the admission selected a work
+    /// version with Transfers.
+    pub fn data(&self) -> Option<super::data::DataTable> {
+        self.lock().data.clone()
+    }
+
+    /// I/O thread: allows data streams on `carrier` when it has them and the selected work
+    /// version carries Transfers.
+    pub(crate) fn start_data(
+        &self,
+        carrier: &mut dyn super::carrier::Carrier,
+    ) -> Option<super::data::DataTable> {
+        let mut state = self.lock();
+        if !state.work.is_some_and(crate::protocol::version::transfers) {
+            return None;
+        }
+        carrier
+            .data_streams()?
+            .enable(super::data::MAX_DATA_STREAMS);
+        let table = super::data::DataTable::new(Arc::clone(&self.shared.wake));
+        state.data = Some(table.clone());
+        Some(table)
+    }
+
+    /// I/O thread: file bytes arrived on a data stream, which shows the Core alive as a frame
+    /// does, so a pong that waits behind a large download never reads as a dead path.
+    pub(crate) fn received_data(&self, now: Instant) {
+        self.lock().liveness.received(now);
     }
 
     /// The newest update facts this link received. The Core pushes them as its first message
@@ -679,6 +715,9 @@ impl CoreLink {
                 return;
             }
             state.closed = Some(error);
+            if let Some(data) = &state.data {
+                data.close();
+            }
             state.l0.clear();
             state.l1.clear();
             state.releases.clear();

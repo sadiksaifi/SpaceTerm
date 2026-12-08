@@ -15,6 +15,9 @@
 //!
 //! Implementations: `UnixCarrier` for account-local IPC and `QuicCarrier` for paired connections
 //! (noq-proto on a UDP socket the I/O thread drives, one stream per [`Priority`] on the server).
+//!
+//! Transfer file bytes never travel as frames. A carrier with streams of its own for them
+//! offers [`Carrier::data_streams`]; see [`super::data`].
 use crate::protocol::{DecodeError, RawFrame};
 use std::os::fd::RawFd;
 
@@ -52,6 +55,11 @@ pub trait Carrier: Send {
     /// The peer stopped answering while this end's address may still look usable, as after a
     /// network change. A carrier that can move to a new path does so.
     fn path_suspect(&mut self) {}
+    /// The carrier's own Transfer data streams. `None` on a carrier that has none, such as
+    /// account-local IPC, whose data streams are connections of their own.
+    fn data_streams(&mut self) -> Option<&mut dyn super::data::DataStreams> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -5,6 +5,7 @@
 //! health deadline.
 use super::Wake;
 use super::carrier::{Carrier, CarrierError, Offer, Priority};
+use super::data::DataTable;
 use super::link::{CoreLink, LinkError, LinkSink, WeakLink};
 use crate::protocol::limits;
 use crate::protocol::version::ProtocolVersion;
@@ -287,13 +288,16 @@ pub(crate) fn spawn_link_with_work(
 
 fn run_link(mut carrier: Box<dyn Carrier>, weak: &WeakLink, waker: &Waker) {
     let mut held = Vec::new();
+    let data = weak
+        .upgrade()
+        .and_then(|link| link.start_data(carrier.as_mut()));
     loop {
         let Some(link) = weak.upgrade() else {
             break;
         };
         let now = Instant::now();
-        let buffered = match turn(carrier.as_mut(), &link, &mut held, now) {
-            Ok(buffered) => buffered,
+        let (buffered, more) = match turn(carrier.as_mut(), &link, data.as_ref(), &mut held, now) {
+            Ok(turned) => turned,
             Err(error) => {
                 link.fail(error);
                 break;
@@ -307,18 +311,27 @@ fn run_link(mut carrier: Box<dyn Carrier>, weak: &WeakLink, waker: &Waker) {
             carrier.path_suspect();
         }
         drop(link);
+        // A data stream stopped at its bound for one turn and has more to move.
+        if more {
+            continue;
+        }
         wait(carrier.as_ref(), (true, buffered), waker, Some(deadline));
+    }
+    if let Some(data) = &data {
+        data.close();
     }
     drain(carrier.as_mut(), waker);
 }
 
-/// One turn of the client loop. Returns whether the carrier holds buffered bytes.
+/// One turn of the client loop. Returns whether the carrier holds buffered bytes, and whether
+/// a data stream has more to move at once.
 fn turn(
     carrier: &mut dyn Carrier,
     link: &CoreLink,
+    data: Option<&DataTable>,
     held: &mut Held,
     now: Instant,
-) -> Result<bool, LinkError> {
+) -> Result<(bool, bool), LinkError> {
     loop {
         match carrier.receive() {
             Ok(Some(frame)) => link.receive(frame, now)?,
@@ -326,10 +339,21 @@ fn turn(
             Err(error) => return Err(link_error(error)),
         }
     }
+    // After the frames, so a reply never waits behind file bytes on this thread.
+    let mut more = false;
+    if let Some(data) = data
+        && let Some(streams) = carrier.data_streams()
+    {
+        let (received, again) = data.pump(streams, None);
+        if received > 0 {
+            link.received_data(now);
+        }
+        more = again;
+    }
     // A client writes no bulk, so every frame qualifies.
     let written = write(carrier, held, |_| link.next_frame()).map_err(link_error)?;
     link.wrote(now, written.progressed, written.pending);
-    Ok(written.buffered)
+    Ok((written.buffered, more))
 }
 
 fn link_error(error: CarrierError) -> LinkError {
