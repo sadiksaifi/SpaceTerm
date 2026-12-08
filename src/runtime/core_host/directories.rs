@@ -1,6 +1,6 @@
 //! Bounded directory reads and explicit idempotent writes outside the terminal operation lock.
 use super::dispatch::{HostRead, SettledRead};
-use crate::platform::local_filesystem::LocalFilesystemError;
+use crate::platform::local_filesystem::{LocalEntryKind, LocalFilesystemError};
 use spaceterm_core::connection::Wake;
 use spaceterm_core::pane::{Refusal, directories::*};
 use spaceterm_core::protocol::{ReplyBody, RequestId};
@@ -188,6 +188,18 @@ fn checked_path(path: &Path) -> Result<(), Error> {
     }
     Ok(())
 }
+/// A Machine path as bytes, which needn't be UTF-8: absolute, without NUL, within
+/// [`MAX_PATH_BYTES`].
+fn machine_path(
+    path: spaceterm_protocol::transfer::MachinePath,
+) -> Result<std::path::PathBuf, Error> {
+    use std::os::unix::ffi::OsStringExt;
+    let bytes = path.0;
+    if bytes.first() != Some(&b'/') || bytes.len() > MAX_PATH_BYTES || bytes.contains(&0) {
+        return Err(Error::Unavailable);
+    }
+    Ok(std::ffi::OsString::from_vec(bytes).into())
+}
 fn read(operation: Operation, cancelled: &AtomicBool) -> Result<Value, Error> {
     let filesystem = super::local_filesystem();
     let checkpoint = || {
@@ -269,7 +281,32 @@ fn read(operation: Operation, cancelled: &AtomicBool) -> Result<Value, Error> {
                 truncated: listing.truncated,
             })
         }
-        Operation::Entries { .. } => Err(Error::Unavailable),
+        Operation::Entries { path } => {
+            let path = machine_path(path)?;
+            let listing = filesystem
+                .list_entries_cancellable(&path, MAX_ENTRY_ROWS, MAX_ENTRIES_BYTES, || {
+                    checkpoint().map_err(|_| LocalFilesystemError::Other)
+                })
+                .map_err(classify)?;
+            Ok(Value::Entries {
+                entries: listing
+                    .entries
+                    .into_iter()
+                    .map(|entry| DirectoryEntry {
+                        name: entry.name,
+                        kind: match entry.kind {
+                            LocalEntryKind::File => EntryType::File,
+                            LocalEntryKind::Directory => EntryType::Directory,
+                            LocalEntryKind::Symlink { directory } => {
+                                EntryType::Symlink { directory }
+                            }
+                            LocalEntryKind::Other => EntryType::Other,
+                        },
+                    })
+                    .collect(),
+                truncated: listing.truncated,
+            })
+        }
     }
 }
 /// Cancellation never removes created parents, even if the result is no longer observed.
@@ -590,6 +627,85 @@ mod tests {
             Err(Error::Missing)
         ));
         assert!(!root.join("missing").exists());
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Each listed name with its kind, sorted by name, and whether the listing was truncated.
+    type Listed = (Vec<(Vec<u8>, EntryType)>, bool);
+    fn entries(path: &[u8]) -> Result<Listed, Error> {
+        let operation = Operation::Entries {
+            path: spaceterm_protocol::transfer::MachinePath(path.to_vec()),
+        };
+        match read(operation, &AtomicBool::new(false))? {
+            Value::Entries { entries, truncated } => {
+                let mut entries: Vec<_> = entries
+                    .into_iter()
+                    .map(|entry| (entry.name, entry.kind))
+                    .collect();
+                entries.sort_by(|left, right| left.0.cmp(&right.0));
+                Ok((entries, truncated))
+            }
+            _ => panic!("an Entries read lists entries"),
+        }
+    }
+    #[test]
+    fn entries_report_each_kind_without_following_symlinks() {
+        use std::os::unix::ffi::OsStrExt;
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "spaceterm-directory-entries-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        std::fs::write(root.join("file"), b"x").unwrap();
+        std::fs::create_dir(root.join("dir")).unwrap();
+        std::os::unix::fs::symlink(root.join("dir"), root.join("to-dir")).unwrap();
+        std::os::unix::fs::symlink("file", root.join("to-file")).unwrap();
+        std::os::unix::fs::symlink("missing", root.join("dangling")).unwrap();
+        let fifo = std::ffi::CString::new(root.join("fifo").as_os_str().as_bytes()).unwrap();
+        // SAFETY: the path is a NUL-terminated string that outlives the call.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let path = root.as_os_str().as_bytes();
+        assert_eq!(
+            entries(path),
+            Ok((
+                vec![
+                    (
+                        b"dangling".to_vec(),
+                        EntryType::Symlink { directory: false }
+                    ),
+                    (b"dir".to_vec(), EntryType::Directory),
+                    (b"fifo".to_vec(), EntryType::Other),
+                    (b"file".to_vec(), EntryType::File),
+                    (b"to-dir".to_vec(), EntryType::Symlink { directory: true }),
+                    (b"to-file".to_vec(), EntryType::Symlink { directory: false }),
+                ],
+                false
+            ))
+        );
+        assert_eq!(
+            entries(root.join("missing").as_os_str().as_bytes()),
+            Err(Error::Missing)
+        );
+        assert_eq!(
+            entries(root.join("file").as_os_str().as_bytes()),
+            Err(Error::NotDirectory)
+        );
+        assert_eq!(entries(b"relative"), Err(Error::Unavailable));
+        assert_eq!(entries(b"/a\0b"), Err(Error::Unavailable));
+        std::fs::remove_dir_all(root).unwrap();
+    }
+    #[test]
+    fn entries_stop_at_their_row_bound() {
+        let root = std::env::temp_dir().join(format!(
+            "spaceterm-directory-entry-rows-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir(&root).unwrap();
+        for index in 0..=MAX_ENTRY_ROWS {
+            std::fs::write(root.join(index.to_string()), b"").unwrap();
+        }
+        let (listed, truncated) = entries(root.as_os_str().as_encoded_bytes()).unwrap();
+        assert_eq!((listed.len(), truncated), (MAX_ENTRY_ROWS, true));
         std::fs::remove_dir_all(root).unwrap();
     }
 }
