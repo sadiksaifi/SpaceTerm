@@ -52,6 +52,11 @@ pub(super) struct Faults {
     pub(super) lose_commit_unapplied: bool,
     /// Refuse to connect while set.
     pub(super) refuse_connects: bool,
+    /// Hold one `Commit` unapplied until [`Core::release_held_request`], which applies it on
+    /// the link it came by.
+    pub(super) hold_commit_request: bool,
+    /// Lose the link once when a `Cancel` arrives, before it applies.
+    pub(super) lose_cancel: bool,
     /// Forget every download once, right after answering a `Download`, like a Core restart
     /// before the first `Pull`.
     pub(super) forget_download_once: bool,
@@ -117,6 +122,10 @@ pub(super) struct State {
     pub(super) held_pulls: Vec<(ReplySink, Answer)>,
     /// Connections refused while [`Faults::refuse_connects`] was set.
     pub(super) refused_connects: usize,
+    /// A request that waits unapplied, its reply, and the epoch of its link.
+    pub(super) held_request: Option<(Request, ReplySink, u64)>,
+    /// `Cancel` requests lost with their link by [`Faults::lose_cancel`].
+    pub(super) lost_cancels: usize,
 }
 
 /// A download entry the fake serves.
@@ -169,6 +178,14 @@ impl Core {
         let held = self.state().held_reply.take();
         if let Some((reply, answer)) = held {
             reply(answer);
+        }
+    }
+
+    /// Applies the request that waits, on the link it came by, and sends its reply.
+    pub(super) fn release_held_request(&self) {
+        let held = self.state().held_request.take();
+        if let Some((request, reply, epoch)) = held {
+            reply(self.answer(epoch, request));
         }
     }
 
@@ -249,6 +266,13 @@ impl Core {
     fn answer(&self, epoch: u64, request: Request) -> Answer {
         let mut state = self.state();
         if epoch != state.epoch {
+            return Err(LinkFailure::Lost);
+        }
+        if matches!(request, Request::Cancel { .. })
+            && std::mem::take(&mut state.faults.lose_cancel)
+        {
+            state.epoch += 1;
+            state.lost_cancels += 1;
             return Err(LinkFailure::Lost);
         }
         state.requests.push(request.clone());
@@ -528,6 +552,13 @@ impl TransferLink for Link {
         let commit = matches!(request, Request::Commit { .. });
         let upload = matches!(request, Request::Upload(_));
         let pull = matches!(request, Request::Pull { .. });
+        {
+            let mut state = self.core.state();
+            if commit && std::mem::take(&mut state.faults.hold_commit_request) {
+                state.held_request = Some((request, reply, self.epoch));
+                return;
+            }
+        }
         let answer = self.core.answer(self.epoch, request);
         let mut state = self.core.state();
         if (commit && std::mem::take(&mut state.faults.hold_commit_reply))

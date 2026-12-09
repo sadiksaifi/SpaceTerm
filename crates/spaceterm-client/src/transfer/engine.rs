@@ -99,6 +99,19 @@ pub(super) enum WorkerEvent {
     Pulled(Box<super::download::Pulled>),
 }
 
+/// Where the transfer's cancel stands with SpaceTerm Core.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cancel {
+    /// Not sent, or refused by a busy link: it goes before the next request.
+    Unsent,
+    /// Sent as the request of this sequence number, without an answer yet.
+    Sent(u64),
+    /// Lost with its link: it goes again on the next one.
+    Lost,
+    /// SpaceTerm Core answered it, so it holds the cancel.
+    Answered,
+}
+
 /// Why the engine stopped short of an outcome.
 #[derive(Debug)]
 pub(super) enum Halt {
@@ -138,7 +151,8 @@ pub(super) fn spawn<P: Send + 'static>(
         deferred: VecDeque::new(),
         board: Board::default(),
         settling: false,
-        cancel_sent: false,
+        cancel: Cancel::Unsent,
+        cancels: Vec::new(),
         opening: None,
     };
     let spawned = std::thread::Builder::new()
@@ -207,8 +221,11 @@ pub(super) struct Run<P> {
     /// A request whose answer settles what was placed waits: a cancel tells SpaceTerm Core at
     /// once but keeps waiting for that answer.
     settling: bool,
-    /// SpaceTerm Core was told to cancel the transfer.
-    cancel_sent: bool,
+    /// Whether SpaceTerm Core holds the transfer's cancel. Until it answers, a request whose
+    /// answer settles what was placed is not sent again.
+    cancel: Cancel,
+    /// The sequence numbers of the `Cancel` requests that await their answers.
+    cancels: Vec<u64>,
     /// The `Upload` or `Download` whose answer the engine waits for, kept when a stop ends
     /// the wait, so the transfer it opens is still cancelled.
     opening: Option<u64>,
@@ -267,6 +284,9 @@ impl<P> Run<P> {
             && let Some(transfer) = self.transfer
         {
             link.unfollow(transfer);
+        }
+        if matches!(self.cancel, Cancel::Sent(_) | Cancel::Lost) {
+            self.cancel = Cancel::Unsent;
         }
         let since = *self.lost_since.get_or_insert_with(Instant::now);
         if since.elapsed() >= self.policy.reconnect_for {
@@ -346,9 +366,32 @@ impl<P> Run<P> {
         loop {
             self.check()?;
             self.link()?;
-            // A cancel that came while there was no link goes before the request again.
-            if self.settling && self.control.stopped() == Some(Stop::Cancel) && !self.cancel_sent {
-                self.send_cancel();
+            // A cancel goes before the request again, and SpaceTerm Core answers it first, so
+            // a request that settles what was placed never repeats past a cancel it lost.
+            if self.settling
+                && self.control.stopped() == Some(Stop::Cancel)
+                && self.transfer.is_some()
+                && self.cancel != Cancel::Answered
+            {
+                if self.cancel == Cancel::Unsent {
+                    self.send_cancel();
+                }
+                while matches!(self.cancel, Cancel::Sent(_)) {
+                    if let Some(msg) = self.receive(None)? {
+                        self.deferred.push_back(msg);
+                    }
+                }
+                match self.cancel {
+                    Cancel::Answered => {}
+                    Cancel::Lost => {
+                        self.lost()?;
+                        continue;
+                    }
+                    Cancel::Unsent | Cancel::Sent(_) => {
+                        self.pause(BUSY_PAUSE)?;
+                        continue;
+                    }
+                }
             }
             let seq = self.send(request.clone())?;
             self.opening =
@@ -391,13 +434,25 @@ impl<P> Run<P> {
         answer
     }
 
-    /// Tells SpaceTerm Core to cancel the transfer without waiting for its answer.
+    /// Tells SpaceTerm Core to cancel the transfer without waiting for its answer, which
+    /// [`Self::receive`] takes.
     fn send_cancel(&mut self) {
         let (Some(transfer), Some(link)) = (self.transfer, self.link.clone()) else {
             return;
         };
-        self.cancel_sent = true;
-        link.request(Request::Cancel { transfer }, Box::new(|_| {}));
+        let seq = self.next_seq;
+        self.next_seq += 1;
+        let inbox = self.inbox.clone();
+        link.request(
+            Request::Cancel { transfer },
+            Box::new(move |answer| {
+                let _ = inbox.send(Msg::Reply { seq, answer });
+            }),
+        );
+        self.cancels.push(seq);
+        if self.cancel != Cancel::Answered {
+            self.cancel = Cancel::Sent(seq);
+        }
     }
 
     /// Waits for the answer to `seq`, handling progress and keeping worker reports and the
@@ -416,7 +471,8 @@ impl<P> Run<P> {
     }
 
     /// The next message for the transfer's own loop: deferred worker reports first. Handles
-    /// progress pushes and stops itself. `None` when `timeout` passed.
+    /// progress pushes, stops and the answers to cancels itself. `None` when `timeout` passed or
+    /// a cancel was answered.
     pub(super) fn next(&mut self, timeout: Option<Duration>) -> Result<Option<Msg>, Halt> {
         if let Some(msg) = self.deferred.pop_front() {
             return Ok(Some(msg));
@@ -437,9 +493,26 @@ impl<P> Run<P> {
             };
             match msg {
                 Msg::Stopped => {
-                    if self.settling && self.control.stopped() == Some(Stop::Cancel) {
+                    if self.settling
+                        && self.control.stopped() == Some(Stop::Cancel)
+                        && self.cancel == Cancel::Unsent
+                    {
                         self.send_cancel();
                     }
+                }
+                Msg::Reply { seq, answer } if self.cancels.contains(&seq) => {
+                    self.cancels.retain(|sent| *sent != seq);
+                    match answer {
+                        Ok(_) => self.cancel = Cancel::Answered,
+                        Err(failure) if self.cancel == Cancel::Sent(seq) => {
+                            self.cancel = match failure {
+                                LinkFailure::Busy => Cancel::Unsent,
+                                LinkFailure::Lost | LinkFailure::Unsupported => Cancel::Lost,
+                            };
+                        }
+                        Err(_) => {}
+                    }
+                    return Ok(None);
                 }
                 Msg::Progress(progress) => {
                     if Some(progress.transfer) == self.transfer {
@@ -486,7 +559,7 @@ impl<P> Run<P> {
         let Some(transfer) = self.transfer else {
             return;
         };
-        if self.cancel_sent {
+        if self.cancel == Cancel::Answered {
             return;
         }
         self.release(transfer);

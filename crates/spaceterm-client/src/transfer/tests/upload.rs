@@ -450,6 +450,42 @@ fn a_cancel_while_the_commit_reconnects_reaches_core_before_the_commit_again() {
 }
 
 #[test]
+fn a_cancel_lost_with_its_link_reaches_core_before_the_commit_is_sent_again() {
+    let core = Core::new();
+    {
+        let mut state = core.state();
+        state.faults.hold_commit_request = true;
+        state.faults.lose_cancel = true;
+    }
+    let source = MemorySource::new().file(0, "a.bin", contents(17, 10 * 1024));
+    let transfer = transfers(&core, quick()).upload(Box::new(source), staging());
+    core.wait_until("the commit waits unapplied", |state| {
+        state.held_request.is_some()
+    });
+    transfer.cancel();
+    core.wait_until("the cancel is lost with the link", |state| {
+        state.lost_cancels == 1
+    });
+    // The commit never applied on the link that ended, so the engine sends it again.
+    core.release_held_request();
+    let events = events(&transfer);
+    assert_eq!(
+        events.last(),
+        Some(&TransferEvent::Failed(TransferError::Cancelled))
+    );
+    assert!(core.state().placed.is_empty(), "Core placed nothing");
+    let state = core.state();
+    let first = state
+        .requests
+        .iter()
+        .find(|request| matches!(request, Request::Commit { .. } | Request::Cancel { .. }));
+    assert!(
+        matches!(first, Some(Request::Cancel { .. })),
+        "the cancel reaches Core before any commit"
+    );
+}
+
+#[test]
 fn a_cancel_before_the_first_plan_still_releases_the_transfer_on_core() {
     let core = Core::new();
     core.state().faults.hold_upload_reply = true;
