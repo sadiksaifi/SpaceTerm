@@ -41,7 +41,10 @@ impl WorkLink {
     pub fn with_connections(link: CoreLink, dial: Arc<SideDial>) -> Arc<dyn TransferLink> {
         Arc::new(Self {
             link,
-            data: Arc::new(SidePaths(dial)),
+            data: Arc::new(SidePaths {
+                dial,
+                stall: SIDE_STALL,
+            }),
         })
     }
 }
@@ -186,14 +189,18 @@ impl DownloadStream for StreamDownload {
 }
 
 /// Account-local data connections.
-struct SidePaths(Arc<SideDial>);
+struct SidePaths {
+    dial: Arc<SideDial>,
+    /// How long a connection may make no progress, [`SIDE_STALL`] outside tests.
+    stall: Duration,
+}
 
 impl SidePaths {
     fn dial(&self) -> Result<UnixStream, DataError> {
-        let stream = (self.0)()?;
+        let stream = (self.dial)()?;
         // A socket whose peer already closed takes no option; its reads and writes end at once.
-        let _ = stream.set_read_timeout(Some(SIDE_STALL));
-        let _ = stream.set_write_timeout(Some(SIDE_STALL));
+        let _ = stream.set_read_timeout(Some(self.stall));
+        let _ = stream.set_write_timeout(Some(self.stall));
         Ok(stream)
     }
 }
@@ -212,10 +219,16 @@ impl DataPaths for SidePaths {
         // The connection names the file with an upload header, and SpaceTerm Core answers on
         // it with the download header and the bytes once the `Pull` arrives.
         write_item_header(Kind::UploadStream, &header, &mut stream).map_err(|_| DataError::Lost)?;
+        // Until the first byte SpaceTerm Core bounds the wait itself: it ends the connection
+        // when no `Pull` comes in time, and it hashes the prefix the client holds, which takes
+        // as long as the disk needs, before it sends the bytes or ends the item. The stall
+        // timer measures only the bytes.
+        let _ = stream.set_read_timeout(None);
         Ok(Box::new(SideDownload {
             stream,
             header,
             begun: false,
+            stall: Some(self.stall),
         }))
     }
 }
@@ -242,6 +255,8 @@ struct SideDownload {
     stream: UnixStream,
     header: StreamHeader,
     begun: bool,
+    /// The stall timer that starts with the first byte.
+    stall: Option<Duration>,
 }
 
 impl SideDownload {
@@ -262,7 +277,12 @@ impl DownloadStream for SideDownload {
         self.begin()?;
         loop {
             match self.stream.read(into) {
-                Ok(count) => return Ok(count),
+                Ok(count) => {
+                    if let Some(stall) = self.stall.take() {
+                        let _ = self.stream.set_read_timeout(Some(stall));
+                    }
+                    return Ok(count);
+                }
                 Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                 Err(_) => return Err(DataError::Lost),
             }
@@ -273,5 +293,47 @@ impl DownloadStream for SideDownload {
         // An item without bytes still has its header, which SpaceTerm Core must be able to
         // write before the connection closes.
         let _ = self.begin();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::transfer::StreamToken;
+
+    #[test]
+    fn a_side_download_waits_out_the_prefix_hash_and_then_times_its_bytes() {
+        let stall = Duration::from_millis(100);
+        let (client, core) = UnixStream::pair().unwrap();
+        let client = Mutex::new(Some(client));
+        let paths = SidePaths {
+            dial: Arc::new(move || client.lock().unwrap().take().ok_or(DataError::Lost)),
+            stall,
+        };
+        let header = StreamHeader {
+            stream: StreamToken([3; 16]),
+            offset: 5,
+        };
+        let mut download = paths.receive(header, Instant::now()).unwrap();
+        let serving = std::thread::spawn(move || {
+            let mut core = core;
+            let named = read_item_header(Kind::UploadStream, &mut core).unwrap();
+            assert_eq!(named, Some(header));
+            write_item_header(Kind::DownloadStream, &header, &mut core).unwrap();
+            // SpaceTerm Core hashes the prefix the client holds, for longer than the stall.
+            std::thread::sleep(stall * 4);
+            core.write_all(b"bytes").unwrap();
+            // Then the bytes stop.
+            std::thread::sleep(stall * 4);
+        });
+        let mut buffer = [0; 5];
+        let mut read = 0;
+        while read < buffer.len() {
+            read += download.read(&mut buffer[read..]).unwrap();
+        }
+        assert_eq!(&buffer, b"bytes");
+        // Once bytes flow, a stall ends the stream.
+        assert_eq!(download.read(&mut buffer).err(), Some(DataError::Lost));
+        serving.join().unwrap();
     }
 }
