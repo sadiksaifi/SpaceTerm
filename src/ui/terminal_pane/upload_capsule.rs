@@ -39,6 +39,19 @@ pub(crate) fn uploading_label(view: &UploadView) -> String {
     }
 }
 
+/// "Preparing “hero.png” for upload" for one dropped item, otherwise "Preparing 3 items for
+/// upload": what the capsule says while it shows Preparing.
+fn preparing_label(view: &UploadView) -> String {
+    match &view.name {
+        Some(name) => format!(
+            "Preparing \u{201c}{}\u{201d} for upload",
+            sanitize_for_display(name, MAXIMUM_NAME_CHARS)
+        ),
+        None if view.items == 1 => "Preparing 1 item for upload".to_owned(),
+        None => format!("Preparing {} items for upload", view.items),
+    }
+}
+
 /// The fixed sentence a failed upload shows. It never names a path or a file.
 pub(crate) const fn failure_sentence(failure: UploadFailure) -> &'static str {
     match failure {
@@ -56,7 +69,8 @@ pub(crate) const fn failure_sentence(failure: UploadFailure) -> &'static str {
 /// The one sentence assistive technology announces, which changes only with the state.
 fn announcement(view: &UploadView) -> String {
     match view.state {
-        UploadState::Preparing | UploadState::Running => uploading_label(view),
+        UploadState::Preparing => preparing_label(view),
+        UploadState::Running => uploading_label(view),
         UploadState::Failed(failure) => failure_sentence(failure).to_owned(),
         UploadState::Done => UPLOADED.to_owned(),
     }
@@ -462,6 +476,43 @@ impl RenderOnce for UploadCapsule {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preparing_is_announced_as_preparing_and_running_as_uploading() {
+        let view = |state, items, name: Option<&str>| UploadView {
+            items,
+            done_items: 0,
+            name: name.map(str::to_owned),
+            bytes_done: 0,
+            bytes_total: 10,
+            bytes_per_second: 0,
+            state,
+        };
+        for (state, items, name, expected) in [
+            (
+                UploadState::Preparing,
+                3,
+                None,
+                "Preparing 3 items for upload",
+            ),
+            (
+                UploadState::Preparing,
+                1,
+                None,
+                "Preparing 1 item for upload",
+            ),
+            (
+                UploadState::Preparing,
+                1,
+                Some("hero.png"),
+                "Preparing \u{201c}hero.png\u{201d} for upload",
+            ),
+            (UploadState::Running, 3, None, "Uploading 3 items"),
+            (UploadState::Done, 3, None, "Uploaded"),
+        ] {
+            assert_eq!(announcement(&view(state, items, name)), expected);
+        }
+    }
 
     #[test]
     fn a_narrow_pane_drops_the_rate_then_the_size() {
