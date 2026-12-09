@@ -10,7 +10,7 @@
 //!   dropped on, once the Pane has Terminal Input Focus. While one of them failed, nothing is
 //!   pasted until Try Again places it. A Terminal Session that ended since takes nothing.
 //! - Closing the Pane cancels its transfers.
-use super::{StatusIntent, TerminalPane};
+use super::{PasteTaken, StatusIntent, TerminalPane};
 use crate::terminal::pane_upload::{self, RemoteUploads};
 use crate::terminal::pane_upload_view::{CAPSULE_EXIT, CapsuleVisibility, PaneUploads, UploadId};
 use crate::terminal::paste::PastePayload;
@@ -247,17 +247,29 @@ impl TerminalPane {
     }
 
     /// Pastes the staged paths that wait, now that the Pane has Terminal Input Focus. Paths
-    /// dropped on a Terminal Session that ended since are discarded.
+    /// dropped on a Terminal Session that ended since are discarded. The Terminal Session
+    /// takes one paste request at a time, so the drops paste in turn, and each stays queued
+    /// until it is taken.
     pub(super) fn flush_upload_pastes(&mut self, cx: &mut Context<Self>) {
-        if self.pending_upload_pastes.is_empty() || !self.interactive_input_available() {
+        if self.upload_paste_in_flight || !self.interactive_input_available() {
             return;
         }
         let current = self.terminal_session.native_service_session_identity;
-        for (paste, session) in std::mem::take(&mut self.pending_upload_pastes) {
-            if session == current {
-                self.request_paste_text(paste, cx);
-            }
+        self.pending_upload_pastes
+            .retain(|(_, session)| *session == current);
+        if self.pending_upload_pastes.is_empty() {
+            return;
         }
+        let (paste, session) = self.pending_upload_pastes.remove(0);
+        self.upload_paste_in_flight = true;
+        self.request_paste_text_then(paste.clone(), cx, move |pane, taken, cx| {
+            pane.upload_paste_in_flight = false;
+            match taken {
+                PasteTaken::Taken | PasteTaken::Never => pane.flush_upload_pastes(cx),
+                // It waits for the next chance, such as the next focus.
+                PasteTaken::Later => pane.pending_upload_pastes.insert(0, (paste, session)),
+            }
+        });
     }
 
     /// Redraws the capsule, forgets uploads with nothing left to show, and wakes the Pane when

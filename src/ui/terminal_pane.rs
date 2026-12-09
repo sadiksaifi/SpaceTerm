@@ -249,6 +249,34 @@ impl std::fmt::Debug for TerminalPaneEvent {
     }
 }
 
+/// Whether a Terminal Session took a paste request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PasteTaken {
+    /// It wrote the paste, or holds it for the person's confirmation.
+    Taken,
+    /// It holds another paste, or the Pane has no Terminal Input Focus: asking later can work.
+    Later,
+    /// It refused the paste for good.
+    Never,
+}
+
+impl PasteTaken {
+    fn of(outcome: &Result<Result<PasteRequestOutcome, String>, async_channel::RecvError>) -> Self {
+        match outcome {
+            Ok(Ok(
+                PasteRequestOutcome::Written
+                | PasteRequestOutcome::Unconfirmed
+                | PasteRequestOutcome::ConfirmationRequired(_),
+            )) => Self::Taken,
+            Ok(Ok(PasteRequestOutcome::Rejected(
+                crate::terminal::native_services::paste::PasteRejection::ConfirmationPending
+                | crate::terminal::native_services::paste::PasteRejection::TerminalUnfocused,
+            ))) => Self::Later,
+            Ok(Ok(PasteRequestOutcome::Rejected(_)) | Err(_)) | Err(_) => Self::Never,
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PasteRequestGuard {
     session_identity: u64,
@@ -604,6 +632,8 @@ pub(crate) struct TerminalPane {
     /// Staged paths of finished uploads that wait for Terminal Input Focus, each with the
     /// Terminal Session its files were dropped on.
     pending_upload_pastes: Vec<(PastePayload, u64)>,
+    /// One of them is with the Terminal Session, which takes one paste request at a time.
+    upload_paste_in_flight: bool,
     /// Wakes the Pane when the upload capsule is due to appear or leave.
     _upload_wake: Option<Task<()>>,
 }
@@ -893,6 +923,7 @@ impl TerminalPane {
             upload_transfers: Vec::new(),
             next_upload: 0,
             pending_upload_pastes: Vec::new(),
+            upload_paste_in_flight: false,
             _upload_wake: None,
         }
     }
@@ -3997,10 +4028,23 @@ impl TerminalPane {
     }
 
     fn request_paste_text(&mut self, text: PastePayload, cx: &mut Context<Self>) {
+        self.request_paste_text_then(text, cx, |_, _, _| {});
+    }
+
+    /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
+    /// paste.
+    fn request_paste_text_then(
+        &mut self,
+        text: PastePayload,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PasteTaken, &mut Context<Self>) + 'static,
+    ) {
         if !self.interactive_input_available() {
+            then(self, PasteTaken::Later, cx);
             return;
         }
         let Some(session) = &self.terminal_session.session else {
+            then(self, PasteTaken::Later, cx);
             return;
         };
         let guard = self.paste_request_guard();
@@ -4010,6 +4054,7 @@ impl TerminalPane {
             let outcome = receiver.recv().await;
             let _ = cx.update_window(window_handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
+                    let taken = PasteTaken::of(&outcome);
                     if !this.paste_request_guard_is_current(guard) {
                         if let Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) =
                             outcome
@@ -4019,6 +4064,7 @@ impl TerminalPane {
                         {
                             let _ = session.resolve_paste(confirmation.id, PasteDecision::Cancel);
                         }
+                        then(this, taken, cx);
                         return;
                     }
                     match outcome {
@@ -4038,6 +4084,7 @@ impl TerminalPane {
                             cx.notify();
                         }
                     }
+                    then(this, taken, cx);
                 })
             });
         })

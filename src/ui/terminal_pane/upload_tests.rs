@@ -190,6 +190,19 @@ fn remote_pane<'a>(
     &'a mut VisualTestContext,
     TestTerminalSessionRecords,
 ) {
+    remote_pane_with(cx, machine, |sessions| sessions)
+}
+
+/// [`remote_pane`] with Terminal Sessions that `sessions` adjusts.
+fn remote_pane_with<'a>(
+    cx: &'a mut TestAppContext,
+    machine: Option<&Arc<Machine>>,
+    sessions: impl FnOnce(TestTerminalSessionFactory) -> TestTerminalSessionFactory,
+) -> (
+    Entity<TerminalPane>,
+    &'a mut VisualTestContext,
+    TestTerminalSessionRecords,
+) {
     // A transfer reports from its own thread.
     cx.executor().allow_parking();
     let records = TestTerminalSessionRecords::default();
@@ -204,7 +217,7 @@ fn remote_pane<'a>(
     });
     let (pane, cx) = focused_pane(
         cx,
-        core_sessions(records.clone()).on_another_machine(uploads),
+        sessions(core_sessions(records.clone()).on_another_machine(uploads)),
     );
     (pane, cx, records)
 }
@@ -369,6 +382,49 @@ fn staged_paths_wait_for_terminal_input_focus_and_never_reach_another_terminal_s
     });
     cx.run_until_parked();
     assert_eq!(pastes(&records), ["'/staging/a.txt'"]);
+    assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
+}
+
+#[gpui::test]
+fn drops_placed_while_unfocused_paste_one_at_a_time_and_none_is_lost(cx: &mut TestAppContext) {
+    let machine = Arc::new(Machine::default());
+    machine.hold_commits();
+    // The Terminal Session answers each paste only when the test says.
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_first, first) = Dropped::new(&["a.txt"]);
+    let (_second, second) = Dropped::new(&["b.txt"]);
+    for paths in [&first, &second] {
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.upload_dropped_file_paths(paths, window, cx)
+            });
+        });
+    }
+    until(cx, "both uploads wait for their commits", |_| {
+        machine.held() == 2
+    });
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    machine.release_commits();
+    until(cx, "both drops wait for focus", |cx| {
+        pane.read_with(cx, |pane, _| pane.pending_upload_pastes.len() == 2)
+    });
+
+    // Focus returns: the Pane takes one paste request at a time.
+    cx.update(|window, cx| pane.update(cx, |pane, cx| pane.focus(window, cx)));
+    until(cx, "one drop pastes", |_| !pastes(&records).is_empty());
+    cx.run_until_parked();
+    assert_eq!(pastes(&records).len(), 1, "the other drop waits its turn");
+    answer.try_send(Ok(PasteRequestOutcome::Written)).unwrap();
+    until(cx, "the other drop pastes", |_| pastes(&records).len() == 2);
+    let mut pasted = pastes(&records);
+    pasted.sort();
+    assert_eq!(pasted, ["'/staging/a.txt'", "'/staging/b.txt'"]);
+    answer.try_send(Ok(PasteRequestOutcome::Written)).unwrap();
+    cx.run_until_parked();
     assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
 }
 
