@@ -2878,6 +2878,15 @@ mod tests {
                 let staged = fixture.paths.state.join("uploads/0123456789abcdef");
                 std::fs::create_dir_all(&staged).unwrap();
                 std::fs::write(staged.join("hero.png"), b"png").unwrap();
+                if choice == Data::Delete {
+                    // A staged folder that kept its read-only mode.
+                    use std::os::unix::fs::PermissionsExt;
+                    let folder = staged.join("photos");
+                    std::fs::create_dir(&folder).unwrap();
+                    std::fs::write(folder.join("a.png"), b"png").unwrap();
+                    std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o555))
+                        .unwrap();
+                }
                 let supervisor = AccountSupervisor::new(fixture.paths.clone());
                 let service = supervisor.service();
                 runtime::test_support::with_artifact(

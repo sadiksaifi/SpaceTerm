@@ -329,6 +329,11 @@ impl Service {
     /// data root, so a failure leaves a data root that a repeated uninstall finishes.
     #[cfg(feature = "client")]
     fn remove_data_root(&self) -> Result<(), CoreError> {
+        // A staged folder can keep a read-only mode, which a plain removal cannot enter.
+        if std::fs::symlink_metadata(&self.paths.state).is_ok_and(|metadata| metadata.is_dir()) {
+            crate::transfer::remove_upload_staging(&self.paths.state)
+                .map_err(|_| CoreError::StorageUnavailable)?;
+        }
         remove_root(&self.paths.state)?;
         remove_root(&self.paths.data)
     }

@@ -46,6 +46,8 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(feature = "client")]
+pub(crate) use sweep::remove_upload_staging;
 use wire::{Error, StreamToken, TransferId};
 
 /// How long a Staged Upload stays.

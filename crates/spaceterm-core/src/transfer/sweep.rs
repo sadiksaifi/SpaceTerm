@@ -147,6 +147,22 @@ pub(super) fn remember(host: &TransferHost, upload: UploadId, keys: Vec<StagedKe
     }
 }
 
+/// Deletes Upload Staging, the folder `uploads` of the state root `state`, with everything in
+/// it, also the staged folders that keep a mode without write permission. Uninstall runs it
+/// before it deletes the state root.
+#[cfg(feature = "client")]
+pub(crate) fn remove_upload_staging(state: &std::path::Path) -> std::io::Result<()> {
+    let state = CString::new(state.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+    let directory = match fs::open_path(&state, true) {
+        Ok(directory) => directory,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    // The owner and Staged Upload folders lie above a staged tree.
+    fs::remove_tree_at(directory.as_fd(), c"uploads", MAX_DEPTH + 3)
+}
+
 impl TransferHost {
     /// Removes Staged Uploads and partial files past their retention, and transfers whose
     /// connection ended [`ORPHAN_RETENTION`] ago.
