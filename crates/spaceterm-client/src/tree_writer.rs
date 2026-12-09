@@ -15,6 +15,9 @@
 //!   A symlink is placed the same way.
 //! - [`IfExists::Refuse`] never replaces what exists. [`IfExists::Replace`] replaces a symlink
 //!   itself, never its target.
+//! - An entry never lands on what the same writer placed for another entry, as two names that
+//!   differ only in case do on a case-insensitive filesystem: that entry is
+//!   [`Error::DestinationExists`].
 //! - Modes lose setuid and setgid, and ownership is never set.
 //!
 //! How to write one tree:
@@ -245,6 +248,8 @@ pub struct TreeWriter {
     parent: Option<(Vec<u8>, Arc<OwnedFd>)>,
     /// The directories whose mode and modification time [`Self::finish`] sets.
     directories: Vec<(EntryPath, Attributes)>,
+    /// The device and inode of everything this writer placed.
+    placed: HashSet<(u64, u64)>,
 }
 
 impl TreeWriter {
@@ -281,6 +286,23 @@ impl TreeWriter {
             claims: Claims::default(),
             parent: None,
             directories: Vec::new(),
+            placed: HashSet::new(),
+        }
+    }
+
+    /// Refuses to place an entry at `leaf` when `leaf` names what this writer placed for an
+    /// earlier entry.
+    fn unclaimed(&self, parent: BorrowedFd<'_>, leaf: &CStr) -> Result<(), Error> {
+        match identity_at(parent, leaf) {
+            Some(identity) if self.placed.contains(&identity) => Err(Error::DestinationExists),
+            _ => Ok(()),
+        }
+    }
+
+    /// Remembers what lies at `leaf` as placed by this writer.
+    fn remember(&mut self, parent: BorrowedFd<'_>, leaf: &CStr) {
+        if let Some(identity) = identity_at(parent, leaf) {
+            self.placed.insert(identity);
         }
     }
 
@@ -297,6 +319,7 @@ impl TreeWriter {
         check_time(attributes.mtime)?;
         self.claims.claim(path, true)?;
         let (parent, leaf) = self.enter(path)?;
+        self.unclaimed(parent.as_fd(), &leaf)?;
         let mut tries = 0;
         let placed = loop {
             // Something keeps replacing the name between the two calls below.
@@ -325,6 +348,7 @@ impl TreeWriter {
             }
         };
         if placed == Placed::Placed {
+            self.remember(parent.as_fd(), &leaf);
             self.directories.push((path.clone(), attributes));
         }
         Ok(placed)
@@ -343,6 +367,7 @@ impl TreeWriter {
         let target = CString::new(target.0.as_slice()).map_err(|_| Error::InvalidEntry)?;
         self.claims.claim(path, false)?;
         let (parent, leaf) = self.enter(path)?;
+        self.unclaimed(parent.as_fd(), &leaf)?;
         let temp = loop {
             let temp = TempName::random()?.file_name();
             // SAFETY: both names are live NUL-terminated strings, and `parent` is an open
@@ -357,9 +382,14 @@ impl TreeWriter {
                 code => return Err(classify(code)),
             }
         };
-        finish_rename(parent.as_fd(), &temp, parent.as_fd(), &leaf, if_exists).inspect_err(|_| {
-            let _ = unlink_at(parent.as_fd(), &temp, false);
-        })
+        let placed = finish_rename(parent.as_fd(), &temp, parent.as_fd(), &leaf, if_exists)
+            .inspect_err(|_| {
+                let _ = unlink_at(parent.as_fd(), &temp, false);
+            })?;
+        if placed == Placed::Placed {
+            self.remember(parent.as_fd(), &leaf);
+        }
+        Ok(placed)
     }
 
     /// Opens the temporary file `name` in the directory `path` will lie in, creating any
@@ -403,17 +433,24 @@ impl TreeWriter {
         attributes: Attributes,
         if_exists: IfExists,
     ) -> Result<Placed, Error> {
-        let result = seal(&staged.file, attributes).and_then(|()| {
-            finish_rename(
-                staged.parent.as_fd(),
-                &staged.temp,
-                staged.parent.as_fd(),
-                &staged.leaf,
-                if_exists,
-            )
-        });
-        if result.is_err() {
-            let _ = unlink_at(staged.parent.as_fd(), &staged.temp, false);
+        let result = self
+            .unclaimed(staged.parent.as_fd(), &staged.leaf)
+            .and_then(|()| seal(&staged.file, attributes))
+            .and_then(|()| {
+                finish_rename(
+                    staged.parent.as_fd(),
+                    &staged.temp,
+                    staged.parent.as_fd(),
+                    &staged.leaf,
+                    if_exists,
+                )
+            });
+        match result {
+            Ok(Placed::Placed) => self.remember(staged.parent.as_fd(), &staged.leaf),
+            Ok(Placed::Existed) => {}
+            Err(_) => {
+                let _ = unlink_at(staged.parent.as_fd(), &staged.temp, false);
+            }
         }
         result
     }
@@ -434,10 +471,12 @@ impl TreeWriter {
         check_time(attributes.mtime)?;
         self.claims.claim(path, false)?;
         let (parent, leaf) = self.enter(path)?;
+        self.unclaimed(parent.as_fd(), &leaf)?;
         seal(file, attributes)?;
         match rename(source, name, parent.as_fd(), &leaf, if_exists) {
             Ok(Placed::Placed) => {
                 sync(parent.as_fd());
+                self.remember(parent.as_fd(), &leaf);
                 Ok(Adopted::Placed)
             }
             Ok(Placed::Existed) => Ok(Adopted::Existed),
@@ -618,6 +657,26 @@ fn kind_at(directory: BorrowedFd<'_>, name: &CStr) -> Option<libc::mode_t> {
         )
     };
     (result == 0).then_some(stat.st_mode & libc::S_IFMT)
+}
+
+/// The device and inode of `name` itself, never of a link's target. `None` when nothing is there.
+fn identity_at(directory: BorrowedFd<'_>, name: &CStr) -> Option<(u64, u64)> {
+    // SAFETY: an all-zero `stat` is valid, and fstatat writes one into the live local.
+    let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: `name` is a live NUL-terminated string and `directory` an open descriptor.
+    let result = unsafe {
+        libc::fstatat(
+            directory.as_raw_fd(),
+            name.as_ptr(),
+            &mut stat,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    };
+    #[allow(
+        clippy::unnecessary_cast,
+        reason = "the device's type differs by platform"
+    )]
+    (result == 0).then_some((stat.st_dev as u64, stat.st_ino))
 }
 
 /// Opens the directory `name` without following a link. A missing one is created with `create`,

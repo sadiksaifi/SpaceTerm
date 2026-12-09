@@ -638,3 +638,56 @@ fn a_time_outside_a_second_is_refused_before_anything_is_placed() {
     );
     assert_eq!(names(&root), [] as [&str; 0]);
 }
+
+/// Whether `root` lies on a filesystem that folds case, as APFS does by default.
+fn folds_case(root: &Path) -> bool {
+    std::fs::write(root.join("Probe"), b"").unwrap();
+    let folds = root.join("probe").exists();
+    std::fs::remove_file(root.join("Probe")).unwrap();
+    folds
+}
+
+#[test]
+fn names_that_differ_only_in_case_never_replace_each_other_where_case_folds() {
+    let scratch = Scratch::new();
+    if !folds_case(&scratch.0) {
+        return;
+    }
+    for (index, if_exists) in [IfExists::Replace, IfExists::Refuse]
+        .into_iter()
+        .enumerate()
+    {
+        let root = scratch.directory(&format!("root{index}"));
+        let mut writer = TreeWriter::open(&root).unwrap();
+        assert_eq!(
+            write(&mut writer, "Report.txt", b"upper", if_exists),
+            Ok(Placed::Placed)
+        );
+        assert_eq!(
+            write(&mut writer, "report.txt", b"lower", if_exists),
+            Err(Error::DestinationExists),
+            "{if_exists:?}"
+        );
+        assert_eq!(std::fs::read(root.join("Report.txt")).unwrap(), b"upper");
+        assert_eq!(
+            writer.directory(&path("Docs"), attributes(0o755), if_exists),
+            Ok(Placed::Placed)
+        );
+        assert_eq!(
+            writer.directory(&path("docs"), attributes(0o755), if_exists),
+            Err(Error::DestinationExists),
+            "{if_exists:?}"
+        );
+        let target = LinkTarget(b"Report.txt".to_vec());
+        assert_eq!(
+            writer.symlink(&path("Latest"), &target, if_exists),
+            Ok(Placed::Placed)
+        );
+        assert_eq!(
+            writer.symlink(&path("latest"), &target, if_exists),
+            Err(Error::DestinationExists),
+            "{if_exists:?}"
+        );
+        assert_eq!(names(&root), ["Docs", "Latest", "Report.txt"]);
+    }
+}
