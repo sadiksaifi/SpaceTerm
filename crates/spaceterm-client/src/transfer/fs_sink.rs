@@ -10,6 +10,9 @@
 //!   named from the destination and the source's identity, so a rerun of the same download
 //!   resumes it. Placing a file renames its partial into place atomically and removes stale
 //!   partials of the same destination.
+//! - One download writes a partial at a time: the sink holds the partial's lock from opening it
+//!   until it is placed, and a second download of the same file gets
+//!   [`Error::UploadInProgress`].
 //! - Placed files and created folders keep their mode without setuid and setgid, and their
 //!   modification time.
 use super::local::plain_name;

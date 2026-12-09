@@ -307,3 +307,27 @@ fn a_partial_planted_as_a_hard_link_to_another_file_is_never_continued_or_writte
     );
     assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
 }
+
+#[test]
+fn a_second_download_of_the_same_file_waits_for_the_writer_and_never_truncates_its_partial() {
+    let scratch = Scratch::new();
+    let manifest = vec![file(0, None, 6, 1)];
+    let mut first = sink(&scratch, &["report.pdf"], IfExists::Replace);
+    first.prepare(&manifest).unwrap();
+    let mut written = first.open(0, 0).unwrap();
+    written.write(b"abcdef").unwrap();
+
+    // The same source to the same destination names the same partial.
+    let mut second = sink(&scratch, &["report.pdf"], IfExists::Replace);
+    assert_eq!(
+        second.prepare(&manifest).unwrap(),
+        [SinkPlan::Write { offset: 6 }]
+    );
+    assert_eq!(second.open(0, 0).err(), Some(Error::UploadInProgress));
+
+    assert_eq!(first.place(0, written), Ok(SinkPlaced::Placed));
+    assert_eq!(
+        std::fs::read(scratch.path("report.pdf")).unwrap(),
+        b"abcdef"
+    );
+}

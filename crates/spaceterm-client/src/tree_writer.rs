@@ -364,6 +364,10 @@ impl TreeWriter {
 
     /// Opens the temporary file `name` in the directory `path` will lie in, creating any
     /// missing directory above it. Write the file's bytes to it, then [`Self::place`] it.
+    ///
+    /// The [`Staged`] file holds an exclusive lock on the temporary file until it is placed,
+    /// discarded or dropped, so one writer at a time writes, verifies and places it. Another
+    /// writer of the same name is [`Error::UploadInProgress`], and changes nothing.
     pub fn stage(
         &mut self,
         path: &EntryPath,
@@ -381,6 +385,7 @@ impl TreeWriter {
             Some(file) => file,
             None => create(parent.as_fd(), &temp)?,
         };
+        lock(&file)?;
         Ok(Staged {
             parent,
             leaf,
@@ -703,6 +708,23 @@ fn create(directory: BorrowedFd<'_>, name: &CStr) -> Result<File, Error> {
                 Err(code) => return Err(classify(code)),
             },
             Err(code) => return Err(classify(code)),
+        }
+    }
+}
+
+/// Takes the exclusive lock of a temporary file, without waiting. [`Error::UploadInProgress`]
+/// while another writer holds it. A filesystem without locks writes unlocked.
+fn lock(file: &File) -> Result<(), Error> {
+    loop {
+        // SAFETY: `file` is an open descriptor.
+        if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
+            return Ok(());
+        }
+        match errno() {
+            libc::EINTR => {}
+            libc::EWOULDBLOCK => return Err(Error::UploadInProgress),
+            libc::ENOLCK | libc::EOPNOTSUPP | libc::ENOSYS => return Ok(()),
+            code => return Err(classify(code)),
         }
     }
 }
