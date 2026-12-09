@@ -38,6 +38,7 @@ use std::ffi::{CStr, CString};
 use std::fs::File;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -241,9 +242,17 @@ impl Staged {
         self.len().map(|len| len == 0)
     }
 
-    /// Removes the temporary file.
+    /// Removes the temporary file, unless its name holds another file by now.
     pub fn discard(self) {
-        let _ = unlink_at(self.parent.as_fd(), &self.temp, false);
+        if self.named() {
+            let _ = unlink_at(self.parent.as_fd(), &self.temp, false);
+        }
+    }
+
+    /// Whether the temporary name still holds the file this writer locked and wrote.
+    fn named(&self) -> bool {
+        file_identity(&self.file)
+            .is_some_and(|own| identity_at(self.parent.as_fd(), &self.temp) == Some(own))
     }
 }
 
@@ -424,23 +433,33 @@ impl TreeWriter {
             None => create(parent.as_fd(), &temp)?,
         };
         lock(&file)?;
-        Ok(Staged {
+        let staged = Staged {
             parent,
             leaf,
             temp,
             file,
-        })
+        };
+        // Another writer may have replaced the name between opening and locking.
+        if !staged.named() {
+            return Err(Error::UploadInProgress);
+        }
+        Ok(staged)
     }
 
     /// Syncs `staged`, gives it `attributes`, and renames it to its path. Under
     /// [`IfExists::Refuse`] a destination that exists stays, and the temporary file is removed.
-    /// A failure removes the temporary file too.
+    /// A failure removes the temporary file too. A temporary name that no longer holds the
+    /// file written is [`Error::UploadInProgress`], and that name stays.
     pub fn place(
         &mut self,
         staged: Staged,
         attributes: Attributes,
         if_exists: IfExists,
     ) -> Result<Placed, Error> {
+        // The lock is held, so the name keeps its file from here until the rename.
+        if !staged.named() {
+            return Err(Error::UploadInProgress);
+        }
         let result = self
             .unclaimed(staged.parent.as_fd(), &staged.leaf)
             .and_then(|()| seal(&staged.file, attributes))
@@ -783,19 +802,35 @@ fn sync(directory: BorrowedFd<'_>) {
     }
 }
 
-/// Creates the temporary file `name` empty, replacing whatever holds the name.
+/// Creates the temporary file `name` empty. A writer's own file under the name is emptied
+/// once its lock is taken, and is [`Error::UploadInProgress`] while another writer holds it.
+/// Anything else that holds the name is replaced.
 fn create(directory: BorrowedFd<'_>, name: &CStr) -> Result<File, Error> {
     let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
     loop {
         match open_at(directory, name, flags, TEMPORARY_MODE as libc::c_uint) {
             Ok(file) => return Ok(File::from(file)),
-            Err(libc::EEXIST) => match unlink_at(directory, name, false) {
-                Ok(()) | Err(libc::ENOENT) => {}
-                Err(code) => return Err(classify(code)),
+            Err(libc::EEXIST) => match resume(directory, name) {
+                Ok(Some(file)) => {
+                    lock(&file)?;
+                    file.set_len(0)
+                        .map_err(|error| classify(error.raw_os_error().unwrap_or(0)))?;
+                    return Ok(file);
+                }
+                _ => match unlink_at(directory, name, false) {
+                    Ok(()) | Err(libc::ENOENT) => {}
+                    Err(code) => return Err(classify(code)),
+                },
             },
             Err(code) => return Err(classify(code)),
         }
     }
+}
+
+/// The device and inode of the open `file`.
+fn file_identity(file: &File) -> Option<(u64, u64)> {
+    let metadata = file.metadata().ok()?;
+    Some((metadata.dev(), metadata.ino()))
 }
 
 /// Takes the exclusive lock of a temporary file, without waiting. [`Error::UploadInProgress`]

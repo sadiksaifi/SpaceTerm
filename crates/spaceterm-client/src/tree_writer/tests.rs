@@ -791,3 +791,51 @@ fn a_read_only_file_that_was_not_moved_in_stays_writable_for_its_owner() {
         .open(partials.join("p"))
         .unwrap();
 }
+
+#[test]
+fn a_second_writer_that_finds_a_held_temporary_file_never_removes_it() {
+    let scratch = Scratch::new();
+    let root = scratch.directory("root");
+    let name = TempName::from_bytes([2; 8]);
+    let mut first = TreeWriter::open(&root).unwrap();
+    let mut held = first.stage(&path("same"), name, Reuse::Fresh).unwrap();
+    held.file().write_all(b"first").unwrap();
+
+    // A second writer that looked before the first created the file creates it too.
+    let mut second = TreeWriter::open(&root).unwrap();
+    assert_eq!(
+        second.stage(&path("same"), name, Reuse::Fresh).err(),
+        Some(Error::UploadInProgress)
+    );
+
+    first
+        .place(held, attributes(0o644), IfExists::Refuse)
+        .unwrap();
+    assert_eq!(std::fs::read(root.join("same")).unwrap(), b"first");
+}
+
+#[test]
+fn placing_refuses_a_temporary_name_that_no_longer_names_the_written_file() {
+    let scratch = Scratch::new();
+    let root = scratch.directory("root");
+    let name = TempName::from_bytes([3; 8]);
+    let temp = root.join(".spaceterm-0303030303030303.part");
+    let mut writer = TreeWriter::open(&root).unwrap();
+    let mut staged = writer.stage(&path("dest"), name, Reuse::Fresh).unwrap();
+    staged.file().write_all(b"verified").unwrap();
+    // Another file takes the temporary name meanwhile.
+    std::fs::remove_file(&temp).unwrap();
+    std::fs::write(&temp, b"half").unwrap();
+
+    assert!(
+        writer
+            .place(staged, attributes(0o644), IfExists::Replace)
+            .is_err()
+    );
+    assert!(!root.join("dest").exists());
+    assert_eq!(
+        std::fs::read(&temp).unwrap(),
+        b"half",
+        "the other file stays"
+    );
+}
