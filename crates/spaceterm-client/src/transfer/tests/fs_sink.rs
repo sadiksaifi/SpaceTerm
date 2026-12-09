@@ -176,6 +176,8 @@ fn a_file_appears_whole_at_its_destination_and_stale_partials_go() {
     let mut partial = first.open(0, 0).unwrap();
     partial.write(b"abc").unwrap();
     drop(partial);
+    // That download ended.
+    drop(first);
     let stale = listing(&scratch);
     assert_eq!(stale.len(), 1);
     assert!(stale[0].starts_with(".spaceterm-") && stale[0].ends_with(".part"));
@@ -330,4 +332,50 @@ fn a_second_download_of_the_same_file_waits_for_the_writer_and_never_truncates_i
         std::fs::read(scratch.path("report.pdf")).unwrap(),
         b"abcdef"
     );
+}
+
+#[test]
+fn placing_removes_only_stale_partials_no_writer_holds_and_nothing_else_links_to() {
+    use std::os::fd::AsRawFd;
+    let scratch = Scratch::new();
+    let manifest = vec![file(0, None, 3, 1)];
+    let mut probe = sink(&scratch, &["data.bin"], IfExists::Replace);
+    probe.prepare(&manifest).unwrap();
+    drop(probe.open(0, 0).unwrap());
+    let own = listing(&scratch)[0].clone();
+    probe.discard();
+    // Siblings that carry the destination's half of the name: one a live writer holds, one
+    // linked to another file, and one an ended writer left.
+    let sibling = |tail: &str| format!("{}{tail}.part", &own[..".spaceterm-".len() + 8]);
+    let held = scratch.write(&sibling("00000001"), b"live");
+    let holder = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(&held)
+        .unwrap();
+    // SAFETY: `holder` is an open descriptor.
+    assert_eq!(
+        unsafe { libc::flock(holder.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let victim = scratch.write("victim", b"precious");
+    std::fs::hard_link(&victim, scratch.path(&sibling("00000002"))).unwrap();
+    scratch.write(&sibling("00000003"), b"left");
+
+    let mut download = sink(&scratch, &["data.bin"], IfExists::Replace);
+    download.prepare(&manifest).unwrap();
+    let mut written = download.open(0, 0).unwrap();
+    written.write(b"new").unwrap();
+    assert_eq!(download.place(0, written), Ok(SinkPlaced::Placed));
+    assert_eq!(
+        listing(&scratch),
+        [
+            sibling("00000001"),
+            sibling("00000002"),
+            "data.bin".into(),
+            "victim".into()
+        ]
+    );
+    assert_eq!(std::fs::read(&held).unwrap(), b"live");
+    assert_eq!(std::fs::read(&victim).unwrap(), b"precious");
 }

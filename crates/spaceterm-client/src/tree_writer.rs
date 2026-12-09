@@ -517,7 +517,9 @@ impl TreeWriter {
     }
 
     /// Removes the temporary files beside `path` that `stale` picks: what earlier writers of
-    /// the same destination left. Best effort, and only plain files go.
+    /// the same destination left. Best effort. Only a file a writer could have left goes: a
+    /// plain file this account owns, that nothing else links to, and whose lock no live
+    /// writer holds.
     pub fn sweep(&mut self, path: &EntryPath, stale: impl Fn(TempName) -> bool) {
         let Ok(Some((parent, _))) = self.locate(path, false) else {
             return;
@@ -525,7 +527,10 @@ impl TreeWriter {
         for name in temporary_names(parent.as_fd()) {
             if stale(name) {
                 let name = name.file_name();
-                if kind_at(parent.as_fd(), &name) == Some(libc::S_IFREG) {
+                // The lock stays held while the name goes, so no writer takes the file over.
+                if let Ok(Some(file)) = resume(parent.as_fd(), &name)
+                    && lock(&file).is_ok()
+                {
                     let _ = unlink_at(parent.as_fd(), &name, false);
                 }
             }

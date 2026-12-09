@@ -9,7 +9,8 @@
 //! - A file downloads into a hidden partial `.spaceterm-<16 hex>.part` beside its destination,
 //!   named from the destination and the source's identity, so a rerun of the same download
 //!   resumes it. Placing a file renames its partial into place atomically and removes stale
-//!   partials of the same destination.
+//!   partials of the same destination that this account owns, nothing else links to and no
+//!   live writer holds.
 //! - One download writes a partial at a time: the sink holds the partial's lock from opening it
 //!   until it is placed, and a second download of the same file gets
 //!   [`Error::UploadInProgress`].
