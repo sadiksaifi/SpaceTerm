@@ -363,11 +363,13 @@ fn plan(
         /// The name a Staged Upload of the owner may already have.
         staged: Option<sweep::StagedKey>,
     }
-    let (wanted, filesystems, sized) = {
+    let (wanted, filesystems, sized, copies) = {
         let mut state = transfer.state();
         let upload = upload(&mut state.body)?;
         let mut wanted = Vec::new();
         let mut sized = 0_u64;
+        // Entries whose content an earlier entry already brings: placement copies them.
+        let mut copies = 0_u64;
         for &entry in &entries {
             let top = !upload.entries[entry as usize].path.0.contains(&b'/');
             let name = upload.entries[entry as usize].path.0.clone();
@@ -381,6 +383,9 @@ fn plan(
             if !matches!(file.source, Source::Empty | Source::Staged(_)) {
                 sized = sized.saturating_add(file.key.size);
             }
+            if matches!(file.source, Source::SameAs(_)) {
+                copies = copies.saturating_add(file.key.size);
+            }
             if matches!(file.source, Source::Partial) {
                 wanted.push(Wanted {
                     entry,
@@ -393,7 +398,12 @@ fn plan(
                 });
             }
         }
-        (wanted, upload.filesystems.ok_or(Error::Unavailable)?, sized)
+        (
+            wanted,
+            upload.filesystems.ok_or(Error::Unavailable)?,
+            sized,
+            copies,
+        )
     };
 
     // The filesystem work, under no lock of the transfer.
@@ -424,15 +434,23 @@ fn plan(
             }
         });
     }
+    // A destination on the staging filesystem also receives a copy of each file whose
+    // content an earlier entry brings, since one partial moves only once.
+    let cross = filesystems.0 != filesystems.1;
+    let owed_here = if cross {
+        owed
+    } else {
+        owed.saturating_add(copies)
+    };
     if again {
         // What the upload still owes its partial files, now that their durable bytes are
         // known again: more than before after a hash mismatch discarded one.
-        transfer.owed().insert(filesystems.0, owed);
+        transfer.owed().insert(filesystems.0, owed_here);
     } else {
         // Bytes the partial files still need, and for a destination on another filesystem
         // the whole files, which are copied there.
-        host.reserve(transfer, host.partials.directory(), owed)?;
-        if filesystems.0 != filesystems.1 {
+        host.reserve(transfer, host.partials.directory(), owed_here)?;
+        if cross {
             let root = match &upload(&mut transfer.state().body)?.target {
                 Target::Path { root, .. } => root.clone(),
                 Target::Staging { .. } => return Err(Error::Unavailable),

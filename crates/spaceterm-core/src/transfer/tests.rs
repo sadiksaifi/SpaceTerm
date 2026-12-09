@@ -1095,6 +1095,42 @@ fn an_upload_that_would_exhaust_the_disk_is_refused_counting_what_others_owe() {
 }
 
 #[test]
+fn identical_files_on_the_staging_filesystem_reserve_room_for_the_copy_placement_makes() {
+    let fixture = Fixture::new();
+    let client = caller(1, 1);
+    let parent = fixture.scratch.directory("parent");
+    let megabyte = 1 << 20;
+    // Room for 100 MiB, of which 64 MiB must stay free: 36 MiB to spend.
+    fixture.set_space(
+        &fixture.uploads().join(".partial"),
+        Space {
+            filesystem: 1,
+            available: 100 * megabyte,
+            total: 1000 * megabyte,
+        },
+    );
+    let twin = |name: &str| Entry {
+        path: path(name),
+        kind: EntryKind::File {
+            size: 20 * megabyte,
+            hash: hash(&[9]),
+            mode: 0o644,
+            mtime: MTIME,
+        },
+    };
+    // One partial of 20 MiB, and a 20 MiB copy of it at the destination: 40 MiB.
+    for destination in [pane(1), to(&parent, IfExists::Refuse)] {
+        assert_eq!(
+            fixture
+                .upload(&client, destination, vec![twin("a"), twin("b")])
+                .err(),
+            Some(Error::InsufficientSpace)
+        );
+    }
+    fixture.upload(&client, pane(1), vec![twin("a")]).unwrap();
+}
+
+#[test]
 fn a_wrong_manifest_is_refused_at_open_with_a_typed_error() {
     let fixture = Fixture::new();
     let client = caller(1, 1);
