@@ -691,3 +691,66 @@ fn names_that_differ_only_in_case_never_replace_each_other_where_case_folds() {
         assert_eq!(names(&root), ["Docs", "Latest", "Report.txt"]);
     }
 }
+
+/// A writable folder on another filesystem than `than`, if this host has one: `/dev/shm` on
+/// most Linux systems, or the folder `SPACETERM_TEST_OTHER_FILESYSTEM` names.
+fn other_filesystem(than: &Path) -> Option<PathBuf> {
+    let device = std::fs::metadata(than).ok()?.dev();
+    std::env::var_os("SPACETERM_TEST_OTHER_FILESYSTEM")
+        .map(PathBuf::from)
+        .into_iter()
+        .chain([PathBuf::from("/dev/shm")])
+        .find(|candidate| {
+            std::fs::metadata(candidate)
+                .is_ok_and(|metadata| metadata.is_dir() && metadata.dev() != device)
+        })
+        .and_then(|candidate| {
+            let mut id = [0; 8];
+            getrandom::fill(&mut id).ok()?;
+            let folder = candidate.join(format!("spaceterm-tree-{}", u64::from_ne_bytes(id)));
+            std::fs::create_dir(&folder).ok()?;
+            Some(folder)
+        })
+}
+
+#[test]
+fn a_file_on_another_filesystem_stays_unplaced_so_its_copy_can_take_the_entry() {
+    let scratch = Scratch::new();
+    let root = scratch.directory("root");
+    let Some(partials) = other_filesystem(&scratch.0) else {
+        return;
+    };
+    std::fs::write(partials.join("p"), b"content").unwrap();
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(partials.join("p"))
+        .unwrap();
+    let source = File::open(&partials).unwrap();
+    let mut writer = TreeWriter::open(&root).unwrap();
+    let adopted = writer.adopt(
+        source.as_fd(),
+        c"p",
+        &file,
+        &path("nested/moved"),
+        attributes(0o640),
+        IfExists::Replace,
+    );
+    let copied = writer
+        .stage(
+            &path("nested/moved"),
+            TempName::random().unwrap(),
+            Reuse::Fresh,
+        )
+        .and_then(|mut staged| {
+            staged.file().write_all(b"content").unwrap();
+            writer.place(staged, attributes(0o640), IfExists::Replace)
+        });
+    let _ = std::fs::remove_dir_all(&partials);
+    assert_eq!(adopted, Ok(Adopted::CrossDevice));
+    assert_eq!(copied, Ok(Placed::Placed));
+    assert_eq!(
+        std::fs::read(root.join("nested/moved")).unwrap(),
+        b"content"
+    );
+}

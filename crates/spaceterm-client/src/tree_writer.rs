@@ -83,6 +83,12 @@ impl Claims {
         self.entries.insert(path.0.clone(), directory);
         Ok(())
     }
+
+    /// Gives up the claim on `path` of an entry that was not placed, so it may be claimed
+    /// again. Its ancestors stay claimed as parents, as the next claim of `path` needs them.
+    fn release(&mut self, path: &EntryPath) {
+        self.entries.remove(path.0.as_slice());
+    }
 }
 
 /// Every strict prefix of `path` that ends at a component boundary, shortest first.
@@ -458,7 +464,8 @@ impl TreeWriter {
     /// Moves the whole file `name` of the directory `source` to `path`, after syncing it and
     /// giving it `attributes` through `file`, its open descriptor. The file keeps its place
     /// when it lies on another filesystem or the destination stays under
-    /// [`IfExists::Refuse`]; see [`Adopted`].
+    /// [`IfExists::Refuse`]; see [`Adopted`]. After [`Adopted::CrossDevice`] the entry is
+    /// still unplaced, so [`Self::stage`] takes it.
     pub fn adopt(
         &mut self,
         source: BorrowedFd<'_>,
@@ -480,7 +487,11 @@ impl TreeWriter {
                 Ok(Adopted::Placed)
             }
             Ok(Placed::Existed) => Ok(Adopted::Existed),
-            Err(libc::EXDEV) => Ok(Adopted::CrossDevice),
+            Err(libc::EXDEV) => {
+                // The copy that follows stages the same entry.
+                self.claims.release(path);
+                Ok(Adopted::CrossDevice)
+            }
             Err(code) => Err(classify(code)),
         }
     }
