@@ -2202,3 +2202,84 @@ fn a_staged_tree_of_any_depth_an_upload_accepts_expires() {
     fixture.host.sweep();
     assert!(!upload.exists(), "the expired Staged Upload stays");
 }
+
+#[test]
+fn a_staged_file_edited_on_the_machine_is_never_handed_out_or_copied_again() {
+    let fixture = Fixture::new();
+    let client = caller(1, 1);
+    let bytes = content(40, 10_000);
+    let first = fixture.upload_all(&client, pane(1), &[("shot.png", &bytes)]);
+    let staged = local(&first.roots[0].path);
+    let twice: [(&str, &[u8]); 2] = [("shot.png", &bytes), ("copy.png", &bytes)];
+    let entries = || {
+        twice
+            .iter()
+            .map(|(name, bytes)| file(name, bytes))
+            .collect()
+    };
+
+    // Edited in place after the plan found it: same size, the same modification time.
+    let (transfer, plans) = fixture.upload(&client, pane(1), entries()).unwrap();
+    assert!(plans.iter().all(|plan| plan.plan == Plan::Have));
+    let before = std::fs::metadata(&staged).unwrap().modified().unwrap();
+    after_change_time(&staged, &fixture.scratch.0.join("probe"));
+    let mut edited = bytes.clone();
+    edited[0] ^= 0xff;
+    std::fs::write(&staged, &edited).unwrap();
+    std::fs::File::options()
+        .write(true)
+        .open(&staged)
+        .unwrap()
+        .set_modified(before)
+        .unwrap();
+    // The copy is checked against the hash the client sent, so the edited bytes never land.
+    let committed = fixture.commit(&client, transfer).unwrap();
+    assert_eq!(
+        committed.statuses,
+        [
+            EntryStatus::Placed,
+            EntryStatus::Failed(Error::IntegrityFailed)
+        ]
+    );
+    assert_eq!(committed.roots.len(), 1);
+
+    // The next upload of the same file sends its bytes again.
+    let again = fixture.upload_all(&client, pane(1), &twice);
+    assert_eq!(again.statuses, [EntryStatus::Placed; 2]);
+    assert_ne!(again.roots[0], first.roots[0]);
+    for root in &again.roots {
+        assert_eq!(std::fs::read(local(&root.path)).unwrap(), bytes);
+    }
+}
+
+#[test]
+fn a_rerun_after_a_lost_connection_counts_the_shared_partials_room_once() {
+    let fixture = Fixture::new();
+    let (first, rerun) = (caller(1, 1), caller(1, 2));
+    let megabyte = 1 << 20;
+    // Room for 100 MiB, of which 64 MiB must stay free: 36 MiB to spend.
+    fixture.set_space(
+        &fixture.uploads().join(".partial"),
+        Space {
+            filesystem: 1,
+            available: 100 * megabyte,
+            total: 1000 * megabyte,
+        },
+    );
+    let big = || Entry {
+        path: path("big"),
+        kind: EntryKind::File {
+            size: 30 * megabyte,
+            hash: hash(&[41]),
+            mode: 0o644,
+            mtime: MTIME,
+        },
+    };
+    let (_, plans) = fixture.upload(&first, pane(1), vec![big()]).unwrap();
+    fixture.send(&first, &plans[0], &vec![0; megabyte as usize]);
+    fixture.host.disconnected(first.connection);
+
+    // 29 MiB are still owed for the partial, by whichever transfer finishes it.
+    let (_, plans) = fixture.upload(&rerun, pane(1), vec![big()]).unwrap();
+    assert!(matches!(plans[0].plan, Plan::Need { offset, .. } if offset == megabyte));
+}

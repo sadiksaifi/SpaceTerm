@@ -415,6 +415,8 @@ fn plan(
     let now = host.file_time();
     let mut found = Vec::with_capacity(wanted.len());
     let mut owed = 0_u64;
+    // The bytes each partial file still needs.
+    let mut remaining = Vec::with_capacity(wanted.len());
     for wanted in &wanted {
         if transfer.cancelled() {
             return Err(Error::Cancelled);
@@ -430,7 +432,9 @@ fn plan(
                     .partials
                     .hold(wanted.key, transfer.holder, now)
                     .map_err(|error| fs::classify(&error))?;
-                owed = owed.saturating_add(wanted.key.size - durable.min(wanted.key.size));
+                let needs = wanted.key.size - durable.min(wanted.key.size);
+                owed = owed.saturating_add(needs);
+                remaining.push((wanted.key, needs));
                 Found::Durable(durable)
             }
         });
@@ -448,6 +452,7 @@ fn plan(
         // known again: more than before after a hash mismatch discarded one.
         transfer.owed().insert(filesystems.0, owed_here);
     } else {
+        relieve_waiting(host, transfer, &remaining);
         // Bytes the partial files still need, and for a destination on another filesystem
         // the whole files, which are copied there.
         host.reserve(transfer, host.partials.directory(), owed_here)?;
@@ -515,6 +520,47 @@ fn plan(
         });
     }
     Ok(plans)
+}
+
+/// Lets the transfers whose connections ended stop owing room for the partial files that
+/// `transfer` now holds too, so the bytes one partial still needs count once, as for a rerun
+/// after a lost connection. Such a transfer only waits for its client, and plans afresh,
+/// owing again, when its client comes back.
+fn relieve_waiting(host: &TransferHost, transfer: &Transfer, remaining: &[(PartialKey, u64)]) {
+    if remaining.is_empty() {
+        return;
+    }
+    let others: Vec<Arc<Transfer>> = host
+        .registry()
+        .transfers
+        .values()
+        .filter(|other| other.holder != transfer.holder)
+        .cloned()
+        .collect();
+    for other in others {
+        let (held, filesystems) = {
+            let mut state = other.state();
+            if state.orphaned.is_none() {
+                continue;
+            }
+            let Ok(upload) = upload(&mut state.body) else {
+                continue;
+            };
+            let Some(filesystems) = upload.filesystems else {
+                continue;
+            };
+            (upload.partials(), filesystems)
+        };
+        for (key, needs) in remaining {
+            if held.contains(key) {
+                other.paid(filesystems.0, *needs);
+                // And the copy of the whole file for a destination on another filesystem.
+                if filesystems.0 != filesystems.1 {
+                    other.paid(filesystems.1, key.size);
+                }
+            }
+        }
+    }
 }
 
 /// Fresh plans for every file entry with bytes, after a reconnect, a lost data stream or a
@@ -1105,9 +1151,19 @@ fn place(
         }
     }
     let upload_id: Option<UploadId> = destination.as_ref().and_then(|(_, _, id)| *id);
-    if let Some((writer, _, _)) = destination {
-        // Directory modes and times are the last thing set. A failure leaves the tree placed.
-        let _ = writer.finish();
+    // Directory modes and times are the last thing set, and only on directories this upload
+    // created. One that cannot take them fails as its own entry, and the others still do.
+    if let Some((writer, _, _)) = destination
+        && let Err(failed) = writer.finish()
+    {
+        for (path, error) in failed {
+            if let Some(index) = entries.iter().position(|entry| entry.path == path)
+                && statuses[index] == EntryStatus::Placed
+            {
+                statuses[index] = EntryStatus::Failed(error);
+            }
+        }
+        roots.retain(|root| statuses[root.entry as usize] == EntryStatus::Placed);
     }
     if let Some(id) = upload_id {
         sweep::remember(host, id, staged);
@@ -1209,8 +1265,10 @@ fn place_file(
         .unwrap_or_else(|error| Err(fs::classify(&error)))
 }
 
-/// Copies a partial file to a temporary name beside its destination and renames that into
-/// place, so the file appears whole also on another filesystem.
+/// Copies a partial file or a staged one to a temporary name beside its destination and
+/// renames that into place, so the file appears whole also on another filesystem. The bytes are
+/// hashed as they are copied, and a copy whose hash is not `key`'s fails with
+/// [`Error::IntegrityFailed`] instead of appearing: a staged file may have been edited since.
 #[allow(clippy::too_many_arguments, reason = "one file's whole placement")]
 fn copy(
     host: &TransferHost,
@@ -1234,6 +1292,7 @@ fn copy(
             return Err(Error::InsufficientSpace);
         }
         let mut buffer = vec![0; CHUNK];
+        let mut hasher = blake3::Hasher::new();
         let mut offset = 0;
         while offset < key.size {
             if transfer.cancelled() {
@@ -1247,6 +1306,7 @@ fn copy(
             if read == 0 {
                 return Err(Error::Unavailable);
             }
+            hasher.update(&buffer[..read]);
             staged.file().write_all(&buffer[..read]).map_err(|error| {
                 match fs::classify(&error) {
                     Error::InsufficientSpace => Error::InsufficientSpace,
@@ -1255,6 +1315,9 @@ fn copy(
                 }
             })?;
             offset += read as u64;
+        }
+        if *hasher.finalize().as_bytes() != key.digest {
+            return Err(Error::IntegrityFailed);
         }
         Ok(())
     })();

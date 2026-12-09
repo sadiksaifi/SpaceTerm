@@ -30,11 +30,15 @@ pub(super) struct StagedKey {
     pub name: Vec<u8>,
 }
 
+/// What a staged file was right after its placement. An edit since then moves its change
+/// time, even one that keeps its size and restores its modification time.
 #[derive(Clone, Copy)]
 struct StagedFile {
     upload: UploadId,
+    device: u64,
     inode: u64,
     mtime: Mtime,
+    changed: i128,
 }
 
 #[derive(Default)]
@@ -71,8 +75,10 @@ pub(super) fn staged(host: &TransferHost, key: &StagedKey) -> Option<MachinePath
     let facts = staged_facts(host, key, remembered.upload)?;
     let unchanged = facts.kind == fs::Kind::File
         && facts.size == key.key.size
+        && facts.device == remembered.device
         && facts.inode == remembered.inode
-        && facts.mtime == remembered.mtime;
+        && facts.mtime == remembered.mtime
+        && facts.changed == remembered.changed;
     if !unchanged {
         return None;
     }
@@ -125,8 +131,10 @@ pub(super) fn remember(host: &TransferHost, upload: UploadId, keys: Vec<StagedKe
             let facts = staged_facts(host, &key, upload)?;
             let file = StagedFile {
                 upload,
+                device: facts.device,
                 inode: facts.inode,
                 mtime: facts.mtime,
+                changed: facts.changed,
             };
             Some((key, file))
         })
