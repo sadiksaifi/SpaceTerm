@@ -1766,6 +1766,26 @@ fn a_pull_sends_the_file_from_an_offset_and_the_whole_files_hash() {
     eventually(|| !fixture.host.active());
 }
 
+/// Waits until the filesystem stamps a later change time than `file` has, by writing `probe`.
+/// Some filesystems advance their stamps only every few milliseconds, and a change within one
+/// stamp of the listing is one no client could tell either.
+fn after_change_time(file: &Path, probe: &Path) {
+    use std::os::unix::fs::MetadataExt;
+    let stamp = |path: &Path| {
+        let metadata = std::fs::metadata(path).unwrap();
+        (metadata.ctime(), metadata.ctime_nsec())
+    };
+    let listed = stamp(file);
+    loop {
+        std::fs::write(probe, b"").unwrap();
+        if stamp(probe) > listed {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    std::fs::remove_file(probe).unwrap();
+}
+
 #[test]
 fn a_source_that_changed_since_it_was_listed_fails_the_pull() {
     let fixture = Fixture::new();
@@ -1798,6 +1818,7 @@ fn a_source_that_changed_since_it_was_listed_fails_the_pull() {
     // Same size and, restored, the same modification time: only the change time tells.
     let rewritten = source.join("tree/rewritten");
     let before = std::fs::metadata(&rewritten).unwrap().modified().unwrap();
+    after_change_time(&rewritten, &source.join("probe"));
     std::fs::write(&rewritten, b"0riginal").unwrap();
     std::fs::File::options()
         .write(true)
