@@ -7,13 +7,16 @@ use spaceterm_ui::{ProgressMetrics, ProgressPaint, ProgressSizes, ProgressTheme}
 
 use crate::appearance::ChromeColors;
 
+/// The compact ring's outer diameter before the density scale, for owners that align it.
+pub(in crate::ui) const COMPACT_RING_DIAMETER: f32 = 12.0;
+
 pub(in crate::ui) fn theme(colors: &ChromeColors) -> ProgressTheme {
     ProgressTheme::new(
         paint(colors),
         ProgressSizes::new(
             // Compact belongs in status rows and pane captions: a hairline-weight bar beside
             // caption text, and a spinner that fits inside a caption's line box.
-            ProgressMetrics::new(px(3.0), px(1.5), px(12.0), px(1.5)),
+            ProgressMetrics::new(px(3.0), px(1.5), px(COMPACT_RING_DIAMETER), px(1.5)),
             ProgressMetrics::new(px(4.0), px(2.0), px(18.0), px(2.0)),
         ),
     )

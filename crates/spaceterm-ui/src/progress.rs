@@ -92,9 +92,9 @@ pub struct ProgressPaint {
 impl ProgressPaint {
     /// Creates resolved track and indicator paint.
     ///
-    /// The track carries the extent still to come: a bar's unfilled remainder and a determinate
-    /// ring's complete circle. The indicator carries determinate fill and the indeterminate bar's
-    /// shades. Neither color changes with an outcome, because the primitive holds no outcome.
+    /// The track carries a bar's unfilled remainder. The indicator carries determinate fill, the
+    /// indeterminate bar's shades, and every stroke of a ring, whose track is a faint share of the
+    /// indicator. Neither color changes with an outcome, because the primitive holds no outcome.
     pub const fn new(track: Rgba, indicator: Rgba) -> Self {
         Self { track, indicator }
     }
@@ -258,8 +258,11 @@ const RING_TRAIL_STROKES: usize = 6;
 /// One trail stroke's opacity, which accumulates toward the leading end.
 const RING_TRAIL_OPACITY: f32 = 0.3;
 
-/// An inherited ring's determinate track, as a share of the inherited color's own opacity.
-const INHERITED_TRACK_OPACITY: f32 = 0.28;
+/// A determinate ring's track, as a share of the indicator's own opacity.
+///
+/// A ring's stroke is too thin to show a fill tone that sits close to the surface, as a bar's
+/// track may, so the circle still to come is a faint stroke of the indicator itself.
+const RING_TRACK_OPACITY: f32 = 0.28;
 
 /// A horizontal progress bar for determinate and indeterminate work. It fills the width its parent
 /// gives it.
@@ -744,13 +747,11 @@ impl RingPaint {
     /// only covers it once its ancestors are painting, so the color is read here and nowhere
     /// earlier.
     fn resolve(self, window: &Window) -> ProgressPaint {
-        match self {
-            Self::Installed(paint) => paint,
-            Self::Inherited => {
-                let indicator = Rgba::from(window.text_style().color);
-                ProgressPaint::new(shaded(indicator, INHERITED_TRACK_OPACITY), indicator)
-            }
-        }
+        let indicator = match self {
+            Self::Installed(paint) => paint.indicator,
+            Self::Inherited => Rgba::from(window.text_style().color),
+        };
+        ProgressPaint::new(shaded(indicator, RING_TRACK_OPACITY), indicator)
     }
 }
 

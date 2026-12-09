@@ -1,4 +1,4 @@
-mod button;
+pub(super) mod button;
 mod combo_box;
 mod command_palette;
 mod menu;

@@ -187,7 +187,11 @@ impl ChromeTypography {
     }
 
     pub(crate) fn measure(&self, role: TextRole, value: &str, window: &Window) -> Pixels {
-        let style = self.style(role);
+        Self::measure_style(self.style(role), value, window)
+    }
+
+    /// Measures `value` in a style derived from a role, such as one with tabular figures.
+    pub(crate) fn measure_style(style: &ChromeTextStyle, value: &str, window: &Window) -> Pixels {
         window
             .text_system()
             .shape_line(

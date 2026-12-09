@@ -1016,7 +1016,6 @@ fn upload_capsules_rest_bottom_right_and_narrow_panes_drop_the_size_first(cx: &m
         ("workbench-upload-narrow-label", false),
         ("workbench-upload-narrow-percent", true),
         ("workbench-upload-narrow-cancel", true),
-        ("workbench-upload-narrow-hashing-label", false),
         ("workbench-upload-narrow-hashing-cancel", true),
         ("workbench-upload-failed-try-again", true),
         ("workbench-upload-failed-cancel", true),
@@ -1039,6 +1038,58 @@ fn upload_capsules_rest_bottom_right_and_narrow_panes_drop_the_size_first(cx: &m
         assert!(
             bounds.left() <= part.left() && part.right() <= bounds.right(),
             "{part:?} inside {capsule} {bounds:?}"
+        );
+    }
+
+    // One spacing system: equal side insets, equal top and bottom insets, one gap between the
+    // ring, label, and percentage, and a wider one before the actions.
+    let mut bounds = |selector: String| {
+        cx.debug_bounds(selector.clone().leak())
+            .unwrap_or_else(|| panic!("{selector} was not rendered"))
+    };
+    let close = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() <= px(0.5);
+    for (key, parts) in [
+        (
+            "running",
+            &["progress-track", "label", "percent", "cancel"][..],
+        ),
+        ("hashing", &["progress-track", "label", "cancel"][..]),
+        ("narrow", &["progress-track", "percent", "cancel"][..]),
+        (
+            "failed",
+            &["glyph-TriangleAlert", "failure", "try-again", "cancel"][..],
+        ),
+    ] {
+        let capsule = bounds(format!("workbench-upload-{key}"));
+        let parts = parts
+            .iter()
+            .map(|part| bounds(format!("workbench-upload-{key}-{part}")))
+            .collect::<Vec<_>>();
+        let (first, last) = (parts[0], parts[parts.len() - 1]);
+        assert!(
+            close(
+                first.left() - capsule.left(),
+                capsule.right() - last.right()
+            ),
+            "{key}: equal side insets around {parts:?} in {capsule:?}"
+        );
+        assert!(
+            close(last.top() - capsule.top(), capsule.bottom() - last.bottom()),
+            "{key}: the action {last:?} is centered in {capsule:?}"
+        );
+        let gaps = parts
+            .windows(2)
+            .map(|pair| pair[1].left() - pair[0].right())
+            .collect::<Vec<_>>();
+        let (action_gap, content_gaps) = match key {
+            // Try Again and Cancel are both actions.
+            "failed" => (gaps[1], &gaps[..1]),
+            _ => (gaps[gaps.len() - 1], &gaps[..gaps.len() - 1]),
+        };
+        assert!(
+            content_gaps.iter().all(|gap| close(*gap, content_gaps[0]))
+                && content_gaps[0] < action_gap,
+            "{key}: one content gap, then a wider one before the actions: {gaps:?}"
         );
     }
 
