@@ -145,7 +145,7 @@ fn roots_take_the_requested_name_never_the_manifest_and_a_symlink_ancestor_on_di
     let manifest = vec![directory(0, None), file(0, Some("planted"), 3, 1)];
 
     // `copy` is a symlink to `outside`: writing below it would leave the parent.
-    let mut refused = sink(&scratch, &["copy"], IfExists::Replace);
+    let mut refused = sink(&scratch, &["copy"], IfExists::Refuse);
     assert_eq!(refused.prepare(&manifest), Err(Error::InvalidEntry));
 
     let mut safe = sink(&scratch, &["fresh"], IfExists::Replace);
@@ -165,6 +165,48 @@ fn roots_take_the_requested_name_never_the_manifest_and_a_symlink_ancestor_on_di
         1,
         "nothing written through the link"
     );
+}
+
+#[test]
+fn replace_swaps_a_symlink_at_a_downloaded_folder_itself_never_its_target() {
+    let scratch = Scratch::new();
+    scratch.write("outside/keep", b"");
+    symlink(scratch.path("outside"), scratch.path("copy")).unwrap();
+    symlink(scratch.path("missing"), scratch.path("dangling")).unwrap();
+    let manifest = vec![directory(0, None), file(0, Some("planted"), 3, 1)];
+
+    let mut swapped = sink(&scratch, &["copy"], IfExists::Replace);
+    let plans = swapped.prepare(&manifest).unwrap();
+    assert_eq!(plans, [SinkPlan::Write { offset: 0 }; 2]);
+    assert_eq!(swapped.create(0), Ok(SinkPlaced::Placed));
+    let mut written = swapped.open(1, 0).unwrap();
+    written.write(b"abc").unwrap();
+    assert_eq!(swapped.place(1, written), Ok(SinkPlaced::Placed));
+    swapped.finish().unwrap();
+    assert!(
+        std::fs::symlink_metadata(scratch.path("copy"))
+            .unwrap()
+            .is_dir()
+    );
+    assert_eq!(std::fs::read(scratch.path("copy/planted")).unwrap(), b"abc");
+    assert_eq!(
+        std::fs::read_dir(scratch.path("outside")).unwrap().count(),
+        1,
+        "nothing written through the link"
+    );
+
+    // An empty folder replaces a dangling link too.
+    let mut empty = sink(&scratch, &["dangling"], IfExists::Replace);
+    let plans = empty.prepare(&manifest[..1]).unwrap();
+    assert_eq!(plans, [SinkPlan::Write { offset: 0 }]);
+    assert_eq!(empty.create(0), Ok(SinkPlaced::Placed));
+    empty.finish().unwrap();
+    assert!(
+        std::fs::symlink_metadata(scratch.path("dangling"))
+            .unwrap()
+            .is_dir()
+    );
+    assert!(!scratch.path("missing").exists());
 }
 
 #[test]

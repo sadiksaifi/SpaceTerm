@@ -156,16 +156,33 @@ impl DownloadSink for FsDownloadSink {
         let entries = self.resolve(manifest)?;
         let mut tree = TreeWriter::open(&self.parent)?;
         let mut plans = Vec::with_capacity(entries.len());
+        // Requested folders whose symlink `replace` swaps for a new folder, so nothing lies
+        // below them yet.
+        let mut swapped: Vec<Vec<u8>> = Vec::new();
         for entry in &entries {
-            let existing = tree.existing(&entry.path)?;
+            let fresh = swapped.iter().any(|root| {
+                entry.path.0.starts_with(root) && entry.path.0.get(root.len()) == Some(&b'/')
+            });
+            let existing = if fresh {
+                None
+            } else {
+                tree.existing(&entry.path)?
+            };
             let refuse = self.if_exists == IfExists::Refuse && existing.is_some();
+            let root = !entry.path.0.contains(&b'/');
             let plan = match &entry.kind {
                 SourceKind::Directory { .. } => match existing {
                     None | Some(Existing::Directory) => SinkPlan::Write { offset: 0 },
+                    // `replace` swaps a link at a requested folder itself, never its target.
+                    Some(Existing::Symlink) if root && self.if_exists == IfExists::Replace => {
+                        swapped.push(entry.path.0.clone());
+                        SinkPlan::Write { offset: 0 }
+                    }
                     // Never write below a link, and never turn a file into a folder.
                     Some(Existing::Symlink) => return Err(Error::InvalidEntry),
                     Some(Existing::File | Existing::Other) => return Err(Error::NotADirectory),
                 },
+                SourceKind::File { .. } if fresh => SinkPlan::Write { offset: 0 },
                 SourceKind::File { size, .. } if !refuse => {
                     let partial = entry.partial.expect("a file has a partial");
                     let held = tree.resumable(&entry.path, partial)?;
@@ -248,8 +265,11 @@ impl DownloadSink for FsDownloadSink {
     }
 
     fn finish(&mut self) -> Result<Vec<PathBuf>, Error> {
-        if let Some(tree) = self.tree.take() {
-            tree.finish()?;
+        if let Some(tree) = self.tree.take()
+            && let Err(failed) = tree.finish()
+            && let Some((_, error)) = failed.first()
+        {
+            return Err(*error);
         }
         Ok(self
             .names

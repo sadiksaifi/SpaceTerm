@@ -28,7 +28,8 @@
 //!    [`TreeWriter::stage`], write its bytes to [`Staged::file`], then [`TreeWriter::place`].
 //!    A file that already lies in another directory of the same filesystem moves in with
 //!    [`TreeWriter::adopt`].
-//! 3. [`TreeWriter::finish`], which gives each directory its mode and modification time.
+//! 3. [`TreeWriter::finish`], which gives each directory the writer created its mode and
+//!    modification time. A directory that existed keeps its own.
 //!
 //! Failures are typed [`Error`]s and never carry a path. This module only needs a Unix system
 //! with the `*at` calls, so it builds for iOS and Android too.
@@ -263,7 +264,8 @@ pub struct TreeWriter {
     /// The parent directory of the last entry, since a manifest lists a directory's entries
     /// together.
     parent: Option<(Vec<u8>, Arc<OwnedFd>)>,
-    /// The directories whose mode and modification time [`Self::finish`] sets.
+    /// The directories this writer created, whose mode and modification time
+    /// [`Self::finish`] sets.
     directories: Vec<(EntryPath, Attributes)>,
     /// The device and inode of everything this writer placed.
     placed: HashSet<(u64, u64)>,
@@ -323,10 +325,12 @@ impl TreeWriter {
         }
     }
 
-    /// Creates the directory `path`, and any missing directory above it. A directory that
-    /// exists stays: under [`IfExists::Refuse`] untouched, and under [`IfExists::Replace`]
-    /// [`Self::finish`] gives it `attributes`. `Replace` also replaces a symlink there by the
-    /// directory. [`Error::NotADirectory`] when a file is in the way.
+    /// Creates the directory `path`, and any missing directory above it, and has
+    /// [`Self::finish`] give it `attributes`. A directory that exists stays as it is, with its
+    /// own mode and time: [`IfExists::Refuse`] reports it as existed, and
+    /// [`IfExists::Replace`] as placed, so the entries below it land in it. `Replace` also
+    /// replaces a symlink there by the directory. [`Error::NotADirectory`] when a file is in
+    /// the way.
     pub fn directory(
         &mut self,
         path: &EntryPath,
@@ -338,7 +342,8 @@ impl TreeWriter {
         let (parent, leaf) = self.enter(path)?;
         self.unclaimed(parent.as_fd(), &leaf)?;
         let mut tries = 0;
-        let placed = loop {
+        // What became of the entry, and whether this writer created the directory.
+        let (placed, created) = loop {
             // Something keeps replacing the name between the two calls below.
             tries += 1;
             if tries > 8 {
@@ -347,18 +352,20 @@ impl TreeWriter {
             match make_directory(parent.as_fd(), &leaf) {
                 Ok(()) => {
                     sync(parent.as_fd());
-                    break Placed::Placed;
+                    break (Placed::Placed, true);
                 }
                 Err(libc::EEXIST) => {}
                 Err(code) => return Err(classify(code)),
             }
             match kind_at(parent.as_fd(), &leaf) {
-                Some(libc::S_IFDIR) if if_exists == IfExists::Refuse => break Placed::Existed,
-                Some(libc::S_IFDIR) => break Placed::Placed,
+                Some(libc::S_IFDIR) if if_exists == IfExists::Refuse => {
+                    break (Placed::Existed, false);
+                }
+                Some(libc::S_IFDIR) => break (Placed::Placed, false),
                 Some(libc::S_IFLNK) if if_exists == IfExists::Replace => {
                     unlink_at(parent.as_fd(), &leaf, false).map_err(classify)?;
                 }
-                Some(libc::S_IFLNK) => break Placed::Existed,
+                Some(libc::S_IFLNK) => break (Placed::Existed, false),
                 Some(_) => return Err(Error::NotADirectory),
                 // Removed since the refusal: create it again.
                 None => {}
@@ -366,6 +373,8 @@ impl TreeWriter {
         };
         if placed == Placed::Placed {
             self.remember(parent.as_fd(), &leaf);
+        }
+        if created {
             self.directories.push((path.clone(), attributes));
         }
         Ok(placed)
@@ -578,20 +587,33 @@ impl TreeWriter {
         }
     }
 
-    /// Gives every directory [`Self::directory`] placed its mode and modification time, deepest
-    /// first, so writing below a directory never changes the time it ends with.
-    pub fn finish(mut self) -> Result<(), Error> {
+    /// Gives every directory [`Self::directory`] created its mode and modification time,
+    /// deepest first, so writing below a directory never changes the time it ends with. A
+    /// directory that fails does not stop the others: `Err` holds each one that failed, with
+    /// its typed failure.
+    pub fn finish(mut self) -> Result<(), Vec<(EntryPath, Error)>> {
         let mut directories = std::mem::take(&mut self.directories);
         directories.sort_by_key(|(path, _)| std::cmp::Reverse(path.0.len()));
         self.parent = None;
+        let mut failed = Vec::new();
         for (path, attributes) in directories {
-            let (parent, leaf) = self.enter(&path)?;
-            let directory = open_at(parent.as_fd(), &leaf, DIRECTORY_FLAGS, 0).map_err(classify)?;
-            set_mode(directory.as_fd(), attributes.mode & DIRECTORY_MODE)?;
-            set_time(directory.as_fd(), attributes.mtime)?;
-            sync(directory.as_fd());
+            let set = self.enter(&path).and_then(|(parent, leaf)| {
+                let directory =
+                    open_at(parent.as_fd(), &leaf, DIRECTORY_FLAGS, 0).map_err(classify)?;
+                set_mode(directory.as_fd(), attributes.mode & DIRECTORY_MODE)?;
+                set_time(directory.as_fd(), attributes.mtime)?;
+                sync(directory.as_fd());
+                Ok(())
+            });
+            if let Err(error) = set {
+                failed.push((path, error));
+            }
         }
-        Ok(())
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(failed)
+        }
     }
 
     /// The open directory `path` lies in, and its last component. Missing directories on the

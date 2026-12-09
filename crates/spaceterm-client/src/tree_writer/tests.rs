@@ -394,6 +394,26 @@ fn a_directory_gets_its_mode_and_time_after_its_contents() {
 }
 
 #[test]
+fn a_directory_whose_mode_cannot_be_set_is_reported_and_the_others_still_get_theirs() {
+    let scratch = Scratch::new();
+    let root = scratch.directory("root");
+    let mut writer = TreeWriter::open(&root).unwrap();
+    for name in ["first", "gone", "last"] {
+        assert_eq!(
+            writer.directory(&path(name), attributes(0o700), IfExists::Refuse),
+            Ok(Placed::Placed)
+        );
+    }
+    std::fs::remove_dir(root.join("gone")).unwrap();
+    assert!(writer.finish().is_err());
+    for name in ["first", "last"] {
+        let metadata = std::fs::metadata(root.join(name)).unwrap();
+        assert_eq!(metadata.permissions().mode() & 0o7777, 0o700, "{name}");
+        assert_eq!(metadata.mtime(), 1_600_000_000, "{name}");
+    }
+}
+
+#[test]
 fn an_existing_directory_stays_and_a_file_never_becomes_one() {
     let scratch = Scratch::new();
     let root = scratch.directory("root");
@@ -401,6 +421,8 @@ fn an_existing_directory_stays_and_a_file_never_becomes_one() {
     std::fs::create_dir(root.join("kept")).unwrap();
     std::fs::set_permissions(root.join("kept"), PermissionsExt::from_mode(0o750)).unwrap();
     std::fs::create_dir(root.join("merged")).unwrap();
+    std::fs::set_permissions(root.join("merged"), PermissionsExt::from_mode(0o751)).unwrap();
+    let merged_time = std::fs::metadata(root.join("merged")).unwrap().mtime();
     std::fs::write(root.join("file"), b"file").unwrap();
     symlink(&outside, root.join("link")).unwrap();
     symlink(&outside, root.join("kept-link")).unwrap();
@@ -447,7 +469,13 @@ fn an_existing_directory_stays_and_a_file_never_becomes_one() {
             & 0o7777
     };
     assert_eq!(mode("kept"), 0o750);
-    assert_eq!(mode("merged"), 0o700);
+    // A folder that existed takes the entries below it and keeps its own mode and time.
+    assert_eq!(mode("merged"), 0o751);
+    assert_eq!(
+        std::fs::metadata(root.join("merged")).unwrap().mtime(),
+        merged_time
+    );
+    assert_eq!(mode("link"), 0o700);
     assert!(root.join("link").symlink_metadata().unwrap().is_dir());
     assert!(
         root.join("kept-link")
