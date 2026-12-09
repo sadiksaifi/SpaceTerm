@@ -6226,6 +6226,25 @@ fn file_drop_from_inactive_app_focuses_before_requesting_paste(cx: &mut TestAppC
     );
 }
 
+/// Typing hides hover until the pointer moves, but a file drag from another app moves the
+/// pointer over the Pane, so its drop pastes without an earlier pointer move.
+#[gpui::test]
+fn file_drop_right_after_typing_requests_its_paste(cx: &mut TestAppContext) {
+    let (pane, cx, records) = connected_terminal_pane(cx);
+    cx.simulate_keystrokes("a");
+    cx.run_until_parked();
+
+    let position = pane.read_with(cx, |pane, _| pane.grid_bounds.unwrap().center());
+    drop_file_paths(cx, position, vec![PathBuf::from("/tmp/a dropped file")]);
+
+    assert_eq!(
+        requested_pastes(&records),
+        [RecordedCommand::RequestPaste(
+            "'/tmp/a dropped file'".to_owned()
+        )]
+    );
+}
+
 fn event(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> KeyDownEvent {
     KeyDownEvent {
         keystroke: Keystroke {
