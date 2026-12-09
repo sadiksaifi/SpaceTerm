@@ -31,7 +31,6 @@ use super::terminal_pane::StatusIntent;
 pub(crate) const OFFLINE_TITLE: &str = "Machine Not Connected";
 pub(crate) const OFFLINE_DETAIL: &str = "Connect to this machine in Settings to use this Pane.";
 pub(crate) const SESSION_ENDED_TITLE: &str = "Session Ended";
-pub(crate) const SESSION_ENDED_DETAIL: &str = "This Terminal Session is no longer available.";
 pub(crate) const CLOSE_PANE: &str = "Close Pane";
 pub(crate) const RESTORED_TITLE: &str = "SpaceTerm Core Restarted";
 /// End All Sessions ended this Pane's shell and cleared its output. The Pane and its Tab stay, so
