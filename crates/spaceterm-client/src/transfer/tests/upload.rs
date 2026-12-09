@@ -385,6 +385,26 @@ fn upload_repeats_a_commit_whose_reply_was_lost() {
 }
 
 #[test]
+fn a_cancel_while_the_commit_runs_waits_for_its_outcome_and_reports_what_was_placed() {
+    let core = Core::new();
+    core.state().faults.hold_commit_reply = true;
+    let source = MemorySource::new().file(0, "a.bin", contents(12, 10 * 1024));
+    let transfer = transfers(&core, quick()).upload(Box::new(source), staging());
+    core.wait_until("the commit runs", |state| state.held_commit.is_some());
+    transfer.cancel();
+    core.wait_until("Core hears of the cancel", |state| {
+        state
+            .requests
+            .iter()
+            .any(|request| matches!(request, Request::Cancel { .. }))
+    });
+    core.release_commit_reply();
+    let events = events(&transfer);
+    assert_eq!(placed(&events), [(0, b"/staging/a.bin".to_vec())]);
+    finished(&events);
+}
+
+#[test]
 fn cancel_discards_partials_on_core_and_detach_keeps_them() {
     for stop in [Stop::Cancel, Stop::Detach] {
         let core = Core::new();

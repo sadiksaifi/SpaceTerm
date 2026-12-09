@@ -9,13 +9,15 @@
 //!   `NotFound`, as after SpaceTerm Core restarted, opens the upload again, and its partial
 //!   files still resume by digest. So does an `Append` whose reply was lost, since repeating
 //!   it could add its entries twice.
+//! - A cancel while a `Commit` runs tells SpaceTerm Core at once and still waits for the
+//!   commit's answer, so what it placed is reported, not taken for cancelled.
 //! - A `Commit` that verifies but cannot place answers with what failed and keeps the upload
 //!   open. A file whose hash failed is sent again once, and missing bytes are sent again a few
 //!   times. Any other failure is final.
 //! - An upload that ends in a failure is cancelled on SpaceTerm Core, so it holds no place
 //!   among the client's open transfers.
 use super::engine::{
-    Backoff, CHUNK, Control, Halt, Msg, Run, WorkerEvent, core_error, retry_busy, summary,
+    Backoff, CHUNK, Control, Halt, Msg, Run, Stop, WorkerEvent, core_error, retry_busy, summary,
 };
 use super::route::DataPaths;
 use super::source::{LocalKind, SourceItem, UploadSource};
@@ -534,10 +536,14 @@ impl Upload {
     fn commit(&mut self, run: &mut Run<MachinePath>) -> Result<Commit, Halt> {
         run.phase(TransferPhase::Verifying);
         let transfer = Self::transfer(run);
-        let committed = match run.call(Request::Commit { transfer })? {
+        let committed = match run.call_settling(Request::Commit { transfer })? {
             Ok(Reply::Committed(committed)) => committed,
             Ok(_) => return Err(TransferError::Core(Error::Unavailable).into()),
             Err(Error::NotFound) => return Ok(Commit::Forgotten),
+            // The person's cancel reached SpaceTerm Core before it placed anything.
+            Err(Error::Cancelled) if run.control.stopped() == Some(Stop::Cancel) => {
+                return Err(Halt::Stopped(Stop::Cancel));
+            }
             Err(error) => return Err(core_error(error).into()),
         };
         let failures = committed

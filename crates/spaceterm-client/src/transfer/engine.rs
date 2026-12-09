@@ -137,6 +137,8 @@ pub(super) fn spawn<P: Send + 'static>(
         lost_since: None,
         deferred: VecDeque::new(),
         board: Board::default(),
+        settling: false,
+        cancel_sent: false,
     };
     let spawned = std::thread::Builder::new()
         .name("spaceterm-transfer".into())
@@ -201,6 +203,11 @@ pub(super) struct Run<P> {
     /// Worker reports that arrived while a request waited.
     deferred: VecDeque<Msg>,
     pub(super) board: Board,
+    /// A request whose answer settles what was placed waits: a cancel tells SpaceTerm Core at
+    /// once but keeps waiting for that answer.
+    settling: bool,
+    /// SpaceTerm Core was told to cancel the transfer.
+    cancel_sent: bool,
 }
 
 impl<P> Run<P> {
@@ -214,6 +221,7 @@ impl<P> Run<P> {
 
     fn check(&self) -> Result<(), Halt> {
         match self.control.stopped() {
+            Some(Stop::Cancel) if self.settling => Ok(()),
             Some(stop) => Err(Halt::Stopped(stop)),
             None => Ok(()),
         }
@@ -358,6 +366,26 @@ impl<P> Run<P> {
         }
     }
 
+    /// [`Self::call`] for a request whose answer settles what SpaceTerm Core placed, as a
+    /// `Commit`: a cancel that arrives meanwhile is sent to SpaceTerm Core at once, and the
+    /// answer is still awaited, so what was placed is reported. A detach still leaves.
+    pub(super) fn call_settling(&mut self, request: Request) -> Result<Result<Reply, Error>, Halt> {
+        self.check()?;
+        self.settling = true;
+        let answer = self.call(request);
+        self.settling = false;
+        answer
+    }
+
+    /// Tells SpaceTerm Core to cancel the transfer without waiting for its answer.
+    fn send_cancel(&mut self) {
+        let (Some(transfer), Some(link)) = (self.transfer, self.link.clone()) else {
+            return;
+        };
+        self.cancel_sent = true;
+        link.request(Request::Cancel { transfer }, Box::new(|_| {}));
+    }
+
     /// Waits for the answer to `seq`, handling progress and keeping worker reports for later.
     fn wait(&mut self, seq: u64) -> Result<Answer, Halt> {
         loop {
@@ -393,7 +421,11 @@ impl<P> Run<P> {
                 None => self.messages.recv().expect("the run holds a sender"),
             };
             match msg {
-                Msg::Stopped => {}
+                Msg::Stopped => {
+                    if self.settling && self.control.stopped() == Some(Stop::Cancel) {
+                        self.send_cancel();
+                    }
+                }
                 Msg::Progress(progress) => {
                     if Some(progress.transfer) == self.transfer {
                         self.board.core_progress(&progress);
@@ -439,6 +471,9 @@ impl<P> Run<P> {
         let (Some(transfer), Some(link)) = (self.transfer, self.link.clone()) else {
             return;
         };
+        if self.cancel_sent {
+            return;
+        }
         link.unfollow(transfer);
         let (sender, receiver) = channel();
         link.request(

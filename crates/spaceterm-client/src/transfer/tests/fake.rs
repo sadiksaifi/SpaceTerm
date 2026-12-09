@@ -43,6 +43,8 @@ pub(super) struct Faults {
     pub(super) lose_commit_reply: bool,
     /// Apply one `Append`, then lose its reply with the link.
     pub(super) lose_append_reply: bool,
+    /// Commit once, and hold its reply until [`Core::release_commit_reply`].
+    pub(super) hold_commit_reply: bool,
     /// The first upload of these entries arrives corrupted.
     pub(super) corrupt_once: HashSet<u32>,
     /// Every upload of these entries arrives corrupted.
@@ -97,6 +99,8 @@ pub(super) struct State {
     /// Download trees by requested path.
     pub(super) trees: HashMap<Vec<u8>, Vec<(Option<&'static str>, FakeKind)>>,
     followers: HashMap<TransferId, Arc<ProgressSink>>,
+    /// A commit's reply that waits, and its answer.
+    pub(super) held_commit: Option<(ReplySink, Answer)>,
 }
 
 /// A download entry the fake serves.
@@ -142,6 +146,23 @@ impl Core {
         state.gate_open = true;
         state.epoch += 1;
         self.changed.notify_all();
+    }
+
+    /// Sends the reply of the commit that waits.
+    pub(super) fn release_commit_reply(&self) {
+        let held = self.state().held_commit.take();
+        if let Some((reply, answer)) = held {
+            reply(answer);
+        }
+    }
+
+    /// Waits until `done` holds of the state.
+    pub(super) fn wait_until(&self, what: &str, done: impl Fn(&State) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while !done(&self.state()) {
+            assert!(Instant::now() < deadline, "never happened: {what}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     pub(super) fn requests(&self, matches: impl Fn(&Request) -> bool) -> usize {
@@ -462,7 +483,15 @@ struct Link {
 
 impl TransferLink for Link {
     fn request(&self, request: Request, reply: ReplySink) {
-        reply(self.core.answer(self.epoch, request));
+        let commit = matches!(request, Request::Commit { .. });
+        let answer = self.core.answer(self.epoch, request);
+        let mut state = self.core.state();
+        if commit && std::mem::take(&mut state.faults.hold_commit_reply) {
+            state.held_commit = Some((reply, answer));
+            return;
+        }
+        drop(state);
+        reply(answer);
     }
 
     fn follow(&self, transfer: TransferId, progress: ProgressSink) {
