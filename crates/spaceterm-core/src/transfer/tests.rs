@@ -576,6 +576,33 @@ fn only_one_transfer_writes_a_partial_and_the_other_learns_why() {
 }
 
 #[test]
+fn a_stale_plan_never_rewrites_a_partial_that_another_upload_finished() {
+    let fixture = Fixture::new();
+    let (first, second) = (caller(1, 1), caller(2, 2));
+    let bytes = content(13, 100_000);
+    let (first_id, first_plans) = fixture
+        .upload(&first, pane(1), vec![file("same", &bytes)])
+        .unwrap();
+    let (_, second_plans) = fixture
+        .upload(&second, pane(2), vec![file("same", &bytes)])
+        .unwrap();
+    assert!(matches!(second_plans[0].plan, Plan::Need { offset: 0, .. }));
+
+    // The first upload sends the whole file, then the second uses its earlier plan with other
+    // bytes of the same length.
+    fixture.send(&first, &first_plans[0], &bytes);
+    let other = content(14, 100_000);
+    fixture.send(&second, &second_plans[0], &other);
+
+    let committed = fixture.commit(&first, first_id).unwrap();
+    assert_eq!(committed.statuses, [EntryStatus::Placed]);
+    assert_eq!(
+        std::fs::read(local(&committed.roots[0].path)).unwrap(),
+        bytes
+    );
+}
+
+#[test]
 fn a_resume_takes_the_transfers_own_partial_over() {
     let fixture = Fixture::new();
     let client = caller(1, 1);

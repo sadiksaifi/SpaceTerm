@@ -78,8 +78,9 @@ struct File {
     /// The token of the data stream that writes this entry now. A fresh plan clears it, so
     /// the stream it superseded changes nothing more.
     writing: Option<StreamToken>,
-    /// Whether the bytes a data stream hashed as it wrote them all matched the entry's hash.
-    hashed: Option<bool>,
+    /// Whether the bytes a data stream hashed as it wrote them all matched the entry's hash,
+    /// and the number of that stream's lease, which says whether they are still the bytes.
+    hashed: Option<(bool, u64)>,
     /// Why SpaceTerm Core stopped the entry's last data stream, until its next plan says so.
     stopped: Option<Error>,
     phase: Phase,
@@ -647,10 +648,11 @@ pub(super) fn receive(
         Ok(whole) if written > synced => confirm(&mut synced, written).map(|()| whole),
         other => other,
     };
+    let number = lease.number();
     drop(lease);
     match outcome {
         Ok(true) => {
-            let hashed = hasher.map(|hasher| *hasher.finalize().as_bytes() == key.digest);
+            let hashed = hasher.map(|hasher| (*hasher.finalize().as_bytes() == key.digest, number));
             own(&mut transfer.state(), &mut |file| {
                 file.writing = None;
                 file.plan = None;
@@ -689,7 +691,7 @@ struct Unverified {
     entry: u32,
     key: PartialKey,
     writing: bool,
-    hashed: Option<bool>,
+    hashed: Option<(bool, u64)>,
     stopped: Option<Error>,
 }
 
@@ -837,7 +839,7 @@ fn check(
     host: &TransferHost,
     transfer: &Transfer,
     key: PartialKey,
-    hashed: Option<bool>,
+    hashed: Option<(bool, u64)>,
 ) -> Result<(), Error> {
     let file = host.partials.read(key).map_err(|_| Error::Unavailable)?;
     let length = file.metadata().map_err(|_| Error::Unavailable)?.len();
@@ -845,7 +847,10 @@ fn check(
         return Err(Error::Unavailable);
     }
     let matches = match hashed {
-        Some(true) if length == key.size => true,
+        // No stream wrote the file since the one that hashed it.
+        Some((true, lease)) if length == key.size && host.partials.unchanged_since(key, lease) => {
+            true
+        }
         _ => length == key.size && hash(&file, key.size, transfer)? == key.digest,
     };
     if matches {

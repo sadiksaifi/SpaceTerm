@@ -4,8 +4,9 @@
 //! - **Resume.** A partial file outlives its transfer, so a retry of the same file continues
 //!   from the last byte that was written durably, from any client.
 //! - **One writer.** Only one data stream writes a partial at a time. Another transfer's stream
-//!   is refused as `upload_in_progress`. A transfer that asks for fresh plans takes its own
-//!   partial over: its earlier stream then writes nothing more.
+//!   is refused as `upload_in_progress`, and so is any stream once the partial is whole, so the
+//!   bytes a commit verified stay the bytes it places. A transfer that asks for fresh plans
+//!   takes its own partial over: its earlier stream then writes nothing more.
 //! - **Holders.** Every open transfer that plans a file holds its partial. A partial with a
 //!   holder is never swept, and it moves to its destination only when the transfer placing it
 //!   is its sole holder; otherwise that transfer takes a copy.
@@ -21,6 +22,7 @@ use std::fs::File;
 use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 
 /// One transfer of one Client Identity.
@@ -29,6 +31,8 @@ pub(super) type Holder = ([u8; 32], TransferId);
 pub(super) struct Partials {
     directory: OwnedFd,
     slots: Mutex<HashMap<PartialKey, Arc<Slot>>>,
+    /// Numbers the leases, so no two leases of any partial share a number.
+    leases: AtomicU64,
 }
 
 #[derive(Default)]
@@ -45,6 +49,8 @@ struct SlotState {
     generation: u64,
     /// The slot left the table. Whoever still holds it looks the key up again.
     dead: bool,
+    /// The number of the last lease, zero before the first.
+    lease: u64,
 }
 
 /// The right of one data stream to write a partial file.
@@ -52,6 +58,7 @@ pub(super) struct Lease {
     slot: Arc<Slot>,
     holder: Holder,
     generation: u64,
+    number: u64,
     file: File,
 }
 
@@ -78,6 +85,7 @@ impl Partials {
         Self {
             directory,
             slots: Mutex::default(),
+            leases: AtomicU64::new(0),
         }
     }
 
@@ -192,7 +200,8 @@ impl Partials {
     }
 
     /// Lets `holder`'s data stream write the partial of `key`. Another transfer's stream that
-    /// writes it now refuses this one as [`Error::UploadInProgress`].
+    /// writes it now refuses this one as [`Error::UploadInProgress`], and so does a partial
+    /// that is already whole: another stream finished it since this one's plan.
     pub(super) fn lease(&self, key: PartialKey, holder: Holder) -> Result<Lease, Error> {
         self.with(key, |state, slot| {
             match state.writer {
@@ -207,13 +216,27 @@ impl Partials {
             let file = self
                 .open(&key.name(), false)
                 .map_err(|error| fs::classify(&error))?;
+            if file.metadata().map_err(|error| fs::classify(&error))?.len() >= key.size {
+                return Err(Error::UploadInProgress);
+            }
+            let number = self.leases.fetch_add(1, Ordering::Relaxed) + 1;
+            state.lease = number;
             state.writer = Some(holder);
             Ok(Lease {
                 slot: Arc::clone(slot),
                 holder,
                 generation: state.generation,
+                number,
                 file,
             })
+        })
+    }
+
+    /// Whether no data stream wrote the partial of `key` since the lease `number`, and none
+    /// writes it now.
+    pub(super) fn unchanged_since(&self, key: PartialKey, number: u64) -> bool {
+        self.with(key, |state, _| {
+            state.lease == number && state.writer.is_none()
         })
     }
 
@@ -309,6 +332,11 @@ impl Partials {
 }
 
 impl Lease {
+    /// This lease's number, which no other lease shares.
+    pub(super) fn number(&self) -> u64 {
+        self.number
+    }
+
     /// Writes `bytes` at `offset`, unless the lease was superseded.
     pub(super) fn write(&self, offset: u64, bytes: &[u8]) -> Result<(), WriteError> {
         let state = self.slot.state.lock().unwrap_or_else(|e| e.into_inner());
