@@ -21,11 +21,11 @@ use crate::ui::terminal_pane::upload_capsule::UploadCapsule;
 const BACKDROP_PROBE_TEXT: &str =
     "Persistent floating probe. Compare the detail behind it with Blur off and on.";
 /// Upload stages: a typical Pane's width and a narrow Pane's, both a few rows tall, and the
-/// narrowest split Pane's, taller since its capsules stack.
+/// narrowest split Pane's. A stage whose capsule stacks its parts is taller.
 const UPLOAD_STAGE_WIDTH: f32 = 560.0;
-const UPLOAD_NARROW_STAGE_WIDTH: f32 = 300.0;
+const UPLOAD_NARROW_STAGE_WIDTH: f32 = 240.0;
 const UPLOAD_STAGE_HEIGHT: f32 = 96.0;
-const UPLOAD_NARROWEST_STAGE_HEIGHT: f32 = 200.0;
+const UPLOAD_STACKED_STAGE_HEIGHT: f32 = 200.0;
 const SYNTHETIC_TEXT: &str =
     "SYNTHETIC 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ · fine text behind a floating surface · ";
 
@@ -236,58 +236,26 @@ impl FloatingSurfaces {
         // The narrowest split Pane.
         let narrowest = crate::ui::tab_view::minimum_pane_width(appearance);
         let running = UploadView {
-            items: 3,
-            done_items: 1,
-            name: None,
-            bytes_done: 68_700_000,
-            bytes_total: 120_000_000,
-            bytes_per_second: 12_300_000,
+            bytes_done: 1_300_000_000,
+            bytes_total: 2_500_000_000,
             state: UploadState::Running,
+        };
+        let hashing = UploadView {
+            bytes_done: 0,
+            state: UploadState::Hashing,
+            ..running.clone()
+        };
+        let failed = |failure| UploadView {
+            state: UploadState::Failed(failure),
+            ..running.clone()
         };
         let states = [
             ("running", "Running", running.clone(), UPLOAD_STAGE_WIDTH),
-            (
-                "single",
-                "One item",
-                UploadView {
-                    items: 1,
-                    done_items: 0,
-                    name: Some("quarterly-report.pdf".to_owned()),
-                    ..running.clone()
-                },
-                UPLOAD_STAGE_WIDTH,
-            ),
-            (
-                "preparing",
-                "Preparing",
-                UploadView {
-                    state: UploadState::Preparing,
-                    bytes_done: 0,
-                    bytes_per_second: 0,
-                    ..running.clone()
-                },
-                UPLOAD_STAGE_WIDTH,
-            ),
+            ("hashing", "Hashing", hashing.clone(), UPLOAD_STAGE_WIDTH),
             (
                 "failed",
                 "Failed",
-                UploadView {
-                    state: UploadState::Failed(UploadFailure::InsufficientSpace),
-                    bytes_per_second: 0,
-                    ..running.clone()
-                },
-                UPLOAD_STAGE_WIDTH,
-            ),
-            (
-                "done",
-                "Uploaded",
-                UploadView {
-                    done_items: 3,
-                    bytes_done: 120_000_000,
-                    bytes_per_second: 0,
-                    state: UploadState::Done,
-                    ..running.clone()
-                },
+                failed(UploadFailure::InsufficientSpace),
                 UPLOAD_STAGE_WIDTH,
             ),
             (
@@ -297,24 +265,22 @@ impl FloatingSurfaces {
                 UPLOAD_NARROW_STAGE_WIDTH,
             ),
             (
+                "narrow-hashing",
+                "Narrow hashing",
+                hashing,
+                UPLOAD_NARROW_STAGE_WIDTH,
+            ),
+            (
                 "narrow-failed",
                 "Narrow failure",
-                UploadView {
-                    state: UploadState::Failed(UploadFailure::ConnectionLost),
-                    bytes_per_second: 0,
-                    ..running.clone()
-                },
+                failed(UploadFailure::ConnectionLost),
                 UPLOAD_NARROW_STAGE_WIDTH,
             ),
             ("narrowest", "Narrowest", running.clone(), narrowest),
             (
                 "narrowest-failed",
                 "Narrowest failure",
-                UploadView {
-                    state: UploadState::Failed(UploadFailure::ConnectionLost),
-                    bytes_per_second: 0,
-                    ..running
-                },
+                failed(UploadFailure::ConnectionLost),
                 narrowest,
             ),
         ];
@@ -345,11 +311,13 @@ impl FloatingSurfaces {
                     .debug_selector(move || format!("workbench-upload-stage-{key}"))
                     .relative()
                     .w(stage_width)
-                    .h(px(if key.starts_with("narrowest") {
-                        UPLOAD_NARROWEST_STAGE_HEIGHT
-                    } else {
-                        UPLOAD_STAGE_HEIGHT
-                    }))
+                    .h(px(
+                        if key.starts_with("narrowest") || key == "narrow-failed" {
+                            UPLOAD_STACKED_STAGE_HEIGHT
+                        } else {
+                            UPLOAD_STAGE_HEIGHT
+                        },
+                    ))
                     .rounded(crate::ui::chrome_geometry::RadiusRole::Control.pixels())
                     .border_1()
                     .border_color(gpui_color(appearance.colors.border_variant))

@@ -8,12 +8,11 @@ use gpui::prelude::*;
 use gpui::{Animation, AnimationExt as _, App, Pixels, SharedString, Window, accesskit, div, px};
 use spaceterm_ui::{
     Button, ButtonSize, ButtonVariant, ControlMotion, DeterminateProgress, FloatingShell, Icon,
-    IconName, ProgressRing, ProgressSize, ProgressState,
+    ProgressRing, ProgressSize, ProgressState,
 };
 
 use super::StatusIntent;
-use crate::byte_count::{format_bytes, format_rate};
-use crate::repository_status::presentation::{MAXIMUM_NAME_CHARS, sanitize_for_display};
+use crate::byte_count::format_bytes;
 use crate::terminal::pane_upload_view::{CAPSULE_EXIT, UploadFailure, UploadState, UploadView};
 use crate::ui::appearance::{ChromeAppearance, gpui_color};
 use crate::ui::chrome_icons::IconRole;
@@ -24,34 +23,18 @@ const GROUP_LABEL: &str = "Upload";
 const PROGRESS_LABEL: &str = "Upload progress";
 const CANCEL: &str = "Cancel";
 const TRY_AGAIN: &str = "Try Again";
-const UPLOADED: &str = "Uploaded";
-const PREPARING: &str = "Preparing\u{2026}";
+/// What assistive technology hears once uploads it heard start succeed. Nothing shows it.
+const FINISHED: &str = "Upload finished";
 /// The side inset, in points, of a capsule in a Pane too narrow for the regular one. The
 /// actions' own padding still keeps their labels clear of the edge.
 const NARROW_INSET: f32 = 2.0;
 
-/// "Uploading “hero.png”" for one dropped item, otherwise "Uploading 3 items".
-pub(crate) fn uploading_label(view: &UploadView) -> String {
-    match &view.name {
-        Some(name) => format!(
-            "Uploading \u{201c}{}\u{201d}",
-            sanitize_for_display(name, MAXIMUM_NAME_CHARS)
-        ),
-        None if view.items == 1 => "Uploading 1 item".to_owned(),
-        None => format!("Uploading {} items", view.items),
-    }
-}
-
-/// "Preparing “hero.png” for upload" for one dropped item, otherwise "Preparing 3 items for
-/// upload": what the capsule says while it shows Preparing.
-fn preparing_label(view: &UploadView) -> String {
-    match &view.name {
-        Some(name) => format!(
-            "Preparing \u{201c}{}\u{201d} for upload",
-            sanitize_for_display(name, MAXIMUM_NAME_CHARS)
-        ),
-        None if view.items == 1 => "Preparing 1 item for upload".to_owned(),
-        None => format!("Preparing {} items for upload", view.items),
+/// "Uploading 2.5 GB": the size of every dropped file, or "Uploading" until it is known.
+fn uploading_label(view: &UploadView) -> String {
+    if view.bytes_total == 0 {
+        "Uploading".to_owned()
+    } else {
+        format!("Uploading {}", format_bytes(view.bytes_total))
     }
 }
 
@@ -72,94 +55,100 @@ pub(crate) const fn failure_sentence(failure: UploadFailure) -> &'static str {
 /// The one sentence assistive technology announces, which changes only with the state.
 fn announcement(view: &UploadView) -> String {
     match view.state {
-        UploadState::Preparing => preparing_label(view),
-        UploadState::Running => uploading_label(view),
+        UploadState::Hashing | UploadState::Running => uploading_label(view),
         UploadState::Failed(failure) => failure_sentence(failure).to_owned(),
-        UploadState::Done => UPLOADED.to_owned(),
+        UploadState::Done => FINISHED.to_owned(),
     }
 }
 
-/// Which muted details a running capsule shows beside its label. The percentage always shows.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-struct Details {
-    size: bool,
-    rate: bool,
-}
-
-/// The richest details that fit `budget` beside a label `label` wide. A narrow Pane drops the
-/// rate first, then the size; the label truncates only after both are gone.
-fn fitting_details(
-    budget: f32,
-    label: f32,
-    gap: f32,
-    percent: f32,
-    size: f32,
-    rate: Option<f32>,
-) -> Details {
-    let candidates = [
-        Details {
-            size: true,
-            rate: rate.is_some(),
-        },
-        Details {
-            size: true,
-            rate: false,
-        },
-    ];
-    candidates
-        .into_iter()
-        .find(|details| {
-            let mut width = label + gap + percent;
-            if details.size {
-                width += gap + size;
-            }
-            if details.rate {
-                width += gap + rate.unwrap_or_default();
-            }
-            width <= budget
-        })
-        .unwrap_or(Details {
-            size: false,
-            rate: false,
-        })
-}
-
-/// How a running capsule fits a narrow Pane once its label truncated away.
+/// How a running capsule fits its Pane.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Narrowing {
     /// The narrow side insets instead of the regular ones.
     narrow: bool,
-    /// The percentage, or Preparing, still shows.
-    detail: bool,
+    /// "Uploading 2.5 GB" still shows.
+    label: bool,
+    /// The percentage still shows.
+    percent: bool,
     /// Cancel moves under the ring.
     stacked: bool,
 }
 
-/// The widest layout of a running capsule that fits `budget`: one row with regular insets,
-/// then narrow insets, then without the percentage, and last with Cancel under the ring.
-/// `row` is the width of a row with the given side inset and no label or detail.
+/// The widest layout of a running capsule that fits `budget`: everything with regular insets,
+/// then without the label, then with narrow insets, then without the percentage, and last with
+/// Cancel under the ring. `row` is the width of a row with the given side inset and no label or
+/// percentage, `gap` separates the label from the percentage, and `percent` is `None` while no
+/// percentage shows.
 fn narrowing(
     budget: f32,
     regular: f32,
     narrow: f32,
     row: impl Fn(f32) -> f32,
-    detail: f32,
+    label: f32,
+    gap: f32,
+    percent: Option<f32>,
 ) -> Narrowing {
-    let fits = |inset: f32, detail: f32| row(inset) + detail <= budget;
-    let layout = |narrow, detail, stacked| Narrowing {
-        narrow,
-        detail,
-        stacked,
-    };
-    if fits(regular, detail) {
-        layout(false, true, false)
-    } else if fits(narrow, detail) {
-        layout(true, true, false)
-    } else if fits(narrow, 0.0) {
-        layout(true, false, false)
-    } else {
-        layout(true, false, true)
+    let shows_percent = percent.is_some();
+    let percent = percent.unwrap_or_default();
+    [
+        (false, true, shows_percent),
+        (false, false, shows_percent),
+        (true, false, shows_percent),
+        (true, false, false),
+    ]
+    .into_iter()
+    .map(|(narrowed, label, percent)| Narrowing {
+        narrow: narrowed,
+        label,
+        percent,
+        stacked: false,
+    })
+    .find(|layout| {
+        let inset = if layout.narrow { narrow } else { regular };
+        let content = match (layout.label, layout.percent) {
+            (true, true) => label + gap + percent,
+            (true, false) => label,
+            (false, true) => percent,
+            (false, false) => 0.0,
+        };
+        row(inset) + content <= budget
+    })
+    .unwrap_or(Narrowing {
+        narrow: true,
+        label: false,
+        percent: false,
+        stacked: true,
+    })
+}
+
+/// Tells assistive technology that the uploads finished, without showing anything.
+#[derive(IntoElement)]
+pub(crate) struct FinishedAnnouncement;
+
+impl RenderOnce for FinishedAnnouncement {
+    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+        div()
+            .id("upload-finished-announcement")
+            .debug_selector(|| "upload-finished-announcement".to_owned())
+            .role(accesskit::Role::Group)
+            .aria_label(GROUP_LABEL)
+            .a11y_synthetic_children(|builder| {
+                builder.push_child(
+                    builder.synthetic_node_id("status"),
+                    status_node(FINISHED, accesskit::Live::Polite),
+                );
+            })
+            .absolute()
+            .size_0()
     }
+}
+
+fn status_node(sentence: &str, live: accesskit::Live) -> accesskit::Node {
+    let mut node = accesskit::Node::new(accesskit::Role::Status);
+    node.set_label(sentence);
+    node.set_value(sentence);
+    node.set_live(live);
+    node
 }
 
 type CapsuleAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -216,7 +205,7 @@ impl UploadCapsule {
         format!("{}-{name}", self.selector).into()
     }
 
-    /// Fades the capsule out, unless motion is reduced.
+    /// Fades the capsule out after success, unless motion is reduced.
     pub(crate) fn leaving(mut self, leaving: bool) -> Self {
         self.leaving = leaving;
         self
@@ -265,17 +254,19 @@ impl UploadCapsule {
         let colors = &appearance.floating_colors;
         let gap = appearance.spacing(8.0);
         let detail_gap = appearance.spacing(6.0);
+        let hashing = self.view.state == UploadState::Hashing;
         let label = uploading_label(&self.view);
         let label_width = self.measure(TextRole::Body, &label, window);
         let ring = ProgressRing::new(
             self.part("progress"),
             PROGRESS_LABEL,
-            match self.view.state {
-                UploadState::Preparing => ProgressState::Indeterminate,
-                _ => ProgressState::Determinate(
+            if hashing {
+                ProgressState::Indeterminate
+            } else {
+                ProgressState::Determinate(
                     DeterminateProgress::new(self.view.fraction())
                         .expect("an upload's fraction is finite"),
-                ),
+                )
             },
         )
         .size(ProgressSize::Compact)
@@ -283,61 +274,38 @@ impl UploadCapsule {
         let ring_width = appearance.icons.metrics(IconRole::Status).glyph_size;
         let cancel_width = self.button_width(CANCEL, window);
         let hairlines = self.shell.hairline() * 2.0;
-        let percent = format!("{}%", self.view.percent());
-        // The percentage, or Preparing, is the last detail a narrow Pane gives up.
-        let essential = if self.view.state == UploadState::Preparing {
-            PREPARING
-        } else {
-            &percent
-        };
+        // While the files are hashed no percentage shows and the ring spins.
+        let percent = (!hashing).then(|| format!("{}%", self.view.percent()));
+        let percent_width = percent
+            .as_deref()
+            .map(|percent| self.measure(TextRole::Secondary, percent, window));
+        let chrome =
+            |inset: Pixels| inset * 2.0 + ring_width + gap * 3.0 + cancel_width + hairlines;
         let fit = narrowing(
             f32::from(self.max_width),
             f32::from(appearance.spacing(10.0)),
             f32::from(appearance.spacing(NARROW_INSET)),
-            |inset| f32::from(px(inset) * 2.0 + ring_width + gap * 3.0 + cancel_width + hairlines),
-            f32::from(detail_gap + self.measure(TextRole::Secondary, essential, window)),
+            |inset| f32::from(chrome(px(inset))),
+            f32::from(label_width),
+            f32::from(detail_gap),
+            percent_width.map(f32::from),
         );
         let inset = appearance.spacing(if fit.narrow { NARROW_INSET } else { 10.0 });
-        let chrome = inset * 2.0 + ring_width + gap * 3.0 + cancel_width + hairlines;
-        let budget = (self.max_width - chrome).max(px(0.0));
-        let mut details: Vec<(SharedString, String)> = Vec::new();
-        if fit.detail && self.view.state == UploadState::Preparing {
-            details.push((self.part("preparing"), PREPARING.to_owned()));
-        } else if fit.detail {
-            let size = format!(
-                "{} of {}",
-                format_bytes(self.view.bytes_done),
-                format_bytes(self.view.bytes_total)
-            );
-            let rate =
-                (self.view.bytes_per_second > 0).then(|| format_rate(self.view.bytes_per_second));
-            let fit = fitting_details(
-                f32::from(budget),
-                f32::from(label_width),
-                f32::from(detail_gap),
-                f32::from(self.measure(TextRole::Secondary, &percent, window)),
-                f32::from(self.measure(TextRole::Secondary, &size, window)),
-                rate.as_deref()
-                    .map(|rate| f32::from(self.measure(TextRole::Secondary, rate, window))),
-            );
-            if fit.size {
-                details.push((self.part("size"), size));
-            }
-            details.push((self.part("percent"), percent));
-            if let Some(rate) = rate.filter(|_| fit.rate) {
-                details.push((self.part("rate"), rate));
-            }
+        let mut content = px(0.0);
+        if fit.label {
+            content += label_width;
         }
-        let details_width = details.iter().fold(px(0.0), |width, (_, text)| {
-            width + detail_gap + self.measure(TextRole::Secondary, text, window)
-        });
+        if let Some(width) = percent_width.filter(|_| fit.percent) {
+            content += width + if fit.label { detail_gap } else { px(0.0) };
+        }
         let width = if fit.stacked {
             self.max_width
         } else {
-            (chrome + label_width + details_width).min(self.max_width)
+            (chrome(inset) + content).min(self.max_width)
         };
         let on_cancel = self.on_cancel.clone();
         let label_selector = self.part("label");
+        let percent_selector = self.part("percent");
         let cancel = self.part("cancel");
         let status = div()
             .min_w_0()
@@ -345,21 +313,25 @@ impl UploadCapsule {
             .flex()
             .items_baseline()
             .gap(detail_gap)
-            .child(
-                div()
-                    .debug_selector(move || label_selector.to_string())
-                    .min_w_0()
-                    .truncate()
-                    .child(label),
-            )
-            .children(details.into_iter().map(|(selector, text)| {
-                div()
-                    .debug_selector(move || selector.to_string())
-                    .flex_none()
-                    .chrome_text(appearance.typography.style(TextRole::Secondary))
-                    .text_color(gpui_color(colors.text_muted))
-                    .child(text)
-            }));
+            .when(fit.label, |status| {
+                status.child(
+                    div()
+                        .debug_selector(move || label_selector.to_string())
+                        .min_w_0()
+                        .truncate()
+                        .child(label),
+                )
+            })
+            .when_some(percent.filter(|_| fit.percent), |status, percent| {
+                status.child(
+                    div()
+                        .debug_selector(move || percent_selector.to_string())
+                        .flex_none()
+                        .chrome_text(appearance.typography.style(TextRole::Secondary))
+                        .text_color(gpui_color(colors.text_muted))
+                        .child(percent),
+                )
+            });
         let cancel = div()
             .flex_none()
             .child(Self::action_button(cancel, CANCEL, on_cancel));
@@ -478,36 +450,16 @@ impl UploadCapsule {
         }
     }
 
-    fn render_done(self, window: &Window) -> Frame {
-        let appearance = self.appearance.clone();
-        let intent = StatusIntent::Success;
-        let color = gpui_color(intent.color(&appearance.floating_control_colors));
-        let glyph_size = appearance.icons.metrics(IconRole::Status).glyph_size;
-        let gap = appearance.spacing(8.0);
-        let inset = appearance.spacing(10.0);
-        let width = inset * 2.0
-            + glyph_size
-            + gap
-            + self.measure(TextRole::Body, UPLOADED, window)
-            + self.shell.hairline() * 2.0;
-        let done_selector = self.part("done");
-        self.frame()
-            .w(width.min(self.max_width))
-            .px(inset)
-            .gap(gap)
-            .child(
-                div()
-                    .debug_selector(move || done_selector.to_string())
-                    .flex_none()
-                    .child(Icon::new(IconName::Check, glyph_size, color)),
-            )
-            .child(div().min_w_0().truncate().child(UPLOADED))
-    }
-
     /// The shared Notice frame: placement, accessible group, live status, and one row.
     fn frame(&self) -> Frame {
         let appearance = &self.appearance;
         let announcement = SharedString::from(announcement(&self.view));
+        // Success is announced by [`FinishedAnnouncement`], which outlives the capsule's fade.
+        let live = if self.view.state == UploadState::Done {
+            accesskit::Live::Off
+        } else {
+            accesskit::Live::Polite
+        };
         div()
             .id(self.selector.clone())
             .debug_selector({
@@ -517,10 +469,7 @@ impl UploadCapsule {
             .role(accesskit::Role::Group)
             .aria_label(GROUP_LABEL)
             .a11y_synthetic_children(move |builder| {
-                let mut node = accesskit::Node::new(accesskit::Role::Status);
-                node.set_label(announcement.as_ref());
-                node.set_value(announcement.as_ref());
-                node.set_live(accesskit::Live::Polite);
+                let mut node = status_node(&announcement, live);
                 if let Some(bounds) = builder.parent_node().bounds() {
                     node.set_bounds(bounds);
                 }
@@ -546,9 +495,11 @@ impl RenderOnce for UploadCapsule {
         let fade =
             self.leaving && cx.try_global::<ControlMotion>() != Some(&ControlMotion::Reduced);
         let frame = match self.view.state {
-            UploadState::Preparing | UploadState::Running => self.render_progress(window),
+            // A capsule fading out after success still shows the progress, at 100%.
+            UploadState::Hashing | UploadState::Running | UploadState::Done => {
+                self.render_progress(window)
+            }
             UploadState::Failed(failure) => self.render_failure(failure, window),
-            UploadState::Done => self.render_done(window),
         };
         let capsule = shell.mount(frame);
         if !fade {
@@ -573,81 +524,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preparing_is_announced_as_preparing_and_running_as_uploading() {
-        let view = |state, items, name: Option<&str>| UploadView {
-            items,
-            done_items: 0,
-            name: name.map(str::to_owned),
+    fn the_capsule_announces_the_total_size_and_each_state_change_only() {
+        let view = |state, bytes_total| UploadView {
             bytes_done: 0,
-            bytes_total: 10,
-            bytes_per_second: 0,
+            bytes_total,
             state,
         };
-        for (state, items, name, expected) in [
+        for (state, total, expected) in [
+            (UploadState::Hashing, 0, "Uploading"),
+            (UploadState::Hashing, 2_500_000_000, "Uploading 2.5 GB"),
+            (UploadState::Running, 2_500_000_000, "Uploading 2.5 GB"),
             (
-                UploadState::Preparing,
-                3,
-                None,
-                "Preparing 3 items for upload",
+                UploadState::Failed(UploadFailure::InsufficientSpace),
+                2_500_000_000,
+                "Not enough space on the Machine.",
             ),
-            (
-                UploadState::Preparing,
-                1,
-                None,
-                "Preparing 1 item for upload",
-            ),
-            (
-                UploadState::Preparing,
-                1,
-                Some("hero.png"),
-                "Preparing \u{201c}hero.png\u{201d} for upload",
-            ),
-            (UploadState::Running, 3, None, "Uploading 3 items"),
-            (UploadState::Done, 3, None, "Uploaded"),
+            (UploadState::Done, 2_500_000_000, "Upload finished"),
         ] {
-            assert_eq!(announcement(&view(state, items, name)), expected);
+            assert_eq!(announcement(&view(state, total)), expected);
         }
     }
 
     #[test]
-    fn a_narrower_pane_narrows_the_insets_then_drops_the_percentage_then_stacks_cancel() {
-        // A row is 50 wide without its insets, label and detail; the detail is 20.
+    fn a_narrower_pane_drops_the_size_then_narrows_the_insets_then_drops_the_percentage() {
+        // A row is 50 wide without its insets, label and percentage; the label is 40, the
+        // percentage 20, and 5 separates them.
         let row = |inset: f32| inset * 2.0 + 50.0;
-        let (regular, narrow, detail) = (10.0, 2.0, 20.0);
+        let (regular, narrow, label, gap, percent) = (10.0, 2.0, 40.0, 5.0, 20.0);
         for (budget, expected) in [
-            (90.0, (false, true, false)),
-            (89.0, (true, true, false)),
-            (74.0, (true, true, false)),
-            (73.0, (true, false, false)),
-            (54.0, (true, false, false)),
-            (53.0, (true, false, true)),
+            (135.0, (false, true, true, false)),
+            (134.0, (false, false, true, false)),
+            (90.0, (false, false, true, false)),
+            (89.0, (true, false, true, false)),
+            (74.0, (true, false, true, false)),
+            (73.0, (true, false, false, false)),
+            (54.0, (true, false, false, false)),
+            (53.0, (true, false, false, true)),
         ] {
-            let fit = narrowing(budget, regular, narrow, row, detail);
-            assert_eq!((fit.narrow, fit.detail, fit.stacked), expected, "{budget}");
+            let fit = narrowing(budget, regular, narrow, row, label, gap, Some(percent));
+            assert_eq!(
+                (fit.narrow, fit.label, fit.percent, fit.stacked),
+                expected,
+                "{budget}"
+            );
         }
-    }
-
-    #[test]
-    fn a_narrow_pane_drops_the_rate_then_the_size() {
-        let (label, gap, percent, size, rate) = (100.0, 6.0, 30.0, 120.0, 70.0);
-        let full = label + gap + percent + gap + size + gap + rate;
-        let without_rate = full - gap - rate;
-        for (budget, expected) in [
-            (full, (true, true)),
-            (full - 1.0, (true, false)),
-            (without_rate, (true, false)),
-            (without_rate - 1.0, (false, false)),
-            (0.0, (false, false)),
-        ] {
-            let details = fitting_details(budget, label, gap, percent, size, Some(rate));
-            assert_eq!((details.size, details.rate), expected, "{budget}");
-        }
-        assert_eq!(
-            fitting_details(full, label, gap, percent, size, None),
-            Details {
-                size: true,
-                rate: false
-            }
-        );
+        // While the files are hashed only the label can go.
+        let fit = narrowing(110.0, regular, narrow, row, label, gap, None);
+        assert_eq!((fit.label, fit.percent), (true, false));
+        let fit = narrowing(109.0, regular, narrow, row, label, gap, None);
+        assert_eq!((fit.label, fit.percent), (false, false));
     }
 }

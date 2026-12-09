@@ -6,12 +6,7 @@ use std::time::{Duration, Instant};
 
 /// How long work runs before the capsule appears. Work that ends sooner never shows it.
 pub(crate) const CAPSULE_SHOW_AFTER: Duration = Duration::from_millis(500);
-/// How long the capsule stays once it appears, unless the person cancels.
-pub(crate) const CAPSULE_MIN_VISIBLE: Duration = Duration::from_secs(1);
-/// How long a capsule that showed says the uploads succeeded before it leaves, also when motion
-/// is reduced and it leaves without a fade.
-pub(crate) const CAPSULE_SUCCESS_HOLD: Duration = Duration::from_secs(1);
-/// How long the capsule takes to fade out when motion is not reduced.
+/// How long the capsule takes to fade out after success when motion is not reduced.
 pub(crate) const CAPSULE_EXIT: Duration = Duration::from_millis(200);
 
 /// One transfer the Pane started, named by its owner.
@@ -43,7 +38,7 @@ pub(crate) enum UploadFailure {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum UploadState {
     /// No bytes have moved yet: the files are being read or the Core is planning.
-    Preparing,
+    Hashing,
     /// Bytes are moving.
     Running,
     /// At least one transfer stopped. Others may still run.
@@ -55,15 +50,9 @@ pub(crate) enum UploadState {
 /// The aggregate of every upload a Pane holds.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct UploadView {
-    /// Dropped files and folders.
-    pub(crate) items: u32,
-    /// Dropped items whose files the Core placed.
-    pub(crate) done_items: u32,
-    /// The dropped item's name while the uploads carry exactly one.
-    pub(crate) name: Option<String>,
     pub(crate) bytes_done: u64,
+    /// Every dropped file's bytes, or zero until the transfers know them.
     pub(crate) bytes_total: u64,
-    pub(crate) bytes_per_second: u64,
     pub(crate) state: UploadState,
 }
 
@@ -94,7 +83,7 @@ impl UploadView {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Phase {
-    Preparing,
+    Hashing,
     Sending,
     Failed(UploadFailure),
     Done,
@@ -103,12 +92,8 @@ enum Phase {
 #[derive(Clone, Debug)]
 struct Upload {
     id: UploadId,
-    items: u32,
-    name: Option<String>,
-    done_items: u32,
     bytes_done: u64,
     bytes_total: u64,
-    bytes_per_second: u64,
     phase: Phase,
 }
 
@@ -133,56 +118,38 @@ impl PaneUploads {
         }
     }
 
-    /// Records a transfer for the dropped items `names`, whose files hold `bytes_total` bytes
-    /// when known. The capsule's clock starts with the first outstanding transfer.
-    pub(crate) fn begin(
-        &mut self,
-        id: UploadId,
-        names: Vec<String>,
-        bytes_total: u64,
-        now: Instant,
-    ) {
+    /// Records a transfer whose size is not known yet. The capsule's clock starts with the
+    /// first outstanding transfer.
+    pub(crate) fn begin(&mut self, id: UploadId, now: Instant) {
         if !self.outstanding() {
             self.uploads.clear();
         }
-        let items = u32::try_from(names.len()).unwrap_or(u32::MAX);
         self.uploads.push(Upload {
             id,
-            items,
-            name: (names.len() == 1)
-                .then(|| names.into_iter().next())
-                .flatten(),
-            done_items: 0,
             bytes_done: 0,
-            bytes_total,
-            bytes_per_second: 0,
-            phase: Phase::Preparing,
+            bytes_total: 0,
+            phase: Phase::Hashing,
         });
         self.work_started(now);
     }
 
-    /// Folds a progress report. A report after a failure or the end changes nothing.
-    pub(crate) fn progress(
-        &mut self,
-        id: UploadId,
-        bytes_done: u64,
-        bytes_total: u64,
-        bytes_per_second: u64,
-    ) {
+    /// Folds a report from while the files are hashed: the size is known, and no byte moved.
+    pub(crate) fn hashing(&mut self, id: UploadId, bytes_total: u64) {
         if let Some(upload) = self.upload(id)
-            && matches!(upload.phase, Phase::Preparing | Phase::Sending)
+            && upload.phase == Phase::Hashing
+        {
+            upload.bytes_total = bytes_total;
+        }
+    }
+
+    /// Folds a progress report. A report after a failure or the end changes nothing.
+    pub(crate) fn progress(&mut self, id: UploadId, bytes_done: u64, bytes_total: u64) {
+        if let Some(upload) = self.upload(id)
+            && matches!(upload.phase, Phase::Hashing | Phase::Sending)
         {
             upload.phase = Phase::Sending;
             upload.bytes_total = bytes_total;
             upload.bytes_done = bytes_done.min(bytes_total);
-            upload.bytes_per_second = bytes_per_second;
-        }
-    }
-
-    /// The Core placed one dropped item.
-    pub(crate) fn placed(&mut self, id: UploadId) {
-        if let Some(upload) = self.upload(id) {
-            upload.done_items = upload.done_items.saturating_add(1).min(upload.items);
         }
     }
 
@@ -191,9 +158,7 @@ impl PaneUploads {
             return;
         };
         upload.phase = Phase::Done;
-        upload.done_items = upload.items;
         upload.bytes_done = upload.bytes_total;
-        upload.bytes_per_second = 0;
         if self
             .uploads
             .iter()
@@ -209,20 +174,19 @@ impl PaneUploads {
             return;
         };
         upload.phase = Phase::Failed(failure);
-        upload.bytes_per_second = 0;
         if let Some(timer) = &mut self.timer {
             timer.failed(now);
         }
     }
 
-    /// Try Again: every failed transfer prepares again. Returns the transfers to restart.
+    /// Try Again: every failed transfer hashes again. Returns the transfers to restart.
     pub(crate) fn retry(&mut self, now: Instant) -> Vec<UploadId> {
         let failed = self
             .uploads
             .iter_mut()
             .filter(|upload| matches!(upload.phase, Phase::Failed(_)))
             .map(|upload| {
-                upload.phase = Phase::Preparing;
+                upload.phase = Phase::Hashing;
                 upload.id
             })
             .collect::<Vec<_>>();
@@ -249,10 +213,6 @@ impl PaneUploads {
         if self.uploads.is_empty() {
             return None;
         }
-        let items = self
-            .uploads
-            .iter()
-            .fold(0u32, |sum, upload| sum.saturating_add(upload.items));
         let sum = |field: fn(&Upload) -> u64| {
             self.uploads
                 .iter()
@@ -267,25 +227,15 @@ impl PaneUploads {
             .unwrap_or_else(|| {
                 if phases().any(|phase| phase == Phase::Sending) {
                     UploadState::Running
-                } else if phases().any(|phase| phase == Phase::Preparing) {
-                    UploadState::Preparing
+                } else if phases().any(|phase| phase == Phase::Hashing) {
+                    UploadState::Hashing
                 } else {
                     UploadState::Done
                 }
             });
         Some(UploadView {
-            items,
-            done_items: self
-                .uploads
-                .iter()
-                .fold(0u32, |sum, upload| sum.saturating_add(upload.done_items)),
-            name: match self.uploads.as_slice() {
-                [upload] if items == 1 => upload.name.clone(),
-                _ => None,
-            },
             bytes_done: sum(|upload| upload.bytes_done),
             bytes_total: sum(|upload| upload.bytes_total),
-            bytes_per_second: sum(|upload| upload.bytes_per_second),
             state,
         })
     }
@@ -300,6 +250,13 @@ impl PaneUploads {
     /// When [`Self::visibility`] next changes without another event, for the owner's wake-up.
     pub(crate) fn next_change(&self, now: Instant) -> Option<Instant> {
         self.timer.and_then(|timer| timer.next_change(now))
+    }
+
+    /// Whether every upload succeeded after the capsule showed, so the person who saw it start
+    /// hears that it finished.
+    pub(crate) fn finished_after_showing(&self) -> bool {
+        self.timer
+            .is_some_and(|timer| timer.finished_after_showing())
     }
 
     fn outstanding(&self) -> bool {
@@ -334,7 +291,7 @@ pub(crate) enum CapsuleVisibility {
     /// The work has not run long enough to show.
     Hidden,
     Visible,
-    /// The capsule fades out from `since`.
+    /// The uploads succeeded at `since`, and the capsule fades out from then.
     Leaving {
         since: Instant,
     },
@@ -347,9 +304,7 @@ pub(crate) enum CapsuleVisibility {
 /// - The clock starts at the drop, so reading the files counts.
 /// - Work still running [`CAPSULE_SHOW_AFTER`] after the drop shows the capsule.
 /// - A failure shows it at once, so Try Again is reachable.
-/// - Once shown, it stays at least [`CAPSULE_MIN_VISIBLE`], and after success it says so for
-///   [`CAPSULE_SUCCESS_HOLD`] before it fades.
-/// - Cancel removes it at once.
+/// - Success and Cancel remove it at once. After success it fades unless motion is reduced.
 /// - Work that starts again while it shows keeps it showing, with no new wait.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct CapsuleTimer {
@@ -360,7 +315,7 @@ pub(crate) struct CapsuleTimer {
 }
 
 impl CapsuleTimer {
-    /// Starts the clock at the drop. `exit` is the fade after the capsule's last moment.
+    /// Starts the clock at the drop. `exit` is the fade after success.
     pub(crate) fn start(dropped_at: Instant, exit: Duration) -> Self {
         Self {
             started: dropped_at,
@@ -402,29 +357,24 @@ impl CapsuleTimer {
             }
             (Activity::Running, None) => CapsuleVisibility::Hidden,
             (Activity::Running | Activity::Failed, _) => CapsuleVisibility::Visible,
-            (Activity::Succeeded(at), Some(shown)) => {
-                let leave = (shown + CAPSULE_MIN_VISIBLE).max(at + CAPSULE_SUCCESS_HOLD);
-                if now < leave {
-                    CapsuleVisibility::Visible
-                } else if now < leave + self.exit {
-                    CapsuleVisibility::Leaving { since: leave }
-                } else {
-                    CapsuleVisibility::Finished
-                }
+            (Activity::Succeeded(at), Some(_)) if now < at + self.exit => {
+                CapsuleVisibility::Leaving { since: at }
             }
+            (Activity::Succeeded(_), Some(_)) => CapsuleVisibility::Finished,
         }
     }
 
     /// When [`Self::visibility`] next changes without another event.
     pub(crate) fn next_change(&self, now: Instant) -> Option<Instant> {
-        match (self.visibility(now), self.activity, self.shown_at(now)) {
-            (CapsuleVisibility::Hidden, ..) => Some(self.started + CAPSULE_SHOW_AFTER),
-            (CapsuleVisibility::Visible, Activity::Succeeded(at), Some(shown)) => {
-                Some((shown + CAPSULE_MIN_VISIBLE).max(at + CAPSULE_SUCCESS_HOLD))
-            }
-            (CapsuleVisibility::Leaving { since }, ..) => Some(since + self.exit),
-            _ => None,
+        match self.visibility(now) {
+            CapsuleVisibility::Hidden => Some(self.started + CAPSULE_SHOW_AFTER),
+            CapsuleVisibility::Leaving { since } => Some(since + self.exit),
+            CapsuleVisibility::Visible | CapsuleVisibility::Finished => None,
         }
+    }
+
+    fn finished_after_showing(&self) -> bool {
+        matches!(self.activity, Activity::Succeeded(_)) && self.shown_at.is_some()
     }
 
     /// When the capsule appeared, or when it would have by `now` had anyone looked.
@@ -483,30 +433,19 @@ mod tests {
                 &[(499, Hidden), (500, Visible), (5_000, Visible)],
             ),
             (
-                "success says so for 1 s, then it fades",
+                "success fades out at once, however briefly it showed",
                 &[(700, Succeed)],
                 &[
-                    (700, Visible),
-                    (1_699, Visible),
-                    (1_700, leaving(base, 1_700)),
-                    (1_899, leaving(base, 1_700)),
-                    (1_900, Finished),
+                    (699, Visible),
+                    (700, leaving(base, 700)),
+                    (899, leaving(base, 700)),
+                    (900, Finished),
                 ],
             ),
             (
-                "success after the minimum still says so for 1 s",
-                &[(2_000, Succeed)],
-                &[
-                    (2_000, Visible),
-                    (2_999, Visible),
-                    (3_000, leaving(base, 3_000)),
-                    (3_200, Finished),
-                ],
-            ),
-            (
-                "an unobserved show still shows the success",
+                "an unobserved show still fades out",
                 &[(1_200, Succeed)],
-                &[(1_200, Visible), (2_200, leaving(base, 2_200))],
+                &[(1_200, leaving(base, 1_200)), (1_400, Finished)],
             ),
             (
                 "failure shows at once and stays",
@@ -524,14 +463,9 @@ mod tests {
                 &[(200, Finished), (600, Finished)],
             ),
             (
-                "try again while shown stays shown",
+                "try again while shown stays shown until success",
                 &[(100, Fail), (200, Work), (300, Succeed)],
-                &[
-                    (200, Visible),
-                    (300, Visible),
-                    (1_299, Visible),
-                    (1_300, leaving(base, 1_300)),
-                ],
+                &[(200, Visible), (299, Visible), (300, leaving(base, 300))],
             ),
             (
                 "a second drop while hidden keeps the first clock",
@@ -540,12 +474,8 @@ mod tests {
             ),
             (
                 "a second drop while it fades shows it again",
-                &[(700, Succeed), (1_800, Work)],
-                &[
-                    (1_799, leaving(base, 1_700)),
-                    (1_800, Visible),
-                    (9_000, Visible),
-                ],
+                &[(700, Succeed), (800, Work)],
+                &[(799, leaving(base, 700)), (800, Visible), (9_000, Visible)],
             ),
             (
                 "a drop after it finished starts a new clock",
@@ -580,16 +510,15 @@ mod tests {
         assert_eq!(timer.next_change(at(100)), Some(at(500)));
         assert_eq!(timer.next_change(at(600)), None);
         timer.succeeded(at(700));
-        assert_eq!(timer.next_change(at(700)), Some(at(1_700)));
-        assert_eq!(timer.next_change(at(1_700)), Some(at(1_900)));
-        assert_eq!(timer.next_change(at(1_900)), None);
+        assert_eq!(timer.next_change(at(700)), Some(at(900)));
+        assert_eq!(timer.next_change(at(900)), None);
 
-        // Reduced motion leaves without a fade, but a long upload still says it succeeded.
+        // Reduced motion removes it the moment the uploads succeed.
         let mut reduced = CapsuleTimer::start(base, Duration::ZERO);
+        assert_eq!(reduced.visibility(at(2_999)), Visible);
         reduced.succeeded(at(3_000));
-        assert_eq!(reduced.visibility(at(3_000)), Visible);
-        assert_eq!(reduced.next_change(at(3_000)), Some(at(4_000)));
-        assert_eq!(reduced.visibility(at(4_000)), Finished);
+        assert_eq!(reduced.visibility(at(3_000)), Finished);
+        assert_eq!(reduced.next_change(at(3_000)), None);
     }
 
     #[test]
@@ -600,27 +529,23 @@ mod tests {
         let mut uploads = PaneUploads::new(EXIT);
         assert_eq!(uploads.view(), None);
 
-        uploads.begin(first, vec!["hero.png".into()], 1_000, at(0));
+        uploads.begin(first, at(0));
+        uploads.hashing(first, 1_000);
         let view = uploads.view().unwrap();
         assert_eq!(
-            (view.name.as_deref(), view.items, view.state),
-            (Some("hero.png"), 1, UploadState::Preparing)
+            (view.bytes_total, view.state),
+            (1_000, UploadState::Hashing)
         );
 
-        uploads.begin(second, vec!["a".into(), "b".into()], 3_000, at(100));
-        uploads.progress(first, 500, 1_000, 10);
-        uploads.progress(second, 1_500, 3_000, 20);
-        uploads.placed(second);
+        uploads.begin(second, at(100));
+        uploads.progress(first, 500, 1_000);
+        uploads.progress(second, 1_500, 3_000);
         let view = uploads.view().unwrap();
         assert_eq!(
             view,
             UploadView {
-                items: 3,
-                done_items: 1,
-                name: None,
                 bytes_done: 2_000,
                 bytes_total: 4_000,
-                bytes_per_second: 30,
                 state: UploadState::Running,
             }
         );
@@ -637,22 +562,30 @@ mod tests {
         assert_eq!(uploads.view().unwrap().state, UploadState::Running);
 
         uploads.finished(first, at(400));
+        assert!(!uploads.finished_after_showing());
         uploads.finished(second, at(500));
         let view = uploads.view().unwrap();
-        assert_eq!(
-            (view.state, view.percent(), view.done_items),
-            (UploadState::Done, 100, 3)
-        );
-        assert_eq!(uploads.visibility(at(1_499)), Visible);
-        assert_eq!(uploads.visibility(at(1_700)), Finished);
+        assert_eq!((view.state, view.percent()), (UploadState::Done, 100));
+        assert!(uploads.finished_after_showing());
+        assert_eq!(uploads.visibility(at(500)), leaving(base, 500));
+        assert_eq!(uploads.visibility(at(700)), Finished);
 
         // A drop after everything finished starts a fresh batch without the finished uploads.
-        uploads.begin(UploadId(3), vec!["c".into()], 10, at(2_000));
-        let view = uploads.view().unwrap();
-        assert_eq!((view.items, view.name.as_deref()), (1, Some("c")));
+        uploads.begin(UploadId(3), at(2_000));
+        assert_eq!(uploads.view().unwrap().bytes_total, 0);
+        assert!(!uploads.finished_after_showing());
         assert_eq!(uploads.visibility(at(2_499)), Hidden);
         assert_eq!(uploads.cancel(), vec![UploadId(3)]);
         assert_eq!(uploads.visibility(at(2_499)), Finished);
         assert_eq!(uploads.view(), None);
+    }
+
+    #[test]
+    fn work_that_never_showed_finishes_without_saying_so() {
+        let base = Instant::now();
+        let mut uploads = PaneUploads::new(EXIT);
+        uploads.begin(UploadId(1), base);
+        uploads.finished(UploadId(1), base + Duration::from_millis(300));
+        assert!(!uploads.finished_after_showing());
     }
 }

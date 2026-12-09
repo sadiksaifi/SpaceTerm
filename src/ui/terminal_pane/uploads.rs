@@ -22,6 +22,8 @@ use std::time::{Duration, Instant};
 
 /// The warning a drop of too many items shows in place of the upload capsule.
 const DROP_LIMIT: &str = "Drop up to 256 files at a time.";
+/// How long assistive technology may take to announce that the uploads finished.
+const UPLOAD_FINISHED_ANNOUNCEMENT: Duration = Duration::from_secs(3);
 
 /// One transfer a drop started.
 pub(super) struct UploadTransfer {
@@ -31,7 +33,7 @@ pub(super) struct UploadTransfer {
     /// The place of each of `paths` among the drop's items.
     places: Vec<usize>,
     /// The transfer placed every item and waits for the rest of its drop.
-    finished: bool,
+    pub(super) finished: bool,
     /// The dropped items, kept so Try Again can send them again.
     paths: Vec<PathBuf>,
     /// The Terminal Session the items were dropped on.
@@ -85,6 +87,7 @@ impl TerminalPane {
         if self.status.as_deref() == Some(DROP_LIMIT) {
             self.status = None;
         }
+        self.upload_finished_announcement = None;
         let now = Instant::now();
         let exit = if cx.try_global::<ControlMotion>() == Some(&ControlMotion::Reduced) {
             Duration::ZERO
@@ -97,13 +100,9 @@ impl TerminalPane {
             let batch: Vec<PathBuf> = places.iter().map(|&place| paths[place].clone()).collect();
             let id = UploadId(self.next_upload);
             self.next_upload += 1;
-            let names = batch
-                .iter()
-                .map(|path| pane_upload::display_name(path))
-                .collect();
             self.uploads
                 .get_or_insert_with(|| PaneUploads::new(exit))
-                .begin(id, names, 0, now);
+                .begin(id, now);
             let (transfer, events) = self.start_upload(&remote, id, 0, &batch, cx);
             self.upload_transfers.push(UploadTransfer {
                 id,
@@ -167,20 +166,16 @@ impl TerminalPane {
         };
         let now = Instant::now();
         match event {
-            // While the files are read, no byte has moved yet.
+            // While the files are hashed, the size is known and no byte has moved yet.
             TransferEvent::Progress(progress) if progress.phase == TransferPhase::Preparing => {
-                return;
+                uploads.hashing(id, progress.transfer_total);
             }
-            TransferEvent::Progress(progress) => uploads.progress(
-                id,
-                progress.transfer_done,
-                progress.transfer_total,
-                progress.rate,
-            ),
+            TransferEvent::Progress(progress) => {
+                uploads.progress(id, progress.transfer_done, progress.transfer_total);
+            }
             TransferEvent::Placed { item, path } => {
                 if let Some(staged) = self.upload_transfers[index].staged.get_mut(item as usize) {
                     *staged = Some(path);
-                    uploads.placed(id);
                 }
             }
             TransferEvent::Finished(summary) => match pane_upload::entry_failure(&summary) {
@@ -273,11 +268,23 @@ impl TerminalPane {
     }
 
     /// Redraws the capsule, forgets uploads with nothing left to show, and wakes the Pane when
-    /// the capsule is next due to appear or leave.
+    /// the capsule is next due to appear or leave. Uploads that succeeded after the capsule
+    /// showed are announced as finished, with nothing shown.
     fn uploads_changed(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
         self._upload_wake = None;
         if let Some(uploads) = &self.uploads {
+            if uploads.finished_after_showing() && self.upload_finished_announcement.is_none() {
+                self.upload_finished_announcement = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(UPLOAD_FINISHED_ANNOUNCEMENT)
+                        .await;
+                    let _ = this.update(cx, |pane, cx| {
+                        pane.upload_finished_announcement = None;
+                        cx.notify();
+                    });
+                }));
+            }
             if uploads.visibility(now) == CapsuleVisibility::Finished {
                 self.uploads = None;
             } else if let Some(at) = uploads.next_change(now) {
@@ -301,6 +308,7 @@ impl TerminalPane {
         self.upload_transfers.clear();
         self.uploads = None;
         self._upload_wake = None;
+        self.upload_finished_announcement = None;
         cx.notify();
     }
 

@@ -636,6 +636,8 @@ pub(crate) struct TerminalPane {
     upload_paste_in_flight: bool,
     /// Wakes the Pane when the upload capsule is due to appear or leave.
     _upload_wake: Option<Task<()>>,
+    /// While set, assistive technology hears that the uploads finished. The task clears it.
+    upload_finished_announcement: Option<Task<()>>,
 }
 
 impl TerminalPane {
@@ -925,6 +927,7 @@ impl TerminalPane {
             pending_upload_pastes: Vec::new(),
             upload_paste_in_flight: false,
             _upload_wake: None,
+            upload_finished_announcement: None,
         }
     }
 
@@ -5665,6 +5668,9 @@ impl Render for TerminalPane {
                 upload_capsule.filter(|_| paste_confirmation.is_none() && status.is_none()),
                 |root, capsule| root.child(capsule),
             )
+            .when(self.upload_finished_announcement.is_some(), |root| {
+                root.child(upload_capsule::FinishedAnnouncement)
+            })
             .when_some(repository_popover, |root, popover| root.child(popover))
             .when(attention_visual, |root| {
                 root.child(

@@ -934,9 +934,7 @@ fn state_matrices_and_their_text_fit_the_default_window_at_every_density(cx: &mu
 }
 
 #[gpui::test]
-fn upload_capsules_rest_bottom_right_and_narrow_panes_keep_only_the_percentage(
-    cx: &mut TestAppContext,
-) {
+fn upload_capsules_rest_bottom_right_and_narrow_panes_drop_the_size_first(cx: &mut TestAppContext) {
     install(cx);
     let (_, cx) = open_workbench_window(cx);
     click(
@@ -951,14 +949,9 @@ fn upload_capsules_rest_bottom_right_and_narrow_panes_keep_only_the_percentage(
             "workbench-upload-running",
         ),
         (
-            "single",
-            "workbench-upload-stage-single",
-            "workbench-upload-single",
-        ),
-        (
-            "preparing",
-            "workbench-upload-stage-preparing",
-            "workbench-upload-preparing",
+            "hashing",
+            "workbench-upload-stage-hashing",
+            "workbench-upload-hashing",
         ),
         (
             "failed",
@@ -966,14 +959,14 @@ fn upload_capsules_rest_bottom_right_and_narrow_panes_keep_only_the_percentage(
             "workbench-upload-failed",
         ),
         (
-            "done",
-            "workbench-upload-stage-done",
-            "workbench-upload-done",
-        ),
-        (
             "narrow",
             "workbench-upload-stage-narrow",
             "workbench-upload-narrow",
+        ),
+        (
+            "narrow-hashing",
+            "workbench-upload-stage-narrow-hashing",
+            "workbench-upload-narrow-hashing",
         ),
         (
             "narrow-failed",
@@ -1014,21 +1007,21 @@ fn upload_capsules_rest_bottom_right_and_narrow_panes_keep_only_the_percentage(
     }
 
     for (selector, expected) in [
-        ("workbench-upload-running-size", true),
+        ("workbench-upload-running-label", true),
         ("workbench-upload-running-percent", true),
-        ("workbench-upload-running-rate", true),
         ("workbench-upload-running-cancel", true),
-        ("workbench-upload-narrow-size", false),
-        ("workbench-upload-narrow-rate", false),
+        ("workbench-upload-hashing-label", true),
+        ("workbench-upload-hashing-percent", false),
+        ("workbench-upload-hashing-cancel", true),
+        ("workbench-upload-narrow-label", false),
         ("workbench-upload-narrow-percent", true),
         ("workbench-upload-narrow-cancel", true),
-        ("workbench-upload-preparing-preparing", true),
-        ("workbench-upload-preparing-percent", false),
+        ("workbench-upload-narrow-hashing-label", false),
+        ("workbench-upload-narrow-hashing-cancel", true),
         ("workbench-upload-failed-try-again", true),
         ("workbench-upload-failed-cancel", true),
         ("workbench-upload-narrow-failed-try-again", true),
-        ("workbench-upload-done-done", true),
-        ("workbench-upload-done-cancel", false),
+        ("workbench-upload-narrowest-percent", false),
     ] {
         assert_eq!(cx.debug_bounds(selector).is_some(), expected, "{selector}");
     }

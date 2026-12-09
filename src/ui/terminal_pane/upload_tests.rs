@@ -490,15 +490,24 @@ fn cancel_cancels_the_transfer_and_try_again_starts_the_failed_one_over(cx: &mut
     });
     assert_eq!(machine.uploads().len(), before + 1);
     assert_eq!(pastes(&records), ["'/staging/a.txt'"]);
+    // The capsule leaves as the paths paste, and says it finished only to assistive technology.
+    pane.read_with(cx, |pane, _| {
+        assert!(pane.uploads.as_ref().is_none_or(|uploads| matches!(
+            uploads.visibility(Instant::now()),
+            crate::terminal::pane_upload_view::CapsuleVisibility::Leaving { .. }
+                | crate::terminal::pane_upload_view::CapsuleVisibility::Finished
+        )));
+        assert!(pane.upload_finished_announcement.is_some());
+    });
 }
 
-/// Items placed so far, as the capsule counts them.
-fn placed_items(pane: &Entity<TerminalPane>, cx: &mut VisualTestContext) -> u32 {
+/// Transfers that placed every item and wait for the rest of their drop.
+fn placed_transfers(pane: &Entity<TerminalPane>, cx: &mut VisualTestContext) -> usize {
     pane.read_with(cx, |pane, _| {
-        pane.uploads
-            .as_ref()
-            .and_then(|uploads| uploads.view())
-            .map_or(0, |view| view.done_items)
+        pane.upload_transfers
+            .iter()
+            .filter(|upload| upload.finished)
+            .count()
     })
 }
 
@@ -527,7 +536,7 @@ fn one_drop_pastes_every_path_together_in_drop_order_once_all_its_transfers_plac
     });
     machine.release_commit();
     until(cx, "one transfer places its items", |cx| {
-        placed_items(&pane, cx) > 0
+        placed_transfers(&pane, cx) > 0
     });
     assert!(
         pastes(&records).is_empty(),
@@ -542,7 +551,7 @@ fn one_drop_pastes_every_path_together_in_drop_order_once_all_its_transfers_plac
     until(cx, "both transfers wait again", |_| machine.held() == 2);
     machine.release_commit();
     until(cx, "one transfer places again", |cx| {
-        placed_items(&pane, cx) > 0
+        placed_transfers(&pane, cx) > 0
     });
     machine.fail_next_commit(Error::InsufficientSpace);
     machine.release_commit();

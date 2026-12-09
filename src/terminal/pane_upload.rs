@@ -75,13 +75,6 @@ pub(crate) fn batches(paths: &[PathBuf]) -> Vec<Vec<usize>> {
     batches.into_iter().map(|(_, batch)| batch).collect()
 }
 
-/// A dropped item's name as the capsule shows it.
-pub(crate) fn display_name(path: &std::path::Path) -> String {
-    path.file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default()
-}
-
 fn refused(error: Error) -> UploadFailure {
     match error {
         Error::InsufficientSpace => UploadFailure::InsufficientSpace,
