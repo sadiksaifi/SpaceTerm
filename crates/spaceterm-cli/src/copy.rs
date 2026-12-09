@@ -75,7 +75,13 @@ fn copy(cli: &Cli, credentials: &CliCredentials<'_>) -> Output {
             started,
         ),
     };
-    match run::run(request, &mut backend, &mut context) {
+    let result = run::run(request, &mut backend, &mut context);
+    // A copy that settled left nothing on the machine. One that was left or cut short may
+    // still have a writer there, which a rerun would find in its way.
+    if matches!(&result, Ok((_, ended)) if *ended != output::Ended::Settled) {
+        backend.leave();
+    }
+    match result {
         Ok((copied, ended)) => output::output(Some(machine), copied, ended),
         Err(failure) => failed(Some(machine), failure),
     }

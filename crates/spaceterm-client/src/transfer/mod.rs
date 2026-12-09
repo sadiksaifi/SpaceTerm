@@ -55,15 +55,17 @@ pub struct ResumePolicy {
     pub reconnect_for: Duration,
     /// How long to keep retrying while another writer holds a file's partial
     /// ([`Error::UploadInProgress`]). The default outlasts the time SpaceTerm Core takes to
-    /// notice a dead writer.
+    /// let go of a writer whose client vanished without closing its connection: until the
+    /// connection counts as dead, and then until its last writes stall.
     pub in_progress_for: Duration,
 }
 
 impl Default for ResumePolicy {
     fn default() -> Self {
+        use crate::protocol::limits::{DEAD_AFTER, STALL_AFTER};
         Self {
             reconnect_for: Duration::from_secs(60),
-            in_progress_for: crate::protocol::limits::DEAD_AFTER + Duration::from_secs(5),
+            in_progress_for: DEAD_AFTER + STALL_AFTER + Duration::from_secs(10),
         }
     }
 }

@@ -34,6 +34,15 @@ pub struct Machine {
 }
 
 impl Machine {
+    /// Closes the route's link and gives its close a moment to leave, so SpaceTerm Core
+    /// learns at once that this client is gone instead of waiting out a silent connection.
+    /// Meant for the end of a command that left a transfer to resume.
+    pub fn leave(self) {
+        self.link.close();
+        drop(self);
+        std::thread::sleep(CLOSE);
+    }
+
     /// `link` is the route's admitted work link, and `transfers` start on the same route.
     pub fn new(link: CoreLink, transfers: Transfers, deadline: Instant) -> Self {
         Self {
@@ -356,9 +365,19 @@ impl<P> Transfer for Running<P> {
     fn detach(mut self: Box<Self>) {
         if let Some(transfer) = self.transfer.take() {
             transfer.detach();
+            // The transfer lets go of its connection as it ends. The command exits next, so
+            // it waits a moment for that: a rerun then finds no writer left on its files.
+            let deadline = Instant::now() + LEAVE;
+            while !transfer.events().is_closed() && Instant::now() < deadline {
+                std::thread::sleep(POLL);
+            }
         }
     }
 }
 
 /// How often a waiting `cp` looks for the transfer's next event.
 const POLL: Duration = Duration::from_millis(10);
+/// How long a `cp` that leaves its transfer waits for it to end.
+const LEAVE: Duration = Duration::from_secs(1);
+/// How long a closed link gets to send its close before the command exits.
+const CLOSE: Duration = Duration::from_millis(100);
