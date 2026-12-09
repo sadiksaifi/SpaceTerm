@@ -45,6 +45,8 @@ use std::sync::Arc;
 const FILE_MODE: u32 = 0o777;
 /// Mode bits a placed directory keeps: permissions and the sticky bit, without setuid and setgid.
 const DIRECTORY_MODE: u32 = 0o1777;
+/// The mode of a file before it is placed: its writer's alone, to read and write.
+const TEMPORARY_MODE: u32 = 0o600;
 
 /// The manifest rules that need no filesystem: no path repeats, and no entry lies below an entry
 /// that is not a directory. SpaceTerm Core checks an upload's manifest with it when the upload
@@ -465,7 +467,8 @@ impl TreeWriter {
     /// giving it `attributes` through `file`, its open descriptor. The file keeps its place
     /// when it lies on another filesystem or the destination stays under
     /// [`IfExists::Refuse`]; see [`Adopted`]. After [`Adopted::CrossDevice`] the entry is
-    /// still unplaced, so [`Self::stage`] takes it.
+    /// still unplaced, so [`Self::stage`] takes it. A file that keeps its place, also after a
+    /// failure, is left readable and writable by its owner alone.
     pub fn adopt(
         &mut self,
         source: BorrowedFd<'_>,
@@ -479,21 +482,29 @@ impl TreeWriter {
         self.claims.claim(path, false)?;
         let (parent, leaf) = self.enter(path)?;
         self.unclaimed(parent.as_fd(), &leaf)?;
-        seal(file, attributes)?;
-        match rename(source, name, parent.as_fd(), &leaf, if_exists) {
-            Ok(Placed::Placed) => {
-                sync(parent.as_fd());
-                self.remember(parent.as_fd(), &leaf);
-                Ok(Adopted::Placed)
-            }
-            Ok(Placed::Existed) => Ok(Adopted::Existed),
-            Err(libc::EXDEV) => {
-                // The copy that follows stages the same entry.
-                self.claims.release(path);
-                Ok(Adopted::CrossDevice)
-            }
-            Err(code) => Err(classify(code)),
+        let adopted = match seal(file, attributes) {
+            Err(error) => Err(error),
+            Ok(()) => match rename(source, name, parent.as_fd(), &leaf, if_exists) {
+                Ok(Placed::Placed) => {
+                    sync(parent.as_fd());
+                    self.remember(parent.as_fd(), &leaf);
+                    Ok(Adopted::Placed)
+                }
+                Ok(Placed::Existed) => Ok(Adopted::Existed),
+                Err(libc::EXDEV) => {
+                    // The copy that follows stages the same entry.
+                    self.claims.release(path);
+                    Ok(Adopted::CrossDevice)
+                }
+                Err(code) => Err(classify(code)),
+            },
+        };
+        if adopted != Ok(Adopted::Placed) {
+            // The file stays where it was, so its writer can open it to write again, also
+            // when the entry's own mode is read-only.
+            let _ = set_mode(file.as_fd(), TEMPORARY_MODE);
         }
+        adopted
     }
 
     /// What `path` names now, never following a link. Claims and creates nothing. `None` when
@@ -776,7 +787,7 @@ fn sync(directory: BorrowedFd<'_>) {
 fn create(directory: BorrowedFd<'_>, name: &CStr) -> Result<File, Error> {
     let flags = libc::O_RDWR | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW;
     loop {
-        match open_at(directory, name, flags, 0o600) {
+        match open_at(directory, name, flags, TEMPORARY_MODE as libc::c_uint) {
             Ok(file) => return Ok(File::from(file)),
             Err(libc::EEXIST) => match unlink_at(directory, name, false) {
                 Ok(()) | Err(libc::ENOENT) => {}

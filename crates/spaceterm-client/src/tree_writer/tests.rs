@@ -754,3 +754,40 @@ fn a_file_on_another_filesystem_stays_unplaced_so_its_copy_can_take_the_entry() 
         b"content"
     );
 }
+
+#[test]
+fn a_read_only_file_that_was_not_moved_in_stays_writable_for_its_owner() {
+    let scratch = Scratch::new();
+    let root = scratch.directory("root");
+    let partials = scratch.directory("partials");
+    std::fs::write(root.join("taken"), b"old").unwrap();
+    std::fs::write(partials.join("p"), b"content").unwrap();
+    let file = File::options()
+        .read(true)
+        .write(true)
+        .open(partials.join("p"))
+        .unwrap();
+    let source = File::open(&partials).unwrap();
+    let mut writer = TreeWriter::open(&root).unwrap();
+    assert_eq!(
+        writer.adopt(
+            source.as_fd(),
+            c"p",
+            &file,
+            &path("taken"),
+            attributes(0o444),
+            IfExists::Refuse
+        ),
+        Ok(Adopted::Existed)
+    );
+    let mode = std::fs::metadata(partials.join("p"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o7777, 0o600);
+    // A retry opens it to continue writing.
+    File::options()
+        .write(true)
+        .open(partials.join("p"))
+        .unwrap();
+}
