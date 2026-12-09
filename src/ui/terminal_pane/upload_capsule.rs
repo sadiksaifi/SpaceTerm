@@ -26,6 +26,9 @@ const CANCEL: &str = "Cancel";
 const TRY_AGAIN: &str = "Try Again";
 const UPLOADED: &str = "Uploaded";
 const PREPARING: &str = "Preparing\u{2026}";
+/// The side inset, in points, of a capsule in a Pane too narrow for the regular one. The
+/// actions' own padding still keeps their labels clear of the edge.
+const NARROW_INSET: f32 = 2.0;
 
 /// "Uploading “hero.png”" for one dropped item, otherwise "Uploading 3 items".
 pub(crate) fn uploading_label(view: &UploadView) -> String {
@@ -119,6 +122,44 @@ fn fitting_details(
             size: false,
             rate: false,
         })
+}
+
+/// How a running capsule fits a narrow Pane once its label truncated away.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Narrowing {
+    /// The narrow side insets instead of the regular ones.
+    narrow: bool,
+    /// The percentage, or Preparing, still shows.
+    detail: bool,
+    /// Cancel moves under the ring.
+    stacked: bool,
+}
+
+/// The widest layout of a running capsule that fits `budget`: one row with regular insets,
+/// then narrow insets, then without the percentage, and last with Cancel under the ring.
+/// `row` is the width of a row with the given side inset and no label or detail.
+fn narrowing(
+    budget: f32,
+    regular: f32,
+    narrow: f32,
+    row: impl Fn(f32) -> f32,
+    detail: f32,
+) -> Narrowing {
+    let fits = |inset: f32, detail: f32| row(inset) + detail <= budget;
+    let layout = |narrow, detail, stacked| Narrowing {
+        narrow,
+        detail,
+        stacked,
+    };
+    if fits(regular, detail) {
+        layout(false, true, false)
+    } else if fits(narrow, detail) {
+        layout(true, true, false)
+    } else if fits(narrow, 0.0) {
+        layout(true, false, false)
+    } else {
+        layout(true, false, true)
+    }
 }
 
 type CapsuleAction = Rc<dyn Fn(&mut Window, &mut App)>;
@@ -224,7 +265,6 @@ impl UploadCapsule {
         let colors = &appearance.floating_colors;
         let gap = appearance.spacing(8.0);
         let detail_gap = appearance.spacing(6.0);
-        let inset = appearance.spacing(10.0);
         let label = uploading_label(&self.view);
         let label_width = self.measure(TextRole::Body, &label, window);
         let ring = ProgressRing::new(
@@ -242,14 +282,28 @@ impl UploadCapsule {
         .debug_selector(self.part("progress"));
         let ring_width = appearance.icons.metrics(IconRole::Status).glyph_size;
         let cancel_width = self.button_width(CANCEL, window);
-        let chrome =
-            inset * 2.0 + ring_width + gap * 3.0 + cancel_width + self.shell.hairline() * 2.0;
+        let hairlines = self.shell.hairline() * 2.0;
+        let percent = format!("{}%", self.view.percent());
+        // The percentage, or Preparing, is the last detail a narrow Pane gives up.
+        let essential = if self.view.state == UploadState::Preparing {
+            PREPARING
+        } else {
+            &percent
+        };
+        let fit = narrowing(
+            f32::from(self.max_width),
+            f32::from(appearance.spacing(10.0)),
+            f32::from(appearance.spacing(NARROW_INSET)),
+            |inset| f32::from(px(inset) * 2.0 + ring_width + gap * 3.0 + cancel_width + hairlines),
+            f32::from(detail_gap + self.measure(TextRole::Secondary, essential, window)),
+        );
+        let inset = appearance.spacing(if fit.narrow { NARROW_INSET } else { 10.0 });
+        let chrome = inset * 2.0 + ring_width + gap * 3.0 + cancel_width + hairlines;
         let budget = (self.max_width - chrome).max(px(0.0));
         let mut details: Vec<(SharedString, String)> = Vec::new();
-        if self.view.state == UploadState::Preparing {
+        if fit.detail && self.view.state == UploadState::Preparing {
             details.push((self.part("preparing"), PREPARING.to_owned()));
-        } else {
-            let percent = format!("{}%", self.view.percent());
+        } else if fit.detail {
             let size = format!(
                 "{} of {}",
                 format_bytes(self.view.bytes_done),
@@ -277,43 +331,61 @@ impl UploadCapsule {
         let details_width = details.iter().fold(px(0.0), |width, (_, text)| {
             width + detail_gap + self.measure(TextRole::Secondary, text, window)
         });
-        let width = (chrome + label_width + details_width).min(self.max_width);
+        let width = if fit.stacked {
+            self.max_width
+        } else {
+            (chrome + label_width + details_width).min(self.max_width)
+        };
         let on_cancel = self.on_cancel.clone();
         let label_selector = self.part("label");
         let cancel = self.part("cancel");
-        self.frame()
-            .w(width)
-            .px(inset)
-            .gap(gap)
-            .child(div().flex_none().child(ring))
+        let status = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .items_baseline()
+            .gap(detail_gap)
             .child(
                 div()
+                    .debug_selector(move || label_selector.to_string())
                     .min_w_0()
-                    .flex_1()
-                    .flex()
-                    .items_baseline()
-                    .gap(detail_gap)
-                    .child(
-                        div()
-                            .debug_selector(move || label_selector.to_string())
-                            .min_w_0()
-                            .truncate()
-                            .child(label),
-                    )
-                    .children(details.into_iter().map(|(selector, text)| {
-                        div()
-                            .debug_selector(move || selector.to_string())
-                            .flex_none()
-                            .chrome_text(appearance.typography.style(TextRole::Secondary))
-                            .text_color(gpui_color(colors.text_muted))
-                            .child(text)
-                    })),
+                    .truncate()
+                    .child(label),
             )
-            .child(
+            .children(details.into_iter().map(|(selector, text)| {
                 div()
+                    .debug_selector(move || selector.to_string())
                     .flex_none()
-                    .child(Self::action_button(cancel, CANCEL, on_cancel)),
-            )
+                    .chrome_text(appearance.typography.style(TextRole::Secondary))
+                    .text_color(gpui_color(colors.text_muted))
+                    .child(text)
+            }));
+        let cancel = div()
+            .flex_none()
+            .child(Self::action_button(cancel, CANCEL, on_cancel));
+        let frame = self.frame().w(width).px(inset).gap(gap);
+        if fit.stacked {
+            // The narrowest Pane: Cancel moves under the ring.
+            frame
+                .flex_col()
+                .items_end()
+                .py(appearance.spacing(4.0))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .gap(gap)
+                        .child(div().flex_none().child(ring))
+                        .child(status),
+                )
+                .child(cancel)
+        } else {
+            frame
+                .child(div().flex_none().child(ring))
+                .child(status)
+                .child(cancel)
+        }
     }
 
     fn render_failure(self, failure: UploadFailure, window: &Window) -> Frame {
@@ -323,20 +395,36 @@ impl UploadCapsule {
         let glyph = intent.glyph(appearance.capabilities.differentiate_without_color);
         let glyph_size = appearance.icons.metrics(IconRole::Status).glyph_size;
         let gap = appearance.spacing(8.0);
-        let inset = appearance.spacing(10.0);
+        let regular = appearance.spacing(10.0);
+        let hairlines = self.shell.hairline() * 2.0;
         let sentence = failure_sentence(failure);
-        let actions_width =
-            self.button_width(TRY_AGAIN, window) + self.button_width(CANCEL, window) + gap;
-        let chrome = inset * 2.0 + glyph_size + gap * 2.0 + self.shell.hairline() * 2.0;
+        let try_again_width = self.button_width(TRY_AGAIN, window);
+        let cancel_width = self.button_width(CANCEL, window);
+        let actions_width = try_again_width + cancel_width + gap;
+        let chrome = regular * 2.0 + glyph_size + gap * 2.0 + hairlines;
         let one_line = chrome + self.measure(TextRole::Body, sentence, window) + actions_width;
-        // A narrow Pane moves the actions under the sentence and lets the sentence wrap.
+        // A narrow Pane moves the actions under the sentence and lets the sentence wrap. A
+        // narrower one also stacks the actions, puts the glyph above the sentence and narrows
+        // the insets, and the capsule keeps at least the width of its widest action.
         let stacked = one_line > self.max_width;
-        let width = one_line.min(self.max_width);
+        let narrow = stacked && regular * 2.0 + actions_width + hairlines > self.max_width;
+        let inset = if narrow {
+            appearance.spacing(NARROW_INSET)
+        } else {
+            regular
+        };
+        let width = if narrow {
+            self.max_width
+                .max(inset * 2.0 + try_again_width.max(cancel_width) + hairlines)
+        } else {
+            one_line.min(self.max_width)
+        };
         let actions = div()
             .flex_none()
             .flex()
-            .items_center()
-            .gap(gap)
+            .when(narrow, |actions| actions.flex_col().items_end())
+            .when(!narrow, |actions| actions.items_center())
+            .gap(if narrow { px(0.0) } else { gap })
             .child(Self::action_button(
                 self.part("try-again"),
                 TRY_AGAIN,
@@ -353,8 +441,9 @@ impl UploadCapsule {
             .min_w_0()
             .flex_1()
             .flex()
+            .when(narrow, |message| message.flex_col())
             .items_start()
-            .gap(gap)
+            .gap(if narrow { appearance.spacing(4.0) } else { gap })
             .child(
                 div()
                     .debug_selector(move || format!("{glyph_selector}-{glyph:?}"))
@@ -365,12 +454,18 @@ impl UploadCapsule {
                 div()
                     .debug_selector(move || failure_selector.to_string())
                     .min_w_0()
-                    .flex_1()
+                    .when(narrow, |text| text.w_full())
+                    .when(!narrow, |text| text.flex_1())
                     .when(stacked, |text| text.whitespace_normal())
                     .when(!stacked, |text| text.truncate())
                     .child(sentence),
             );
-        let frame = self.frame().w(width).px(inset).gap(gap);
+        let frame = self
+            .frame()
+            .w(width)
+            .when(narrow, |frame| frame.max_w(width))
+            .px(inset)
+            .gap(gap);
         if stacked {
             frame
                 .flex_col()
@@ -511,6 +606,24 @@ mod tests {
             (UploadState::Done, 3, None, "Uploaded"),
         ] {
             assert_eq!(announcement(&view(state, items, name)), expected);
+        }
+    }
+
+    #[test]
+    fn a_narrower_pane_narrows_the_insets_then_drops_the_percentage_then_stacks_cancel() {
+        // A row is 50 wide without its insets, label and detail; the detail is 20.
+        let row = |inset: f32| inset * 2.0 + 50.0;
+        let (regular, narrow, detail) = (10.0, 2.0, 20.0);
+        for (budget, expected) in [
+            (90.0, (false, true, false)),
+            (89.0, (true, true, false)),
+            (74.0, (true, true, false)),
+            (73.0, (true, false, false)),
+            (54.0, (true, false, false)),
+            (53.0, (true, false, true)),
+        ] {
+            let fit = narrowing(budget, regular, narrow, row, detail);
+            assert_eq!((fit.narrow, fit.detail, fit.stacked), expected, "{budget}");
         }
     }
 

@@ -20,10 +20,12 @@ use crate::ui::terminal_pane::upload_capsule::UploadCapsule;
 
 const BACKDROP_PROBE_TEXT: &str =
     "Persistent floating probe. Compare the detail behind it with Blur off and on.";
-/// Upload stages: a typical Pane's width and a narrow Pane's, both a few rows tall.
+/// Upload stages: a typical Pane's width and a narrow Pane's, both a few rows tall, and the
+/// narrowest split Pane's, taller since its capsules stack.
 const UPLOAD_STAGE_WIDTH: f32 = 560.0;
 const UPLOAD_NARROW_STAGE_WIDTH: f32 = 300.0;
 const UPLOAD_STAGE_HEIGHT: f32 = 96.0;
+const UPLOAD_NARROWEST_STAGE_HEIGHT: f32 = 200.0;
 const SYNTHETIC_TEXT: &str =
     "SYNTHETIC 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ · fine text behind a floating surface · ";
 
@@ -231,6 +233,8 @@ impl FloatingSurfaces {
         cx: &mut Context<DeveloperWorkbench>,
     ) -> AnyElement {
         let appearance = &surface.chrome;
+        // The narrowest split Pane.
+        let narrowest = crate::ui::tab_view::minimum_pane_width(appearance);
         let running = UploadView {
             items: 3,
             done_items: 1,
@@ -298,9 +302,20 @@ impl FloatingSurfaces {
                 UploadView {
                     state: UploadState::Failed(UploadFailure::ConnectionLost),
                     bytes_per_second: 0,
-                    ..running
+                    ..running.clone()
                 },
                 UPLOAD_NARROW_STAGE_WIDTH,
+            ),
+            ("narrowest", "Narrowest", running.clone(), narrowest),
+            (
+                "narrowest-failed",
+                "Narrowest failure",
+                UploadView {
+                    state: UploadState::Failed(UploadFailure::ConnectionLost),
+                    bytes_per_second: 0,
+                    ..running
+                },
+                narrowest,
             ),
         ];
         let rows = states
@@ -330,7 +345,11 @@ impl FloatingSurfaces {
                     .debug_selector(move || format!("workbench-upload-stage-{key}"))
                     .relative()
                     .w(stage_width)
-                    .h(px(UPLOAD_STAGE_HEIGHT))
+                    .h(px(if key.starts_with("narrowest") {
+                        UPLOAD_NARROWEST_STAGE_HEIGHT
+                    } else {
+                        UPLOAD_STAGE_HEIGHT
+                    }))
                     .rounded(crate::ui::chrome_geometry::RadiusRole::Control.pixels())
                     .border_1()
                     .border_color(gpui_color(appearance.colors.border_variant))

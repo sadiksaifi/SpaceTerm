@@ -980,6 +980,16 @@ fn upload_capsules_rest_bottom_right_and_narrow_panes_keep_only_the_percentage(
             "workbench-upload-stage-narrow-failed",
             "workbench-upload-narrow-failed",
         ),
+        (
+            "narrowest",
+            "workbench-upload-stage-narrowest",
+            "workbench-upload-narrowest",
+        ),
+        (
+            "narrowest-failed",
+            "workbench-upload-stage-narrowest-failed",
+            "workbench-upload-narrowest-failed",
+        ),
     ] {
         let stage = cx
             .debug_bounds(stage)
@@ -987,8 +997,10 @@ fn upload_capsules_rest_bottom_right_and_narrow_panes_keep_only_the_percentage(
         let capsule = cx
             .debug_bounds(capsule)
             .unwrap_or_else(|| panic!("the {key} capsule was not rendered"));
+        // Try Again alone is wider than the narrowest Pane leaves a capsule, so that failure
+        // keeps the width of its widest action and may reach past the Pane's left edge.
         assert!(
-            stage.left() < capsule.left()
+            (key == "narrowest-failed" || stage.left() < capsule.left())
                 && capsule.right() < stage.right()
                 && stage.top() < capsule.top()
                 && capsule.bottom() < stage.bottom(),
@@ -1019,6 +1031,22 @@ fn upload_capsules_rest_bottom_right_and_narrow_panes_keep_only_the_percentage(
         ("workbench-upload-done-cancel", false),
     ] {
         assert_eq!(cx.debug_bounds(selector).is_some(), expected, "{selector}");
+    }
+
+    // In the narrowest split Pane every action and the ring stay inside the capsule.
+    for (capsule, part) in [
+        ("workbench-upload-narrowest", "cancel"),
+        ("workbench-upload-narrowest-failed", "try-again"),
+        ("workbench-upload-narrowest-failed", "cancel"),
+    ] {
+        let bounds = cx.debug_bounds(capsule).unwrap();
+        let part = cx
+            .debug_bounds(format!("{capsule}-{part}").leak())
+            .unwrap_or_else(|| panic!("{capsule} shows no {part}"));
+        assert!(
+            bounds.left() <= part.left() && part.right() <= bounds.right(),
+            "{part:?} inside {capsule} {bounds:?}"
+        );
     }
 
     // A narrow failure keeps its actions in the capsule by moving them under the sentence.
