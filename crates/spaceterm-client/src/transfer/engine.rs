@@ -565,20 +565,57 @@ impl<P> Run<P> {
         self.release(transfer);
     }
 
-    /// Asks SpaceTerm Core to drop `transfer`, waiting briefly.
-    fn release(&self, transfer: TransferId) {
-        let Some(link) = self.link.clone() else {
-            return;
-        };
-        link.unfollow(transfer);
-        let (sender, receiver) = channel();
-        link.request(
-            Request::Cancel { transfer },
-            Box::new(move |answer| {
-                let _ = sender.send(answer);
-            }),
-        );
-        let _ = receiver.recv_timeout(CANCEL_WAIT);
+    /// Asks SpaceTerm Core to drop `transfer`, for at most [`CANCEL_WAIT`]. A link that is
+    /// down or ends meanwhile is opened again within that time, so a cancel during a reconnect
+    /// still reaches SpaceTerm Core when the link returns soon. Otherwise its partial files
+    /// wait for their sweep.
+    fn release(&mut self, transfer: TransferId) {
+        let deadline = Instant::now() + CANCEL_WAIT;
+        let mut backoff = FIRST_BACKOFF;
+        loop {
+            let link = match self.link.clone() {
+                Some(link) => link,
+                None => match self.route.connect(deadline) {
+                    Ok(link) => {
+                        self.link = Some(Arc::clone(&link));
+                        link
+                    }
+                    Err(_) => {
+                        let left = deadline.saturating_duration_since(Instant::now());
+                        if left.is_zero() {
+                            return;
+                        }
+                        std::thread::sleep(backoff.min(left));
+                        backoff = (backoff * 2).min(MAX_BACKOFF);
+                        continue;
+                    }
+                },
+            };
+            link.unfollow(transfer);
+            let (sender, receiver) = channel();
+            link.request(
+                Request::Cancel { transfer },
+                Box::new(move |answer| {
+                    let _ = sender.send(answer);
+                }),
+            );
+            let left = deadline.saturating_duration_since(Instant::now());
+            match receiver.recv_timeout(left) {
+                Ok(Err(LinkFailure::Lost)) => {
+                    self.link = None;
+                    std::thread::sleep(backoff.min(left));
+                    backoff = (backoff * 2).min(MAX_BACKOFF);
+                }
+                Ok(Err(LinkFailure::Busy)) => {
+                    std::thread::sleep(BUSY_PAUSE.min(left));
+                }
+                // An answer, a link without transfers, or no answer in time.
+                Ok(Ok(_) | Err(LinkFailure::Unsupported)) | Err(_) => return,
+            }
+            if Instant::now() >= deadline {
+                return;
+            }
+        }
     }
 
     /// The transfer that an `Upload` or `Download` a stop interrupted opened after all, when

@@ -508,6 +508,37 @@ fn a_cancel_before_the_first_plan_still_releases_the_transfer_on_core() {
 }
 
 #[test]
+fn a_cancel_while_the_link_reconnects_still_reaches_core_when_the_link_returns() {
+    let core = Core::new();
+    let bytes = contents(18, 2 * 1024 * 1024);
+    core.state().faults.gate_after = Some(256 * 1024);
+    let source = MemorySource::new().file(0, "a.bin", bytes.clone());
+    let hash = blake3_hash(&bytes);
+    let transfer = transfers(&core, quick()).upload(Box::new(source), staging());
+    core.wait_for_gate();
+    // The link ends, and no new one comes up for now.
+    core.state().faults.refuse_connects = true;
+    core.release();
+    core.wait_until("the engine reconnects", |state| state.refused_connects > 0);
+    transfer.cancel();
+    let refused = core.state().refused_connects;
+    core.wait_until("the cancel waits for a link", |state| {
+        state.refused_connects > refused
+    });
+    core.state().faults.refuse_connects = false;
+    let events = events(&transfer);
+    assert_eq!(
+        events.last(),
+        Some(&TransferEvent::Failed(TransferError::Cancelled))
+    );
+    assert_eq!(
+        core.requests(|request| matches!(request, Request::Cancel { .. })),
+        1
+    );
+    assert!(!core.state().partials.contains_key(&hash));
+}
+
+#[test]
 fn cancel_discards_partials_on_core_and_detach_keeps_them() {
     for stop in [Stop::Cancel, Stop::Detach] {
         let core = Core::new();
