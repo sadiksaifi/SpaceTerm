@@ -76,7 +76,7 @@ A drop on a Remote Pane whose Core supports transfers uploads into that Pane's U
 
 A Pane may run several uploads at once. Dropped items that share a name upload as separate transfers, because one Staged Upload holds its items side by side. Closing the Pane cancels its uploads. [The Pane's upload module](../../src/ui/terminal_pane/uploads.rs) owns these rules.
 
-A progress capsule at the bottom right of the Pane shows the uploads together: count, size, percentage and rate, with Cancel, and Try Again after a failure. It appears only if an upload is still running 500 ms after the drop, hashing included, and once shown it stays at least 1 second. A failure shows it at once, Cancel dismisses it at once, and Try Again keeps it visible. Cancel cancels every upload of the Pane. Try Again starts each failed upload over: its files are read again, and the Core continues the ones it partly holds.
+A progress capsule at the bottom right of the Pane shows the uploads together: count, size, percentage and rate, with Cancel, and Try Again after a failure. It appears only if an upload is still running 500 ms after the drop, hashing included, and once shown it stays at least 1 second. After success it says so for 1 second before it leaves, also with Reduce Motion, which only drops the fade. A failure shows it at once, Cancel dismisses it at once, and Try Again keeps it visible. Cancel cancels every upload of the Pane. Try Again starts each failed upload over: its files are read again, and the Core continues the ones it partly holds.
 
 ## Compatibility
 

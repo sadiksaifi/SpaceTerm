@@ -8,6 +8,9 @@ use std::time::{Duration, Instant};
 pub(crate) const CAPSULE_SHOW_AFTER: Duration = Duration::from_millis(500);
 /// How long the capsule stays once it appears, unless the person cancels.
 pub(crate) const CAPSULE_MIN_VISIBLE: Duration = Duration::from_secs(1);
+/// How long a capsule that showed says the uploads succeeded before it leaves, also when motion
+/// is reduced and it leaves without a fade.
+pub(crate) const CAPSULE_SUCCESS_HOLD: Duration = Duration::from_secs(1);
 /// How long the capsule takes to fade out when motion is not reduced.
 pub(crate) const CAPSULE_EXIT: Duration = Duration::from_millis(200);
 
@@ -344,7 +347,8 @@ pub(crate) enum CapsuleVisibility {
 /// - The clock starts at the drop, so reading the files counts.
 /// - Work still running [`CAPSULE_SHOW_AFTER`] after the drop shows the capsule.
 /// - A failure shows it at once, so Try Again is reachable.
-/// - Once shown, it stays at least [`CAPSULE_MIN_VISIBLE`]; after success it says so until then.
+/// - Once shown, it stays at least [`CAPSULE_MIN_VISIBLE`], and after success it says so for
+///   [`CAPSULE_SUCCESS_HOLD`] before it fades.
 /// - Cancel removes it at once.
 /// - Work that starts again while it shows keeps it showing, with no new wait.
 #[derive(Clone, Copy, Debug)]
@@ -399,7 +403,7 @@ impl CapsuleTimer {
             (Activity::Running, None) => CapsuleVisibility::Hidden,
             (Activity::Running | Activity::Failed, _) => CapsuleVisibility::Visible,
             (Activity::Succeeded(at), Some(shown)) => {
-                let leave = (shown + CAPSULE_MIN_VISIBLE).max(at);
+                let leave = (shown + CAPSULE_MIN_VISIBLE).max(at + CAPSULE_SUCCESS_HOLD);
                 if now < leave {
                     CapsuleVisibility::Visible
                 } else if now < leave + self.exit {
@@ -416,7 +420,7 @@ impl CapsuleTimer {
         match (self.visibility(now), self.activity, self.shown_at(now)) {
             (CapsuleVisibility::Hidden, ..) => Some(self.started + CAPSULE_SHOW_AFTER),
             (CapsuleVisibility::Visible, Activity::Succeeded(at), Some(shown)) => {
-                Some((shown + CAPSULE_MIN_VISIBLE).max(at))
+                Some((shown + CAPSULE_MIN_VISIBLE).max(at + CAPSULE_SUCCESS_HOLD))
             }
             (CapsuleVisibility::Leaving { since }, ..) => Some(since + self.exit),
             _ => None,
@@ -479,25 +483,30 @@ mod tests {
                 &[(499, Hidden), (500, Visible), (5_000, Visible)],
             ),
             (
-                "success keeps it 1 s from showing, then it fades",
+                "success says so for 1 s, then it fades",
                 &[(700, Succeed)],
                 &[
                     (700, Visible),
-                    (1_499, Visible),
-                    (1_500, leaving(base, 1_500)),
-                    (1_699, leaving(base, 1_500)),
-                    (1_700, Finished),
+                    (1_699, Visible),
+                    (1_700, leaving(base, 1_700)),
+                    (1_899, leaving(base, 1_700)),
+                    (1_900, Finished),
                 ],
             ),
             (
-                "success after the minimum fades at once",
+                "success after the minimum still says so for 1 s",
                 &[(2_000, Succeed)],
-                &[(2_000, leaving(base, 2_000)), (2_200, Finished)],
+                &[
+                    (2_000, Visible),
+                    (2_999, Visible),
+                    (3_000, leaving(base, 3_000)),
+                    (3_200, Finished),
+                ],
             ),
             (
-                "an unobserved show still counts from 500 ms",
+                "an unobserved show still shows the success",
                 &[(1_200, Succeed)],
-                &[(1_200, Visible), (1_500, leaving(base, 1_500))],
+                &[(1_200, Visible), (2_200, leaving(base, 2_200))],
             ),
             (
                 "failure shows at once and stays",
@@ -515,13 +524,13 @@ mod tests {
                 &[(200, Finished), (600, Finished)],
             ),
             (
-                "try again while shown stays shown and keeps the first minimum",
+                "try again while shown stays shown",
                 &[(100, Fail), (200, Work), (300, Succeed)],
                 &[
                     (200, Visible),
                     (300, Visible),
-                    (1_099, Visible),
-                    (1_100, leaving(base, 1_100)),
+                    (1_299, Visible),
+                    (1_300, leaving(base, 1_300)),
                 ],
             ),
             (
@@ -531,8 +540,12 @@ mod tests {
             ),
             (
                 "a second drop while it fades shows it again",
-                &[(700, Succeed), (1_600, Work)],
-                &[(1_600, Visible), (9_000, Visible)],
+                &[(700, Succeed), (1_800, Work)],
+                &[
+                    (1_799, leaving(base, 1_700)),
+                    (1_800, Visible),
+                    (9_000, Visible),
+                ],
             ),
             (
                 "a drop after it finished starts a new clock",
@@ -567,13 +580,16 @@ mod tests {
         assert_eq!(timer.next_change(at(100)), Some(at(500)));
         assert_eq!(timer.next_change(at(600)), None);
         timer.succeeded(at(700));
-        assert_eq!(timer.next_change(at(700)), Some(at(1_500)));
-        assert_eq!(timer.next_change(at(1_500)), Some(at(1_700)));
-        assert_eq!(timer.next_change(at(1_700)), None);
+        assert_eq!(timer.next_change(at(700)), Some(at(1_700)));
+        assert_eq!(timer.next_change(at(1_700)), Some(at(1_900)));
+        assert_eq!(timer.next_change(at(1_900)), None);
 
+        // Reduced motion leaves without a fade, but a long upload still says it succeeded.
         let mut reduced = CapsuleTimer::start(base, Duration::ZERO);
-        reduced.succeeded(at(700));
-        assert_eq!(reduced.visibility(at(1_500)), Finished);
+        reduced.succeeded(at(3_000));
+        assert_eq!(reduced.visibility(at(3_000)), Visible);
+        assert_eq!(reduced.next_change(at(3_000)), Some(at(4_000)));
+        assert_eq!(reduced.visibility(at(4_000)), Finished);
     }
 
     #[test]
@@ -627,8 +643,8 @@ mod tests {
             (view.state, view.percent(), view.done_items),
             (UploadState::Done, 100, 3)
         );
-        assert_eq!(uploads.visibility(at(1_199)), Visible);
-        assert_eq!(uploads.visibility(at(1_400)), Finished);
+        assert_eq!(uploads.visibility(at(1_499)), Visible);
+        assert_eq!(uploads.visibility(at(1_700)), Finished);
 
         // A drop after everything finished starts a fresh batch without the finished uploads.
         uploads.begin(UploadId(3), vec!["c".into()], 10, at(2_000));
