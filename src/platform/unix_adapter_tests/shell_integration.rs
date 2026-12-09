@@ -217,11 +217,14 @@ fn zsh_loading_the_encoding_table_runs_a_debug_trap_once_for_it() {
 /// encoded exactly and in linear time.
 #[test]
 fn zsh_encodes_a_nul_byte_and_a_very_long_command_line() {
-    let long = "!".repeat(131_072);
+    // Zsh builds the field itself, as it does for a typed command line. Linux refuses to exec a
+    // single argument of 128 KiB or more.
+    let length = 131_072;
+    let long = "!".repeat(length);
     let began = std::time::Instant::now();
     let output = zsh_integration(
-        r#"builtin source -- "$1"; _spaceterm_before_command $'a\0b'; _spaceterm_before_command "$2""#,
-        &[&long],
+        r#"builtin source -- "$1"; _spaceterm_before_command $'a\0b'; _spaceterm_before_command "${(l:$2::!:)}""#,
+        &[&length.to_string()],
     );
     let elapsed = began.elapsed();
     let reports = osc_reports(&output.stdout);
