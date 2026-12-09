@@ -693,8 +693,9 @@ impl TransferHost {
         self.met.notify_all();
     }
 
-    /// Cancels the transfer `holder`: its data streams and worker stop at their next step, and
-    /// its partial files are discarded once its worker is free. Never waits on the filesystem.
+    /// Cancels the transfer `holder`: its data streams and worker stop at their next step, the
+    /// space it reserved is free at once, and its partial files are discarded once its worker
+    /// is free. Never waits on the filesystem.
     fn cancel(self: &Arc<Self>, holder: Holder) {
         let Some(transfer) = self.registry().transfers.get(&holder).cloned() else {
             return;
@@ -788,9 +789,12 @@ impl TransferHost {
             .space(directory)
             .map_err(|error| fs::classify(&error))?;
         let registry = self.registry();
+        // A cancelled transfer owes nothing from its `Cancelled` reply on, also while its
+        // worker has yet to close it.
         let owed: u64 = registry
             .transfers
             .values()
+            .filter(|open| !open.cancelled())
             .filter_map(|open| open.owed().get(&space.filesystem).copied())
             .sum();
         let needed = owed

@@ -21,8 +21,6 @@ use std::time::{Duration, UNIX_EPOCH};
 
 /// Staged files the host remembers.
 const MAX_REMEMBERED: usize = 4096;
-/// How deep a sweep follows the folders of a Staged Upload.
-const MAX_DEPTH: usize = 256;
 
 /// One top-level file in an owner's Upload Staging: its content and its name.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -159,8 +157,7 @@ pub(crate) fn remove_upload_staging(state: &std::path::Path) -> std::io::Result<
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    // The owner and Staged Upload folders lie above a staged tree.
-    fs::remove_tree_at(directory.as_fd(), c"uploads", MAX_DEPTH + 3)
+    fs::remove_tree_at(directory.as_fd(), c"uploads")
 }
 
 impl TransferHost {
@@ -196,7 +193,7 @@ impl TransferHost {
                 let old = UploadId::parse(upload)
                     .is_some_and(|id| id.created() + STAGED_RETENTION <= now);
                 if old && let Ok(name) = CString::new(upload.as_slice()) {
-                    let _ = fs::remove_tree_at(folder.as_fd(), &name, MAX_DEPTH);
+                    let _ = fs::remove_tree_at(folder.as_fd(), &name);
                 }
             }
             fs::sync(folder.as_fd());

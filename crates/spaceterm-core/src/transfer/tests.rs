@@ -1093,15 +1093,27 @@ fn an_upload_that_would_exhaust_the_disk_is_refused_counting_what_others_owe() {
     fixture
         .upload(&second, pane(2), vec![sized("less", 5 * megabyte, 4)])
         .unwrap();
-    // A cancelled transfer owes nothing.
+    // A cancelled transfer owes nothing from its reply on, also while its worker is busy.
+    let busy = fixture
+        .host
+        .registry()
+        .transfers
+        .get(&(first.client, held))
+        .cloned()
+        .unwrap();
+    let (free, blocked) = mpsc::channel::<()>();
+    fixture.host.submit(
+        &busy,
+        Box::new(move |_, _| {
+            let _ = blocked.recv_timeout(Duration::from_secs(20));
+        }),
+    );
     fixture
         .ask(&first, Request::Cancel { transfer: held })
         .unwrap();
-    eventually(|| {
-        fixture
-            .upload(&second, pane(2), vec![sized("more", 10 * megabyte, 3)])
-            .is_ok()
-    });
+    let more = fixture.upload(&second, pane(2), vec![sized("more", 10 * megabyte, 3)]);
+    free.send(()).unwrap();
+    assert!(more.is_ok(), "{:?}", more.err());
 
     // A destination on another filesystem needs room for the whole files.
     *fixture.space.others.lock().unwrap() = Space {
@@ -2108,4 +2120,85 @@ fn source_tokens_survive_a_restart_of_the_core() {
     };
     assert_eq!(after, before);
     restarted.stop();
+}
+
+#[test]
+fn a_commit_places_only_the_partial_it_verified() {
+    let fixture = Fixture::new();
+    let progressed = Arc::new(Progressed::default());
+    let client = Caller {
+        progress: Some(Arc::clone(&progressed) as _),
+        ..caller(1, 1)
+    };
+    let (first, second) = (content(43, 200_000), content(44, 300_000));
+    let (transfer, plans) = fixture
+        .upload(
+            &client,
+            pane(1),
+            vec![file("first", &first), file("second", &second)],
+        )
+        .unwrap();
+    fixture.send(&client, &plans[0], &first);
+    fixture.send(&client, &plans[1], &second);
+
+    let placing = fixture.host.placement.lock().unwrap();
+    std::thread::scope(|scope| {
+        let commit = scope.spawn(|| fixture.commit(&client, transfer));
+        // The second file's verification starts once the first one's is done.
+        eventually(|| {
+            progressed.0.lock().unwrap().iter().any(|progress| {
+                progress
+                    .entries
+                    .iter()
+                    .any(|entry| entry.entry == 1 && entry.phase == wire::Phase::Verifying)
+            })
+        });
+        // Another upload moves the verified partial away, and a third starts one anew under
+        // the same name.
+        let partial = fixture
+            .partials()
+            .into_iter()
+            .find(|name| name.ends_with(&format!("-{}", first.len())))
+            .unwrap();
+        let partial = fixture.uploads().join(".partial").join(partial);
+        std::fs::rename(&partial, fixture.scratch.0.join("moved")).unwrap();
+        std::fs::write(&partial, &first[..1_000]).unwrap();
+        drop(placing);
+
+        let committed = commit.join().unwrap().unwrap();
+        assert!(
+            matches!(committed.statuses[0], EntryStatus::Failed(_)),
+            "{:?}",
+            committed.statuses
+        );
+        assert!(committed.roots.is_empty());
+    });
+}
+
+#[test]
+fn a_staged_tree_of_any_depth_an_upload_accepts_expires() {
+    let fixture = Fixture::new();
+    let client = caller(1, 1);
+    let mut entries = Vec::new();
+    let mut nested = String::from("d");
+    for _ in 0..300 {
+        entries.push(directory(&nested, 0o755));
+        nested.push_str("/d");
+    }
+    let (transfer, _) = fixture.upload(&client, pane(1), entries).unwrap();
+    let committed = fixture.commit(&client, transfer).unwrap();
+    assert!(
+        committed
+            .statuses
+            .iter()
+            .all(|status| *status == EntryStatus::Placed)
+    );
+    let upload = local(&committed.roots[0].path)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+
+    fixture.advance(Duration::from_secs(7 * 86_400 + 1));
+    fixture.host.sweep();
+    assert!(!upload.exists(), "the expired Staged Upload stays");
 }

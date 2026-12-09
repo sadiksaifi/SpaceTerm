@@ -257,13 +257,15 @@ impl Partials {
         });
     }
 
-    /// Lets `holder` place the partial of `key`. `place` gets the directory and name of the
-    /// file, the open file, and whether the file may move away: no stream writes it, and no
-    /// transfer holds it but `holder` and those in `waiting`, whose connections ended. It runs
-    /// under the partial's lock, so no stream writes meanwhile.
+    /// Lets `holder` place the partial of `key`, which must still be the whole file of the
+    /// device and inode `verified`. `place` gets the directory and name of the file, the open
+    /// file, and whether the file may move away: no stream writes it, and no transfer holds
+    /// it but `holder` and those in `waiting`, whose connections ended. It runs under the
+    /// partial's lock, so no stream writes meanwhile.
     pub(super) fn take<T>(
         &self,
         key: PartialKey,
+        verified: (u64, u64),
         holder: Holder,
         waiting: &[Holder],
         place: impl FnOnce(BorrowedFd<'_>, &CString, &File, bool) -> (T, Taken),
@@ -271,6 +273,12 @@ impl Partials {
         self.with(key, |state, _| {
             let name = key.name();
             let file = self.open(&name, false)?;
+            let facts = fs::facts(file.as_fd())?;
+            if (facts.device, facts.inode) != verified || facts.size != key.size {
+                // Another upload moved the verified file away, and the name holds a file no
+                // commit checked.
+                return Err(io::ErrorKind::InvalidData.into());
+            }
             // A transfer whose connection ended only waits for its client. It gives the file
             // up to one that places it, and starts over should its client come back.
             let last = |state: &SlotState| {

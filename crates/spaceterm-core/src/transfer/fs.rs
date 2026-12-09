@@ -300,24 +300,66 @@ pub(super) fn touch(file: BorrowedFd<'_>, mtime: Mtime) -> io::Result<()> {
 }
 
 /// Removes everything below the directory `name` and then the directory, without following
-/// a link. Bounded by `depth`, so a tree planted to exhaust the stack is left behind. A
-/// directory an upload placed without write permission is made writable by its owner first.
-pub(super) fn remove_tree_at(
-    directory: BorrowedFd<'_>,
-    name: &CStr,
-    depth: usize,
-) -> io::Result<()> {
-    let facts = match facts_at(directory, name) {
-        Ok(facts) => facts,
+/// a link. A directory an upload placed without write permission is made writable by its
+/// owner first.
+///
+/// It walks the tree without recursion and holds one directory open at a time, so a tree of
+/// any depth goes in bounded stack and descriptors. It climbs back through `..`, and stops
+/// with an error when that is no longer the directory it came from.
+pub(super) fn remove_tree_at(directory: BorrowedFd<'_>, name: &CStr) -> io::Result<()> {
+    let top = match facts_at(directory, name) {
+        Ok(top) => top,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         Err(error) => return Err(error),
     };
-    if facts.kind != Kind::Directory {
+    if top.kind != Kind::Directory {
         return remove_at(directory, name, false);
     }
-    if depth == 0 {
-        return Err(io::ErrorKind::InvalidInput.into());
+    let mut current = open_writable(directory, name, &top)?;
+    // The directories from `name` down to `current`, each with its device and inode.
+    let mut path: Vec<(CString, (u64, u64))> = vec![(name.to_owned(), (top.device, top.inode))];
+    loop {
+        // In rounds, so a directory of any size needs only bounded memory.
+        let (batch, _) = names(current.as_fd(), 4096)?;
+        if batch.is_empty() {
+            let Some((emptied, _)) = path.pop() else {
+                return Ok(());
+            };
+            let Some((_, above)) = path.last() else {
+                return remove_at(directory, &emptied, true);
+            };
+            let parent = open_directory_at(current.as_fd(), c"..")?;
+            let climbed = facts(parent.as_fd())?;
+            if (climbed.device, climbed.inode) != *above {
+                return Err(io::ErrorKind::Other.into());
+            }
+            remove_at(parent.as_fd(), &emptied, true)?;
+            current = parent;
+            continue;
+        }
+        for child in batch {
+            let Ok(child) = CString::new(child) else {
+                continue;
+            };
+            let found = match facts_at(current.as_fd(), &child) {
+                Ok(found) => found,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if found.kind != Kind::Directory {
+                remove_at(current.as_fd(), &child, false)?;
+                continue;
+            }
+            current = open_writable(current.as_fd(), &child, &found)?;
+            path.push((child, (found.device, found.inode)));
+            break;
+        }
     }
+}
+
+/// Opens the directory `name`, whose facts are `facts`, and makes it writable and searchable
+/// by its owner.
+fn open_writable(directory: BorrowedFd<'_>, name: &CStr, facts: &Facts) -> io::Result<OwnedFd> {
     let opened = open_directory_at(directory, name)?;
     if facts.mode & 0o700 != 0o700 {
         // SAFETY: `opened` is an open descriptor.
@@ -325,20 +367,7 @@ pub(super) fn remove_tree_at(
             return Err(last());
         }
     }
-    loop {
-        // In rounds, so a directory of any size needs only bounded memory.
-        let (batch, more) = names(opened.as_fd(), 4096)?;
-        for child in &batch {
-            let Ok(child) = CString::new(child.as_slice()) else {
-                continue;
-            };
-            remove_tree_at(opened.as_fd(), &child, depth - 1)?;
-        }
-        if !more {
-            break;
-        }
-    }
-    remove_at(directory, name, true)
+    Ok(opened)
 }
 
 /// Reads `file` from `offset` into `into` until it is full or the file ends.

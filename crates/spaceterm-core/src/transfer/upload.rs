@@ -672,8 +672,8 @@ pub(super) fn receive(
 /// Verifies every entry of the upload, then places them, and answers with each entry's status.
 pub(super) fn commit(host: &Arc<TransferHost>, transfer: &Arc<Transfer>, reply: Reply) {
     let result = match verify(host, transfer) {
-        Ok(None) => place(host, transfer),
-        Ok(Some(statuses)) => Ok(wire::Committed {
+        Ok(Ok(verified)) => place(host, transfer, &verified),
+        Ok(Err(statuses)) => Ok(wire::Committed {
             roots: Vec::new(),
             statuses,
         }),
@@ -695,13 +695,16 @@ struct Unverified {
     stopped: Option<Error>,
 }
 
-/// Checks that every file has all its bytes and that they match its hash. `Some` holds the
-/// statuses of a commit that places nothing because an entry failed; the upload then stays
-/// open for fresh plans.
+/// The device and inode of each partial file a commit verified, by its key.
+type Verified = HashMap<PartialKey, (u64, u64)>;
+
+/// Checks that every file has all its bytes and that they match its hash, and returns the
+/// files it checked. `Err` holds the statuses of a commit that places nothing because an entry
+/// failed; the upload then stays open for fresh plans.
 fn verify(
     host: &TransferHost,
     transfer: &Arc<Transfer>,
-) -> Result<Option<Vec<EntryStatus>>, Error> {
+) -> Result<Result<Verified, Vec<EntryStatus>>, Error> {
     // A commit may overtake the last bytes of its own data streams, which send behind every
     // work frame. It waits for them while bytes still arrive, and gives up on an entry after
     // a whole wait without one. From then on new data streams are refused.
@@ -752,6 +755,7 @@ fn verify(
         files
     };
     let mut failures: HashMap<u32, Error> = HashMap::new();
+    let mut verified = Verified::new();
     for Unverified {
         entry,
         key,
@@ -773,12 +777,17 @@ fn verify(
                 other => other,
             })
         };
-        if let Err(error) = checked {
-            failures.insert(entry, error);
+        match checked {
+            Ok(identity) => {
+                verified.insert(key, identity);
+            }
+            Err(error) => {
+                failures.insert(entry, error);
+            }
         }
     }
     if failures.is_empty() {
-        return Ok(None);
+        return Ok(Ok(verified));
     }
     let mut state = transfer.state();
     let upload = upload(&mut state.body)?;
@@ -812,7 +821,7 @@ fn verify(
             statuses[entry as usize] = EntryStatus::Failed(*error);
         }
     }
-    Ok(Some(statuses))
+    Ok(Err(statuses))
 }
 
 /// Lets an upload whose commit stopped before placing take data streams again.
@@ -832,17 +841,18 @@ fn set_phase(host: &TransferHost, transfer: &Transfer, entry: u32, phase: Phase)
     host.progressed(transfer, entry);
 }
 
-/// Whether the partial file of `key` is whole and has the hash its name promises.
-/// [`Error::Unavailable`] when bytes are missing, and [`Error::IntegrityFailed`], after
-/// discarding the file, when they are wrong.
+/// Whether the partial file of `key` is whole and has the hash its name promises, and the
+/// device and inode of the file it checked. [`Error::Unavailable`] when bytes are missing, and
+/// [`Error::IntegrityFailed`], after discarding the file, when they are wrong.
 fn check(
     host: &TransferHost,
     transfer: &Transfer,
     key: PartialKey,
     hashed: Option<(bool, u64)>,
-) -> Result<(), Error> {
+) -> Result<(u64, u64), Error> {
     let file = host.partials.read(key).map_err(|_| Error::Unavailable)?;
-    let length = file.metadata().map_err(|_| Error::Unavailable)?.len();
+    let facts = fs::facts(file.as_fd()).map_err(|_| Error::Unavailable)?;
+    let length = facts.size;
     if length < key.size {
         return Err(Error::Unavailable);
     }
@@ -854,7 +864,7 @@ fn check(
         _ => length == key.size && hash(&file, key.size, transfer)? == key.digest,
     };
     if matches {
-        Ok(())
+        Ok((facts.device, facts.inode))
     } else {
         host.partials.discard_corrupt(key);
         Err(Error::IntegrityFailed)
@@ -905,8 +915,13 @@ enum PlacingKind {
     Copied(Attributes, PartialKey, MachinePath),
 }
 
-/// Places every entry in manifest order, closes the upload and remembers its outcome.
-fn place(host: &Arc<TransferHost>, transfer: &Arc<Transfer>) -> Result<wire::Committed, Error> {
+/// Places every entry in manifest order, closes the upload and remembers its outcome. A file
+/// comes only from the partial file `verified` names.
+fn place(
+    host: &Arc<TransferHost>,
+    transfer: &Arc<Transfer>,
+    verified: &Verified,
+) -> Result<wire::Committed, Error> {
     let (entries, target, filesystems) = {
         let mut state = transfer.state();
         let upload = upload(&mut state.body)?;
@@ -1024,17 +1039,20 @@ fn place(host: &Arc<TransferHost>, transfer: &Arc<Transfer>) -> Result<wire::Com
             PlacingKind::Empty(attributes) => TempName::random()
                 .and_then(|name| writer.stage(&entry.path, name, Reuse::Fresh))
                 .and_then(|staged| writer.place(staged, *attributes, if_exists)),
-            PlacingKind::Partial(attributes, key, last) => place_file(
-                host,
-                transfer,
-                writer,
-                &entry.path,
-                *attributes,
-                *key,
-                *last,
-                cross,
-                if_exists,
-            ),
+            PlacingKind::Partial(attributes, key, last) => match verified.get(key) {
+                Some(identity) => place_file(
+                    host,
+                    transfer,
+                    writer,
+                    &entry.path,
+                    *attributes,
+                    (*key, *identity),
+                    *last,
+                    cross,
+                    if_exists,
+                ),
+                None => Err(Error::Unavailable),
+            },
             PlacingKind::Copied(attributes, key, path) => sweep::open_staged(host, path)
                 .map_err(|_| Error::Unavailable)
                 .and_then(|source| {
@@ -1146,8 +1164,9 @@ fn stage_folder(
     Err(Error::Unavailable)
 }
 
-/// Places one file from its partial: moved when this is the partial's last use and it may
-/// leave, copied otherwise.
+/// Places one file from its partial, the file of the device and inode `identity` that the
+/// commit verified: moved when this is the partial's last use and it may leave, copied
+/// otherwise.
 #[allow(clippy::too_many_arguments, reason = "one file's whole placement")]
 fn place_file(
     host: &TransferHost,
@@ -1155,7 +1174,7 @@ fn place_file(
     writer: &mut TreeWriter,
     path: &EntryPath,
     attributes: Attributes,
-    key: PartialKey,
+    (key, identity): (PartialKey, (u64, u64)),
     last: bool,
     cross: bool,
     if_exists: IfExists,
@@ -1164,6 +1183,7 @@ fn place_file(
     host.partials
         .take(
             key,
+            identity,
             transfer.holder,
             &waiting,
             |directory, name, file, sole| {
