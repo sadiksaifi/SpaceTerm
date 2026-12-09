@@ -625,6 +625,26 @@ mod tests {
     }
 
     #[test]
+    fn a_download_to_a_file_followed_by_slash_dot_is_refused_and_leaves_the_file() {
+        let dir = TestDir::new("run-slash-dot");
+        let report = dir.path().join("report");
+        std::fs::write(&report, b"keep").unwrap();
+        let mut machine = Machine::new(
+            &[("/remote/new", PathKind::NotDirectory)],
+            vec![Step::Send(Event::Finished)],
+        );
+        let refused = copy(
+            dir.path(),
+            &[":/remote/new", "report/."],
+            &mut machine,
+            None,
+        );
+        assert_eq!(refused.unwrap_err().code, Code::NotADirectory);
+        assert!(machine.seen.borrow().started.is_none());
+        assert_eq!(std::fs::read(&report).unwrap(), b"keep");
+    }
+
+    #[test]
     fn sigint_cancels_and_reports_what_settled() {
         let dir = TestDir::new("run-interrupt");
         files(&dir);

@@ -4,7 +4,7 @@
 //! - An existing folder DEST takes every source inside it, under the source's own name.
 //! - Otherwise DEST names the copy of its one source, and DEST's folder must exist. `-r a b`
 //!   with `b` missing so creates `b`.
-//! - A DEST ending in `/` must be an existing folder.
+//! - A DEST ending in `/` or `/.` must be an existing folder.
 //!
 //! A source ending in `/` keeps its own name, so it copies the folder itself, as scp does.
 use super::operand::usage;
@@ -69,7 +69,9 @@ pub fn plan(sources: &[Root<'_>], destination: &Destination<'_>) -> Result<Plan,
     let [source] = sources else {
         return Err(not_a_directory());
     };
-    if destination.path.as_os_str().as_bytes().ends_with(b"/")
+    let bytes = destination.path.as_os_str().as_bytes();
+    if bytes.ends_with(b"/")
+        || bytes.ends_with(b"/.")
         || (destination.kind == PathKind::NotDirectory && source.directory)
     {
         return Err(not_a_directory());
@@ -213,6 +215,32 @@ mod tests {
                 File,
                 None,
                 Err(Code::NotADirectory),
+            ),
+            // Below a file nothing exists, so `f.txt/.` probes as missing. It still names a
+            // folder, never `f.txt` itself.
+            (
+                "over file/.",
+                &[file("a")],
+                "/srv/f.txt/.",
+                Missing,
+                Some(Dir),
+                Err(Code::NotADirectory),
+            ),
+            (
+                "missing/.",
+                &[file("a")],
+                "/srv/new/.",
+                Missing,
+                Some(Dir),
+                Err(Code::NotADirectory),
+            ),
+            (
+                "into folder/.",
+                &[file("a.png")],
+                "/srv/p/.",
+                Dir,
+                None,
+                Ok(("/srv/p", &["a.png"])),
             ),
             (
                 "folder over file",
