@@ -812,10 +812,9 @@ fn create(directory: BorrowedFd<'_>, name: &CStr) -> Result<File, Error> {
             Ok(file) => return Ok(File::from(file)),
             Err(libc::EEXIST) => match resume(directory, name) {
                 Ok(Some(file)) => {
-                    lock(&file)?;
-                    file.set_len(0)
-                        .map_err(|error| classify(error.raw_os_error().unwrap_or(0)))?;
-                    return Ok(file);
+                    if let Some(file) = empty_own(directory, name, file)? {
+                        return Ok(file);
+                    }
                 }
                 _ => match unlink_at(directory, name, false) {
                     Ok(()) | Err(libc::ENOENT) => {}
@@ -825,6 +824,21 @@ fn create(directory: BorrowedFd<'_>, name: &CStr) -> Result<File, Error> {
             Err(code) => return Err(classify(code)),
         }
     }
+}
+
+/// Locks and empties `file`, a writer's own temporary file that [`resume`] opened as `name`.
+/// `None`, with nothing changed, when the name no longer holds the file by the time the lock
+/// is taken: its writer placed it meanwhile, and it may be a destination now.
+fn empty_own(directory: BorrowedFd<'_>, name: &CStr, file: File) -> Result<Option<File>, Error> {
+    lock(&file)?;
+    let named = file_identity(&file).is_some_and(|own| identity_at(directory, name) == Some(own));
+    let single = file.metadata().is_ok_and(|metadata| metadata.nlink() == 1);
+    if !named || !single {
+        return Ok(None);
+    }
+    file.set_len(0)
+        .map_err(|error| classify(error.raw_os_error().unwrap_or(0)))?;
+    Ok(Some(file))
 }
 
 /// The device and inode of the open `file`.

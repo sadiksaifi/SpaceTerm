@@ -839,3 +839,24 @@ fn placing_refuses_a_temporary_name_that_no_longer_names_the_written_file() {
         "the other file stays"
     );
 }
+
+#[test]
+fn a_temporary_file_published_before_its_lock_was_taken_is_never_emptied() {
+    let scratch = Scratch::new();
+    let root = scratch.directory("root");
+    let temp = root.join(".spaceterm-0404040404040404.part");
+    std::fs::write(&temp, b"published").unwrap();
+    let directory = OwnedFd::from(File::open(&root).unwrap());
+    let name = TempName::from_bytes([4; 8]).file_name();
+    // A second writer opens the first writer's temporary file, and the first places it
+    // before the second takes the lock.
+    let opened = resume(directory.as_fd(), &name).unwrap().unwrap();
+    std::fs::rename(&temp, root.join("dest")).unwrap();
+
+    assert!(
+        empty_own(directory.as_fd(), &name, opened)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(std::fs::read(root.join("dest")).unwrap(), b"published");
+}
