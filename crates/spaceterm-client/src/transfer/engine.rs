@@ -312,6 +312,24 @@ impl<P> Run<P> {
     /// reconnect window, and past [`Error::UploadInProgress`] within the policy. SpaceTerm
     /// Core's other refusals come back as they are.
     pub(super) fn call(&mut self, request: Request) -> Result<Result<Reply, Error>, Halt> {
+        self.call_with(request, true)
+            .map(|answer| answer.expect("a repeated request is answered"))
+    }
+
+    /// [`Self::call`] for a request that must not repeat once SpaceTerm Core may have applied
+    /// it: `None` when the link was lost before its answer.
+    pub(super) fn call_once(
+        &mut self,
+        request: Request,
+    ) -> Result<Option<Result<Reply, Error>>, Halt> {
+        self.call_with(request, false)
+    }
+
+    fn call_with(
+        &mut self,
+        request: Request,
+        repeat: bool,
+    ) -> Result<Option<Result<Reply, Error>>, Halt> {
         let mut busy = Backoff::new(self.policy.in_progress_for);
         loop {
             let seq = self.send(request.clone())?;
@@ -324,9 +342,14 @@ impl<P> Run<P> {
                 }
                 Ok(result) => {
                     self.lost_since = None;
-                    return Ok(result);
+                    return Ok(Some(result));
                 }
-                Err(LinkFailure::Lost) => self.lost()?,
+                Err(LinkFailure::Lost) => {
+                    self.lost()?;
+                    if !repeat {
+                        return Ok(None);
+                    }
+                }
                 Err(LinkFailure::Busy) => self.pause(BUSY_PAUSE)?,
                 Err(LinkFailure::Unsupported) => {
                     return Err(Halt::Failed(TransferError::Unsupported));

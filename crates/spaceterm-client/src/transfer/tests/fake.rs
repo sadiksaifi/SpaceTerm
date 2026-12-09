@@ -40,6 +40,8 @@ pub(super) struct Faults {
     pub(super) restart_on_drop: bool,
     /// Commit once, then lose its reply with the link.
     pub(super) lose_commit_reply: bool,
+    /// Apply one `Append`, then lose its reply with the link.
+    pub(super) lose_append_reply: bool,
     /// The first upload of these entries arrives corrupted.
     pub(super) corrupt_once: HashSet<u32>,
     /// Every upload of these entries arrives corrupted.
@@ -65,6 +67,8 @@ struct Serving {
 struct Open {
     destination: Destination,
     entries: Vec<Entry>,
+    /// More of the manifest may follow in `Append` requests.
+    more: bool,
     stopped: HashMap<u32, Error>,
     committed: Option<Committed>,
 }
@@ -215,6 +219,7 @@ impl Core {
                     Open {
                         destination: upload.destination,
                         entries: upload.entries,
+                        more: upload.more,
                         stopped: HashMap::new(),
                         committed: None,
                     },
@@ -223,13 +228,29 @@ impl Core {
                 Ok(Reply::Planned { transfer, plans })
             }
             Request::Append {
-                transfer, entries, ..
+                transfer,
+                entries,
+                more,
             } => match state.transfers.get_mut(&transfer) {
+                // Like SpaceTerm Core, a closed manifest or a repeated path is no manifest.
+                Some(open)
+                    if !open.more
+                        || entries
+                            .iter()
+                            .any(|entry| open.entries.iter().any(|had| had.path == entry.path)) =>
+                {
+                    Err(Error::InvalidEntry)
+                }
                 Some(open) => {
                     let start = open.entries.len();
                     open.entries.extend(entries);
+                    open.more = more;
                     let end = open.entries.len();
                     let plans = Self::plans(&mut state, transfer, start..end);
+                    if std::mem::take(&mut state.faults.lose_append_reply) {
+                        state.epoch += 1;
+                        return Err(LinkFailure::Lost);
+                    }
                     Ok(Reply::Planned { transfer, plans })
                 }
                 None => Err(Error::NotFound),

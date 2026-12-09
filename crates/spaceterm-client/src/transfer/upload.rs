@@ -7,7 +7,8 @@
 //!   plans say where each file continues and why its stream stopped.
 //! - A lost link reconnects within [`super::ResumePolicy::reconnect_for`] and `Resume`s;
 //!   `NotFound`, as after SpaceTerm Core restarted, opens the upload again, and its partial
-//!   files still resume by digest.
+//!   files still resume by digest. So does an `Append` whose reply was lost, since repeating
+//!   it could add its entries twice.
 //! - A `Commit` that verifies but cannot place answers with what failed and keeps the upload
 //!   open. A file whose hash failed is sent again once, and missing bytes are sent again a few
 //!   times. Any other failure is final.
@@ -338,7 +339,7 @@ impl Upload {
     }
 
     /// Opens the upload with its whole manifest. `None` when SpaceTerm Core forgot the
-    /// transfer between requests.
+    /// transfer between requests, or may have applied an `Append` whose reply was lost.
     fn open(&mut self, run: &mut Run<MachinePath>) -> Result<Option<Vec<EntryPlan>>, Halt> {
         run.phase(TransferPhase::Preparing);
         let mut plans = Vec::new();
@@ -359,7 +360,14 @@ impl Upload {
                     more,
                 },
             };
-            match run.call(request)? {
+            let answer = match transfer {
+                None => run.call(request)?,
+                Some(_) => match run.call_once(request)? {
+                    Some(answer) => answer,
+                    None => return Ok(None),
+                },
+            };
+            match answer {
                 Ok(Reply::Planned {
                     transfer: opened,
                     plans: chunk,

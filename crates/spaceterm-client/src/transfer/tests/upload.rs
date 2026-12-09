@@ -193,6 +193,36 @@ fn upload_splits_a_large_manifest_into_append_requests_that_each_fit_one_request
 }
 
 #[test]
+fn upload_opens_again_after_the_reply_to_an_applied_append_was_lost() {
+    let core = Core::new();
+    core.state().faults.lose_append_reply = true;
+    let name = "n".repeat(240);
+    let paths = (0..3000)
+        .map(|index| &*format!("tree/{index:05}{name}").leak())
+        .collect::<Vec<&'static str>>();
+    let mut source =
+        MemorySource::new()
+            .directory(0, "tree")
+            .file(0, "tree/data.bin", contents(11, 64 * 1024));
+    for path in &paths {
+        source = source.symlink(0, path, &[b'x'; 200]);
+    }
+    let transfer = transfers(&core, quick()).upload(Box::new(source), staging());
+    let events = events(&transfer);
+    assert!(
+        finished(&events)
+            .entries
+            .iter()
+            .all(|entry| entry.status == EntryStatus::Placed)
+    );
+    assert_eq!(
+        core.requests(|request| matches!(request, Request::Upload(_))),
+        2
+    );
+    assert_eq!(core.state().received[&1], 64 * 1024, "no byte sent twice");
+}
+
+#[test]
 fn upload_refuses_what_core_cannot_take_before_opening() {
     let source = || {
         MemorySource::new()
