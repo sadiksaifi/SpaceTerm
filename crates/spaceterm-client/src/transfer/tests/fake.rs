@@ -36,7 +36,8 @@ pub(super) fn blake3_hash(bytes: &[u8]) -> Hash {
 pub(super) struct Faults {
     /// End the link once this many upload bytes arrived in total.
     pub(super) drop_link_after: Option<u64>,
-    /// Ending the link also forgets every transfer, like a Core restart. Partials stay.
+    /// Ending the link also forgets every transfer, upload or download, like a Core restart.
+    /// Partials stay.
     pub(super) restart_on_drop: bool,
     /// Commit once, then lose its reply with the link.
     pub(super) lose_commit_reply: bool,
@@ -506,7 +507,16 @@ impl DataPaths for Data {
         if state.epoch != self.epoch {
             return Err(DataError::Lost);
         }
-        let &(transfer, entry) = state.tokens.get(&header.stream).ok_or(DataError::Lost)?;
+        // Like SpaceTerm Core, a stream for a token it does not know waits for a `Pull` that
+        // never serves it, and then ends without a byte.
+        let Some(&(transfer, entry)) = state.tokens.get(&header.stream) else {
+            return Ok(Box::new(Served {
+                core: Arc::clone(&self.core),
+                epoch: self.epoch,
+                rest: Vec::new(),
+                position: 0,
+            }));
+        };
         let mut bytes = state.downloads[&transfer].entries[entry as usize].1.clone();
         if state.faults.serve_corrupt_once.remove(&entry) && !bytes.is_empty() {
             let last = bytes.len() - 1;
@@ -651,6 +661,10 @@ impl DownloadStream for Served {
         {
             state.faults.drop_download_after = None;
             state.epoch += 1;
+            if state.faults.restart_on_drop {
+                state.downloads.clear();
+                state.tokens.clear();
+            }
         }
         Ok(count)
     }

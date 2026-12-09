@@ -7,8 +7,10 @@
 //! SpaceTerm Core never waits for a client that is still reading. A mismatch starts that file
 //! over once. A lost link reconnects within [`super::ResumePolicy::reconnect_for`] and pulls
 //! again from the bytes written, and so does a data stream that ended early, a few times in a
-//! row without a byte. Placement stops at the first failure. The finished download is released
-//! with `Cancel`.
+//! row without a byte. A download SpaceTerm Core forgot, as after a restart, asks for its
+//! manifest again and pulls on from the bytes written while every entry and its source token
+//! stay the same; otherwise the file fails with `source_changed`. Placement stops at the first
+//! failure. The finished download is released with `Cancel`.
 use super::engine::{CHUNK, Halt, Msg, Run, WorkerEvent, core_error, retry_busy, summary};
 use super::route::{Answer, DataPaths, LinkFailure};
 use super::sink::{DownloadSink, SinkFile, SinkPlaced, SinkPlan};
@@ -36,6 +38,8 @@ const STREAM_BUSY_FOR: Duration = Duration::from_secs(10);
 const INTEGRITY_RESTARTS: u8 = 1;
 /// How long the engine waits before pulling again through a busy link.
 const BUSY_PAUSE: Duration = Duration::from_millis(50);
+/// How often a download asks for its manifest again after SpaceTerm Core forgot it.
+const MAX_REOPENS: u8 = 3;
 
 pub(super) fn run(
     run: &mut Run<PathBuf>,
@@ -111,6 +115,10 @@ fn download(
     let plans = sink.prepare(&manifest).map_err(TransferError::Sink)?;
     let mut pulls = Pulls {
         transfer,
+        paths: &paths,
+        recurse,
+        streams: streams(&manifest),
+        reopens: 0,
         manifest: &manifest,
         statuses: vec![EntryStatus::NotPlaced; manifest.len()],
         queue: VecDeque::new(),
@@ -162,6 +170,46 @@ fn download(
     Ok(summary(&run.board, &pulls.statuses))
 }
 
+/// The stream token of each file entry of `manifest`, by entry.
+fn streams(manifest: &[SourceEntry]) -> Vec<StreamToken> {
+    manifest
+        .iter()
+        .map(|entry| match entry.kind {
+            SourceKind::File { stream, .. } => stream,
+            _ => StreamToken([0; 16]),
+        })
+        .collect()
+}
+
+/// Whether `fresh` names the same entries as `manifest`, and each file the same source, so a
+/// partial written for one continues for the other. Only stream tokens may differ.
+fn same_sources(manifest: &[SourceEntry], fresh: &[SourceEntry]) -> bool {
+    manifest.len() == fresh.len()
+        && manifest.iter().zip(fresh).all(|(old, new)| {
+            old.root == new.root
+                && old.path == new.path
+                && match (&old.kind, &new.kind) {
+                    (
+                        SourceKind::File {
+                            size,
+                            mode,
+                            mtime,
+                            source,
+                            ..
+                        },
+                        SourceKind::File {
+                            size: new_size,
+                            mode: new_mode,
+                            mtime: new_mtime,
+                            source: new_source,
+                            ..
+                        },
+                    ) => (size, mode, mtime, source) == (new_size, new_mode, new_mtime, new_source),
+                    (old, new) => old == new,
+                }
+        })
+}
+
 fn status(placed: SinkPlaced) -> EntryStatus {
     match placed {
         SinkPlaced::Placed => EntryStatus::Placed,
@@ -171,7 +219,14 @@ fn status(placed: SinkPlaced) -> EntryStatus {
 
 /// The files still to pull, and the pulls under way.
 struct Pulls<'a> {
+    /// The download SpaceTerm Core knows now.
     transfer: TransferId,
+    paths: &'a [MachinePath],
+    recurse: bool,
+    /// Each file's stream token in `transfer`, by entry.
+    streams: Vec<StreamToken>,
+    /// How often the manifest was asked for again.
+    reopens: u8,
     manifest: &'a [SourceEntry],
     statuses: Vec<EntryStatus>,
     /// Files to pull and the offset each starts from.
@@ -189,6 +244,8 @@ struct Pulls<'a> {
 
 struct Pending {
     attempt: u64,
+    /// The download whose stream token the pull's worker waits on.
+    transfer: TransferId,
     offset: u64,
     /// The `Pull`, once the worker was ready for it.
     seq: Option<u64>,
@@ -207,7 +264,8 @@ impl Pending {
     /// the same partial file.
     fn settled(&self) -> bool {
         match (&self.answer, &self.pulled) {
-            (Some(Ok(Err(error))), None) => !passing(*error),
+            // A forgotten download pulls again too.
+            (Some(Ok(Err(error))), None) => !passing(*error) && *error != Error::NotFound,
             (Some(_), Some(_)) => true,
             (None, Some(_)) => self.seq.is_none(),
             _ => false,
@@ -218,7 +276,7 @@ impl Pending {
 impl Pulls<'_> {
     fn file(&self, entry: u32) -> (u64, StreamToken) {
         match self.manifest[entry as usize].kind {
-            SourceKind::File { size, stream, .. } => (size, stream),
+            SourceKind::File { size, .. } => (size, self.streams[entry as usize]),
             _ => unreachable!("only files are pulled"),
         }
     }
@@ -257,14 +315,14 @@ impl Pulls<'_> {
                     generation,
                     event: WorkerEvent::Ready { entry },
                 }) => {
-                    if let Some(offset) = self
+                    if let Some((transfer, offset)) = self
                         .pending
                         .get(&entry)
                         .filter(|p| p.attempt == generation && p.seq.is_none())
-                        .map(|p| p.offset)
+                        .map(|p| (p.transfer, p.offset))
                     {
                         let seq = run.send(Request::Pull {
-                            transfer: self.transfer,
+                            transfer,
                             entry,
                             offset,
                         })?;
@@ -353,6 +411,7 @@ impl Pulls<'_> {
             entry,
             Pending {
                 attempt: self.attempts,
+                transfer: self.transfer,
                 offset,
                 seq: None,
                 answer: None,
@@ -377,6 +436,9 @@ impl Pulls<'_> {
         let written = pending.pulled.as_ref().map_or(0, |pulled| pulled.written);
         let resume_at = pending.offset + written;
         match (pending.answer, pending.pulled) {
+            (Some(Ok(Err(Error::NotFound))), _) => {
+                self.forgotten(run, entry, resume_at, pending.transfer)?;
+            }
             (Some(Ok(Err(error))), _) if !passing(error) => self.fail(entry, error),
             (Some(Err(LinkFailure::Unsupported)), _) => {
                 return Err(TransferError::Unsupported.into());
@@ -415,6 +477,54 @@ impl Pulls<'_> {
             ) => self.again(run, entry, resume_at, written, Error::Unavailable)?,
             (Some(Ok(Ok(_))), _) | (None, _) => self.fail(entry, Error::Unavailable),
         }
+        Ok(())
+    }
+
+    /// SpaceTerm Core forgot the download `transfer` that `entry` was pulled from, as after a
+    /// restart. Asks for the manifest again, once for every entry that finds it forgotten, and
+    /// queues `entry` to pull again from `resume_at` when every source stayed the same.
+    fn forgotten(
+        &mut self,
+        run: &mut Run<PathBuf>,
+        entry: u32,
+        resume_at: u64,
+        transfer: TransferId,
+    ) -> Result<(), Halt> {
+        if transfer == self.transfer {
+            self.reopens += 1;
+            if self.reopens > MAX_REOPENS {
+                self.fail(entry, Error::NotFound);
+                return Ok(());
+            }
+            let download = Request::Download(super::Download {
+                paths: self.paths.to_vec(),
+                recurse: self.recurse,
+            });
+            match run.call(download)? {
+                Ok(Reply::Manifest { transfer, entries })
+                    if same_sources(self.manifest, &entries) =>
+                {
+                    self.transfer = transfer;
+                    self.streams = streams(&entries);
+                    run.transfer = Some(transfer);
+                }
+                Ok(Reply::Manifest { transfer, .. }) => {
+                    // The download that changed holds nothing worth keeping on SpaceTerm Core.
+                    run.transfer = Some(transfer);
+                    self.fail(entry, Error::SourceChanged);
+                    return Ok(());
+                }
+                Ok(_) => {
+                    self.fail(entry, Error::Unavailable);
+                    return Ok(());
+                }
+                Err(error) => {
+                    self.fail(entry, error);
+                    return Ok(());
+                }
+            }
+        }
+        self.queue.push_front((entry, resume_at));
         Ok(())
     }
 

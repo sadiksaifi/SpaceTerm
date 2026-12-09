@@ -221,6 +221,40 @@ fn download_reconnects_and_pulls_from_the_bytes_written_after_the_link_drops() {
 }
 
 #[test]
+fn download_asks_for_its_manifest_again_after_core_forgot_it_and_pulls_on_from_its_partial() {
+    let core = Core::new();
+    let bytes = contents(28, 1024 * 1024);
+    serve(
+        &core,
+        "/srv/big.bin",
+        vec![(None, FakeKind::File(bytes.clone()))],
+    );
+    {
+        let mut state = core.state();
+        state.faults.drop_download_after = Some(400 * 1024);
+        state.faults.restart_on_drop = true;
+    }
+    let scratch = Scratch::new();
+    finished(&download(
+        &core,
+        quick(),
+        &["/srv/big.bin"],
+        &scratch.0,
+        &["big.bin"],
+    ));
+    assert_eq!(std::fs::read(scratch.path("big.bin")).unwrap(), bytes);
+    assert_eq!(
+        core.state().served_total,
+        bytes.len() as u64,
+        "no byte served twice"
+    );
+    assert_eq!(
+        core.requests(|request| matches!(request, Request::Download(_))),
+        2
+    );
+}
+
+#[test]
 fn download_starts_a_file_over_once_after_a_hash_mismatch() {
     let core = Core::new();
     let bytes = contents(24, 300 * 1024);
