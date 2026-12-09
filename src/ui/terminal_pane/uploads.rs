@@ -20,6 +20,9 @@ use spaceterm_ui::ControlMotion;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
+/// The warning a drop of too many items shows in place of the upload capsule.
+const DROP_LIMIT: &str = "Drop up to 256 files at a time.";
+
 /// One transfer a drop started.
 pub(super) struct UploadTransfer {
     id: UploadId,
@@ -73,10 +76,14 @@ impl TerminalPane {
             return;
         };
         if paths.len() > crate::terminal::native_services::file_insertion::MAX_FILE_ITEMS {
-            self.status = Some("Drop up to 256 files at a time.".to_owned());
+            self.status = Some(DROP_LIMIT.to_owned());
             self.status_intent = StatusIntent::Warning;
             cx.notify();
             return;
+        }
+        // The warning would hide the capsule of this drop and its Cancel.
+        if self.status.as_deref() == Some(DROP_LIMIT) {
+            self.status = None;
         }
         let now = Instant::now();
         let exit = if cx.try_global::<ControlMotion>() == Some(&ControlMotion::Reduced) {

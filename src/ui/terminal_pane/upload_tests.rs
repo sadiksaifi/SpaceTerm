@@ -510,3 +510,27 @@ fn one_drop_pastes_every_path_together_in_drop_order_once_all_its_transfers_plac
     until(cx, "the drop pastes again", |_| pastes(&records).len() == 2);
     assert_eq!(pastes(&records), [expected, expected]);
 }
+
+#[gpui::test]
+fn a_drop_after_one_of_too_many_items_clears_the_warning_so_its_capsule_shows(
+    cx: &mut TestAppContext,
+) {
+    let machine = Arc::new(Machine::default());
+    machine.hold_commits();
+    let (pane, cx, _records) = remote_pane(cx, Some(&machine));
+    let too_many = (0..257)
+        .map(|index| PathBuf::from(format!("/nowhere/{index}")))
+        .collect::<Vec<_>>();
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    for (paths, warned) in [(&too_many, true), (&paths, false)] {
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.upload_dropped_file_paths(paths, window, cx)
+            });
+        });
+        cx.run_until_parked();
+        assert_eq!(pane.read_with(cx, |pane, _| pane.status.is_some()), warned);
+    }
+    assert!(pane.read_with(cx, |pane, _| !pane.upload_transfers.is_empty()));
+    machine.release_commits();
+}
