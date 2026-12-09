@@ -43,8 +43,20 @@ pub(super) struct Faults {
     pub(super) lose_commit_reply: bool,
     /// Apply one `Append`, then lose its reply with the link.
     pub(super) lose_append_reply: bool,
-    /// Commit once, and hold its reply until [`Core::release_commit_reply`].
+    /// Commit once, and hold its reply until [`Core::release_held_reply`].
     pub(super) hold_commit_reply: bool,
+    /// Open one upload, and hold its reply until [`Core::release_held_reply`].
+    pub(super) hold_upload_reply: bool,
+    /// Lose the link once when a `Commit` arrives, before it applies, and refuse to connect
+    /// from then on.
+    pub(super) lose_commit_unapplied: bool,
+    /// Refuse to connect while set.
+    pub(super) refuse_connects: bool,
+    /// Forget every download once, right after answering a `Download`, like a Core restart
+    /// before the first `Pull`.
+    pub(super) forget_download_once: bool,
+    /// Hold the replies of this many `Pull` requests until [`Core::release_held_pulls`].
+    pub(super) hold_pull_replies: usize,
     /// The first upload of these entries arrives corrupted.
     pub(super) corrupt_once: HashSet<u32>,
     /// Every upload of these entries arrives corrupted.
@@ -99,8 +111,12 @@ pub(super) struct State {
     /// Download trees by requested path.
     pub(super) trees: HashMap<Vec<u8>, Vec<(Option<&'static str>, FakeKind)>>,
     followers: HashMap<TransferId, Arc<ProgressSink>>,
-    /// A commit's reply that waits, and its answer.
-    pub(super) held_commit: Option<(ReplySink, Answer)>,
+    /// A reply that waits, and its answer.
+    pub(super) held_reply: Option<(ReplySink, Answer)>,
+    /// `Pull` replies that wait, and their answers.
+    pub(super) held_pulls: Vec<(ReplySink, Answer)>,
+    /// Connections refused while [`Faults::refuse_connects`] was set.
+    pub(super) refused_connects: usize,
 }
 
 /// A download entry the fake serves.
@@ -148,10 +164,18 @@ impl Core {
         self.changed.notify_all();
     }
 
-    /// Sends the reply of the commit that waits.
-    pub(super) fn release_commit_reply(&self) {
-        let held = self.state().held_commit.take();
+    /// Sends the reply that waits.
+    pub(super) fn release_held_reply(&self) {
+        let held = self.state().held_reply.take();
         if let Some((reply, answer)) = held {
+            reply(answer);
+        }
+    }
+
+    /// Sends the `Pull` replies that wait, in the order their requests came.
+    pub(super) fn release_held_pulls(&self) {
+        let held = std::mem::take(&mut self.state().held_pulls);
+        for (reply, answer) in held {
             reply(answer);
         }
     }
@@ -287,6 +311,11 @@ impl Core {
                 None => Err(Error::NotFound),
             },
             Request::Commit { transfer } => {
+                if std::mem::take(&mut state.faults.lose_commit_unapplied) {
+                    state.faults.refuse_connects = true;
+                    state.epoch += 1;
+                    return Err(LinkFailure::Lost);
+                }
                 let committed = match Self::commit(&mut state, transfer) {
                     Ok(committed) => committed,
                     Err(error) => return Ok(Err(error)),
@@ -308,7 +337,14 @@ impl Core {
                 state.downloads.remove(&transfer);
                 Ok(Reply::Cancelled)
             }
-            Request::Download(download) => Self::download(&mut state, download),
+            Request::Download(download) => {
+                let manifest = Self::download(&mut state, download);
+                if std::mem::take(&mut state.faults.forget_download_once) {
+                    state.downloads.clear();
+                    state.tokens.clear();
+                }
+                manifest
+            }
             Request::Pull {
                 transfer,
                 entry,
@@ -468,7 +504,13 @@ struct Route(Arc<Core>);
 
 impl TransferRoute for Route {
     fn connect(&self, _deadline: Instant) -> Result<Arc<dyn TransferLink>, CoreError> {
-        let epoch = self.0.state().epoch;
+        let mut state = self.0.state();
+        if state.faults.refuse_connects {
+            state.refused_connects += 1;
+            return Err(CoreError::ServiceUnavailable);
+        }
+        let epoch = state.epoch;
+        drop(state);
         Ok(Arc::new(Link {
             core: Arc::clone(&self.0),
             epoch,
@@ -484,10 +526,19 @@ struct Link {
 impl TransferLink for Link {
     fn request(&self, request: Request, reply: ReplySink) {
         let commit = matches!(request, Request::Commit { .. });
+        let upload = matches!(request, Request::Upload(_));
+        let pull = matches!(request, Request::Pull { .. });
         let answer = self.core.answer(self.epoch, request);
         let mut state = self.core.state();
-        if commit && std::mem::take(&mut state.faults.hold_commit_reply) {
-            state.held_commit = Some((reply, answer));
+        if (commit && std::mem::take(&mut state.faults.hold_commit_reply))
+            || (upload && std::mem::take(&mut state.faults.hold_upload_reply))
+        {
+            state.held_reply = Some((reply, answer));
+            return;
+        }
+        if pull && state.faults.hold_pull_replies > 0 {
+            state.faults.hold_pull_replies -= 1;
+            state.held_pulls.push((reply, answer));
             return;
         }
         drop(state);

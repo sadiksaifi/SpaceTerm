@@ -220,6 +220,18 @@ fn upload_opens_again_after_the_reply_to_an_applied_append_was_lost() {
         2
     );
     assert_eq!(core.state().received[&1], 64 * 1024, "no byte sent twice");
+    // The superseded transfer lets go of what it reserved before the new one opens.
+    let opening = core
+        .state()
+        .requests
+        .iter()
+        .filter_map(|request| match request {
+            Request::Upload(_) => Some("upload"),
+            Request::Cancel { .. } => Some("cancel"),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(opening[..3], ["upload", "cancel", "upload"]);
 }
 
 #[test]
@@ -390,7 +402,7 @@ fn a_cancel_while_the_commit_runs_waits_for_its_outcome_and_reports_what_was_pla
     core.state().faults.hold_commit_reply = true;
     let source = MemorySource::new().file(0, "a.bin", contents(12, 10 * 1024));
     let transfer = transfers(&core, quick()).upload(Box::new(source), staging());
-    core.wait_until("the commit runs", |state| state.held_commit.is_some());
+    core.wait_until("the commit runs", |state| state.held_reply.is_some());
     transfer.cancel();
     core.wait_until("Core hears of the cancel", |state| {
         state
@@ -398,10 +410,65 @@ fn a_cancel_while_the_commit_runs_waits_for_its_outcome_and_reports_what_was_pla
             .iter()
             .any(|request| matches!(request, Request::Cancel { .. }))
     });
-    core.release_commit_reply();
+    core.release_held_reply();
     let events = events(&transfer);
     assert_eq!(placed(&events), [(0, b"/staging/a.bin".to_vec())]);
     finished(&events);
+}
+
+#[test]
+fn a_cancel_while_the_commit_reconnects_reaches_core_before_the_commit_again() {
+    let core = Core::new();
+    core.state().faults.lose_commit_unapplied = true;
+    let source = MemorySource::new().file(0, "a.bin", contents(15, 10 * 1024));
+    let transfer = transfers(&core, quick()).upload(Box::new(source), staging());
+    core.wait_until("the commit waits for a new link", |state| {
+        state.refused_connects > 0
+    });
+    transfer.cancel();
+    // The cancel arrives while there is no link to tell.
+    std::thread::sleep(Duration::from_millis(50));
+    core.state().faults.refuse_connects = false;
+    let events = events(&transfer);
+    assert_eq!(
+        events.last(),
+        Some(&TransferEvent::Failed(TransferError::Cancelled))
+    );
+    assert!(placed(&events).is_empty());
+    assert!(core.state().placed.is_empty(), "Core placed nothing");
+    let state = core.state();
+    let after_loss = state
+        .requests
+        .iter()
+        .skip_while(|request| !matches!(request, Request::Commit { .. }))
+        .skip(1)
+        .find(|request| matches!(request, Request::Commit { .. } | Request::Cancel { .. }));
+    assert!(
+        matches!(after_loss, Some(Request::Cancel { .. })),
+        "the cancel goes first on the new link"
+    );
+}
+
+#[test]
+fn a_cancel_before_the_first_plan_still_releases_the_transfer_on_core() {
+    let core = Core::new();
+    core.state().faults.hold_upload_reply = true;
+    let source = MemorySource::new().file(0, "a.bin", contents(16, 10 * 1024));
+    let transfer = transfers(&core, quick()).upload(Box::new(source), staging());
+    core.wait_until("Core opened the upload", |state| state.held_reply.is_some());
+    transfer.cancel();
+    // The engine stops before the late reply names the transfer.
+    std::thread::sleep(Duration::from_millis(50));
+    core.release_held_reply();
+    let events = events(&transfer);
+    assert_eq!(
+        events.last(),
+        Some(&TransferEvent::Failed(TransferError::Cancelled))
+    );
+    assert_eq!(
+        core.requests(|request| matches!(request, Request::Cancel { .. })),
+        1
+    );
 }
 
 #[test]

@@ -364,9 +364,16 @@ impl Upload {
             };
             let answer = match transfer {
                 None => run.call(request)?,
-                Some(_) => match run.call_once(request)? {
+                Some(superseded) => match run.call_once(request)? {
                     Some(answer) => answer,
-                    None => return Ok(None),
+                    None => {
+                        // The transfer opens again. This one goes first, so the space it
+                        // reserved is free for its replacement.
+                        let _ = run.call(Request::Cancel {
+                            transfer: superseded,
+                        })?;
+                        return Ok(None);
+                    }
                 },
             };
             match answer {

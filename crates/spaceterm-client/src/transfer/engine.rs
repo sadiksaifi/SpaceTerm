@@ -139,6 +139,7 @@ pub(super) fn spawn<P: Send + 'static>(
         board: Board::default(),
         settling: false,
         cancel_sent: false,
+        opening: None,
     };
     let spawned = std::thread::Builder::new()
         .name("spaceterm-transfer".into())
@@ -208,6 +209,9 @@ pub(super) struct Run<P> {
     settling: bool,
     /// SpaceTerm Core was told to cancel the transfer.
     cancel_sent: bool,
+    /// The `Upload` or `Download` whose answer the engine waits for, kept when a stop ends
+    /// the wait, so the transfer it opens is still cancelled.
+    opening: Option<u64>,
 }
 
 impl<P> Run<P> {
@@ -340,8 +344,18 @@ impl<P> Run<P> {
     ) -> Result<Option<Result<Reply, Error>>, Halt> {
         let mut busy = Backoff::new(self.policy.in_progress_for);
         loop {
+            self.check()?;
+            self.link()?;
+            // A cancel that came while there was no link goes before the request again.
+            if self.settling && self.control.stopped() == Some(Stop::Cancel) && !self.cancel_sent {
+                self.send_cancel();
+            }
             let seq = self.send(request.clone())?;
-            match self.wait(seq)? {
+            self.opening =
+                matches!(request, Request::Upload(_) | Request::Download(_)).then_some(seq);
+            let answer = self.wait(seq)?;
+            self.opening = None;
+            match answer {
                 Ok(Err(Error::UploadInProgress)) => {
                     let pause = busy
                         .next()
@@ -386,7 +400,8 @@ impl<P> Run<P> {
         link.request(Request::Cancel { transfer }, Box::new(|_| {}));
     }
 
-    /// Waits for the answer to `seq`, handling progress and keeping worker reports for later.
+    /// Waits for the answer to `seq`, handling progress and keeping worker reports and the
+    /// answers to other requests, such as parallel pulls, for later.
     fn wait(&mut self, seq: u64) -> Result<Answer, Halt> {
         loop {
             match self.receive(None)? {
@@ -394,7 +409,7 @@ impl<P> Run<P> {
                     seq: answered,
                     answer,
                 }) if answered == seq => return Ok(answer),
-                Some(Msg::Reply { .. }) | None => {}
+                None => {}
                 Some(msg) => self.deferred.push_back(msg),
             }
         }
@@ -468,12 +483,20 @@ impl<P> Run<P> {
     /// Asks SpaceTerm Core to drop the transfer, waiting briefly. A finished download is
     /// released the same way.
     pub(super) fn cancel_on_core(&mut self) {
-        let (Some(transfer), Some(link)) = (self.transfer, self.link.clone()) else {
+        let Some(transfer) = self.transfer else {
             return;
         };
         if self.cancel_sent {
             return;
         }
+        self.release(transfer);
+    }
+
+    /// Asks SpaceTerm Core to drop `transfer`, waiting briefly.
+    fn release(&self, transfer: TransferId) {
+        let Some(link) = self.link.clone() else {
+            return;
+        };
         link.unfollow(transfer);
         let (sender, receiver) = channel();
         link.request(
@@ -485,6 +508,38 @@ impl<P> Run<P> {
         let _ = receiver.recv_timeout(CANCEL_WAIT);
     }
 
+    /// The transfer that an `Upload` or `Download` a stop interrupted opened after all, when
+    /// its answer arrives within [`CANCEL_WAIT`].
+    fn late_opened(&mut self) -> Option<TransferId> {
+        let seq = self.opening.take()?;
+        let opened = |answer: Answer| match answer {
+            Ok(Ok(Reply::Planned { transfer, .. } | Reply::Manifest { transfer, .. })) => {
+                Some(transfer)
+            }
+            _ => None,
+        };
+        let mut deferred = std::mem::take(&mut self.deferred);
+        if let Some(index) = deferred
+            .iter()
+            .position(|msg| matches!(msg, Msg::Reply { seq: answered, .. } if *answered == seq))
+            && let Some(Msg::Reply { answer, .. }) = deferred.remove(index)
+        {
+            return opened(answer);
+        }
+        let deadline = Instant::now() + CANCEL_WAIT;
+        loop {
+            let remaining = deadline.saturating_duration_since(Instant::now());
+            match self.messages.recv_timeout(remaining) {
+                Ok(Msg::Reply {
+                    seq: answered,
+                    answer,
+                }) if answered == seq => return opened(answer),
+                Ok(_) => {}
+                Err(_) => return None,
+            }
+        }
+    }
+
     fn settle(&mut self, outcome: Result<TransferSummary, Halt>) {
         if !matches!(outcome, Err(Halt::Stopped(Stop::Detach))) {
             self.report(true);
@@ -493,7 +548,11 @@ impl<P> Run<P> {
             Ok(summary) => self.emit(TransferEvent::Finished(summary)),
             Err(Halt::Failed(error)) => self.emit(TransferEvent::Failed(error)),
             Err(Halt::Stopped(Stop::Cancel)) => {
+                let late = self.late_opened();
                 self.cancel_on_core();
+                if let Some(late) = late.filter(|late| Some(*late) != self.transfer) {
+                    self.release(late);
+                }
                 self.emit(TransferEvent::Failed(TransferError::Cancelled));
             }
             Err(Halt::Stopped(Stop::Detach)) => {}

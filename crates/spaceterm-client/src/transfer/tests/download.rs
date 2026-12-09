@@ -255,6 +255,41 @@ fn download_asks_for_its_manifest_again_after_core_forgot_it_and_pulls_on_from_i
 }
 
 #[test]
+fn a_core_restart_with_two_pulls_in_flight_pulls_both_on() {
+    let core = Core::new();
+    let (one, two) = (contents(29, 1024 * 1024), contents(30, 1024 * 1024));
+    serve(
+        &core,
+        "/srv/pair",
+        vec![
+            (None, FakeKind::Directory),
+            (Some("one.bin"), FakeKind::File(one.clone())),
+            (Some("two.bin"), FakeKind::File(two.clone())),
+        ],
+    );
+    // Core forgets the download before both files pull, and both refusals arrive together.
+    {
+        let mut state = core.state();
+        state.faults.forget_download_once = true;
+        state.faults.hold_pull_replies = 2;
+    }
+    let scratch = Scratch::new();
+    let sink = FsDownloadSink::new(scratch.0.clone(), vec!["pair".into()], IfExists::Replace);
+    let transfer = Transfers::new(core.route(), quick()).download(
+        vec![MachinePath(b"/srv/pair".to_vec())],
+        true,
+        Box::new(sink),
+    );
+    core.wait_until("both pulls wait for their replies", |state| {
+        state.held_pulls.len() == 2
+    });
+    core.release_held_pulls();
+    finished(&events(&transfer));
+    assert_eq!(std::fs::read(scratch.path("pair/one.bin")).unwrap(), one);
+    assert_eq!(std::fs::read(scratch.path("pair/two.bin")).unwrap(), two);
+}
+
+#[test]
 fn download_starts_a_file_over_once_after_a_hash_mismatch() {
     let core = Core::new();
     let bytes = contents(24, 300 * 1024);
