@@ -477,6 +477,9 @@ fn a_retry_resumes_from_the_last_durable_byte_from_another_client() {
         std::fs::read(local(&committed.roots[0].path)).unwrap(),
         bytes
     );
+    // The transfer whose connection ended only waited, so the file moved into place and no
+    // second copy stays behind for a day.
+    assert!(fixture.partials().is_empty());
 }
 
 #[test]

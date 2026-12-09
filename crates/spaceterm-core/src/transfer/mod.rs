@@ -721,6 +721,16 @@ impl TransferHost {
         }
     }
 
+    /// The transfers whose connections ended, which wait for their clients.
+    fn waiting(&self) -> Vec<Holder> {
+        let transfers: Vec<Arc<Transfer>> = self.registry().transfers.values().cloned().collect();
+        transfers
+            .iter()
+            .filter(|transfer| transfer.state().orphaned.is_some())
+            .map(|transfer| transfer.holder)
+            .collect()
+    }
+
     /// Whether a transfer of a live connection is open, which counts as activity of this Core.
     pub(crate) fn active(&self) -> bool {
         let transfers: Vec<Arc<Transfer>> = self.registry().transfers.values().cloned().collect();

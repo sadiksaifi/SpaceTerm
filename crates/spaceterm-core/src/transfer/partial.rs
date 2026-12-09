@@ -235,18 +235,29 @@ impl Partials {
     }
 
     /// Lets `holder` place the partial of `key`. `place` gets the directory and name of the
-    /// file, the open file, and whether `holder` is its sole holder, so the file may move
-    /// away; it runs under the partial's lock, so no stream writes meanwhile.
+    /// file, the open file, and whether the file may move away: no stream writes it, and no
+    /// transfer holds it but `holder` and those in `waiting`, whose connections ended. It runs
+    /// under the partial's lock, so no stream writes meanwhile.
     pub(super) fn take<T>(
         &self,
         key: PartialKey,
         holder: Holder,
+        waiting: &[Holder],
         place: impl FnOnce(BorrowedFd<'_>, &CString, &File, bool) -> (T, Taken),
     ) -> io::Result<T> {
         self.with(key, |state, _| {
             let name = key.name();
             let file = self.open(&name, false)?;
-            let sole = state.holders == [holder] && state.writer.is_none();
+            // A transfer whose connection ended only waits for its client. It gives the file
+            // up to one that places it, and starts over should its client come back.
+            let last = |state: &SlotState| {
+                state.writer.is_none()
+                    && state
+                        .holders
+                        .iter()
+                        .all(|held| *held == holder || waiting.contains(held))
+            };
+            let sole = last(state);
             let (result, taken) = place(self.directory(), &name, &file, sole);
             match taken {
                 Taken::Moved => {
@@ -256,7 +267,8 @@ impl Partials {
                 }
                 Taken::Released => {
                     state.holders.retain(|held| *held != holder);
-                    if state.holders.is_empty() && state.writer.is_none() {
+                    if last(state) {
+                        state.holders.clear();
                         state.generation += 1;
                         let _ = fs::remove_at(self.directory(), &name, false);
                         fs::sync(self.directory());
@@ -268,8 +280,6 @@ impl Partials {
         })
     }
 
-    /// Removes every partial that no transfer holds or writes and that `expired` says is old
-    /// by its modification time.
     pub(super) fn sweep(&self, expired: impl Fn(Mtime) -> bool) {
         loop {
             // In rounds, so a directory of any size needs only bounded memory. Removing names

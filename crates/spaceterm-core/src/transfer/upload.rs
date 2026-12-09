@@ -1137,26 +1137,32 @@ fn place_file(
     cross: bool,
     if_exists: IfExists,
 ) -> Result<Placed, Error> {
+    let waiting = host.waiting();
     host.partials
-        .take(key, transfer.holder, |directory, name, file, sole| {
-            if last && sole && !cross {
-                match writer.adopt(directory, name, file, path, attributes, if_exists) {
-                    Ok(Adopted::Placed) => return (Ok(Placed::Placed), Taken::Moved),
-                    // The file it would have become stays elsewhere, so its bytes are done.
-                    Ok(Adopted::Existed) => return (Ok(Placed::Existed), Taken::Released),
-                    Ok(Adopted::CrossDevice) => {}
-                    Err(error) => return (Err(error), Taken::Kept),
+        .take(
+            key,
+            transfer.holder,
+            &waiting,
+            |directory, name, file, sole| {
+                if last && sole && !cross {
+                    match writer.adopt(directory, name, file, path, attributes, if_exists) {
+                        Ok(Adopted::Placed) => return (Ok(Placed::Placed), Taken::Moved),
+                        // The file it would have become stays elsewhere, so its bytes are done.
+                        Ok(Adopted::Existed) => return (Ok(Placed::Existed), Taken::Released),
+                        Ok(Adopted::CrossDevice) => {}
+                        Err(error) => return (Err(error), Taken::Kept),
+                    }
                 }
-            }
-            let copied = copy(
-                host, transfer, writer, path, attributes, key, file, if_exists,
-            );
-            let taken = match (&copied, last) {
-                (Ok(_), true) => Taken::Released,
-                _ => Taken::Kept,
-            };
-            (copied, taken)
-        })
+                let copied = copy(
+                    host, transfer, writer, path, attributes, key, file, if_exists,
+                );
+                let taken = match (&copied, last) {
+                    (Ok(_), true) => Taken::Released,
+                    _ => Taken::Kept,
+                };
+                (copied, taken)
+            },
+        )
         .unwrap_or_else(|error| Err(fs::classify(&error)))
 }
 
