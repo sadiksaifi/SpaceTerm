@@ -300,7 +300,8 @@ pub(super) fn touch(file: BorrowedFd<'_>, mtime: Mtime) -> io::Result<()> {
 }
 
 /// Removes everything below the directory `name` and then the directory, without following
-/// a link. Bounded by `depth`, so a tree planted to exhaust the stack is left behind.
+/// a link. Bounded by `depth`, so a tree planted to exhaust the stack is left behind. A
+/// directory an upload placed without write permission is made writable by its owner first.
 pub(super) fn remove_tree_at(
     directory: BorrowedFd<'_>,
     name: &CStr,
@@ -318,6 +319,12 @@ pub(super) fn remove_tree_at(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let opened = open_directory_at(directory, name)?;
+    if facts.mode & 0o700 != 0o700 {
+        // SAFETY: `opened` is an open descriptor.
+        if unsafe { libc::fchmod(opened.as_raw_fd(), (facts.mode | 0o700) as libc::mode_t) } != 0 {
+            return Err(last());
+        }
+    }
     loop {
         // In rounds, so a directory of any size needs only bounded memory.
         let (batch, more) = names(opened.as_fd(), 4096)?;

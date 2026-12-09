@@ -1416,6 +1416,37 @@ fn sweeps_remove_staged_uploads_after_seven_days_and_idle_partials_after_one() {
 }
 
 #[test]
+fn a_staged_folder_without_write_permission_still_expires() {
+    let fixture = Fixture::new();
+    let client = caller(1, 1);
+    let bytes = content(42, 100);
+    let (transfer, plans) = fixture
+        .upload(
+            &client,
+            pane(1),
+            vec![directory("kept", 0o555), file("kept/f", &bytes)],
+        )
+        .unwrap();
+    fixture.send(&client, &plans[0], &bytes);
+    let committed = fixture.commit(&client, transfer).unwrap();
+    let folder = local(&committed.roots[0].path);
+    assert_eq!(
+        std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777,
+        0o555
+    );
+
+    fixture.advance(Duration::from_secs(7 * 86_400 + 1));
+    fixture.host.sweep();
+    let upload = folder.parent().unwrap();
+    let left = upload.exists();
+    if left {
+        // Let the scratch directory go.
+        let _ = std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o755));
+    }
+    assert!(!left, "the expired Staged Upload stays");
+}
+
+#[test]
 fn repeating_a_commit_returns_the_same_outcome() {
     let fixture = Fixture::new();
     let client = caller(1, 1);
