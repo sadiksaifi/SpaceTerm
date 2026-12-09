@@ -136,7 +136,15 @@ impl CopyBackend for Machine {
                 let capabilities = self
                     .transfers
                     .capabilities(self.deadline)
-                    .map_err(failure)?;
+                    .map_err(|error| match error {
+                        // No link or no reply by the deadline is the deadline's, as for reads.
+                        TransferError::Disconnected | TransferError::Route(_)
+                            if Instant::now() >= self.deadline =>
+                        {
+                            Failure::new(Code::Timeout)
+                        }
+                        error => failure(error),
+                    })?;
                 self.capabilities.insert(capabilities)
             }
         };

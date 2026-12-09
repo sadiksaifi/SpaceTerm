@@ -591,3 +591,46 @@ fn cp_is_unsupported_against_a_core_whose_connection_selected_work_3_1() {
         Code::Unsupported
     );
 }
+
+/// A route whose link takes requests and never answers them.
+#[derive(Default)]
+struct Silent {
+    held: Arc<Mutex<Vec<ReplySink>>>,
+}
+
+impl TransferRoute for Silent {
+    fn connect(&self, _deadline: Instant) -> Result<Arc<dyn TransferLink>, CoreError> {
+        Ok(Arc::new(SilentLink {
+            held: Arc::clone(&self.held),
+        }))
+    }
+}
+
+struct SilentLink {
+    held: Arc<Mutex<Vec<ReplySink>>>,
+}
+
+impl TransferLink for SilentLink {
+    fn request(&self, _request: Request, reply: ReplySink) {
+        self.held.lock().unwrap().push(reply);
+    }
+    fn follow(&self, _transfer: TransferId, _progress: ProgressSink) {}
+    fn unfollow(&self, _transfer: TransferId) {}
+    fn data(&self) -> Arc<dyn DataPaths> {
+        unreachable!("no transfer starts")
+    }
+}
+
+#[test]
+fn a_capabilities_reply_that_misses_the_timeout_is_a_timeout() {
+    let core = Core::start("machine-silent", WORK);
+    let route = Arc::new(Silent::default());
+    let mut machine = Machine::new(
+        core.link.clone(),
+        Transfers::new(route, ResumePolicy::default()),
+        Instant::now() + Duration::from_millis(50),
+    );
+    let failure = machine.available(CopyDirection::Upload).unwrap_err();
+    assert_eq!(failure.code, Code::Timeout);
+    assert_eq!(failure.code.exit(), 6);
+}
