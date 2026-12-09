@@ -48,6 +48,17 @@ impl Machine {
         self.state.lock().unwrap().fail_commit = Some(error);
     }
 
+    /// Answers the commit that waited longest, and keeps holding the others.
+    fn release_commit(&self) {
+        let held = self.state.lock().unwrap().held.remove(0);
+        let (transfer, reply) = held;
+        reply(Ok(self.commit(transfer)));
+    }
+
+    fn held(&self) -> usize {
+        self.state.lock().unwrap().held.len()
+    }
+
     /// Answers the commits that waited.
     fn release_commits(&self) {
         let held = {
@@ -423,4 +434,79 @@ fn cancel_cancels_the_transfer_and_try_again_starts_the_failed_one_over(cx: &mut
     });
     assert_eq!(machine.uploads().len(), before + 1);
     assert_eq!(pastes(&records), ["'/staging/a.txt'"]);
+}
+
+/// Items placed so far, as the capsule counts them.
+fn placed_items(pane: &Entity<TerminalPane>, cx: &mut VisualTestContext) -> u32 {
+    pane.read_with(cx, |pane, _| {
+        pane.uploads
+            .as_ref()
+            .and_then(|uploads| uploads.view())
+            .map_or(0, |view| view.done_items)
+    })
+}
+
+#[gpui::test]
+fn one_drop_pastes_every_path_together_in_drop_order_once_all_its_transfers_placed(
+    cx: &mut TestAppContext,
+) {
+    let machine = Arc::new(Machine::default());
+    machine.hold_commits();
+    let (pane, cx, records) = remote_pane(cx, Some(&machine));
+    let (_first, first) = Dropped::new(&["notes.txt", "photo.png"]);
+    let (_second, second) = Dropped::new(&["notes.txt"]);
+    // Two items named notes.txt need two transfers.
+    let paths = vec![first[0].clone(), second[0].clone(), first[1].clone()];
+    let expected = "'/staging/notes.txt' '/staging/notes.txt' '/staging/photo.png'";
+    let drop_files = |cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.upload_dropped_file_paths(&paths, window, cx)
+            });
+        });
+    };
+    drop_files(cx);
+    until(cx, "both transfers wait for their commits", |_| {
+        machine.held() == 2
+    });
+    machine.release_commit();
+    until(cx, "one transfer places its items", |cx| {
+        placed_items(&pane, cx) > 0
+    });
+    assert!(
+        pastes(&records).is_empty(),
+        "nothing is pasted while the drop still uploads"
+    );
+    machine.release_commit();
+    until(cx, "the drop pastes", |_| !pastes(&records).is_empty());
+    assert_eq!(pastes(&records), [expected]);
+
+    // While one transfer of a drop failed, nothing is pasted until Try Again places it.
+    drop_files(cx);
+    until(cx, "both transfers wait again", |_| machine.held() == 2);
+    machine.release_commit();
+    until(cx, "one transfer places again", |cx| {
+        placed_items(&pane, cx) > 0
+    });
+    machine.fail_next_commit(Error::InsufficientSpace);
+    machine.release_commit();
+    until(cx, "the failure shows", |cx| {
+        pane.read_with(cx, |pane, _| {
+            pane.uploads
+                .as_ref()
+                .and_then(|uploads| uploads.view())
+                .is_some_and(|view| {
+                    matches!(
+                        view.state,
+                        crate::terminal::pane_upload_view::UploadState::Failed(_)
+                    )
+                })
+        })
+    });
+    assert_eq!(pastes(&records), [expected]);
+    pane.update(cx, |pane, cx| pane.retry_uploads(cx));
+    until(cx, "the retried transfer waits", |_| machine.held() == 1);
+    machine.release_commits();
+    until(cx, "the drop pastes again", |_| pastes(&records).len() == 2);
+    assert_eq!(pastes(&records), [expected, expected]);
 }

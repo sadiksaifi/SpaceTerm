@@ -5,9 +5,10 @@
 //!   run several at once, and the capsule shows them as one.
 //! - The capsule's Cancel cancels every transfer, which discards its partial files. Try Again
 //!   starts each failed transfer over, and SpaceTerm Core continues the files it already holds.
-//! - A placed upload pastes its staged paths, quoted, into the Terminal Session its files were
-//!   dropped on, once the Pane has Terminal Input Focus. A Terminal Session that ended since
-//!   takes nothing.
+//! - Once every transfer of a drop placed its items, the drop pastes all its staged paths,
+//!   quoted, in drop order and separated by spaces, into the Terminal Session its files were
+//!   dropped on, once the Pane has Terminal Input Focus. While one of them failed, nothing is
+//!   pasted until Try Again places it. A Terminal Session that ended since takes nothing.
 //! - Closing the Pane cancels its transfers.
 use super::{StatusIntent, TerminalPane};
 use crate::terminal::pane_upload::{self, RemoteUploads};
@@ -22,6 +23,12 @@ use std::time::{Duration, Instant};
 /// One transfer a drop started.
 pub(super) struct UploadTransfer {
     id: UploadId,
+    /// The drop the transfer belongs to, named by its first transfer.
+    drop: UploadId,
+    /// The place of each of `paths` among the drop's items.
+    places: Vec<usize>,
+    /// The transfer placed every item and waits for the rest of its drop.
+    finished: bool,
     /// The dropped items, kept so Try Again can send them again.
     paths: Vec<PathBuf>,
     /// The Terminal Session the items were dropped on.
@@ -78,7 +85,9 @@ impl TerminalPane {
             CAPSULE_EXIT
         };
         let session = self.terminal_session.native_service_session_identity;
-        for batch in pane_upload::batches(paths) {
+        let drop = UploadId(self.next_upload);
+        for places in pane_upload::batches(paths) {
+            let batch: Vec<PathBuf> = places.iter().map(|&place| paths[place].clone()).collect();
             let id = UploadId(self.next_upload);
             self.next_upload += 1;
             let names = batch
@@ -91,6 +100,9 @@ impl TerminalPane {
             let (transfer, events) = self.start_upload(&remote, id, 0, &batch, cx);
             self.upload_transfers.push(UploadTransfer {
                 id,
+                drop,
+                places,
+                finished: false,
                 staged: vec![None; batch.len()],
                 paths: batch,
                 session,
@@ -168,8 +180,9 @@ impl TerminalPane {
                 Some(failure) => uploads.failed(id, failure, now),
                 None => {
                     uploads.finished(id, now);
-                    let placed = self.upload_transfers.remove(index);
-                    self.paste_staged(&placed, cx);
+                    self.upload_transfers[index].finished = true;
+                    let drop = self.upload_transfers[index].drop;
+                    self.paste_drop(drop, cx);
                 }
             },
             TransferEvent::Failed(error) => match pane_upload::failure(error) {
@@ -181,12 +194,31 @@ impl TerminalPane {
         self.uploads_changed(cx);
     }
 
-    /// Queues the staged paths of `placed` for the Terminal Session its files were dropped on.
-    fn paste_staged(&mut self, placed: &UploadTransfer, cx: &mut Context<Self>) {
-        let paths = placed
-            .staged
+    /// Queues the staged paths of the drop `drop` for the Terminal Session its files were
+    /// dropped on, in drop order, once every transfer of the drop finished.
+    fn paste_drop(&mut self, drop: UploadId, cx: &mut Context<Self>) {
+        if self
+            .upload_transfers
             .iter()
-            .map(|staged| {
+            .any(|upload| upload.drop == drop && !upload.finished)
+        {
+            return;
+        }
+        let (placed, kept) = std::mem::take(&mut self.upload_transfers)
+            .into_iter()
+            .partition::<Vec<_>, _>(|upload| upload.drop == drop);
+        self.upload_transfers = kept;
+        let Some(session) = placed.first().map(|upload| upload.session) else {
+            return;
+        };
+        let mut staged = placed
+            .iter()
+            .flat_map(|upload| upload.places.iter().zip(&upload.staged))
+            .collect::<Vec<_>>();
+        staged.sort_by_key(|(place, _)| **place);
+        let paths = staged
+            .into_iter()
+            .map(|(_, staged)| {
                 staged
                     .as_ref()
                     .and_then(|path| std::str::from_utf8(&path.0).ok())
@@ -197,7 +229,7 @@ impl TerminalPane {
             .and_then(|paths| PastePayload::remote_paths(&paths))
         {
             Ok(paste) => {
-                self.pending_upload_pastes.push((paste, placed.session));
+                self.pending_upload_pastes.push((paste, session));
                 self.flush_pending_file_insertion(cx);
             }
             Err(message) => {
@@ -240,14 +272,14 @@ impl TerminalPane {
         cx.notify();
     }
 
-    /// Cancel in the upload capsule: it leaves at once, and every transfer is cancelled.
+    /// Cancel in the upload capsule: it leaves at once, and every transfer is cancelled. A
+    /// finished transfer whose drop had not finished pastes nothing.
     pub(super) fn cancel_uploads(&mut self, cx: &mut Context<Self>) {
         if let Some(uploads) = &mut self.uploads {
-            let cancelled = uploads.cancel();
-            // Dropping a transfer cancels it.
-            self.upload_transfers
-                .retain(|upload| !cancelled.contains(&upload.id));
+            uploads.cancel();
         }
+        // Dropping a transfer cancels it.
+        self.upload_transfers.clear();
         self.uploads = None;
         self._upload_wake = None;
         cx.notify();

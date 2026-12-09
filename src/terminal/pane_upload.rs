@@ -57,18 +57,19 @@ impl RemoteUploads {
     }
 }
 
-/// Splits dropped paths into the fewest groups whose names all differ, in drop order. One
-/// transfer stages its items side by side, so two items of one name need two transfers.
-pub(crate) fn batches(paths: &[PathBuf]) -> Vec<Vec<PathBuf>> {
-    let mut batches: Vec<(HashSet<std::ffi::OsString>, Vec<PathBuf>)> = Vec::new();
-    for path in paths {
+/// Splits dropped paths into the fewest groups whose names all differ, in drop order, as the
+/// places of the paths in `paths`. One transfer stages its items side by side, so two items of
+/// one name need two transfers.
+pub(crate) fn batches(paths: &[PathBuf]) -> Vec<Vec<usize>> {
+    let mut batches: Vec<(HashSet<std::ffi::OsString>, Vec<usize>)> = Vec::new();
+    for (place, path) in paths.iter().enumerate() {
         let name = path.file_name().unwrap_or_default().to_owned();
         match batches.iter_mut().find(|(names, _)| !names.contains(&name)) {
             Some((names, batch)) => {
                 names.insert(name);
-                batch.push(path.clone());
+                batch.push(place);
             }
-            None => batches.push((HashSet::from([name]), vec![path.clone()])),
+            None => batches.push((HashSet::from([name]), vec![place])),
         }
     }
     batches.into_iter().map(|(_, batch)| batch).collect()
@@ -128,14 +129,7 @@ mod tests {
         ]
         .map(PathBuf::from)
         .to_vec();
-        assert_eq!(
-            batches(&paths),
-            [
-                vec![PathBuf::from("/a/notes.txt"), PathBuf::from("/a/photo.png")],
-                vec![PathBuf::from("/b/notes.txt")],
-                vec![PathBuf::from("/c/notes.txt")],
-            ]
-        );
+        assert_eq!(batches(&paths), [vec![0, 2], vec![1], vec![3]]);
         assert!(batches(&[]).is_empty());
     }
 

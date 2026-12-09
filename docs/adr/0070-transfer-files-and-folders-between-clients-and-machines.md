@@ -72,7 +72,7 @@ Transfer errors are typed codes: `insufficient_space`, `integrity_failed`, `uplo
 
 ## The desktop
 
-A drop on a Remote Pane whose Core supports transfers uploads into that Pane's Upload Staging. Once every item is placed, the desktop pastes the quoted remote paths into the Terminal Session the files were dropped on. The paste waits until the Pane has Terminal Input Focus, and a Terminal Session that ended since takes nothing. Local Panes keep pasting local paths, and a Remote Pane whose Core has no transfers takes no drop.
+A drop on a Remote Pane whose Core supports transfers uploads into that Pane's Upload Staging. Once every item of a drop is placed, also across the drop's transfers, the desktop pastes all of its quoted remote paths at once, in drop order, into the Terminal Session the files were dropped on. The paste waits until the Pane has Terminal Input Focus, and a Terminal Session that ended since takes nothing. Local Panes keep pasting local paths, and a Remote Pane whose Core has no transfers takes no drop.
 
 A Pane may run several uploads at once. Dropped items that share a name upload as separate transfers, because one Staged Upload holds its items side by side. Closing the Pane cancels its uploads. [The Pane's upload module](../../src/ui/terminal_pane/uploads.rs) owns these rules.
 
