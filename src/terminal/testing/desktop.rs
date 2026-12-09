@@ -291,6 +291,10 @@ pub(crate) struct TestTerminalSessionFactory {
     paste_resolution: Result<PasteResolution, String>,
     pending_paste_resolution: Option<async_channel::Receiver<Result<PasteResolution, String>>>,
     client_files: Option<crate::platform::local_filesystem::LocalFilesystemAuthority>,
+    /// Set for a Pane on another Machine whose Core takes Transfers.
+    remote_uploads: Option<crate::terminal::pane_upload::RemoteUploads>,
+    /// A Pane on another Machine, which takes no local paths.
+    remote: bool,
     interactive_input: crate::terminal::InteractiveInput,
     reading_available: bool,
 }
@@ -308,6 +312,8 @@ impl TestTerminalSessionFactory {
             paste_resolution: Ok(PasteResolution::Written),
             pending_paste_resolution: None,
             client_files: None,
+            remote_uploads: None,
+            remote: false,
             interactive_input: crate::terminal::InteractiveInput::Accepted,
             reading_available: true,
         }
@@ -318,6 +324,18 @@ impl TestTerminalSessionFactory {
         filesystem: crate::platform::local_filesystem::LocalFilesystemAuthority,
     ) -> Self {
         self.client_files = Some(filesystem);
+        self
+    }
+
+    /// Sessions of a Pane on another Machine: no local paths, and uploads when its Core takes
+    /// Transfers.
+    pub(crate) fn on_another_machine(
+        mut self,
+        uploads: Option<crate::terminal::pane_upload::RemoteUploads>,
+    ) -> Self {
+        self.client_files = None;
+        self.remote = true;
+        self.remote_uploads = uploads;
         self
     }
 
@@ -461,12 +479,18 @@ impl TerminalSessionFactory for TestTerminalSessionFactory {
     }
 
     fn allows_local_file_insertion(&self) -> bool {
-        true
+        !self.remote
     }
     fn local_file_authority(
         &self,
     ) -> Option<&crate::platform::local_filesystem::LocalFilesystemAuthority> {
         self.client_files.as_ref()
+    }
+    fn accepts_uploads(&self) -> bool {
+        self.remote_uploads.is_some()
+    }
+    fn remote_uploads(&self) -> Option<crate::terminal::pane_upload::RemoteUploads> {
+        self.remote_uploads.clone()
     }
 }
 

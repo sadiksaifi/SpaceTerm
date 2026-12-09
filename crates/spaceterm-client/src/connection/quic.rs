@@ -13,6 +13,12 @@
 //!   server opens one unidirectional stream for L1 and one for L2 when it first sends at that
 //!   level; such a stream starts with its level byte. Frames follow back to back with their length
 //!   prefix, as on the Unix socket. A lost packet stalls only its own level.
+//! - **Data streams.** A Transfer's file bytes travel on unidirectional streams of their own,
+//!   each starting with the label byte 3, once [`DataStreams::enable`] allowed them after an
+//!   admission that selected Transfers. Until then a stream with that label is a violation.
+//!   They send below every level, so a frame never waits behind file bytes, and the
+//!   connection's credit grows by a whole stream window for each of them, so they never take
+//!   credit from a level. See [`super::data`].
 //! - **Ordering.** Frames of one level arrive in the order they were offered. The client sends
 //!   every level on L0, so a cancellation or an edit acknowledgement never overtakes its request.
 //!   On close the server finishes all three streams, opening any it never used, and the client
@@ -26,6 +32,7 @@
 //!   descriptor is the progress descriptor. A client also reports its route-change signal and the
 //!   next check of its preferred local address, from [`super::path`].
 use super::carrier::{Carrier, CarrierError, Flush, Offer, Priority, Readiness};
+use super::data::{DataRead, DataStream, DataStreams, DataWrite};
 use super::path::{PathSignal, PathWatch};
 use crate::WaitLimit;
 use crate::protocol::frame::FrameReader;
@@ -77,6 +84,18 @@ const ROUTED_BYTES: usize = ROUTED_DATAGRAMS * DATAGRAM_BYTES;
 const ADMISSION_WINDOW: u32 = 64 * 1024;
 /// The connection's credit after admission: one largest frame on each of two streams.
 const ADMITTED_WINDOW: u32 = 2 * limits::MAX_FRAME_BYTES as u32;
+/// What one stream holds unread at most, and so what a data stream sends each round trip:
+/// 2 MiB carry 20 MiB a second over a 100 ms path. It is no larger because noq-proto ends a
+/// connection whose stream holds more than 1024 separate spans out of order, and bounds a
+/// stream to them once it buffers more than 2048 frames. A receiver that falls behind loses
+/// every other datagram, so a window must hold fewer than 2048 frames of the smallest packet
+/// QUIC allows: 2 MiB hold 1800. The connection's credit still bounds every stream until
+/// [`DataStreams::enable`] raises it.
+const STREAM_WINDOW: u32 = 2 * 1024 * 1024;
+/// The first byte of a Transfer data stream, after the level bytes 1 and 2.
+const DATA_LABEL: u8 = 3;
+/// How a data stream sends relative to the levels: after all of them.
+const DATA_PRIORITY: i32 = -1;
 /// Connections whose handshake started and that the host has not taken yet.
 #[cfg(any(test, feature = "core-transport"))]
 const MAX_PENDING: usize = 32;
@@ -152,10 +171,10 @@ fn transport() -> Arc<TransportConfig> {
         .congestion_controller_factory(Arc::new(Floored(Arc::default())))
         // Routers forget idle UDP flows after about 30 seconds.
         .keep_alive_interval(Some(Duration::from_secs(10)))
-        // No unreliable datagrams. A stream holds at most one largest frame unread, and the
-        // connection only what admission needs until the carrier raises it.
+        // No unreliable datagrams. The connection holds only what admission needs until the
+        // carrier raises it, which bounds every stream below its own window.
         .datagram_receive_buffer_size(None)
-        .stream_receive_window(VarInt::from_u32(limits::MAX_FRAME_BYTES as u32))
+        .stream_receive_window(VarInt::from_u32(STREAM_WINDOW))
         .receive_window(VarInt::from_u32(ADMISSION_WINDOW));
     Arc::new(config)
 }
@@ -485,8 +504,9 @@ struct DriverState {
     lost: Option<CarrierError>,
     /// The TLS alert the connection ended with, if any.
     alert: Option<u8>,
-    /// Send streams whose data the peer acknowledged after this end finished them.
-    finished: usize,
+    /// Send streams whose data the peer acknowledged after this end finished them, until the
+    /// carrier counts its levels among them.
+    finished: Vec<StreamId>,
     /// A datagram that would have blocked, retried before any other.
     stashed: Option<(SocketAddr, Option<std::net::IpAddr>, Vec<u8>)>,
     /// When a server connection tries its stashed datagram again.
@@ -501,7 +521,7 @@ impl DriverState {
             connected: false,
             lost: None,
             alert: None,
-            finished: 0,
+            finished: Vec::new(),
             stashed: None,
             #[cfg(any(test, feature = "core-transport"))]
             retry: None,
@@ -612,7 +632,7 @@ impl Driver {
                         _ => CarrierError::Failed,
                     });
                 }
-                Event::Stream(StreamEvent::Finished { .. }) => self.state.finished += 1,
+                Event::Stream(StreamEvent::Finished { id }) => self.state.finished.push(id),
                 _ => {}
             }
         }
@@ -1102,7 +1122,7 @@ impl QuicStream {
         loop {
             self.driver.pump();
             self.driver.check()?;
-            if self.driver.state.finished > 0 {
+            if !self.driver.state.finished.is_empty() {
                 return Ok(());
             }
             self.driver.wait(deadline, None)?;
@@ -1318,6 +1338,34 @@ struct Incoming {
     unlabelled: bool,
     reader: FrameReader,
     ended: bool,
+    /// The stream turned out to be a data stream and left for [`DataState`].
+    data: bool,
+}
+
+/// The Transfer data streams of a connection that allows them.
+#[derive(Default)]
+struct DataState {
+    /// The handle of the next stream.
+    next: u64,
+    /// Streams the peer opened that the table has not taken yet.
+    accepted: VecDeque<DataStream>,
+    incoming: Vec<DataIncoming>,
+    outgoing: Vec<DataOutgoing>,
+}
+
+struct DataIncoming {
+    handle: DataStream,
+    id: StreamId,
+    /// Bytes that arrived with the label, read first.
+    head: VecDeque<u8>,
+    ended: bool,
+}
+
+struct DataOutgoing {
+    handle: DataStream,
+    id: StreamId,
+    /// Whether the label byte left.
+    labelled: bool,
 }
 
 /// Stops a QUIC carrier from receiving, for revocation. Writing continues, so a queued goodbye
@@ -1348,6 +1396,10 @@ pub struct QuicCarrier {
     inbound_bytes: usize,
     /// Peer streams of other levels this end accepted, so a third is a violation.
     labelled: [bool; 3],
+    /// `Some` once Transfer data streams are allowed.
+    data: Option<DataState>,
+    /// Level streams whose every byte the peer acknowledged after this end finished them.
+    finished: usize,
     severed: Arc<std::sync::atomic::AtomicBool>,
     /// Whether this end is the client, which sends every level on L0.
     client: bool,
@@ -1387,6 +1439,7 @@ impl QuicCarrier {
                 unlabelled: false,
                 reader,
                 ended: false,
+                data: false,
             })
             .into_iter()
             .collect();
@@ -1402,6 +1455,8 @@ impl QuicCarrier {
             inbound: VecDeque::new(),
             inbound_bytes: 0,
             labelled: [true, false, false],
+            data: None,
+            finished: 0,
             severed,
             sent: 0,
             closing: false,
@@ -1546,11 +1601,12 @@ impl QuicCarrier {
                 unlabelled: true,
                 reader: FrameReader::default(),
                 ended: false,
+                data: false,
             });
         }
         let mut bytes = Vec::new();
         for stream in &mut self.incoming {
-            while !stream.ended && self.inbound_bytes < INBOUND_BYTES {
+            while !stream.ended && !stream.data && self.inbound_bytes < INBOUND_BYTES {
                 bytes.clear();
                 let ended = read_stream(
                     &mut self.driver.connection,
@@ -1564,6 +1620,23 @@ impl QuicCarrier {
                 if stream.unlabelled
                     && let Some((&level, rest)) = data.split_first()
                 {
+                    // A data stream carries no frames: its bytes wait in QUIC for the table,
+                    // which keeps each stream's own back-pressure.
+                    if level == DATA_LABEL
+                        && let Some(data) = self.data.as_mut()
+                    {
+                        let handle = DataStream(data.next);
+                        data.next += 1;
+                        data.incoming.push(DataIncoming {
+                            handle,
+                            id: stream.id,
+                            head: rest.iter().copied().collect(),
+                            ended,
+                        });
+                        data.accepted.push_back(handle);
+                        stream.data = true;
+                        break;
+                    }
                     let level = usize::from(level);
                     if !matches!(level, 1 | 2) || self.labelled[level] {
                         return Err(CarrierError::Decode(
@@ -1594,8 +1667,180 @@ impl QuicCarrier {
                 }
             }
         }
+        self.incoming.retain(|stream| !stream.data);
         Ok(())
     }
+}
+
+impl DataStreams for QuicCarrier {
+    fn enable(&mut self, limit: usize) {
+        let limit = u32::try_from(limit).unwrap_or(u32::MAX);
+        // The peer's two level streams and its data streams. Each stream may hold a whole
+        // stream window unread, so with a window for L0 and each of them a data stream that
+        // its reader leaves full never takes the credit of a level.
+        let streams = limit.saturating_add(2);
+        self.driver
+            .connection
+            .set_max_concurrent_streams(Dir::Uni, VarInt::from_u32(streams));
+        self.driver.connection.set_receive_window(VarInt::from_u32(
+            streams.saturating_add(1).saturating_mul(STREAM_WINDOW),
+        ));
+        self.data.get_or_insert_default();
+    }
+
+    fn accept(&mut self) -> Option<DataStream> {
+        self.data.as_mut()?.accepted.pop_front()
+    }
+
+    fn read(&mut self, stream: DataStream, into: &mut Vec<u8>, max: usize) -> DataRead {
+        let Some(data) = self.data.as_mut() else {
+            return DataRead::Abandoned;
+        };
+        let Some(index) = data.incoming.iter().position(|open| open.handle == stream) else {
+            return DataRead::Abandoned;
+        };
+        let open = &mut data.incoming[index];
+        if !open.head.is_empty() {
+            let count = open.head.len().min(max);
+            into.extend(open.head.drain(..count));
+            return DataRead::Bytes;
+        }
+        let before = into.len();
+        let result = if open.ended {
+            DataRead::Ended
+        } else {
+            read_data(&mut self.driver.connection, open.id, into, before + max)
+        };
+        if into.len() > before {
+            // The end is reported by the next call, after these bytes.
+            open.ended |= result == DataRead::Ended;
+            return if result == DataRead::Abandoned {
+                data.incoming.swap_remove(index);
+                DataRead::Abandoned
+            } else {
+                DataRead::Bytes
+            };
+        }
+        if matches!(result, DataRead::Ended | DataRead::Abandoned) {
+            data.incoming.swap_remove(index);
+        }
+        result
+    }
+
+    fn open(&mut self) -> Option<DataStream> {
+        let data = self.data.as_mut()?;
+        if self.closing || self.driver.state.lost.is_some() {
+            return None;
+        }
+        let id = self.driver.connection.streams().open(Dir::Uni)?;
+        let _ = self
+            .driver
+            .connection
+            .send_stream(id)
+            .set_priority(DATA_PRIORITY);
+        let handle = DataStream(data.next);
+        data.next += 1;
+        data.outgoing.push(DataOutgoing {
+            handle,
+            id,
+            labelled: false,
+        });
+        Some(handle)
+    }
+
+    fn write(&mut self, stream: DataStream, bytes: &[u8]) -> DataWrite {
+        let Some(data) = self.data.as_mut() else {
+            return DataWrite::Abandoned;
+        };
+        let Some(index) = data.outgoing.iter().position(|open| open.handle == stream) else {
+            return DataWrite::Abandoned;
+        };
+        let open = &mut data.outgoing[index];
+        let mut send = self.driver.connection.send_stream(open.id);
+        let written = if open.labelled {
+            send.write(bytes)
+        } else {
+            send.write(&[DATA_LABEL]).map(|_| 0)
+        };
+        match written {
+            Ok(count) => {
+                open.labelled = true;
+                DataWrite::Wrote(count)
+            }
+            Err(noq_proto::WriteError::Blocked) => DataWrite::Blocked,
+            Err(_) => {
+                // The peer stopped the stream. Only a reset closes it for both ends, and
+                // until then it holds one of the places the peer allows this end.
+                let _ = send.reset(VarInt::from_u32(0));
+                data.outgoing.swap_remove(index);
+                DataWrite::Abandoned
+            }
+        }
+    }
+
+    fn finish(&mut self, stream: DataStream) {
+        let Some(data) = self.data.as_mut() else {
+            return;
+        };
+        if let Some(index) = data.outgoing.iter().position(|open| open.handle == stream) {
+            let open = data.outgoing.swap_remove(index);
+            let mut send = self.driver.connection.send_stream(open.id);
+            // A stream that never carried a byte still tells its reader what it is.
+            if !open.labelled {
+                let _ = send.write(&[DATA_LABEL]);
+            }
+            let _ = send.finish();
+        }
+    }
+
+    fn abandon(&mut self, stream: DataStream) {
+        let Some(data) = self.data.as_mut() else {
+            return;
+        };
+        if let Some(index) = data.incoming.iter().position(|open| open.handle == stream) {
+            let open = data.incoming.swap_remove(index);
+            let _ = self
+                .driver
+                .connection
+                .recv_stream(open.id)
+                .stop(VarInt::from_u32(0));
+        }
+        if let Some(index) = data.outgoing.iter().position(|open| open.handle == stream) {
+            let open = data.outgoing.swap_remove(index);
+            let _ = self
+                .driver
+                .connection
+                .send_stream(open.id)
+                .reset(VarInt::from_u32(0));
+        }
+        data.accepted.retain(|accepted| *accepted != stream);
+    }
+}
+
+/// Reads the data stream `id` into `into` until it holds `limit` bytes.
+fn read_data(
+    connection: &mut Connection,
+    id: StreamId,
+    into: &mut Vec<u8>,
+    limit: usize,
+) -> DataRead {
+    let mut stream = connection.recv_stream(id);
+    let Ok(mut chunks) = stream.read(true) else {
+        return DataRead::Abandoned;
+    };
+    let result = loop {
+        let Some(room) = limit.checked_sub(into.len()).filter(|room| *room > 0) else {
+            break DataRead::Bytes;
+        };
+        match chunks.next(room) {
+            Ok(Some(chunk)) => into.extend_from_slice(&chunk.bytes),
+            Ok(None) => break DataRead::Ended,
+            Err(noq_proto::ReadError::Blocked) => break DataRead::Blocked,
+            Err(_) => break DataRead::Abandoned,
+        }
+    };
+    let _ = chunks.finalize();
+    result
 }
 
 /// Stream bytes read at once.
@@ -1654,8 +1899,14 @@ impl Carrier for QuicCarrier {
             .iter()
             .filter(|level| level.id.is_some())
             .count();
+        // Only the levels count: a data stream ends on its own.
+        for id in std::mem::take(&mut self.driver.state.finished) {
+            if self.outgoing.iter().any(|level| level.id == Some(id)) {
+                self.finished += 1;
+            }
+        }
         let pending = if self.closing {
-            self.unflushed() > 0 || self.driver.state.finished < opened
+            self.unflushed() > 0 || self.finished < opened
         } else {
             self.unflushed() > 0
         } || self.driver.state.stashed.is_some();
@@ -1730,5 +1981,9 @@ impl Carrier for QuicCarrier {
         if self.client {
             let _ = self.driver.rebind(Instant::now());
         }
+    }
+
+    fn data_streams(&mut self) -> Option<&mut dyn DataStreams> {
+        Some(self)
     }
 }

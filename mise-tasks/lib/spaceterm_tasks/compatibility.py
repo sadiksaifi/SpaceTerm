@@ -155,6 +155,10 @@ def candidate_tag(published=release_floor.published_releases):
 
 # Each command admits on one protocol: `list` on the work protocol, `status` on the service lane.
 LANES = {"list": "work", "status": "service"}
+# The work version that added Transfers, which `cp` uses, under ADR 0070.
+TRANSFERS = (3, 2)
+# A small file with every byte value, so a copy that alters any byte fails.
+COPY_PAYLOAD = bytes(range(256)) * 64
 
 
 def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS, *, older_state=False):
@@ -170,6 +174,10 @@ def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS, *,
     `older_state` says the release writes an older CLI state generation than this commit. This
     commit's Core migrates the CLI state of the pair's one account at startup, so that
     release's CLI refuses it as `incompatible_state` before either protocol.
+
+    A pair whose work admission works also expects `cp` when the pair's CLI speaks work 3.2 or
+    later, since an older CLI has no `cp`. It is `ok` when the work version the two select
+    carries Transfers, and `unsupported` when it does not.
     """
     allowed = {}
     for command, lane in LANES.items():
@@ -184,7 +192,15 @@ def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS, *,
             allowed[command] = "cli_too_old"
     if candidate == "core" and older_state:
         return dict.fromkeys(LANES, "incompatible_state")
+    cli = current if candidate == "client" else release
+    if allowed["list"] == "ok" and _work(cli) >= TRANSFERS:
+        selected = min(_work(current), _work(release))
+        allowed["cp"] = "ok" if selected >= TRANSFERS else "unsupported"
     return allowed
+
+
+def _work(protocols):
+    return (protocols["work"]["major"], protocols["work"]["minor"])
 
 
 def older_cli_state(tag, root=ROOT):
@@ -303,7 +319,9 @@ def fetch(tag, destination):
         raise TaskError("the release archive is not that release's Linux Core")
     protocols = build.get("protocols")
     if not isinstance(protocols, dict) or not all(
-        isinstance((protocols.get(lane) or {}).get("major"), int) for lane in LANES.values()
+        isinstance((protocols.get(lane) or {}).get(part), int)
+        for lane in LANES.values()
+        for part in ("major", "minor")
     ):
         raise TaskError("the release archive names no protocol versions")
     tree = destination / "core"
@@ -339,7 +357,7 @@ def exercise(client, environment, allowed, core=None):
 
     `list` admits on the work protocol and `status` on the service lane, so each negotiates its
     own version. `list` is retried while the Core starts; `core` is its process when this pair
-    started it.
+    started it. `cp` runs when `allowed` expects it.
     """
     deadline = time.monotonic() + STARTUP
     while (outcome := _outcome(client, ["list"], environment)) != allowed["list"]:
@@ -350,6 +368,33 @@ def exercise(client, environment, allowed, core=None):
         raise TaskError(f"the client's status ended in {outcome}")
     if allowed["list"] == "ok":
         exercise_terminal(client, environment)
+    if "cp" in allowed:
+        exercise_copy(client, environment, allowed["cp"])
+
+
+def exercise_copy(client, environment, allowed):
+    """Copy a small file to the Core and back with `client`'s `cp` when `allowed` is `ok`, and
+    require both copies to keep its bytes. When it is `unsupported`, require `cp` to refuse as
+    `unsupported` with exit 5 and copy nothing.
+
+    Both sides of a pair run on one host as one account, so a Machine path is also a local one.
+    """
+    with tempfile.TemporaryDirectory(prefix="spaceterm-compatibility-copy-") as temporary:
+        directory = Path(temporary)
+        source, uploaded, downloaded = (
+            directory / name for name in ("source.bin", "uploaded.bin", "downloaded.bin")
+        )
+        source.write_bytes(COPY_PAYLOAD)
+        upload = ["cp", str(source), f":{uploaded}"]
+        if allowed == "unsupported":
+            if _result(client, upload, environment) != ("unsupported", 5) or uploaded.exists():
+                raise TaskError("cp did not refuse a Core without Transfers as unsupported")
+            return
+        _envelope(client, upload, environment)
+        _envelope(client, ["cp", f":{uploaded}", str(downloaded)], environment)
+        for copy in (uploaded, downloaded):
+            if not copy.is_file() or copy.read_bytes() != COPY_PAYLOAD:
+                raise TaskError("cp did not keep the file's bytes")
 
 
 def still_serving(client, environment, core):
@@ -647,6 +692,11 @@ def _serving(core, environment, log):
 def _outcome(client, arguments, environment):
     """`ok`, `cli_too_old` or `core_too_old` for an `incompatible_protocol` refusal by the side
     it names as older, or another error code."""
+    return _result(client, arguments, environment)[0]
+
+
+def _result(client, arguments, environment):
+    """The command's `_outcome` and exit status, which is None when it did not exit in time."""
     try:
         result = subprocess.run(
             [str(client), "--json", *arguments],
@@ -656,19 +706,20 @@ def _outcome(client, arguments, environment):
             timeout=COMMAND,
         )
     except subprocess.TimeoutExpired:
-        return "timed out"
+        return "timed out", None
+    status = result.returncode
     try:
         envelope = json.loads(result.stdout)
         error = envelope.get("error") or {}
         code = error.get("code")
     except (json.JSONDecodeError, AttributeError):
-        return f"exit {result.returncode} without an envelope"
-    if envelope.get("status") == "ok" and result.returncode == 0:
-        return "ok"
+        return f"exit {status} without an envelope", status
+    if envelope.get("status") == "ok" and status == 0:
+        return "ok", status
     if code == "incompatible_protocol":
         older = {"core": "cli_too_old", "machine": "core_too_old"}
-        return older.get((error.get("details") or {}).get("update"), "an unnamed refusal")
-    return code if isinstance(code, str) and code.isidentifier() else f"exit {result.returncode}"
+        return older.get((error.get("details") or {}).get("update"), "an unnamed refusal"), status
+    return (code if isinstance(code, str) and code.isidentifier() else f"exit {status}"), status
 
 
 def _order(tag):

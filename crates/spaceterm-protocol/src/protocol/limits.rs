@@ -56,6 +56,9 @@ pub const MAX_UPDATE_FACTS_BYTES: usize = crate::update::facts::MAX_STRANDED
     + 4096;
 /// Largest `DetailedUpdateFacts` message: its `UpdateFacts` and 64 bytes for the rest.
 pub const MAX_DETAILED_UPDATE_FACTS_BYTES: usize = MAX_UPDATE_FACTS_BYTES + 64;
+/// Largest `TransferProgress` message. SpaceTerm Core reports fewer entries in one rather than
+/// exceed it.
+pub const MAX_TRANSFER_PROGRESS_BYTES: usize = 64 * 1024;
 
 /// Requests one client keeps in flight on one connection.
 pub const MAX_REQUESTS_IN_FLIGHT: usize = 64;

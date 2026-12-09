@@ -11,6 +11,7 @@ pub mod permissions;
 pub mod protocol;
 pub mod repository;
 pub mod service;
+pub mod transfer;
 pub mod update;
 pub mod version;
 pub mod worktree;

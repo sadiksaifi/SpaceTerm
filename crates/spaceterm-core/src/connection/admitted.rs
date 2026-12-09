@@ -3,7 +3,8 @@
 //! The I/O thread passes each received frame to [`AdmittedConnection::receive`]. It handles
 //! continuation frames, bounds, request ids, channel and serial order, frame and semantic
 //! acknowledgements, pings, the account-administration refusal for paired peers, and
-//! `Operation::Direct`, which it hands to the host's [`DirectManagement`] on the sync worker. What remains is an [`Inbound`]
+//! `Operation::Direct`, which it hands to the host's [`DirectManagement`] on the sync worker, and
+//! `Operation::Transfer`, which it hands to the host's Transfers. What remains is an [`Inbound`]
 //! message for the service. The I/O thread locks the service, calls
 //! [`AdmittedConnection::dispatch`], and unlocks it. `Dispatch::After` work is submitted to the
 //! sync worker inside `dispatch`, under the lock, so syncs keep lock order. The I/O thread never
@@ -24,7 +25,7 @@ use std::time::Instant;
 /// A client message the service handles.
 #[derive(Debug)]
 pub enum Inbound {
-    /// Never `Operation::Direct`.
+    /// Never `Operation::Direct` or `Operation::Transfer`.
     Request(Box<Request>),
     Input(Input),
     View(View),
@@ -47,6 +48,8 @@ pub struct AdmittedConnection {
     /// The last Input serial of each claimed channel that is not yet closed.
     serials: BTreeMap<Channel, u32>,
     liveness: Liveness,
+    /// The host's Transfers, on a connection whose work version carries them.
+    transfers: Option<crate::transfer::ConnectionTransfers>,
 }
 
 impl AdmittedConnection {
@@ -68,7 +71,29 @@ impl AdmittedConnection {
             highest_channel: 0,
             serials: BTreeMap::new(),
             liveness: Liveness::new(now),
+            transfers: None,
         }
+    }
+
+    /// Answers this connection's Transfer requests from `transfers`. Without it they are
+    /// answered as unavailable.
+    pub(crate) fn with_transfers(
+        mut self,
+        transfers: crate::transfer::ConnectionTransfers,
+    ) -> Self {
+        self.transfers = Some(transfers);
+        self
+    }
+
+    /// The connection's Transfers, whose data streams the I/O thread pumps.
+    pub(crate) fn transfers(&self) -> Option<&crate::transfer::ConnectionTransfers> {
+        self.transfers.as_ref()
+    }
+
+    /// File bytes arrived on a data stream, which shows the client alive as a frame does, so
+    /// a ping that waits behind a large upload never reads as a dead client.
+    pub(crate) fn received_data(&mut self, now: Instant) {
+        self.liveness.received(now);
     }
 
     pub fn peer(&self) -> &Peer {
@@ -94,6 +119,10 @@ impl AdmittedConnection {
         }
         Ok(match message {
             ClientMessage::Request(request) => {
+                // The selected minor lacks it, so to this connection it is an unknown variant.
+                if !request.operation.supported_at(self.outbox.work()) {
+                    return Err(Fatal::ProtocolViolation);
+                }
                 self.outbox.begin(request.id)?;
                 let close_uses_correct_operation = match &request.operation {
                     Operation::CloseIfIdle { confirmation, .. } => confirmation.is_close_if_idle(),
@@ -125,6 +154,10 @@ impl AdmittedConnection {
                 match operation {
                     Operation::Direct(management) => {
                         self.direct(id, management)?;
+                        None
+                    }
+                    Operation::Transfer(transfer) => {
+                        self.transfer(id, transfer)?;
                         None
                     }
                     operation => Some(Inbound::Request(Box::new(Request { id, operation }))),
@@ -198,6 +231,33 @@ impl AdmittedConnection {
             }
             Ok(ReplyBody::Direct(handler.manage(&peer, management)))
         })
+    }
+
+    /// Hands a Transfer request to the host's Transfers, which answer it now or later from a
+    /// thread of their own. The I/O thread never waits for a filesystem.
+    fn transfer(
+        &self,
+        id: RequestId,
+        request: spaceterm_protocol::transfer::Request,
+    ) -> Result<(), OutboxError> {
+        let Some(transfers) = &self.transfers else {
+            return self.outbox.reply(
+                id,
+                Ok(ReplyBody::Transfer(Err(
+                    spaceterm_protocol::transfer::Error::Unavailable,
+                ))),
+            );
+        };
+        let outbox = self.outbox.clone();
+        transfers.request(
+            request,
+            crate::transfer::Reply::new(move |result| {
+                // A connection that ended meanwhile takes no reply. One too large for a reply
+                // is refused as capacity, so its request still ends.
+                let _ = outbox.reply_or_refuse(id, Ok(ReplyBody::Transfer(result)));
+            }),
+        );
+        Ok(())
     }
 
     /// Channel messages may name only channels a `Claim` already introduced.

@@ -12,6 +12,9 @@ use std::sync::{
 };
 
 pub(super) const MARKER: &str = "admission-capacity.lock";
+/// The phase of an account-local data connection of a Transfer, after 0 for a connection in
+/// admission, 1 for a work connection and 2 for a service-lane connection.
+pub(super) const TRANSFER: u8 = 3;
 
 pub(super) struct Publisher<'a> {
     runtime: &'a Directory,
@@ -29,7 +32,9 @@ impl<'a> Publisher<'a> {
     }
 
     pub(super) fn update(&mut self, connections: &[Running]) {
-        if connections.len() < MAX_LOCAL_CONNECTIONS {
+        // Data connections of Transfers have their own budget.
+        let held = connections.iter().filter(|held| !held.transfer()).count();
+        if held < MAX_LOCAL_CONNECTIONS {
             self.full = None;
             self.reported = false;
             return;
@@ -41,7 +46,11 @@ impl<'a> Publisher<'a> {
             let mut phases = [0_u8; 3];
             let mut processes = std::collections::BTreeSet::new();
             let mut unknown = 0_u8;
-            for connection in connections.iter().filter_map(|c| c.local.as_ref()) {
+            for connection in connections
+                .iter()
+                .filter(|held| !held.transfer())
+                .filter_map(|c| c.local.as_ref())
+            {
                 phases[usize::from(connection.phase.load(Ordering::Acquire)).min(2)] += 1;
                 if let Some(process) = connection.process {
                     processes.insert(process);
@@ -51,7 +60,7 @@ impl<'a> Publisher<'a> {
             }
             eprintln!(
                 "spaceterm_local_admission_capacity held={} admitting={} work={} service={} processes={} unknown_peer_connections={} signal={}",
-                connections.len().min(MAX_LOCAL_CONNECTIONS),
+                held.min(MAX_LOCAL_CONNECTIONS),
                 phases[0],
                 phases[1],
                 phases[2],

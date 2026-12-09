@@ -397,7 +397,8 @@ fn measure_caption_segment(
     ChromeTypography::round_measurement_up(width, window)
 }
 
-fn minimum_pane_width(appearance: &super::appearance::ChromeAppearance) -> f32 {
+/// The narrowest a split Pane gets.
+pub(crate) fn minimum_pane_width(appearance: &super::appearance::ChromeAppearance) -> f32 {
     (PANE_CAPTION_LEFT_PADDING
         + PANE_CAPTION_RIGHT_PADDING
         + PANE_STATUS_ICON_GAP

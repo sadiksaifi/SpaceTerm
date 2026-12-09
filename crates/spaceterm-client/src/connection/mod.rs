@@ -1,6 +1,7 @@
 //! The work link and its QUIC carrier.
 
 pub mod carrier;
+pub mod data;
 pub mod health;
 pub mod io;
 pub mod link;

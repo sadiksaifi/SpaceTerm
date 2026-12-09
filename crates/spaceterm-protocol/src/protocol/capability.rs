@@ -20,25 +20,33 @@ pub enum Capability {
     MovePaneToTab,
     /// Work: merge a Tab back into another Tab as a Pane.
     MergeTab,
+    /// Work: copy files and folders to and from SpaceTerm Core (ADR 0070).
+    Transfers,
 }
 
 impl Capability {
     /// Every capability, in declaration order.
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Install,
         Self::Restart,
         Self::Uninstall,
         Self::SwapPanes,
         Self::MovePaneToTab,
         Self::MergeTab,
+        Self::Transfers,
     ];
 
     /// The lane that carries it and the first version that has it.
     pub const fn since(self) -> (Lane, ProtocolVersion) {
         const SERVICE_1_0: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
         const WORK_2_0: ProtocolVersion = ProtocolVersion { major: 2, minor: 0 };
+        const WORK_3_2: ProtocolVersion = ProtocolVersion {
+            major: 3,
+            minor: super::version::MINOR_TRANSFERS,
+        };
         match self {
             Self::SwapPanes | Self::MovePaneToTab | Self::MergeTab => (Lane::Work, WORK_2_0),
+            Self::Transfers => (Lane::Work, WORK_3_2),
             Self::Install | Self::Restart | Self::Uninstall => (Lane::Service, SERVICE_1_0),
         }
     }
@@ -106,7 +114,7 @@ impl Capabilities {
         }
         let (lane, since) = capability.since();
         let selected = match lane {
-            Lane::Work => self.work,
+            Lane::Work | Lane::Transfer => self.work,
             Lane::Service => self.service,
         }?;
         if selected >= since {
@@ -153,6 +161,17 @@ mod tests {
             capabilities.check(Capability::MergeTab),
             Err(Unavailable::NotConnected)
         );
+        assert_eq!(
+            capabilities.check(Capability::Transfers),
+            Err(Unavailable::NotConnected)
+        );
+        let capabilities = Capabilities::new(Ok(v(3, 1)), Ok(v(1, 0)));
+        assert_eq!(
+            capabilities.check(Capability::Transfers),
+            Err(Unavailable::CoreTooOld)
+        );
+        let capabilities = Capabilities::new(Ok(v(3, 2)), Ok(v(1, 0)));
+        assert_eq!(capabilities.check(Capability::Transfers), Ok(()));
         let capabilities = Capabilities::new(Ok(v(0, 9)), Ok(v(0, 9)));
         assert_eq!(
             capabilities.check(Capability::Install),

@@ -652,6 +652,17 @@ pub trait TerminalSessionFactory {
     fn local_file_authority(&self) -> Option<&LocalFilesystemAuthority> {
         None
     }
+
+    /// Whether a file drop on this Pane uploads to its Upload Staging: its Terminal Session
+    /// runs on another Machine whose SpaceTerm Core takes Transfers. Cheap enough for a render.
+    fn accepts_uploads(&self) -> bool {
+        false
+    }
+
+    /// The Pane's way to upload a drop, when [`Self::accepts_uploads`].
+    fn remote_uploads(&self) -> Option<super::pane_upload::RemoteUploads> {
+        None
+    }
 }
 
 pub struct TerminalRuntime {

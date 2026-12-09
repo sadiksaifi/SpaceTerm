@@ -1,5 +1,7 @@
 mod report;
 mod repository;
+pub(super) mod upload_capsule;
+mod uploads;
 
 use super::pane_lifecycle::PaneLifecycleDependencies;
 use super::terminal_focus::TerminalFocusBlocker;
@@ -244,6 +246,34 @@ impl std::fmt::Debug for TerminalPaneEvent {
             Self::Exited => "TerminalPaneEvent::Exited",
             Self::Reveal(_) => "TerminalPaneEvent::Reveal",
         })
+    }
+}
+
+/// Whether a Terminal Session took a paste request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PasteTaken {
+    /// It wrote the paste, or holds it for the person's confirmation.
+    Taken,
+    /// It holds another paste, or the Pane has no Terminal Input Focus: asking later can work.
+    Later,
+    /// It refused the paste for good.
+    Never,
+}
+
+impl PasteTaken {
+    fn of(outcome: &Result<Result<PasteRequestOutcome, String>, async_channel::RecvError>) -> Self {
+        match outcome {
+            Ok(Ok(
+                PasteRequestOutcome::Written
+                | PasteRequestOutcome::Unconfirmed
+                | PasteRequestOutcome::ConfirmationRequired(_),
+            )) => Self::Taken,
+            Ok(Ok(PasteRequestOutcome::Rejected(
+                crate::terminal::native_services::paste::PasteRejection::ConfirmationPending
+                | crate::terminal::native_services::paste::PasteRejection::TerminalUnfocused,
+            ))) => Self::Later,
+            Ok(Ok(PasteRequestOutcome::Rejected(_)) | Err(_)) | Err(_) => Self::Never,
+        }
     }
 }
 
@@ -594,6 +624,20 @@ pub(crate) struct TerminalPane {
     visibility_source: Option<Box<dyn WindowVisibilitySource>>,
     _visibility_task: Option<Task<()>>,
     repository_status: repository::PaneRepositoryStatus,
+    /// The uploads this Pane's drops started, while any remains to show.
+    uploads: Option<crate::terminal::pane_upload_view::PaneUploads>,
+    /// The transfers behind them, each until it is placed or cancelled.
+    upload_transfers: Vec<uploads::UploadTransfer>,
+    next_upload: u64,
+    /// Staged paths of finished uploads that wait for Terminal Input Focus, each with the
+    /// Terminal Session its files were dropped on.
+    pending_upload_pastes: Vec<(PastePayload, u64)>,
+    /// One of them is with the Terminal Session, which takes one paste request at a time.
+    upload_paste_in_flight: bool,
+    /// Wakes the Pane when the upload capsule is due to appear or leave.
+    _upload_wake: Option<Task<()>>,
+    /// While set, assistive technology hears that the uploads finished. The task clears it.
+    upload_finished_announcement: Option<Task<()>>,
 }
 
 impl TerminalPane {
@@ -877,6 +921,13 @@ impl TerminalPane {
             visibility_source,
             _visibility_task: Some(visibility_task),
             repository_status: repository::PaneRepositoryStatus::default(),
+            uploads: None,
+            upload_transfers: Vec::new(),
+            next_upload: 0,
+            pending_upload_pastes: Vec::new(),
+            upload_paste_in_flight: false,
+            _upload_wake: None,
+            upload_finished_announcement: None,
         }
     }
 
@@ -3707,6 +3758,7 @@ impl TerminalPane {
         if !self.terminal_input_focus || self.terminal_session.session.is_none() {
             return;
         }
+        self.flush_upload_pastes(cx);
         let Some((insertion, generation)) = self.pending_file_insertion.take() else {
             return;
         };
@@ -3979,10 +4031,23 @@ impl TerminalPane {
     }
 
     fn request_paste_text(&mut self, text: PastePayload, cx: &mut Context<Self>) {
+        self.request_paste_text_then(text, cx, |_, _, _| {});
+    }
+
+    /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
+    /// paste.
+    fn request_paste_text_then(
+        &mut self,
+        text: PastePayload,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, PasteTaken, &mut Context<Self>) + 'static,
+    ) {
         if !self.interactive_input_available() {
+            then(self, PasteTaken::Later, cx);
             return;
         }
         let Some(session) = &self.terminal_session.session else {
+            then(self, PasteTaken::Later, cx);
             return;
         };
         let guard = self.paste_request_guard();
@@ -3992,6 +4057,7 @@ impl TerminalPane {
             let outcome = receiver.recv().await;
             let _ = cx.update_window(window_handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
+                    let taken = PasteTaken::of(&outcome);
                     if !this.paste_request_guard_is_current(guard) {
                         if let Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) =
                             outcome
@@ -4001,6 +4067,7 @@ impl TerminalPane {
                         {
                             let _ = session.resolve_paste(confirmation.id, PasteDecision::Cancel);
                         }
+                        then(this, taken, cx);
                         return;
                     }
                     match outcome {
@@ -4020,6 +4087,7 @@ impl TerminalPane {
                             cx.notify();
                         }
                     }
+                    then(this, taken, cx);
                 })
             });
         })
@@ -4734,6 +4802,40 @@ impl TerminalPane {
                 .into_any_element(),
         )
     }
+
+    /// The upload capsule at the bottom right, while the Pane's uploads show it.
+    fn render_upload_capsule(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        use crate::terminal::pane_upload_view::CapsuleVisibility;
+        let uploads = self.uploads.as_ref()?;
+        let leaving = match uploads.visibility(Instant::now()) {
+            CapsuleVisibility::Visible => false,
+            CapsuleVisibility::Leaving { .. } => true,
+            CapsuleVisibility::Hidden | CapsuleVisibility::Finished => return None,
+        };
+        let appearance = super::appearance::shared_chrome(cx);
+        let pane_width = self
+            .grid_bounds
+            .map_or_else(|| window.viewport_size().width, |bounds| bounds.size.width);
+        let max_width = pane_width * 0.94 - appearance.spacing(16.0);
+        let cancel_pane = cx.entity().downgrade();
+        let retry_pane = cx.entity().downgrade();
+        Some(
+            upload_capsule::UploadCapsule::new(
+                uploads.view()?,
+                max_width,
+                appearance,
+                floating_shell(FloatingRole::Notice, cx),
+            )
+            .leaving(leaving)
+            .on_cancel(move |_, cx| {
+                let _ = cancel_pane.update(cx, |pane, cx| pane.cancel_uploads(cx));
+            })
+            .on_try_again(move |_, cx| {
+                let _ = retry_pane.update(cx, |pane, cx| pane.retry_uploads(cx));
+            })
+            .into_any_element(),
+        )
+    }
 }
 
 fn floating_shell(role: FloatingRole, cx: &App) -> FloatingShell {
@@ -5260,6 +5362,7 @@ impl Render for TerminalPane {
             .filter(|snapshot| snapshot.generation == self.find_generation)
             .map_or_else(|| Arc::from([]), |snapshot| snapshot.visible_spans.clone());
         let find_bar = self.render_find_bar(window, cx);
+        let upload_capsule = self.render_upload_capsule(window, cx);
         let repository_popover = self.render_repository_popover(window, cx);
         // Every Pane-local surface below covers terminal cells. A panel that takes input is a
         // Notice; the hovered-link preview only reports, so it is the quieter Readout.
@@ -5500,6 +5603,13 @@ impl Render for TerminalPane {
                     && self.interactive_input_available(),
                 |root| root.on_drop(cx.listener(Self::insert_dropped_files)),
             )
+            // A Pane on another Machine takes no local path. It uploads the drop instead, when
+            // that Machine's SpaceTerm Core takes Transfers.
+            .when(
+                self.terminal_session.session_factory.accepts_uploads()
+                    && self.interactive_input_available(),
+                |root| root.on_drop(cx.listener(Self::upload_dropped_files)),
+            )
             .on_action(cx.listener(Self::show_repository_status))
             // The owning server clears its Terminal Session for the client whose input it takes.
             .when(self.interactive_input_available(), |root| {
@@ -5553,6 +5663,14 @@ impl Render for TerminalPane {
             .child(self.accessibility_element.decorate_text(terminal_text))
             .child(scrollbar)
             .when_some(find_bar, |root, find_bar| root.child(find_bar))
+            // A Terminal Failure or a paste confirmation speaks for the Pane first.
+            .when_some(
+                upload_capsule.filter(|_| paste_confirmation.is_none() && status.is_none()),
+                |root, capsule| root.child(capsule),
+            )
+            .when(self.upload_finished_announcement.is_some(), |root| {
+                root.child(upload_capsule::FinishedAnnouncement)
+            })
             .when_some(repository_popover, |root, popover| root.child(popover))
             .when(attention_visual, |root| {
                 root.child(

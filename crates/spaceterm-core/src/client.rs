@@ -788,6 +788,56 @@ impl MachineConnection {
         )
     }
 
+    /// Starts Transfers (ADR 0070) with this Machine. On a paired route file bytes travel on
+    /// the work link's QUIC data streams. On this account's own route each data stream is a
+    /// connection of its own on the Transfer lane, admitted as the work link's client. A work
+    /// link that selected a version without Transfers answers
+    /// [`spaceterm_client::transfer::TransferError::Unsupported`].
+    pub fn transfers(
+        &self,
+        policy: spaceterm_client::transfer::ResumePolicy,
+    ) -> spaceterm_client::transfer::Transfers {
+        spaceterm_client::transfer::Transfers::new(Arc::new(self.clone()), policy)
+    }
+
+    /// Opens one account-local data connection of a Transfer.
+    fn data_connection(
+        &self,
+    ) -> Result<std::os::unix::net::UnixStream, spaceterm_client::transfer::DataError> {
+        use spaceterm_client::transfer::DataError;
+        let admitted = (|| {
+            let mut stream = host::connect(&self.paths)?;
+            let base = self.base_client_id()?;
+            let core = self.machine_id()?;
+            protocol::admit_lane(
+                &mut protocol::LocalPreamble(&mut stream),
+                protocol::Caller {
+                    client: &base,
+                    name: &self.client_name(),
+                    agent: self.agent(),
+                },
+                &core,
+                &self.identity,
+                (
+                    protocol::Lane::Transfer,
+                    &protocol::Lane::Transfer.offered(),
+                ),
+                std::time::Instant::now() + protocol::CONNECTION_LIMIT,
+            )
+            .map_err(CoreError::from)?;
+            // Admission ran with deadlines. The file bytes that follow block.
+            stream
+                .set_nonblocking(false)
+                .map_err(|_| CoreError::Protocol)?;
+            Ok(stream)
+        })();
+        admitted.map_err(|error| match error {
+            // SpaceTerm Core serves as many data connections as it allows.
+            CoreError::Capacity => DataError::Busy,
+            _ => DataError::Lost,
+        })
+    }
+
     #[cfg(feature = "test-support")]
     pub fn adopt(&self, link: CoreLink) {
         self.shared.adopt(link);
@@ -850,6 +900,24 @@ impl MachineConnection {
         data.read_or_create()?;
         self.client_id()?;
         Ok(())
+    }
+}
+
+impl spaceterm_client::transfer::TransferRoute for MachineConnection {
+    fn connect(
+        &self,
+        deadline: std::time::Instant,
+    ) -> Result<Arc<dyn spaceterm_client::transfer::TransferLink>, CoreError> {
+        use spaceterm_client::transfer::WorkLink;
+        let link = self.link_by(deadline)?;
+        if self.direct.is_some() {
+            return Ok(WorkLink::with_streams(link));
+        }
+        let handle = self.clone();
+        Ok(WorkLink::with_connections(
+            link,
+            Arc::new(move || handle.data_connection()),
+        ))
     }
 }
 
@@ -1138,6 +1206,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let data = Directory::open(&paths.data, true).unwrap();
@@ -1185,6 +1254,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let machine_id = Directory::open(&paths.data, true)
@@ -1257,6 +1327,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let core = MachineConnection::with_paths(paths.clone()).unwrap();
@@ -1329,6 +1400,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let core = MachineConnection::with_paths(paths.clone()).unwrap();
@@ -1371,6 +1443,59 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
+    /// A Core whose work version has no Transfers admits the client and answers nothing more:
+    /// the client refuses every Transfer itself and opens no data connection.
+    #[test]
+    fn a_local_core_at_work_3_1_answers_transfers_as_unsupported() {
+        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
+
+        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
+            "st-old-{:x}",
+            u64::from_be_bytes(protocol::random().unwrap()[..8].try_into().unwrap())
+        ));
+        let paths = Paths {
+            identity: "spaceterm-development".into(),
+            data: root.join("d"),
+            state: root.join("state"),
+            runtime: root.join("r"),
+        };
+        let core = MachineConnection::with_paths(paths.clone()).unwrap();
+        core.setup().unwrap();
+        Directory::open(&paths.runtime, true).unwrap();
+        let listener = UnixListener::bind(paths.socket()).unwrap();
+        std::fs::set_permissions(paths.socket(), std::fs::Permissions::from_mode(0o600)).unwrap();
+        let pin = core.machine_id().unwrap();
+        let identity = paths.identity.clone();
+        let peer = std::thread::spawn(move || {
+            let mut versions = crate::protocol::versions_for_tests();
+            versions.work = protocol::version::ProtocolVersion { major: 3, minor: 1 };
+            let (mut stream, _) = listener.accept().unwrap();
+            protocol::admit_core(&mut stream, &pin, &identity, &versions)
+                .unwrap()
+                .work();
+            stream.set_nonblocking(false).unwrap();
+            let mut received = Vec::new();
+            std::io::Read::read_to_end(&mut stream, &mut received).unwrap();
+            // No second connection came for file bytes.
+            listener.set_nonblocking(true).unwrap();
+            assert!(listener.accept().is_err());
+            received
+        });
+        let scratch = root.join("scratch");
+        std::fs::create_dir_all(&scratch).unwrap();
+        crate::transfer::scenarios::transfers_are_unsupported(
+            &core.transfers(Default::default()),
+            &scratch,
+        );
+        core.disconnect();
+        drop(core);
+        assert!(
+            peer.join().unwrap().is_empty(),
+            "a Transfer request never reached a Core without Transfers"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
     #[test]
     fn clones_share_one_live_link_that_fails_together_and_reconnects_after_it_ends() {
         use crate::connection::link::Health;
@@ -1384,6 +1509,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         let core = MachineConnection::with_paths(paths.clone()).unwrap();
@@ -1713,6 +1839,7 @@ mod tests {
         local.paths = Paths {
             identity: paired.pin.build.clone(),
             data: root.join("data"),
+            state: root.join("state"),
             runtime: root.join("runtime"),
         };
         local
@@ -1733,6 +1860,7 @@ mod tests {
             MachineConnection::with_paths(Paths {
                 identity: "spaceterm-development".into(),
                 data: path.clone(),
+                state: "/test-account-state".into(),
                 runtime: "/test-runtime".into(),
             })
         });
@@ -1765,6 +1893,7 @@ mod tests {
             MachineConnection::with_paths(Paths {
                 identity: "spaceterm-development".into(),
                 data: fixture_root.join("data"),
+                state: fixture_root.join("state"),
                 runtime: fixture_root.join("runtime"),
             })
         });
@@ -2024,6 +2153,7 @@ mod tests {
             connection.paths = Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("data"),
+                state: root.join("state"),
                 runtime: root.join("runtime"),
             };
             connection
@@ -2224,6 +2354,7 @@ mod tests {
             paths: Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("data"),
+                state: root.join("state"),
                 runtime: root.join("runtime"),
             },
             identity: "spaceterm-development".into(),
@@ -2262,6 +2393,7 @@ mod tests {
             paths: Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("data"),
+                state: root.join("state"),
                 runtime: root.join("runtime"),
             },
             identity: "spaceterm-development".into(),
@@ -2305,6 +2437,7 @@ mod tests {
             paths: Paths {
                 identity: "spaceterm-development".into(),
                 data: root.join("data"),
+                state: root.join("state"),
                 runtime: root.join("runtime"),
             },
             identity: "spaceterm-development".into(),

@@ -270,6 +270,21 @@ impl PastePayload {
             .map(|text| Some(Self { text }))
     }
 
+    /// Quotes paths on a Machine, such as a finished upload's staged paths, for a POSIX shell.
+    /// A Machine path grants no local authority, so it never passes through `LocalFileAccess`.
+    pub(crate) fn remote_paths(paths: &[&str]) -> Result<Self, &'static str> {
+        const REFUSED: &str = "Couldn\u{2019}t paste these paths.";
+        if paths.is_empty()
+            || paths.len() > file_insertion::MAX_FILE_ITEMS
+            || !paths.iter().all(|path| path.starts_with('/'))
+        {
+            return Err(REFUSED);
+        }
+        file_insertion::quote_posix_words(paths)
+            .map(|text| Self { text })
+            .map_err(|_| REFUSED)
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -401,5 +416,21 @@ mod tests {
         .unwrap();
         assert!(prepared.requires_confirmation(false));
         assert!(prepared.risk.multiline);
+    }
+
+    #[test]
+    fn machine_paths_are_quoted_without_local_file_authority() {
+        let payload = PastePayload::remote_paths(&[
+            "/home/a/.local/state/x/core/uploads/1/2/it's here.png",
+            "/tmp/b c",
+        ])
+        .unwrap();
+        assert_eq!(
+            payload.text(),
+            "'/home/a/.local/state/x/core/uploads/1/2/it'\"'\"'s here.png' '/tmp/b c'"
+        );
+        for refused in [&[][..], &["relative"], &["/a\0b"]] {
+            assert!(PastePayload::remote_paths(refused).is_err(), "{refused:?}");
+        }
     }
 }

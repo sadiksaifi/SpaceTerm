@@ -22,7 +22,10 @@ pub fn run(
             Err(CoreError::ServiceBusy) if cancelled() => return Ok(StartupOutcome::Cancelled),
             status => status?,
         };
-        return Ok(StartupOutcome::Ready { core, status });
+        return Ok(StartupOutcome::Ready {
+            core: Box::new(core),
+            status,
+        });
     }
     LocalStartup::for_identity(identity)?.launch(
         intent,
@@ -47,7 +50,10 @@ pub fn connect(cancelled: impl Fn() -> bool) -> Result<StartupOutcome, CoreError
     let identity = crate::application_identity::ApplicationIdentity::current().directory_name();
     let core = spaceterm_core::MachineConnection::for_identity(identity)?;
     match core.refresh_cancellable(&cancelled) {
-        Ok(status) => Ok(StartupOutcome::Ready { core, status }),
+        Ok(status) => Ok(StartupOutcome::Ready {
+            core: Box::new(core),
+            status,
+        }),
         Err(CoreError::ServiceBusy) if cancelled() => Ok(StartupOutcome::Cancelled),
         Err(CoreError::ServiceBusy) => Ok(StartupOutcome::ServiceBusy),
         Err(CoreError::Stopped) => Ok(StartupOutcome::Stopped),

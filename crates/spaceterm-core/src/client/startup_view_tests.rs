@@ -18,6 +18,7 @@ impl SavedClient {
         let paths = Paths {
             identity: "spaceterm-development".into(),
             data: root.join("d"),
+            state: root.join("state"),
             runtime: root.join("r"),
         };
         Directory::open(&paths.data, true)

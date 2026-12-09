@@ -60,6 +60,10 @@ pub(crate) mod metadata;
     )
 )]
 pub(crate) mod native_services;
+#[cfg(feature = "desktop")]
+pub(crate) mod pane_upload;
+#[cfg(feature = "desktop")]
+pub(crate) mod pane_upload_view;
 pub(crate) mod title;
 pub(crate) use native_services::osc52;
 pub(crate) use native_services::paste;

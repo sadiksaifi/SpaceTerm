@@ -932,3 +932,181 @@ fn state_matrices_and_their_text_fit_the_default_window_at_every_density(cx: &mu
         }
     }
 }
+
+#[gpui::test]
+fn upload_capsules_rest_bottom_right_and_narrow_panes_drop_the_size_first(cx: &mut TestAppContext) {
+    install(cx);
+    let (_, cx) = open_workbench_window(cx);
+    click(
+        "workbench-navigation-workbench-section-floating-surfaces",
+        cx,
+    );
+
+    for (key, stage, capsule) in [
+        (
+            "running",
+            "workbench-upload-stage-running",
+            "workbench-upload-running",
+        ),
+        (
+            "hashing",
+            "workbench-upload-stage-hashing",
+            "workbench-upload-hashing",
+        ),
+        (
+            "failed",
+            "workbench-upload-stage-failed",
+            "workbench-upload-failed",
+        ),
+        (
+            "narrow",
+            "workbench-upload-stage-narrow",
+            "workbench-upload-narrow",
+        ),
+        (
+            "narrow-hashing",
+            "workbench-upload-stage-narrow-hashing",
+            "workbench-upload-narrow-hashing",
+        ),
+        (
+            "narrow-failed",
+            "workbench-upload-stage-narrow-failed",
+            "workbench-upload-narrow-failed",
+        ),
+        (
+            "narrowest",
+            "workbench-upload-stage-narrowest",
+            "workbench-upload-narrowest",
+        ),
+        (
+            "narrowest-failed",
+            "workbench-upload-stage-narrowest-failed",
+            "workbench-upload-narrowest-failed",
+        ),
+    ] {
+        let stage = cx
+            .debug_bounds(stage)
+            .unwrap_or_else(|| panic!("the {key} stage was not rendered"));
+        let capsule = cx
+            .debug_bounds(capsule)
+            .unwrap_or_else(|| panic!("the {key} capsule was not rendered"));
+        // Try Again alone is wider than the narrowest Pane leaves a capsule, so that failure
+        // keeps the width of its widest action and may reach past the Pane's left edge.
+        assert!(
+            (key == "narrowest-failed" || stage.left() < capsule.left())
+                && capsule.right() < stage.right()
+                && stage.top() < capsule.top()
+                && capsule.bottom() < stage.bottom(),
+            "{key}: the capsule {capsule:?} must stay inside its stage {stage:?}"
+        );
+        assert!(
+            stage.right() - capsule.right() < px(24.0)
+                && stage.bottom() - capsule.bottom() < px(24.0),
+            "{key}: the capsule {capsule:?} must rest at the stage's bottom right {stage:?}"
+        );
+    }
+
+    for (selector, expected) in [
+        ("workbench-upload-running-label", true),
+        ("workbench-upload-running-percent", true),
+        ("workbench-upload-running-cancel", true),
+        ("workbench-upload-hashing-label", true),
+        ("workbench-upload-hashing-percent", false),
+        ("workbench-upload-hashing-cancel", true),
+        ("workbench-upload-narrow-label", false),
+        ("workbench-upload-narrow-percent", true),
+        ("workbench-upload-narrow-cancel", true),
+        ("workbench-upload-narrow-hashing-cancel", true),
+        ("workbench-upload-failed-try-again", true),
+        ("workbench-upload-failed-cancel", true),
+        ("workbench-upload-narrow-failed-try-again", true),
+        ("workbench-upload-narrowest-percent", false),
+    ] {
+        assert_eq!(cx.debug_bounds(selector).is_some(), expected, "{selector}");
+    }
+
+    // In the narrowest split Pane every action and the ring stay inside the capsule.
+    for (capsule, part) in [
+        ("workbench-upload-narrowest", "cancel"),
+        ("workbench-upload-narrowest-failed", "try-again"),
+        ("workbench-upload-narrowest-failed", "cancel"),
+    ] {
+        let bounds = cx.debug_bounds(capsule).unwrap();
+        let part = cx
+            .debug_bounds(format!("{capsule}-{part}").leak())
+            .unwrap_or_else(|| panic!("{capsule} shows no {part}"));
+        assert!(
+            bounds.left() <= part.left() && part.right() <= bounds.right(),
+            "{part:?} inside {capsule} {bounds:?}"
+        );
+    }
+
+    // One spacing system: equal side insets, equal top and bottom insets, one gap between the
+    // ring, label, and percentage, and a wider one before the actions.
+    let mut bounds = |selector: String| {
+        cx.debug_bounds(selector.clone().leak())
+            .unwrap_or_else(|| panic!("{selector} was not rendered"))
+    };
+    let close = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() <= px(0.5);
+    for (key, parts) in [
+        (
+            "running",
+            &["progress-track", "label", "percent", "cancel"][..],
+        ),
+        ("hashing", &["progress-track", "label", "cancel"][..]),
+        ("narrow", &["progress-track", "percent", "cancel"][..]),
+        (
+            "failed",
+            &["glyph-TriangleAlert", "failure", "try-again", "cancel"][..],
+        ),
+    ] {
+        let capsule = bounds(format!("workbench-upload-{key}"));
+        let parts = parts
+            .iter()
+            .map(|part| bounds(format!("workbench-upload-{key}-{part}")))
+            .collect::<Vec<_>>();
+        let (first, last) = (parts[0], parts[parts.len() - 1]);
+        assert!(
+            close(
+                first.left() - capsule.left(),
+                capsule.right() - last.right()
+            ),
+            "{key}: equal side insets around {parts:?} in {capsule:?}"
+        );
+        assert!(
+            close(last.top() - capsule.top(), capsule.bottom() - last.bottom()),
+            "{key}: the action {last:?} is centered in {capsule:?}"
+        );
+        let gaps = parts
+            .windows(2)
+            .map(|pair| pair[1].left() - pair[0].right())
+            .collect::<Vec<_>>();
+        let (action_gap, content_gaps) = match key {
+            // Try Again and Cancel are both actions.
+            "failed" => (gaps[1], &gaps[..1]),
+            _ => (gaps[gaps.len() - 1], &gaps[..gaps.len() - 1]),
+        };
+        assert!(
+            content_gaps.iter().all(|gap| close(*gap, content_gaps[0]))
+                && content_gaps[0] < action_gap,
+            "{key}: one content gap, then a wider one before the actions: {gaps:?}"
+        );
+    }
+
+    // A narrow failure keeps its actions in the capsule by moving them under the sentence.
+    let capsule = cx.debug_bounds("workbench-upload-narrow-failed").unwrap();
+    let sentence = cx
+        .debug_bounds("workbench-upload-narrow-failed-failure")
+        .unwrap();
+    let retry = cx
+        .debug_bounds("workbench-upload-narrow-failed-try-again")
+        .unwrap();
+    assert!(
+        retry.top() >= sentence.bottom(),
+        "{retry:?} under {sentence:?}"
+    );
+    assert!(
+        retry.right() <= capsule.right(),
+        "{retry:?} inside {capsule:?}"
+    );
+}

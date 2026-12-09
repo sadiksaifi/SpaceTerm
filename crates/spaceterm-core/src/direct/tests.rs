@@ -173,6 +173,7 @@ impl Fixture {
         let paths = crate::host::Paths {
             identity: "spaceterm-development".into(),
             data: root.join("data"),
+            state: root.join("state"),
             runtime: root.join("runtime"),
         };
         crate::storage::Directory::open(&paths.data, true)
@@ -289,8 +290,52 @@ impl Fixture {
         &self,
         panes: SharedPaneService,
     ) -> std::thread::JoinHandle<Result<(), CoreError>> {
+        self.serve_next_in(self.environment(panes))
+    }
+    /// Serves the next connection on a host that runs Transfers, with Upload Staging below
+    /// the fixture's state root.
+    pub(crate) fn serve_next_with_transfers(
+        &self,
+    ) -> std::thread::JoinHandle<Result<(), CoreError>> {
+        self.serve_transfers(1, crate::protocol::version::WORK)
+    }
+    /// Serves the next `connections` connections on one host that runs Transfers and offers
+    /// the work version `work`. Each must arrive within the accept deadline.
+    pub(crate) fn serve_transfers(
+        &self,
+        connections: usize,
+        work: crate::protocol::version::ProtocolVersion,
+    ) -> std::thread::JoinHandle<Result<(), CoreError>> {
+        let transfers = crate::transfer::TransferHost::open(
+            &self.paths.uploads(),
+            Arc::new(crate::transfer::SystemClock),
+            Arc::new(crate::transfer::SystemSpace),
+            crate::transfer::Limits::default(),
+        )
+        .unwrap();
+        let serving: Vec<_> = (0..connections)
+            .map(|_| {
+                let mut environment = self.environment(service(Refusing));
+                environment.versions.work = work;
+                environment.transfers = Some(Arc::clone(&transfers));
+                self.serve_next_in(environment)
+            })
+            .collect();
+        std::thread::spawn(move || {
+            let served = serving
+                .into_iter()
+                .map(|serving| serving.join().unwrap())
+                .collect::<Vec<_>>();
+            // As a host does once its connections ended.
+            transfers.stop();
+            served.into_iter().collect()
+        })
+    }
+    fn serve_next_in(
+        &self,
+        environment: crate::host::Environment,
+    ) -> std::thread::JoinHandle<Result<(), CoreError>> {
         let state = Arc::clone(&self.state);
-        let environment = self.environment(panes);
         std::thread::spawn(move || {
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
@@ -4465,6 +4510,8 @@ mod quic_connections {
         drop(link);
         let _ = core.join().unwrap();
     }
+
+    mod transfers;
 }
 
 #[test]

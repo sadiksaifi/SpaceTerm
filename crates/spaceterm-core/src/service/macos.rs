@@ -436,6 +436,7 @@ mod tests {
             &Paths {
                 identity: identity.into(),
                 data: root.join("home/.local/share/spaceterm-development/core"),
+                state: root.join("home/.local/state/spaceterm-development/core"),
                 runtime: root.join("runtime"),
             },
             identity,
@@ -457,6 +458,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-preflight".into(),
             data: "/Users/owner/.local/share/spaceterm-preflight/core".into(),
+            state: "/Users/owner/.local/state/spaceterm-preflight/core".into(),
             runtime: "/private/tmp/spaceterm-preflight-core-501".into(),
         };
         let agent = LaunchAgent::new(&paths, "spaceterm-preflight").unwrap();
@@ -479,6 +481,7 @@ mod tests {
         let paths = Paths {
             identity: "spaceterm-preflight".into(),
             data: "/Users/owner/.local/share/spaceterm-preflight/core".into(),
+            state: "/Users/owner/.local/state/spaceterm-preflight/core".into(),
             runtime: "/private/tmp/spaceterm-preflight-core-501".into(),
         };
         let agent = LaunchAgent::new(&paths, "spaceterm-preflight").unwrap();

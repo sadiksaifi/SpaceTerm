@@ -82,6 +82,11 @@ impl Drop for Lock {
     }
 }
 impl Directory {
+    /// The directory's descriptor, for descriptor-relative calls below it.
+    pub(crate) fn into_descriptor(self) -> std::os::fd::OwnedFd {
+        self.0.into()
+    }
+
     pub fn open(path: &Path, create: bool) -> Result<Self, CoreError> {
         if !path.is_absolute() {
             return Err(CoreError::UnsafeStorage);

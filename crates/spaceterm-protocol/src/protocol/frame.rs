@@ -30,6 +30,9 @@ pub enum Kind {
     ClientPing = 0x08,
     ClientPong = 0x09,
     AccessibilityAck = 0x0a,
+    /// The header a client writes before each item on an upload data stream, never on a work
+    /// connection.
+    UploadStream = 0x0b,
     Reply = 0x41,
     /// A reply written at L2 in chunks of at most [`limits::BULK_CHUNK_BYTES`].
     BulkReply = 0x42,
@@ -43,6 +46,10 @@ pub enum Kind {
     DetailedUpdateFacts = 0x4c,
     /// The inventory, followed by the latest foreground and close work of each Pane.
     Inventory = 0x4d,
+    TransferProgress = 0x4e,
+    /// The header SpaceTerm Core writes before each item on a download data stream, never on a
+    /// work connection.
+    DownloadStream = 0x4f,
 }
 
 impl Kind {
@@ -58,6 +65,7 @@ impl Kind {
             0x08 => Self::ClientPing,
             0x09 => Self::ClientPong,
             0x0a => Self::AccessibilityAck,
+            0x0b => Self::UploadStream,
             0x41 => Self::Reply,
             0x42 => Self::BulkReply,
             0x43 => Self::Frame,
@@ -68,6 +76,8 @@ impl Kind {
             0x49 => Self::Accessibility,
             0x4c => Self::DetailedUpdateFacts,
             0x4d => Self::Inventory,
+            0x4e => Self::TransferProgress,
+            0x4f => Self::DownloadStream,
             _ => return None,
         })
     }
@@ -92,13 +102,16 @@ impl Kind {
             | Self::ClientPong
             | Self::CorePing
             | Self::CorePong
-            | Self::Goodbye => limits::MAX_CONTROL_BYTES,
+            | Self::Goodbye
+            | Self::UploadStream
+            | Self::DownloadStream => limits::MAX_CONTROL_BYTES,
             Self::Reply | Self::BulkReply => limits::MAX_REPLY_BYTES,
             Self::Frame => limits::MAX_UPDATE_BYTES,
             Self::Accessibility => limits::MAX_ACCESSIBILITY_BYTES,
             Self::Pane => limits::MAX_PANE_EVENT_BYTES,
             Self::Inventory => limits::MAX_INVENTORY_BYTES,
             Self::DetailedUpdateFacts => limits::MAX_DETAILED_UPDATE_FACTS_BYTES,
+            Self::TransferProgress => limits::MAX_TRANSFER_PROGRESS_BYTES,
         }
     }
 
@@ -233,7 +246,48 @@ pub fn encode_core(message: &CoreMessage) -> Result<WireMessage, EncodeError> {
         CoreMessage::Ping(value) => encode(Kind::CorePing, value),
         CoreMessage::Pong(value) => encode(Kind::CorePong, value),
         CoreMessage::Goodbye(value) => encode(Kind::Goodbye, value),
+        CoreMessage::TransferProgress(value) => encode(Kind::TransferProgress, value),
     }
+}
+
+/// The header frame before an item on a data stream: [`Kind::UploadStream`] from a client,
+/// [`Kind::DownloadStream`] from SpaceTerm Core.
+pub fn encode_stream_header(
+    kind: Kind,
+    header: &crate::transfer::StreamHeader,
+) -> Result<Vec<u8>, EncodeError> {
+    if !matches!(kind, Kind::UploadStream | Kind::DownloadStream) {
+        return Err(EncodeError::Unencodable);
+    }
+    let mut wire = encode(kind, header)?;
+    Ok(wire.frames.swap_remove(0))
+}
+
+/// Reads the header frame of `kind` at the start of `bytes`: the header and the bytes it used,
+/// or `None` until the whole frame arrived. The item's raw bytes follow it. Any other frame is
+/// an error.
+pub fn decode_stream_header(
+    kind: Kind,
+    bytes: &[u8],
+) -> Result<Option<(crate::transfer::StreamHeader, usize)>, DecodeError> {
+    if !matches!(kind, Kind::UploadStream | Kind::DownloadStream) {
+        return Err(DecodeError::WrongDirection);
+    }
+    let Some(header) = bytes.get(..limits::HEADER_BYTES) else {
+        return Ok(None);
+    };
+    let len = u32::from_be_bytes([header[0], header[1], header[2], header[3]]) as usize;
+    if header[4] != kind as u8 || len == 0 {
+        return Err(DecodeError::Malformed);
+    }
+    if len - 1 > kind.max_message() {
+        return Err(DecodeError::Oversized);
+    }
+    let end = 4 + len;
+    let Some(body) = bytes.get(limits::HEADER_BYTES..end) else {
+        return Ok(None);
+    };
+    Ok(Some((decode(body)?, end)))
 }
 
 /// The inventory followed by one activity observation per Pane, in inventory order. Retained
@@ -399,6 +453,9 @@ impl Assembler {
             Kind::CorePing => CoreMessage::Ping(decode::<Ping>(&body)?),
             Kind::CorePong => CoreMessage::Pong(decode::<Pong>(&body)?),
             Kind::Goodbye => CoreMessage::Goodbye(decode::<Fatal>(&body)?),
+            Kind::TransferProgress => {
+                CoreMessage::TransferProgress(Box::new(decode::<crate::transfer::Progress>(&body)?))
+            }
             _ => return Err(DecodeError::WrongDirection),
         };
         message.validate().map_err(|_| DecodeError::OutOfBounds)?;

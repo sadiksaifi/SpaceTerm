@@ -13,13 +13,6 @@ mod chrome_state;
 pub(crate) mod chrome_typography;
 mod client_view_state;
 mod control_theme;
-#[cfg_attr(
-    target_os = "macos",
-    allow(
-        dead_code,
-        reason = "only a status item without native alerts opens this window"
-    )
-)]
 pub(crate) mod core_pane;
 pub(crate) mod core_worktrees;
 pub(crate) mod data_reset;

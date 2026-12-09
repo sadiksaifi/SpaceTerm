@@ -305,6 +305,56 @@ impl LocalFilesystemAuthority {
         })
     }
 
+    /// Lists every entry of `directory` with its kind, read without following a symlink, and
+    /// whether a symlink's target is a directory. Names stay bytes. It stops after `limit`
+    /// entries or `byte_limit` bytes of names, and checks cancellation between filesystem reads.
+    pub fn list_entries_cancellable(
+        &self,
+        directory: &Path,
+        limit: usize,
+        byte_limit: usize,
+        checkpoint: impl Fn() -> Result<(), LocalFilesystemError>,
+    ) -> Result<LocalDirectoryEntries, LocalFilesystemError> {
+        checkpoint()?;
+        validate_absolute_path(self.paths, directory)?;
+        let mut entries = Vec::new();
+        let mut bytes = 0usize;
+        for entry in fs::read_dir(directory).map_err(classify_io_error)? {
+            checkpoint()?;
+            // An entry that went away, or whose kind can't be read, is skipped.
+            let Ok(entry) = entry else {
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
+                continue;
+            };
+            let kind = if kind.is_symlink() {
+                LocalEntryKind::Symlink {
+                    directory: fs::metadata(entry.path()).is_ok_and(|target| target.is_dir()),
+                }
+            } else if kind.is_dir() {
+                LocalEntryKind::Directory
+            } else if kind.is_file() {
+                LocalEntryKind::File
+            } else {
+                LocalEntryKind::Other
+            };
+            let name = entry.file_name().into_encoded_bytes();
+            if entries.len() == limit || bytes.saturating_add(name.len()) > byte_limit {
+                return Ok(LocalDirectoryEntries {
+                    entries,
+                    truncated: true,
+                });
+            }
+            bytes += name.len();
+            entries.push(LocalDirectoryEntry { name, kind });
+        }
+        Ok(LocalDirectoryEntries {
+            entries,
+            truncated: false,
+        })
+    }
+
     /// Succeeds when `path` names a readable directory and otherwise classifies why not.
     pub fn probe_directory(&self, path: &Path) -> Result<(), LocalFilesystemError> {
         validate_absolute_path(self.paths, path)?;
@@ -398,6 +448,33 @@ pub struct LocalChildDirectories {
     pub names: Vec<String>,
     /// Whether more child directories exist than were listed.
     pub truncated: bool,
+}
+
+/// One bounded listing of a local directory's entries.
+pub struct LocalDirectoryEntries {
+    pub entries: Vec<LocalDirectoryEntry>,
+    /// Whether more entries exist than were listed.
+    pub truncated: bool,
+}
+
+impl fmt::Debug for LocalDirectoryEntries {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("LocalDirectoryEntries(<redacted>)")
+    }
+}
+
+pub struct LocalDirectoryEntry {
+    pub name: Vec<u8>,
+    pub kind: LocalEntryKind,
+}
+
+/// What a directory entry is, read without following a symlink.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LocalEntryKind {
+    File,
+    Directory,
+    Symlink { directory: bool },
+    Other,
 }
 
 impl fmt::Debug for LocalChildDirectories {

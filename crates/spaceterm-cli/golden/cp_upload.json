@@ -1,0 +1,43 @@
+{
+  "command": "cp",
+  "data": {
+    "bytes": 7200,
+    "direction": "upload",
+    "files": 4,
+    "items": [
+      {
+        "bytes": 1200,
+        "destination": "/home/me/assets/a.png",
+        "error": null,
+        "kind": "file",
+        "source": "a.png",
+        "status": "placed"
+      },
+      {
+        "bytes": 6000,
+        "destination": "/home/me/assets/site",
+        "error": null,
+        "kind": "directory",
+        "source": "site/",
+        "status": "placed"
+      },
+      {
+        "bytes": 0,
+        "destination": "/home/me/assets/b.png",
+        "error": null,
+        "kind": "file",
+        "source": "b.png",
+        "status": "skipped"
+      }
+    ]
+  },
+  "error": null,
+  "machine": {
+    "id": "0909090909090909090909090909090909090909090909090909090909090909",
+    "name": "penguin",
+    "route": "id:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
+  },
+  "schema": "spaceterm.cli.v3",
+  "status": "ok",
+  "warnings": []
+}

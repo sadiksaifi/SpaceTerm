@@ -12,12 +12,20 @@ use spaceterm_ui::{
 
 use super::DeveloperWorkbench;
 use super::modals::DialogBody;
+use crate::terminal::pane_upload_view::{UploadFailure, UploadState, UploadView};
 use crate::ui::appearance::gpui_color;
 use crate::ui::appearance::settings::SettingsAppearance;
 use crate::ui::sidebar_window::form::{FormGroup, FormRow, FormRowLayout};
+use crate::ui::terminal_pane::upload_capsule::UploadCapsule;
 
 const BACKDROP_PROBE_TEXT: &str =
     "Persistent floating probe. Compare the detail behind it with Blur off and on.";
+/// Upload stages: a typical Pane's width and a narrow Pane's, both a few rows tall, and the
+/// narrowest split Pane's. A stage whose capsule stacks its parts is taller.
+const UPLOAD_STAGE_WIDTH: f32 = 560.0;
+const UPLOAD_NARROW_STAGE_WIDTH: f32 = 240.0;
+const UPLOAD_STAGE_HEIGHT: f32 = 96.0;
+const UPLOAD_STACKED_STAGE_HEIGHT: f32 = 220.0;
 const SYNTHETIC_TEXT: &str =
     "SYNTHETIC 0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ · fine text behind a floating surface · ";
 
@@ -213,7 +221,120 @@ impl FloatingSurfaces {
             )
             .render(surface)
             .into_any_element(),
+            self.render_upload_capsules(surface, window, cx),
         ]
+    }
+
+    /// Every upload capsule state, each at the bottom right of a Pane-sized stage.
+    fn render_upload_capsules(
+        &self,
+        surface: &SettingsAppearance,
+        window: &Window,
+        cx: &mut Context<DeveloperWorkbench>,
+    ) -> AnyElement {
+        let appearance = &surface.chrome;
+        // The narrowest split Pane.
+        let narrowest = crate::ui::tab_view::minimum_pane_width(appearance);
+        let running = UploadView {
+            bytes_done: 1_300_000_000,
+            bytes_total: 2_500_000_000,
+            state: UploadState::Running,
+        };
+        let hashing = UploadView {
+            bytes_done: 0,
+            state: UploadState::Hashing,
+            ..running.clone()
+        };
+        let failed = |failure| UploadView {
+            state: UploadState::Failed(failure),
+            ..running.clone()
+        };
+        let states = [
+            ("running", "Running", running.clone(), UPLOAD_STAGE_WIDTH),
+            ("hashing", "Hashing", hashing.clone(), UPLOAD_STAGE_WIDTH),
+            (
+                "failed",
+                "Failed",
+                failed(UploadFailure::InsufficientSpace),
+                UPLOAD_STAGE_WIDTH,
+            ),
+            (
+                "narrow",
+                "Narrow",
+                running.clone(),
+                UPLOAD_NARROW_STAGE_WIDTH,
+            ),
+            (
+                "narrow-hashing",
+                "Narrow hashing",
+                hashing,
+                UPLOAD_NARROW_STAGE_WIDTH,
+            ),
+            (
+                "narrow-failed",
+                "Narrow failure",
+                failed(UploadFailure::ConnectionLost),
+                UPLOAD_NARROW_STAGE_WIDTH,
+            ),
+            ("narrowest", "Narrowest", running.clone(), narrowest),
+            (
+                "narrowest-failed",
+                "Narrowest failure",
+                failed(UploadFailure::ConnectionLost),
+                narrowest,
+            ),
+        ];
+        let rows = states
+            .into_iter()
+            .map(|(key, label, view, width)| {
+                let stage_width = px(width);
+                let cancel_owner = cx.weak_entity();
+                let retry_owner = cx.weak_entity();
+                let capsule = UploadCapsule::new(
+                    view,
+                    stage_width * 0.94 - appearance.spacing(16.0),
+                    appearance.clone(),
+                    appearance.floating_surfaces().shell(FloatingRole::Notice),
+                )
+                .selector(format!("workbench-upload-{key}"))
+                .on_cancel(move |_, cx| {
+                    let _ = cancel_owner.update(cx, |workbench, cx| {
+                        workbench.report("Upload capsule: Cancel chosen", cx);
+                    });
+                })
+                .on_try_again(move |_, cx| {
+                    let _ = retry_owner.update(cx, |workbench, cx| {
+                        workbench.report("Upload capsule: Try Again chosen", cx);
+                    });
+                });
+                let stage = div()
+                    .debug_selector(move || format!("workbench-upload-stage-{key}"))
+                    .relative()
+                    .w(stage_width)
+                    .h(px(
+                        if key.starts_with("narrowest") || key == "narrow-failed" {
+                            UPLOAD_STACKED_STAGE_HEIGHT
+                        } else {
+                            UPLOAD_STAGE_HEIGHT
+                        },
+                    ))
+                    .rounded(crate::ui::chrome_geometry::RadiusRole::Control.pixels())
+                    .border_1()
+                    .border_color(gpui_color(appearance.colors.border_variant))
+                    .bg(gpui_color(appearance.colors.background))
+                    .child(capsule);
+                FormRow::new(format!("workbench-row-upload-{key}"), label, stage)
+                    .render(appearance, window, cx)
+                    .into_any_element()
+            })
+            .collect();
+        FormGroup::new(
+            "workbench-group-surfaces-uploads".to_owned(),
+            "Upload capsule",
+            rows,
+        )
+        .render(surface)
+        .into_any_element()
     }
 
     /// The backdrop with a persistent readout probe and an interactive popover probe over it.

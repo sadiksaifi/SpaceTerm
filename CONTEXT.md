@@ -147,6 +147,16 @@ _Avoid_: Update {Machine}
 
 **Observation**: A channel that reads a Pane's terminal presentation and Scrollback without binding the Pane, writing input or receiving native effects.
 
+## Transfers
+
+**Transfer**: One copy of files and folder trees between a SpaceTerm Client and a Machine, to SpaceTerm Core (upload) or from it (download), which the client can follow, resume and cancel. ADR 0070 owns it.
+_Avoid_: scp, sync, file sharing
+
+**Upload Staging**: The disposable folder where SpaceTerm Core keeps uploads that have no chosen destination, such as files dropped on a Remote Pane, grouped by the Pane or client that sent them.
+_Avoid_: inbox, temp folder
+
+**Staged Upload**: One upload's files in Upload Staging, at a path SpaceTerm Core chose, kept for 7 days.
+
 ## Settings
 
 **Settings**: Application-scoped preferences retained across launches.

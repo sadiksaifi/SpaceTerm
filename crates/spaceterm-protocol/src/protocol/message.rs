@@ -55,6 +55,8 @@ pub enum CoreMessage {
     Pong(Pong),
     /// The server closes the connection after this message.
     Goodbye(Fatal),
+    /// A Transfer's progress (ADR 0070). Work 3.2 and later only.
+    TransferProgress(Box<crate::transfer::Progress>),
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -348,7 +350,11 @@ impl CoreMessage {
                 Ok(())
             }
             Self::DetailedUpdateFacts(detailed) => check(detailed.validate().is_ok()),
-            Self::Pane(_) | Self::Ping(_) | Self::Pong(_) | Self::Goodbye(_) => Ok(()),
+            Self::Pane(_)
+            | Self::Ping(_)
+            | Self::Pong(_)
+            | Self::Goodbye(_)
+            | Self::TransferProgress(_) => Ok(()),
         }
     }
 }

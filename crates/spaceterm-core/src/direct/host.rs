@@ -1733,6 +1733,9 @@ pub(crate) fn serve(
         offered,
     } = match crate::protocol::admit_direct_machine(&mut stream, &paired, &environment.versions)? {
         crate::protocol::Admission::Work(admitted) => admitted,
+        // A paired connection carries its data streams itself, so admission never selects
+        // the Transfer lane here.
+        crate::protocol::Admission::Transfer(_) => return Err(CoreError::Unsupported),
         crate::protocol::Admission::Service(admitted) => {
             return serve_lane(
                 stream,
