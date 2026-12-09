@@ -1769,6 +1769,9 @@ impl DataStreams for QuicCarrier {
             }
             Err(noq_proto::WriteError::Blocked) => DataWrite::Blocked,
             Err(_) => {
+                // The peer stopped the stream. Only a reset closes it for both ends, and
+                // until then it holds one of the places the peer allows this end.
+                let _ = send.reset(VarInt::from_u32(0));
                 data.outgoing.swap_remove(index);
                 DataWrite::Abandoned
             }

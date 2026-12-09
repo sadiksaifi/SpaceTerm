@@ -388,6 +388,53 @@ pub(crate) fn cancel_discards_the_partial(transfers: &Transfers, scratch: &Path,
     }
 }
 
+/// Two uploads of the same bytes: only one writes the partial file at a time. The other is
+/// stopped, learns why, and keeps asking until the first lets go. It asks more often than a
+/// connection has data streams, so each stopped stream must give its place back.
+pub(crate) fn uploads_of_one_file_take_turns(transfers: &Transfers, scratch: &Path) {
+    let size = 8 * 1024 * 1024;
+    let bytes = content(8, size);
+    let (first, second) = (scratch.join("first.bin"), scratch.join("second.bin"));
+    std::fs::write(&first, &bytes).unwrap();
+    std::fs::write(&second, &bytes).unwrap();
+    let (reached, waiting) = std::sync::mpsc::channel();
+    let reached = Mutex::new(reached);
+    let (release, gate) = std::sync::mpsc::channel::<()>();
+    let gate = Mutex::new(gate);
+    // The first upload stops halfway with its data stream open.
+    let (holding, _) = hooked(&first, size as u64 / 2, move || {
+        let _ = reached.lock().unwrap().send(());
+        let _ = gate.lock().unwrap().recv_timeout(SETTLE);
+    });
+    let holder = transfers.upload(holding, staging());
+    waiting
+        .recv_timeout(SETTLE)
+        .expect("the first upload began");
+    let waiter = transfers.upload(
+        Box::new(FsUploadSource::new(vec![root(&second)], false)),
+        staging(),
+    );
+    // Long enough for the second upload to be stopped more often than it has streams.
+    std::thread::sleep(Duration::from_secs(6));
+    assert!(
+        waiter
+            .events()
+            .try_recv()
+            .into_iter()
+            .all(|event| !matches!(event, TransferEvent::Finished(_) | TransferEvent::Failed(_))),
+        "the second upload waits while the first writes"
+    );
+    drop(release);
+    for (transfer, name) in [(&holder, "first.bin"), (&waiter, "second.bin")] {
+        let events = events(transfer);
+        assert_eq!(statuses(summary(&events)), [EntryStatus::Placed], "{name}");
+        let [(0, staged)] = &placed(&events)[..] else {
+            panic!("one staged path for {name}");
+        };
+        assert_eq!(std::fs::read(local(staged)).unwrap(), bytes, "{name}");
+    }
+}
+
 /// A peer whose work version has no Transfers answers `unsupported` to everything.
 pub(crate) fn transfers_are_unsupported(transfers: &Transfers, scratch: &Path) {
     assert_eq!(

@@ -430,6 +430,12 @@ mod engine {
     }
 
     #[test]
+    fn local_uploads_of_one_file_take_turns_on_its_partial_file() {
+        let local = local();
+        scenarios::uploads_of_one_file_take_turns(&local.transfers(), &local.scratch);
+    }
+
+    #[test]
     fn cancelling_a_local_upload_discards_its_partial_file() {
         let local = local();
         scenarios::cancel_discards_the_partial(

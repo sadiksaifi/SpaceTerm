@@ -191,6 +191,52 @@ fn a_download_arrives_on_a_stream_the_core_opens() {
     paired.end();
 }
 
+/// Another writer of the same file, a stream past a limit or a plan that was replaced makes
+/// the Core stop an upload stream. Each stopped stream must give its place back, or a client
+/// that keeps trying runs out of the streams the Core allows and waits forever.
+#[test]
+fn an_upload_stream_the_core_stops_gives_its_place_back() {
+    let paired = paired();
+    let data = paired.link.data().expect("a paired link has data streams");
+    let (done, finished) = std::sync::mpsc::channel();
+    let stopped = {
+        let data = data.clone();
+        std::thread::spawn(move || {
+            for round in 0..3 * MAX_DATA_STREAMS {
+                let mut stream = data.open().expect("room for one stream");
+                // The Core knows no plan for this token and stops the stream.
+                let unknown = StreamHeader {
+                    stream: transfer::StreamToken([round as u8 + 1; 16]),
+                    offset: 0,
+                };
+                write_item_header(Kind::UploadStream, &unknown, &mut stream).unwrap();
+                let chunk = vec![0; 64 * 1024];
+                while stream.write_all(&chunk).is_ok() {}
+            }
+            let _ = done.send(());
+        })
+    };
+    finished
+        .recv_timeout(Duration::from_secs(30))
+        .expect("every stopped stream ended instead of waiting for a place");
+    stopped.join().unwrap();
+
+    // And a stream the Core wants still gets through.
+    let bytes = content(7, 400_000);
+    let (transfer, header) = open_upload(&paired.link, "after.bin", &bytes);
+    let mut stream = data.open().unwrap();
+    write_item_header(Kind::UploadStream, &header, &mut stream).unwrap();
+    stream.write_all(&bytes).unwrap();
+    stream.finish().unwrap();
+    let Ok(transfer::Reply::Committed(committed)) =
+        ask(&paired.link, transfer::Request::Commit { transfer })
+    else {
+        panic!("the commit was answered");
+    };
+    assert_eq!(committed.statuses, [EntryStatus::Placed]);
+    paired.end();
+}
+
 /// Terminal input and requests travel on L0, ahead of file bytes. While a large upload runs,
 /// a request still makes its round trip at once instead of waiting for the upload.
 #[test]
@@ -493,6 +539,16 @@ fn a_paired_upload_resumes_on_a_new_connection_after_its_connection_is_severed()
         &machine.transfers(),
         &machine.scratch,
         move || severed.disconnect(),
+    );
+    machine.end();
+}
+
+#[test]
+fn paired_uploads_of_one_file_take_turns_on_its_partial_file() {
+    let machine = machine(1, WORK);
+    crate::transfer::scenarios::uploads_of_one_file_take_turns(
+        &machine.transfers(),
+        &machine.scratch,
     );
     machine.end();
 }
