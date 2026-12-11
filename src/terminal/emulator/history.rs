@@ -12,15 +12,39 @@ use super::*;
 use crate::terminal::accessibility::AccessibilityOrigin;
 use libghostty_vt::screen::GridRef;
 
+/// The most of the active grid one preview read copies, from its top-left cell.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PreviewExtent {
+    pub(crate) columns: u16,
+    pub(crate) rows: u16,
+    /// A wider window keeps its width and loses rows to stay within this many cells.
+    pub(crate) max_cells: usize,
+}
+
 /// Visible rows copied on demand without advancing render state or publishing a frame.
 pub(crate) struct PreviewGrid {
+    /// The active grid's size, read with the rows.
+    pub(crate) source_columns: u16,
+    pub(crate) source_rows: u16,
+    /// The columns copied. Each row holds one more cell when the grid is wider, so the edge can
+    /// tell a wide character it cuts.
     pub(crate) columns: u16,
-    pub(crate) cropped: bool,
-    pub(crate) foreground: Color,
-    pub(crate) background: Color,
-    pub(crate) palette: [Color; 256],
+    pub(crate) colors: PreviewColors,
     pub(crate) reversed: bool,
     pub(crate) rows: Vec<(RowSnapshot, bool)>,
+}
+
+/// The colors a preview's runs resolve against, and which of them the program overrode.
+pub(crate) struct PreviewColors {
+    pub(crate) foreground: Color,
+    pub(crate) background: Color,
+    pub(crate) cursor: Color,
+    pub(crate) cursor_text: Color,
+    pub(crate) palette: [Color; 256],
+    pub(crate) foreground_overridden: bool,
+    pub(crate) background_overridden: bool,
+    pub(crate) cursor_overridden: bool,
+    pub(crate) palette_overrides: [bool; 256],
 }
 
 pub(super) struct HistoryTracker {
@@ -169,32 +193,60 @@ impl TerminalEmulator {
         }))
     }
 
-    pub(crate) fn preview_grid(&self) -> Result<Option<PreviewGrid>, Error> {
-        use spaceterm_core::protocol::preview;
-
+    pub(crate) fn preview_grid(&self, extent: PreviewExtent) -> Result<Option<PreviewGrid>, Error> {
         if self.terminal.mode(Mode::SYNC_OUTPUT)? || self.prompt_redraw.waiting() {
             return Ok(None);
         }
-        let full_columns = self.terminal.cols()?;
-        let full_rows = self.terminal.rows()?;
-        let columns = full_columns.min(preview::MAX_COLUMNS);
-        let rows = (0..u32::from(full_rows.min(preview::MAX_ROWS)))
-            .map(|y| self.grid_row(y, columns, Point::Viewport, None))
+        let source_columns = self.terminal.cols()?;
+        let source_rows = self.terminal.rows()?;
+        let columns = extent.columns.min(source_columns).max(1);
+        let most_rows = u16::try_from(extent.max_cells / usize::from(columns))
+            .unwrap_or(u16::MAX)
+            .max(1);
+        let rows = extent.rows.min(source_rows).min(most_rows);
+        let read = columns + u16::from(source_columns > columns);
+        let rows = (0..u32::from(rows))
+            .map(|y| self.grid_row(y, read, Point::Viewport, None))
             .collect::<Result<Vec<_>, _>>()?;
         let appearance = &self.applied_appearance.appearance.colors;
-        Ok(Some(PreviewGrid {
-            columns,
-            cropped: full_columns > columns || usize::from(full_rows) > rows.len(),
-            foreground: self
+        let reversed = self.terminal.mode(Mode::REVERSE_COLORS)?;
+        let foreground = self
+            .terminal
+            .fg_color()?
+            .map_or(appearance.foreground, Color::from);
+        let background = self
+            .terminal
+            .bg_color()?
+            .map_or(appearance.background, Color::from);
+        let cursor_overridden = self.terminal.cursor_color_overridden()?;
+        let effective_background = if reversed { foreground } else { background };
+        let overrides = self.terminal.color_palette_overrides()?;
+        let colors = PreviewColors {
+            foreground,
+            background,
+            cursor: self
                 .terminal
-                .fg_color()?
-                .map_or(appearance.foreground, Color::from),
-            background: self
-                .terminal
-                .bg_color()?
-                .map_or(appearance.background, Color::from),
+                .cursor_color()?
+                .map_or(foreground, Color::from),
+            // As frames resolve it: a theme's cursor text applies until a program sets the cursor.
+            cursor_text: appearance
+                .cursor_text
+                .filter(|_| !cursor_overridden)
+                .unwrap_or(effective_background),
             palette: self.terminal.color_palette()?.0.map(Color::from),
-            reversed: self.terminal.mode(Mode::REVERSE_COLORS)?,
+            foreground_overridden: self.terminal.fg_color_overridden()?,
+            background_overridden: self.terminal.bg_color_overridden()?,
+            cursor_overridden,
+            palette_overrides: std::array::from_fn(|index| {
+                overrides.is_set(PaletteIndex(index as u8))
+            }),
+        };
+        Ok(Some(PreviewGrid {
+            source_columns,
+            source_rows,
+            columns,
+            colors,
+            reversed,
             rows,
         }))
     }

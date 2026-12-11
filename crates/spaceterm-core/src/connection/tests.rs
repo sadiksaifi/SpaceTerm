@@ -498,6 +498,50 @@ fn protocol_order_violations_end_the_connection() {
     );
 }
 
+/// SpaceTerm Core ends a connection below work 3.3 that sends a preview window read, and any
+/// connection that sends the retired preview variant.
+#[test]
+fn preview_windows_stay_off_a_connection_below_work_3_3() {
+    use crate::protocol::frame::encode_client;
+    use crate::protocol::preview::{Anchor, Target};
+    let read = Operation::PanePreviewWindows(vec![Target {
+        pane: [1; 32],
+        anchor: Anchor::TopLeft,
+        columns: 80,
+        rows: 24,
+        known: None,
+    }]);
+    let older = crate::protocol::version::ProtocolVersion { major: 3, minor: 2 };
+    for (selected, operation) in [
+        (older, read),
+        (
+            crate::protocol::version::WORK,
+            Operation::RetiredPanePreviews,
+        ),
+    ] {
+        let mut harness = Harness::selecting(None, selected);
+        let request = crate::protocol::ClientMessage::Request(Box::new(crate::protocol::Request {
+            id: RequestId(1),
+            operation,
+        }));
+        harness
+            .client
+            .offer(
+                &encode_client(&request).unwrap().frames[0],
+                super::carrier::Priority::L0,
+            )
+            .unwrap();
+        let frame = harness.core.receive().unwrap().unwrap();
+        assert_eq!(
+            harness
+                .connection
+                .receive(frame, Instant::now())
+                .unwrap_err(),
+            Fatal::ProtocolViolation
+        );
+    }
+}
+
 /// Below work 3.2 a client never sends a Transfer or an `Entries` read, SpaceTerm Core ends a
 /// connection that does, and the client ends one whose Core pushes Transfer progress.
 #[test]

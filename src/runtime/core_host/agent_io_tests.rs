@@ -768,25 +768,30 @@ const OBSERVER: Peer = Peer {
 };
 
 #[test]
-fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
+fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails() {
     use spaceterm_core::connection::link::{CoreLink, PendingReply};
-    use spaceterm_core::protocol::preview::{PanePreview, State};
+    use spaceterm_core::protocol::preview::{
+        Anchor, Capture, PaneWindow, Stamp, Target, Window, WindowState,
+    };
     use spaceterm_core::protocol::screen::StyleRef;
 
-    /// Reads previews with palette indexes when `palette`, else with the Machine's RGB values.
+    fn target(pane: [u8; 32], columns: u16, rows: u16, known: Option<Stamp>) -> Target {
+        Target {
+            pane,
+            anchor: Anchor::TopLeft,
+            columns,
+            rows,
+            known,
+        }
+    }
+
     fn request(
         served: &mut Served<WorkspaceHost>,
         agent: &Client,
         link: &CoreLink,
-        panes: Vec<[u8; 32]>,
-        palette: bool,
+        targets: Vec<Target>,
     ) -> PendingReply {
-        let pending = if palette {
-            link.read_pane_previews_with_palette(panes)
-        } else {
-            link.read_pane_previews(panes)
-        }
-        .unwrap();
+        let pending = link.read_pane_preview_windows(targets).unwrap();
         let (frame, _) = link.next_frame().unwrap();
         let decoded = Assembler::default()
             .client(protocol::RawFrame::parse(&frame).unwrap())
@@ -794,13 +799,6 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
         let Some(protocol::ClientMessage::Request(request)) = decoded else {
             panic!("the link sends one read request");
         };
-        assert_eq!(
-            matches!(
-                &request.operation,
-                Operation::PanePreviewsWithPalette { .. }
-            ),
-            palette,
-        );
         agent.outbox.begin(request.id).unwrap();
         match served.request(&agent.peer, request.id, request.operation) {
             Dispatch::After(work) => agent.outbox.reply_or_refuse(request.id, work()).unwrap(),
@@ -822,15 +820,15 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
         agent: &Client,
         link: &CoreLink,
         pending: PendingReply,
-    ) -> Vec<PanePreview> {
+    ) -> Vec<PaneWindow> {
         let until = Instant::now() + DEADLINE;
         loop {
             pump(agent, link);
             if let Some(result) = pending.try_take() {
-                let Ok(ReplyBody::PanePreviews(previews)) = result else {
+                let Ok(ReplyBody::PanePreviewWindows(windows)) = result else {
                     panic!("preview failed: {result:?}");
                 };
-                return previews;
+                return windows;
             }
             assert!(Instant::now() < until, "the preview did not settle");
             served.tick(Instant::now());
@@ -842,11 +840,20 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
         served: &mut Served<WorkspaceHost>,
         agent: &Client,
         link: &CoreLink,
-        panes: Vec<[u8; 32]>,
-        palette: bool,
-    ) -> Vec<PanePreview> {
-        let pending = request(served, agent, link, panes, palette);
+        targets: Vec<Target>,
+    ) -> Vec<PaneWindow> {
+        let pending = request(served, agent, link, targets);
         receive(served, agent, link, pending)
+    }
+
+    fn screen(window: &PaneWindow) -> Option<&Window> {
+        match &window.state {
+            WindowState::Live {
+                capture: Capture::Screen(screen),
+                ..
+            } => Some(screen),
+            _ => None,
+        }
     }
 
     let mut binding = WorkspaceHost::new(super::tests::host());
@@ -917,7 +924,7 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
         ))],
     );
 
-    let style_for = |screen: &protocol::preview::Screen, marker: &str| {
+    let style_for = |screen: &Window, marker: &str| {
         screen
             .rows
             .iter()
@@ -932,64 +939,50 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
                 }
             })
     };
-    let rgb = pane::Color::Rgb([18, 52, 86]);
+    // A size beyond any grid is clamped to the session's grid.
+    let all = |known| target(pane, u16::MAX, u16::MAX, known);
     let until = Instant::now() + DEADLINE;
-    loop {
-        let previews = read(&mut served, &agent, &link, vec![cold, pane, missing], false);
+    let shown = loop {
+        let windows = read(
+            &mut served,
+            &agent,
+            &link,
+            vec![
+                target(cold, 1, 1, None),
+                all(None),
+                target(missing, 1, 1, None),
+            ],
+        );
         assert_eq!(
-            previews
-                .iter()
-                .map(|preview| preview.pane)
-                .collect::<Vec<_>>(),
+            windows.iter().map(|window| window.pane).collect::<Vec<_>>(),
             [cold, pane, missing]
         );
-        assert_eq!(previews[0].state, State::NotStarted);
-        assert_eq!(previews[2].state, State::Missing);
-        if let State::Live {
-            session,
-            screen: Some(screen),
-        } = &previews[1].state
-            && let (Some(indexed), Some(explicit)) = (
-                style_for(screen, "PREVIEW-hidden"),
-                style_for(screen, "PREVIEW-rgb"),
-            )
+        assert_eq!(windows[0].state, WindowState::NotStarted);
+        assert_eq!(windows[2].state, WindowState::Missing);
+        if let WindowState::Live { session, .. } = &windows[1].state
+            && let Some(shown) = screen(&windows[1])
+            && style_for(shown, "PREVIEW-hidden").is_some()
+            && style_for(shown, "PREVIEW-rgb").is_some()
         {
             assert_eq!(*session, lease.session);
-            assert_eq!(
-                [
-                    indexed.foreground,
-                    indexed.background,
-                    indexed.underline_color
-                ],
-                [rgb; 3]
-            );
-            assert_eq!(explicit.foreground, rgb);
-            break;
+            break shown.clone();
         }
         assert!(Instant::now() < until, "the hidden output is readable");
         std::thread::sleep(Duration::from_millis(5));
-    }
-    assert_eq!(served.host().running_lease(pane), Some(lease));
-    assert_eq!(served.host().session_size(pane), Some(size()));
-    assert_eq!(served.host().running_lease(cold), None);
-
-    let palette_peer = Peer {
-        client: [5; 32],
-        connection: [5; 32],
-        pairing: None,
     };
-    let palette_agent = Client::admit(&mut served, palette_peer, "Palette reader");
-    let palette_link = CoreLink::new(Arc::new(|_| {}), Arc::new(|| {}), Instant::now());
-    palette_link.select_work(protocol::version::WORK);
-    let previews = read(&mut served, &palette_agent, &palette_link, vec![pane], true);
-    let State::Live {
-        screen: Some(screen),
-        ..
-    } = &previews[0].state
-    else {
-        panic!("the preview has a live screen");
-    };
-    let indexed = style_for(screen, "PREVIEW-hidden").unwrap();
+    let grid = size();
+    assert_eq!(
+        [
+            shown.source_columns,
+            shown.source_rows,
+            shown.columns,
+            shown.row_count
+        ],
+        [grid.columns, grid.rows, grid.columns, grid.rows]
+    );
+    // Indexed colors stay palette entries, and the program's palette override travels with the
+    // session's real colors.
+    let indexed = style_for(&shown, "PREVIEW-hidden").unwrap();
     assert_eq!(
         [
             indexed.foreground,
@@ -998,7 +991,53 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
         ],
         [pane::Color::Palette(1); 3]
     );
-    assert_eq!(style_for(screen, "PREVIEW-rgb").unwrap().foreground, rgb);
+    let rgb = [18, 52, 86];
+    assert_eq!(
+        style_for(&shown, "PREVIEW-rgb").unwrap().foreground,
+        pane::Color::Rgb(rgb)
+    );
+    assert_eq!(shown.colors.palette[1], rgb);
+    assert_eq!(shown.colors.palette_overrides[0] & 0b10, 0b10);
+    // Rows below the output are blank, so they are not sent.
+    assert!(shown.rows.len() < usize::from(grid.rows));
+    assert_eq!(served.host().running_lease(pane), Some(lease));
+    assert_eq!(served.host().session_size(pane), Some(grid));
+    assert_eq!(served.host().running_lease(cold), None);
+
+    // The shell may still be drawing its prompt, so follow the screen until it settles.
+    let mut stamp = shown.stamp;
+    let until = Instant::now() + DEADLINE;
+    loop {
+        let known = read(&mut served, &agent, &link, vec![all(Some(stamp))]);
+        match &known[0].state {
+            WindowState::Live {
+                capture: Capture::Unchanged,
+                ..
+            } => break,
+            WindowState::Live {
+                capture: Capture::Screen(screen),
+                ..
+            } => stamp = screen.stamp,
+            state => panic!("the Pane has a live screen: {state:?}"),
+        }
+        assert!(
+            Instant::now() < until,
+            "the screen the client holds is not sent again"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let small = read(&mut served, &agent, &link, vec![target(pane, 10, 2, None)]);
+    let small = screen(&small[0]).expect("a small window has a screen");
+    assert_eq!(
+        [
+            small.source_columns,
+            small.source_rows,
+            small.columns,
+            small.row_count
+        ],
+        [grid.columns, grid.rows, 10, 2]
+    );
+    assert_ne!(small.stamp, shown.stamp);
 
     // The title proves that the worker consumed the synchronized-update start. Keep the update
     // open until the preview request has entered the same worker queue as the shell's input.
@@ -1037,29 +1076,39 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    let pending = request(&mut served, &agent, &link, vec![pane], false);
+    let pending = request(&mut served, &agent, &link, vec![all(None)]);
+    // While that read waits on the session, another read of it answers that Pane alone.
+    let busy = read(
+        &mut served,
+        &agent,
+        &link,
+        vec![all(None), target(cold, 1, 1, None)],
+    );
+    assert_eq!(
+        busy[0].state,
+        WindowState::Live {
+            session: lease.session,
+            capture: Capture::Unavailable,
+        }
+    );
+    assert_eq!(busy[1].state, WindowState::NotStarted);
     write(&mut served, 4, vec![text("done\r")]);
-    let previews = receive(&mut served, &agent, &link, pending);
+    let windows = receive(&mut served, &agent, &link, pending);
     assert!(
-        matches!(
-            &previews[0].state,
-            State::Live {session, screen: Some(screen)}
-                if *session == lease.session && style_for(screen, "PREVIEW-settled").is_some()
-        ),
-        "a held read needs the complete synchronized screen: {previews:?}"
+        screen(&windows[0]).is_some_and(|screen| style_for(screen, "PREVIEW-settled").is_some()),
+        "a held read needs the complete synchronized screen: {windows:?}"
     );
 
     write(&mut served, 5, vec![text("exit 7\r")]);
-    let ended = State::Ended {
+    let ended = WindowState::Ended {
         session: Some(lease.session),
-        screen: None,
     };
     let until = Instant::now() + DEADLINE;
     loop {
         served.tick(Instant::now());
-        let previews = read(&mut served, &agent, &link, vec![pane], false);
-        if matches!(previews[0].state, State::Ended { .. }) {
-            assert_eq!(previews[0].state, ended);
+        let windows = read(&mut served, &agent, &link, vec![all(None)]);
+        if matches!(windows[0].state, WindowState::Ended { .. }) {
+            assert_eq!(windows[0].state, ended);
             break;
         }
         assert!(
@@ -1070,8 +1119,8 @@ fn pane_previews_read_hidden_output_and_discard_it_when_the_shell_fails() {
     }
     served.tick(Instant::now());
     assert_eq!(served.host().running_lease(pane), None);
-    let previews = read(&mut served, &agent, &link, vec![pane], false);
-    assert_eq!(previews[0].state, ended);
+    let windows = read(&mut served, &agent, &link, vec![all(None)]);
+    assert_eq!(windows[0].state, ended);
     served.shutdown().unwrap();
 }
 

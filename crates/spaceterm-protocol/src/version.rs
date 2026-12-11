@@ -13,8 +13,9 @@ pub struct ProtocolVersion {
 /// This build's work protocol version. Work 3.0 lets every client use every Pane and sizes each
 /// Terminal Session by its Active Client under ADR 0069. It carries everything work 2.1 had and
 /// replaces work 2 in place. Work 3.1 adds the spacer-head cells of [`MINOR_SPACER_HEADS`].
-/// Work 3.2 adds the Transfers of [`MINOR_TRANSFERS`].
-pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 2 };
+/// Work 3.2 adds the Transfers of [`MINOR_TRANSFERS`]. Work 3.3 replaces the Pane previews with the
+/// client-sized windows of [`MINOR_PREVIEW_WINDOWS`].
+pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 3 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
 
@@ -90,6 +91,17 @@ pub const MINOR_TRANSFERS: u16 = 2;
 pub fn transfers(selected: ProtocolVersion) -> bool {
     selected.major > WORK.major
         || (selected.major == WORK.major && selected.minor >= MINOR_TRANSFERS)
+}
+
+/// Work minor that carries `Operation::PanePreviewWindows` and `ReplyBody::PanePreviewWindows`.
+/// They replaced work 3.2's Pane previews in place, a one-time exception that ADR 0035 records.
+/// A sender never sends them on an older connection.
+pub const MINOR_PREVIEW_WINDOWS: u16 = 3;
+
+/// Whether a work connection at `selected` carries Pane preview windows.
+pub fn preview_windows(selected: ProtocolVersion) -> bool {
+    selected.major > WORK.major
+        || (selected.major == WORK.major && selected.minor >= MINOR_PREVIEW_WINDOWS)
 }
 
 /// Service minor that adds the Stop grant.
