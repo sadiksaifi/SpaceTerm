@@ -597,8 +597,9 @@ impl CoreLink {
                 if let Ok(body) = &result
                     && !expected.answered_by(body)
                 {
-                    waiter.complete(Err(RequestError::Link(LinkError::Violation)));
+                    // The link ends as a violation before the waiter's callback can close it.
                     self.fail(LinkError::Violation);
+                    waiter.complete(Err(RequestError::Link(LinkError::Violation)));
                     return Err(LinkError::Violation);
                 }
                 waiter.complete(result.map_err(RequestError::Refused));
@@ -1555,6 +1556,49 @@ mod tests {
             ReplyBody::PanePreviewWindows(answered.clone()),
         );
         assert_eq!(received, Err(LinkError::Violation));
+
+        // A callback that closes the link can't hide the violation from other requests or from
+        // health observers.
+        let health = Arc::new(Mutex::new(Vec::new()));
+        let link = CoreLink::new(
+            Arc::new({
+                let health = Arc::clone(&health);
+                move |event: LinkEvent| {
+                    if let LinkEvent::Health(state) = event {
+                        health.lock().unwrap().push(state);
+                    }
+                }
+            }),
+            Arc::new(|| {}),
+            now,
+        );
+        link.select_work(crate::protocol::version::WORK);
+        let other = link.request(Operation::Sessions { fence: false }).unwrap();
+        let id = link
+            .request_then(Operation::Sessions { fence: false }, {
+                let link = link.clone();
+                move |_| link.close()
+            })
+            .unwrap();
+        let wire = encode_core(&CoreMessage::Reply(Box::new(Reply {
+            id,
+            result: Ok(ReplyBody::PanePreviewWindows(answered.clone())),
+        })))
+        .unwrap();
+        let received = wire
+            .frames
+            .iter()
+            .try_for_each(|bytes| link.receive(RawFrame::parse(bytes).unwrap(), now));
+        assert_eq!(received, Err(LinkError::Violation));
+        assert_eq!(link.health(), Health::Closed(LinkError::Violation));
+        assert_eq!(
+            *health.lock().unwrap(),
+            [Health::Closed(LinkError::Violation)]
+        );
+        assert!(matches!(
+            other.try_take(),
+            Some(Err(RequestError::Link(LinkError::Violation)))
+        ));
 
         let older = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
         older.select_work(crate::protocol::version::ProtocolVersion { major: 3, minor: 2 });
