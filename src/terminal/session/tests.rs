@@ -2851,6 +2851,141 @@ fn synchronized_output_deadline_should_publish_only_after_output_stalls() {
     worker.finish();
 }
 
+/// A preview read waits a bounded time for a screen synchronized output holds. When the worker
+/// wakes after both deadlines, the read has missed its screen, even though synchronized output
+/// is released on the same turn.
+#[test]
+fn a_preview_past_its_deadline_misses_the_screen_released_on_the_same_turn() {
+    let (command_tx, commands) = mpsc::channel();
+    let (_reader_events, reader_event_rx) = reader_output::reader_output(PTY_OUTPUT_QUEUE_CAPACITY);
+    let (events, _receiver) = async_channel::bounded(PTY_OUTPUT_QUEUE_CAPACITY);
+    let (accessibility, _accessibility_receiver) = async_channel::bounded(1);
+    let mut worker = TerminalWorker {
+        metadata_state: TerminalSessionMetadataState::default(),
+        native_pty: direct_native_pty(ScriptedPtyRecords::default()),
+        input: PtyInput::default(),
+        emulator: TerminalEmulator::new(test_geometry()).unwrap(),
+        commands: WorkerCommands::new(commands, Arc::default()),
+        reader_events: reader_event_rx,
+        events: events.into(),
+        accessibility,
+        pending_command: None,
+        terminal_input_focused: true,
+        focus_reporting_enabled: false,
+        held_keys: HeldKeys::default(),
+        schedules: WorkerSchedules::new(Instant::now(), ScheduleInput::default()),
+        osc52_filter: Osc52Filter::default(),
+        permission_requests: PermissionRequestFilter::default(),
+        clipboard: WorkerClipboard::default(),
+        progress: Default::default(),
+    };
+    let started = Instant::now() - MAX_SYNCHRONIZED_OUTPUT_DURATION - Duration::from_millis(100);
+    worker.emulator.feed_at(b"\x1b[?2026hheld", started);
+    let captured = Arc::new(Mutex::new(None));
+    worker.schedules.preview = Some(super::preview::PreviewRead {
+        events: worker.events.clone(),
+        extent: crate::terminal::emulator::PreviewExtent {
+            columns: 80,
+            rows: 24,
+            max_cells: 80 * 24,
+        },
+        answer: Some(Box::new({
+            let captured = Arc::clone(&captured);
+            move |capture| {
+                *captured.lock().unwrap() = Some(matches!(capture, PreviewCapture::Live(Some(_))));
+            }
+        })),
+        deadline: Instant::now() - Duration::from_millis(1),
+    });
+    command_tx.send(Command::ReaderReady(None)).unwrap();
+    for _ in 0..16 {
+        match worker.receive_next_command() {
+            Some(Command::ReaderReady(None)) => break,
+            Some(command) => assert!(worker.process_command(command)),
+            None => panic!("the worker stopped"),
+        }
+    }
+    assert_eq!(
+        *captured.lock().unwrap(),
+        Some(false),
+        "the read misses the screen"
+    );
+    assert!(
+        worker.emulator.synchronized_output_deadline().is_none(),
+        "synchronized output was released on the same turn"
+    );
+    worker.finish();
+}
+
+/// A preview read still in the command queue when the worker wakes after both deadlines has
+/// missed its screen too, even though synchronized output is released before the read is
+/// handled.
+#[test]
+fn a_queued_preview_past_its_deadline_misses_the_screen_released_on_the_same_turn() {
+    let (command_tx, commands) = mpsc::channel();
+    let (_reader_events, reader_event_rx) = reader_output::reader_output(PTY_OUTPUT_QUEUE_CAPACITY);
+    let (events, _receiver) = async_channel::bounded(PTY_OUTPUT_QUEUE_CAPACITY);
+    let (accessibility, _accessibility_receiver) = async_channel::bounded(1);
+    let mut worker = TerminalWorker {
+        metadata_state: TerminalSessionMetadataState::default(),
+        native_pty: direct_native_pty(ScriptedPtyRecords::default()),
+        input: PtyInput::default(),
+        emulator: TerminalEmulator::new(test_geometry()).unwrap(),
+        commands: WorkerCommands::new(commands, Arc::default()),
+        reader_events: reader_event_rx,
+        events: events.into(),
+        accessibility,
+        pending_command: None,
+        terminal_input_focused: true,
+        focus_reporting_enabled: false,
+        held_keys: HeldKeys::default(),
+        schedules: WorkerSchedules::new(Instant::now(), ScheduleInput::default()),
+        osc52_filter: Osc52Filter::default(),
+        permission_requests: PermissionRequestFilter::default(),
+        clipboard: WorkerClipboard::default(),
+        progress: Default::default(),
+    };
+    let started = Instant::now() - MAX_SYNCHRONIZED_OUTPUT_DURATION - Duration::from_millis(100);
+    worker.emulator.feed_at(b"\x1b[?2026hheld", started);
+    let captured = Arc::new(Mutex::new(None));
+    command_tx
+        .send(Command::ReadPreview(super::preview::PreviewRead {
+            events: worker.events.clone(),
+            extent: crate::terminal::emulator::PreviewExtent {
+                columns: 80,
+                rows: 24,
+                max_cells: 80 * 24,
+            },
+            answer: Some(Box::new({
+                let captured = Arc::clone(&captured);
+                move |capture| {
+                    *captured.lock().unwrap() =
+                        Some(matches!(capture, PreviewCapture::Live(Some(_))));
+                }
+            })),
+            deadline: Instant::now() - Duration::from_millis(1),
+        }))
+        .unwrap();
+    command_tx.send(Command::ReaderReady(None)).unwrap();
+    for _ in 0..16 {
+        match worker.receive_next_command() {
+            Some(Command::ReaderReady(None)) => break,
+            Some(command) => assert!(worker.process_command(command)),
+            None => panic!("the worker stopped"),
+        }
+    }
+    assert_eq!(
+        *captured.lock().unwrap(),
+        Some(false),
+        "the read misses the screen"
+    );
+    assert!(
+        worker.emulator.synchronized_output_deadline().is_none(),
+        "synchronized output was released on the same turn"
+    );
+    worker.finish();
+}
+
 #[test]
 fn queued_reader_commands_should_not_extend_the_prompt_redraw_cap() {
     let (command_tx, commands) = mpsc::channel();
@@ -5972,4 +6107,23 @@ fn only_a_run_the_pty_queued_is_a_submitted_line() {
         "the Run's own fresh prompt answers it"
     );
     worker.finish();
+}
+
+/// A preview waiting on other Panes asks whether a session ended without keeping its events,
+/// and with them its last screen, alive.
+#[test]
+fn a_preview_fence_holds_no_session_events() {
+    let (events, _receiver) = async_channel::bounded(1);
+    let publisher = TerminalEventPublisher::from(events);
+    let fence = PreviewFence(Arc::downgrade(&publisher.0));
+    assert!(!fence.ended());
+    assert_eq!(Arc::strong_count(&publisher.0), 1);
+    publisher.close();
+    assert!(fence.ended(), "a stopped session has ended");
+
+    let (events, _receiver) = async_channel::bounded(1);
+    let publisher = TerminalEventPublisher::from(events);
+    let fence = PreviewFence(Arc::downgrade(&publisher.0));
+    drop(publisher);
+    assert!(fence.ended(), "a session whose events are gone has ended");
 }

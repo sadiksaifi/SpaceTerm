@@ -33,7 +33,7 @@ use std::time::Instant;
 mod semantics;
 pub use semantics::{SemanticEncoding, SemanticTicket, Semantics};
 mod preview;
-pub use preview::PreviewReply;
+pub use preview::{MAX_PREVIEW_REPLY_BYTES, MAX_PREVIEWS_IN_FLIGHT, PreviewReply};
 
 /// A Pane's screen state captured under the `PaneService` lock and encoded later outside it.
 /// It owns its snapshot, for example through an `Arc`, and never borrows service state.
@@ -242,6 +242,9 @@ impl Outbox {
     ) -> Result<(), OutboxError> {
         let bulk = matches!(&result, Ok(body) if body.bulk());
         let frames = encode(&CoreMessage::Reply(Box::new(Reply { id, result })))?;
+        if preview.is_some() && size(&frames) > MAX_PREVIEW_REPLY_BYTES {
+            return Err(OutboxError::Encode(EncodeError::TooLarge));
+        }
         self.with(|state| {
             state.open()?;
             if let Some(token) = preview
@@ -258,9 +261,17 @@ impl Outbox {
             }
             if bulk {
                 let bytes = size(&frames);
+                if preview.is_none() {
+                    // A preview never takes room a reply would otherwise have.
+                    state.reclaim_previews(bytes)?;
+                }
                 if state.l2.len() >= limits::MAX_L2_MESSAGES
                     || state.l2_bytes + bytes > limits::MAX_L2_BYTES
                 {
+                    if preview.is_some() {
+                        // Other bulk replies fill the queue. The client can read again later.
+                        return Err(OutboxError::Capacity);
+                    }
                     return Err(state.overflow());
                 }
                 state.l2_bytes += bytes;

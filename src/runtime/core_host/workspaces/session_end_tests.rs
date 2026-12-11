@@ -620,13 +620,23 @@ fn end_all_sessions_replay_and_recovered_cleanup_never_end_replacement_sessions(
 #[test]
 fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
     use spaceterm_core::protocol::frame::Assembler;
-    use spaceterm_core::protocol::preview::State as PreviewState;
+    use spaceterm_core::protocol::preview::{Anchor, Capture, Target, WindowState};
     use spaceterm_core::protocol::{CoreMessage, RawFrame};
+
+    fn target(pane: Id) -> Target {
+        Target {
+            pane,
+            anchor: Anchor::TopLeft,
+            columns: u16::MAX,
+            rows: u16::MAX,
+            known: None,
+        }
+    }
 
     fn read_preview(host: &WorkspaceHost, outbox: &Outbox, id: RequestId, pane: Id) {
         outbox.begin(id).unwrap();
         assert!(matches!(
-            host.pane_previews(vec![pane], true, id, outbox),
+            host.pane_previews(vec![target(pane)], id, outbox),
             Dispatch::Deferred
         ));
     }
@@ -668,18 +678,30 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
     let until = Instant::now() + Duration::from_secs(12);
     loop {
         read_preview(&host, &probe, RequestId(1), pane);
-        match preview_reply(&probe, RequestId(1)) {
-            Ok(ReplyBody::PanePreviews(previews)) => {
-                assert!(matches!(
-                    &previews[0].state,
-                    PreviewState::Live { screen: Some(screen), .. }
-                        if screen.rows.iter().flat_map(|row| &row.runs)
-                            .any(|run| run.text.contains("OLD-SESSION-OUTPUT"))
-                ));
+        let result = preview_reply(&probe, RequestId(1));
+        let Ok(ReplyBody::PanePreviewWindows(windows)) = &result else {
+            panic!("expected the old Session's preview: {result:?}");
+        };
+        match &windows[0].state {
+            WindowState::Live {
+                capture: Capture::Screen(screen),
+                ..
+            } => {
+                assert!(
+                    screen
+                        .rows
+                        .iter()
+                        .flat_map(|row| &row.runs)
+                        .any(|run| run.text.contains("OLD-SESSION-OUTPUT"))
+                );
                 break;
             }
-            Err(Refusal::Capacity) if Instant::now() < until => continue,
-            result => panic!("expected the old Session's preview: {result:?}"),
+            // The first read still waits on the same Terminal Session.
+            WindowState::Live {
+                capture: Capture::Unavailable,
+                ..
+            } if Instant::now() < until => continue,
+            state => panic!("expected the old Session's preview: {state:?}"),
         }
     }
     command(
@@ -724,7 +746,7 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
     // The retained outcome can arrive before the native stops, so the preview fence must
     // already be in place before the synchronization tick runs.
     assert!(
-        matches!(host.pane_previews(vec![pane], true, RequestId(3), &queued),
+        matches!(host.pane_previews(vec![target(pane)], RequestId(3), &queued),
         Dispatch::Reply(reply) if matches!(*reply, Err(Refusal::Stale)))
     );
     assert!(matches!(
@@ -737,14 +759,13 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
     ));
     host.tick(Instant::now());
     read_preview(&host, &queued, RequestId(1), pane);
-    let Ok(ReplyBody::PanePreviews(previews)) = preview_reply(&queued, RequestId(1)) else {
+    let Ok(ReplyBody::PanePreviewWindows(windows)) = preview_reply(&queued, RequestId(1)) else {
         panic!("the kept Pane should have a preview status");
     };
     assert_eq!(
-        previews[0].state,
-        PreviewState::Ended {
+        windows[0].state,
+        WindowState::Ended {
             session: Some(old.session),
-            screen: None
         }
     );
     let replacement = start(&mut host, 1, pane);

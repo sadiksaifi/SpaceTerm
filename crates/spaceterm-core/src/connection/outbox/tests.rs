@@ -395,6 +395,179 @@ fn a_reply_holds_its_request_id_until_its_last_frame_is_taken() {
     );
 }
 
+/// The widest row a page or window carries: every column a cell of the longest text, about
+/// 32 KiB.
+fn widest_row(index: u16) -> crate::protocol::screen::Row {
+    let columns = usize::from(crate::pane::MAX_COLUMNS);
+    crate::protocol::screen::Row {
+        index,
+        wrapped: false,
+        runs: vec![crate::protocol::screen::Run {
+            style: crate::protocol::screen::StyleRef::Default,
+            link: None,
+            text: "x".repeat(columns * limits::MAX_CELL_BYTES),
+            cells: crate::protocol::screen::Cells::Explicit(vec![
+                limits::MAX_CELL_BYTES as u16;
+                columns
+            ]),
+        }],
+    }
+}
+
+/// A Scrollback page of `rows` of the widest rows.
+fn scrollback_page(rows: u16) -> Result<ReplyBody, Refusal> {
+    Ok(ReplyBody::Page(crate::protocol::Page {
+        epoch: 1,
+        start: 0,
+        rows: (0..rows).map(widest_row).collect(),
+        styles: vec![],
+        links: vec![],
+    }))
+}
+
+/// A preview reply of one window of `rows` of the widest rows.
+fn preview_body(rows: u16) -> Result<ReplyBody, Refusal> {
+    use crate::protocol::preview::{Capture, PaneWindow, Stamp, Window, WindowState};
+    use crate::protocol::screen::Colors;
+    Ok(ReplyBody::PanePreviewWindows(vec![PaneWindow {
+        pane: [1; 32],
+        state: WindowState::Live {
+            session: [2; 32],
+            capture: Capture::Screen(Window {
+                stamp: Stamp(1),
+                source_columns: crate::pane::MAX_COLUMNS,
+                source_rows: crate::pane::MAX_ROWS,
+                columns: crate::pane::MAX_COLUMNS,
+                row_count: crate::pane::MAX_ROWS,
+                colors: Colors {
+                    foreground: [0; 3],
+                    background: [0; 3],
+                    cursor: [0; 3],
+                    cursor_text: [0; 3],
+                    palette: vec![[0; 3]; 256],
+                    foreground_overridden: false,
+                    background_overridden: false,
+                    cursor_overridden: false,
+                    palette_overrides: [0; 4],
+                },
+                reversed: false,
+                rows: (0..rows).map(widest_row).collect(),
+            }),
+        },
+    }]))
+}
+
+/// A preview reply that doesn't fit the room other bulk replies leave is refused with
+/// `Capacity`, and the connection keeps the replies it already queued.
+#[test]
+fn a_preview_reply_that_does_not_fit_the_bulk_queue_is_refused() {
+    let (outbox, _) = fresh();
+    // The writer is blocked: nothing is taken while three Scrollback pages of about 10.5 MiB
+    // leave less room than the preview needs.
+    for id in 0..3 {
+        outbox.begin(RequestId(id)).unwrap();
+        outbox.reply(RequestId(id), scrollback_page(330)).unwrap();
+    }
+    let preview = RequestId(3);
+    outbox.begin(preview).unwrap();
+    outbox
+        .preview_reply(preview)
+        .unwrap()
+        .send(preview_body(32));
+    assert!(
+        !outbox.is_closing(),
+        "a preview never stalls the connection"
+    );
+    let messages = drain(&outbox);
+    assert_eq!(messages.len(), 4, "the Scrollback pages are still sent");
+    assert!(
+        matches!(&messages[0], CoreMessage::Reply(reply)
+            if reply.id == preview && matches!(reply.result, Err(Refusal::Capacity))),
+        "{:?}",
+        messages[0]
+    );
+    // Once the queue drains, the client reads again.
+    let again = RequestId(4);
+    outbox.begin(again).unwrap();
+    outbox.preview_reply(again).unwrap().send(preview_body(32));
+    assert!(matches!(
+        drain(&outbox).as_slice(),
+        [CoreMessage::Reply(reply)] if reply.id == again && reply.result.is_ok()
+    ));
+}
+
+/// A preview queued first never makes a later reply that would otherwise fit close the
+/// connection: the reply takes the preview's room and the preview is refused with `Capacity`.
+#[test]
+fn a_reply_takes_the_room_of_a_queued_preview() {
+    let (outbox, _) = fresh();
+    let preview = RequestId(0);
+    outbox.begin(preview).unwrap();
+    outbox
+        .preview_reply(preview)
+        .unwrap()
+        .send(preview_body(32));
+    // The writer is blocked while three Scrollback pages of about 10.5 MiB follow. They fit the
+    // queue only without the preview.
+    for id in 1..=3 {
+        outbox.begin(RequestId(id)).unwrap();
+        outbox.reply(RequestId(id), scrollback_page(330)).unwrap();
+    }
+    assert!(!outbox.is_closing(), "the preview made a reply stall");
+    let messages = drain(&outbox);
+    assert_eq!(messages.len(), 4);
+    assert!(
+        matches!(&messages[0], CoreMessage::Reply(reply)
+            if reply.id == preview && matches!(reply.result, Err(Refusal::Capacity))),
+        "{:?}",
+        messages[0]
+    );
+    for (message, id) in messages[1..].iter().zip(1..) {
+        assert!(
+            matches!(message, CoreMessage::Reply(reply)
+                if reply.id == RequestId(id) && reply.result.is_ok()),
+            "{message:?}"
+        );
+    }
+    // The refused preview's id left flight with its refusal.
+    assert!(!outbox.owes_replies());
+}
+
+/// Preview replies can't stall the connection: a read past those in flight is refused, and a
+/// reply past the preview bound is answered `Capacity`. Either leaves the connection open, so
+/// the client retries.
+#[test]
+fn preview_replies_stay_within_their_share_of_the_bulk_queue() {
+    let (outbox, _) = fresh();
+    let mut replies = Vec::new();
+    for id in 0..MAX_PREVIEWS_IN_FLIGHT as u32 {
+        outbox.begin(RequestId(id)).unwrap();
+        replies.push(outbox.preview_reply(RequestId(id)).unwrap());
+    }
+    let extra = RequestId(MAX_PREVIEWS_IN_FLIGHT as u32);
+    outbox.begin(extra).unwrap();
+    assert_eq!(
+        outbox.preview_reply(extra).err(),
+        Some(OutboxError::Capacity)
+    );
+    // A reply leaves flight with its last frame.
+    let window = preview_body;
+    let first = replies.remove(0);
+    first.send(window(1));
+    while outbox.next_frame().is_some() {}
+    outbox
+        .preview_reply(extra)
+        .unwrap()
+        .send(window(crate::pane::MAX_ROWS));
+    let messages = drain(&outbox);
+    assert!(
+        matches!(&messages[..], [CoreMessage::Reply(reply)]
+            if reply.id == extra && matches!(reply.result, Err(Refusal::Capacity))),
+        "{messages:?}"
+    );
+    assert!(!outbox.is_closing());
+}
+
 /// Queued replies and Pane events are bounded by bytes at L1 and L2, and passing a bound closes
 /// the connection with `Goodbye(Stalled)`.
 #[test]

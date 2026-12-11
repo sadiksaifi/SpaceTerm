@@ -412,10 +412,10 @@ mod tests {
         outbox
             .preview_reply(id)
             .unwrap()
-            .send(Ok(crate::protocol::ReplyBody::PanePreviews(vec![
-                crate::protocol::preview::PanePreview {
+            .send(Ok(crate::protocol::ReplyBody::PanePreviewWindows(vec![
+                crate::protocol::preview::PaneWindow {
                     pane: [1; 32],
-                    state: crate::protocol::preview::State::NotStarted,
+                    state: crate::protocol::preview::WindowState::NotStarted,
                 },
             ])));
         let mut writer = PreviewWriter {
@@ -449,15 +449,14 @@ mod tests {
             let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
             let id = crate::protocol::RequestId(1);
             outbox.begin(id).unwrap();
-            outbox
-                .preview_reply(id)
-                .unwrap()
-                .send(Ok(crate::protocol::ReplyBody::PanePreviews(vec![
-                    crate::protocol::preview::PanePreview {
+            outbox.preview_reply(id).unwrap().send(Ok(
+                crate::protocol::ReplyBody::PanePreviewWindows(vec![
+                    crate::protocol::preview::PaneWindow {
                         pane: [1; 32],
-                        state: crate::protocol::preview::State::NotStarted,
+                        state: crate::protocol::preview::WindowState::NotStarted,
                     },
-                ])));
+                ]),
+            ));
             let mut writer = PreviewWriter {
                 carrier: &mut carrier,
                 outbox: &outbox,

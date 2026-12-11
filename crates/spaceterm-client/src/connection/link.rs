@@ -25,6 +25,8 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Instant;
 
+mod preview;
+
 /// Why a link stopped, or why it refused to send. Classifications only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum LinkError {
@@ -142,6 +144,12 @@ enum Waiter {
     Callback(Callback),
 }
 
+/// A request in flight: who waits for its reply, and what that reply must answer.
+struct InFlight {
+    waiter: Waiter,
+    expected: preview::Expected,
+}
+
 #[derive(Default)]
 struct ReplySlot {
     value: Mutex<Option<Result<ReplyBody, RequestError>>>,
@@ -185,7 +193,7 @@ impl WeakLink {
 
 struct State {
     next_id: u32,
-    requests: HashMap<RequestId, Waiter>,
+    requests: HashMap<RequestId, InFlight>,
     next_channel: u32,
     /// Handles reserved locally but not yet introduced on the wire.
     unbound: usize,
@@ -434,21 +442,17 @@ impl CoreLink {
         })
     }
 
-    /// Reads visible terminal text for up to [`crate::protocol::preview::MAX_PANES`] distinct
-    /// Panes on this Machine, without opening a channel. The reply is [`ReplyBody::PanePreviews`].
-    pub fn read_pane_previews(
+    /// Reads a window onto the visible text of each of up to
+    /// [`crate::protocol::preview::MAX_WINDOW_PANES`] distinct Panes on this Machine, without
+    /// opening a channel. The reply is [`ReplyBody::PanePreviewWindows`] and answers `targets`
+    /// in order: every request checks this, and a reply that doesn't ends the link as
+    /// [`LinkError::Violation`]. A connection below work 3.3 refuses it as
+    /// [`LinkError::Unsupported`].
+    pub fn read_pane_preview_windows(
         &self,
-        panes: Vec<crate::hierarchy::Id>,
+        targets: Vec<crate::protocol::preview::Target>,
     ) -> Result<PendingReply, LinkError> {
-        self.request(Operation::PanePreviews { panes })
-    }
-
-    /// Reads [`ReplyBody::PanePreviews`] with palette indexes in run styles.
-    pub fn read_pane_previews_with_palette(
-        &self,
-        panes: Vec<crate::hierarchy::Id>,
-    ) -> Result<PendingReply, LinkError> {
-        self.request(Operation::PanePreviewsWithPalette { panes })
+        self.request(Operation::PanePreviewWindows(targets))
     }
 
     /// Sends a request whose reply `then` receives on the I/O thread. `then` must not block.
@@ -577,19 +581,27 @@ impl CoreLink {
         match message {
             CoreMessage::Reply(reply) => {
                 let Reply { id, result } = *reply;
-                let waiter = {
+                let in_flight = {
                     let mut state = self.lock();
-                    let waiter = state.requests.remove(&id);
+                    let in_flight = state.requests.remove(&id);
                     if state.send_releases() {
                         drop(state);
                         self.wake();
                     }
-                    waiter
+                    in_flight
                 };
-                let Some(waiter) = waiter else {
+                let Some(InFlight { waiter, expected }) = in_flight else {
                     self.fail(LinkError::Violation);
                     return Err(LinkError::Violation);
                 };
+                if let Ok(body) = &result
+                    && !expected.answered_by(body)
+                {
+                    // The link ends as a violation before the waiter's callback can close it.
+                    self.fail(LinkError::Violation);
+                    waiter.complete(Err(RequestError::Link(LinkError::Violation)));
+                    return Err(LinkError::Violation);
+                }
                 waiter.complete(result.map_err(RequestError::Refused));
             }
             CoreMessage::Frame(frame) => {
@@ -785,8 +797,8 @@ impl CoreLink {
                 .collect();
             (std::mem::take(&mut state.requests), channels)
         };
-        for waiter in waiters.into_values() {
-            waiter.complete(Err(RequestError::Link(error)));
+        for in_flight in waiters.into_values() {
+            in_flight.waiter.complete(Err(RequestError::Link(error)));
         }
         self.shared.revisions.notify_all();
         for sink in channels {
@@ -880,6 +892,7 @@ impl State {
                 break id;
             }
         };
+        let expected = preview::Expected::of(&operation);
         let message = ClientMessage::Request(Box::new(Request { id, operation }));
         message.validate().map_err(|_| LinkError::OutOfBounds)?;
         let wire = encode_client(&message).map_err(|_| LinkError::OutOfBounds)?;
@@ -887,7 +900,7 @@ impl State {
             frame,
             counted: false,
         }));
-        self.requests.insert(id, waiter);
+        self.requests.insert(id, InFlight { waiter, expected });
         Ok(id)
     }
 
@@ -1427,6 +1440,172 @@ mod tests {
             Err(LinkError::Unclaimed),
             "every other message still refuses an ended channel"
         );
+    }
+    #[test]
+    fn a_preview_window_reply_that_does_not_answer_its_request_ends_the_link() {
+        use crate::protocol::preview::{
+            Anchor, Capture, PaneWindow, Stamp, Target, Window, WindowState,
+        };
+        use crate::protocol::screen::Colors;
+
+        let now = Instant::now();
+        let targets = vec![
+            Target {
+                pane: [1; 32],
+                anchor: Anchor::TopLeft,
+                columns: 40,
+                rows: 10,
+                known: None,
+            },
+            Target {
+                pane: [2; 32],
+                anchor: Anchor::TopLeft,
+                columns: 40,
+                rows: 10,
+                known: Some(Stamp(7)),
+            },
+        ];
+        let window = Window {
+            stamp: Stamp(1),
+            source_columns: 80,
+            source_rows: 24,
+            columns: 40,
+            row_count: 10,
+            colors: Colors {
+                foreground: [0; 3],
+                background: [0; 3],
+                cursor: [0; 3],
+                cursor_text: [0; 3],
+                palette: vec![[0; 3]; 256],
+                foreground_overridden: false,
+                background_overridden: false,
+                cursor_overridden: false,
+                palette_overrides: [0; 4],
+            },
+            reversed: false,
+            rows: Vec::new(),
+        };
+        let live = |pane: u8, capture| PaneWindow {
+            pane: [pane; 32],
+            state: WindowState::Live {
+                session: [9; 32],
+                capture,
+            },
+        };
+        let answered = vec![
+            live(1, Capture::Screen(window.clone())),
+            live(2, Capture::Unchanged),
+        ];
+        let reply_to = |operation: Operation, body: ReplyBody| {
+            let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+            link.select_work(crate::protocol::version::WORK);
+            let pending = link.request(operation).unwrap();
+            let wire = encode_core(&CoreMessage::Reply(Box::new(Reply {
+                id: pending.id(),
+                result: Ok(body),
+            })))
+            .unwrap();
+            let received = wire
+                .frames
+                .iter()
+                .try_for_each(|bytes| link.receive(RawFrame::parse(bytes).unwrap(), now));
+            (received, pending.try_take().unwrap())
+        };
+        // Every request path checks the reply, not only `read_pane_preview_windows`.
+        let reply = |body| reply_to(Operation::PanePreviewWindows(targets.clone()), body);
+
+        let (received, result) = reply(ReplyBody::PanePreviewWindows(answered.clone()));
+        assert_eq!(received, Ok(()));
+        assert!(
+            matches!(result, Ok(ReplyBody::PanePreviewWindows(windows)) if windows == answered)
+        );
+
+        let wider = Window {
+            columns: 41,
+            ..window.clone()
+        };
+        let past_grid = Window {
+            source_rows: 9,
+            ..window.clone()
+        };
+        for body in [
+            ReplyBody::Done,
+            ReplyBody::PanePreviewWindows(answered[..1].to_vec()),
+            ReplyBody::PanePreviewWindows(vec![answered[1].clone(), answered[0].clone()]),
+            ReplyBody::PanePreviewWindows(vec![
+                live(1, Capture::Screen(wider)),
+                answered[1].clone(),
+            ]),
+            ReplyBody::PanePreviewWindows(vec![
+                live(1, Capture::Screen(past_grid)),
+                answered[1].clone(),
+            ]),
+            ReplyBody::PanePreviewWindows(vec![live(1, Capture::Unchanged), answered[1].clone()]),
+        ] {
+            let (received, result) = reply(body);
+            assert_eq!(received, Err(LinkError::Violation));
+            assert!(matches!(
+                result,
+                Err(RequestError::Link(LinkError::Violation))
+            ));
+        }
+
+        // Preview windows never answer another operation.
+        let (received, _) = reply_to(
+            Operation::Sessions { fence: false },
+            ReplyBody::PanePreviewWindows(answered.clone()),
+        );
+        assert_eq!(received, Err(LinkError::Violation));
+
+        // A callback that closes the link can't hide the violation from other requests or from
+        // health observers.
+        let health = Arc::new(Mutex::new(Vec::new()));
+        let link = CoreLink::new(
+            Arc::new({
+                let health = Arc::clone(&health);
+                move |event: LinkEvent| {
+                    if let LinkEvent::Health(state) = event {
+                        health.lock().unwrap().push(state);
+                    }
+                }
+            }),
+            Arc::new(|| {}),
+            now,
+        );
+        link.select_work(crate::protocol::version::WORK);
+        let other = link.request(Operation::Sessions { fence: false }).unwrap();
+        let id = link
+            .request_then(Operation::Sessions { fence: false }, {
+                let link = link.clone();
+                move |_| link.close()
+            })
+            .unwrap();
+        let wire = encode_core(&CoreMessage::Reply(Box::new(Reply {
+            id,
+            result: Ok(ReplyBody::PanePreviewWindows(answered.clone())),
+        })))
+        .unwrap();
+        let received = wire
+            .frames
+            .iter()
+            .try_for_each(|bytes| link.receive(RawFrame::parse(bytes).unwrap(), now));
+        assert_eq!(received, Err(LinkError::Violation));
+        assert_eq!(link.health(), Health::Closed(LinkError::Violation));
+        assert_eq!(
+            *health.lock().unwrap(),
+            [Health::Closed(LinkError::Violation)]
+        );
+        assert!(matches!(
+            other.try_take(),
+            Some(Err(RequestError::Link(LinkError::Violation)))
+        ));
+
+        let older = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+        older.select_work(crate::protocol::version::ProtocolVersion { major: 3, minor: 2 });
+        assert!(matches!(
+            older.read_pane_preview_windows(targets.clone()),
+            Err(LinkError::Unsupported)
+        ));
     }
     #[test]
     fn transfer_progress_reaches_only_the_follower_of_its_transfer_until_it_unfollows() {

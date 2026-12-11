@@ -7,6 +7,7 @@
 //! from its scan, only when the cells it sends differ from the baseline row the client shows at
 //! its position after the scroll.
 use super::*;
+use crate::terminal::emulator::PreviewColors;
 use spaceterm_core::pane::effects::Hyperlink;
 use spaceterm_core::protocol::limits;
 use spaceterm_core::protocol::screen::{
@@ -915,35 +916,51 @@ fn rgb(color: crate::appearance::Color) -> [u8; 3] {
     [color.r, color.g, color.b]
 }
 
-/// Encodes visible preview rows with inline styles. A supplied palette resolves indexed colors.
-pub(super) fn preview_rows<'a>(
+/// Encodes a preview window's rows with inline styles and no links. A row stops at its last cell
+/// that is not blank in the default style, and a row left with nothing to send is omitted unless
+/// it wraps. A row may hold one cell past `columns`: when that cell is a wide character's spacer,
+/// the edge cuts the character, which is sent as a blank cell in its style.
+pub(super) fn window_rows<'a>(
     rows: impl Iterator<Item = (&'a [CellSnapshot], bool)>,
     columns: u16,
-    palette: Option<&[crate::appearance::Color; 256]>,
 ) -> Vec<wire::Row> {
-    fn resolve(color: pane::Color, palette: &[crate::appearance::Color; 256]) -> pane::Color {
-        match color {
-            pane::Color::Palette(index) => pane::Color::Rgb(rgb(palette[usize::from(index)])),
-            _ => color,
-        }
-    }
-
+    let columns = usize::from(columns);
     rows.enumerate()
-        .map(|(index, (row, wrapped))| {
+        .filter_map(|(index, (row, wrapped))| {
+            let cut = row.get(columns).is_some_and(|cell| cell.spacer_tail);
+            let shown = &row[..row.len().min(columns)];
+            let mut cells: Vec<(StyleRef, &str)> = shown
+                .iter()
+                .enumerate()
+                .map(|(column, cell)| {
+                    let mut style = StyleFields::of(cell).style();
+                    style.flags &= !flags::SELECTED;
+                    let style = if style == Style::DEFAULT {
+                        StyleRef::Default
+                    } else {
+                        StyleRef::Inline(style)
+                    };
+                    let text = if (cut && column + 1 == shown.len())
+                        || (cell.invisible && !cell.spacer_tail)
+                    {
+                        " "
+                    } else {
+                        text(cell)
+                    };
+                    (style, text)
+                })
+                .collect();
+            while cells
+                .last()
+                .is_some_and(|cell| *cell == (StyleRef::Default, " "))
+            {
+                cells.pop();
+            }
+            if cells.is_empty() && !wrapped {
+                return None;
+            }
             let mut runs: Vec<Run> = Vec::new();
-            for cell in row.iter().take(usize::from(columns)) {
-                let mut style = StyleFields::of(cell).style();
-                style.flags &= !flags::SELECTED;
-                if let Some(palette) = palette {
-                    style.foreground = resolve(style.foreground, palette);
-                    style.background = resolve(style.background, palette);
-                    style.underline_color = resolve(style.underline_color, palette);
-                }
-                let style = if style == Style::DEFAULT {
-                    StyleRef::Default
-                } else {
-                    StyleRef::Inline(style)
-                };
+            for (style, cell_text) in cells {
                 if runs.last().is_none_or(|run| run.style != style) {
                     runs.push(Run {
                         style,
@@ -952,11 +969,6 @@ pub(super) fn preview_rows<'a>(
                         cells: Cells::Explicit(Vec::new()),
                     });
                 }
-                let cell_text = if cell.invisible && !cell.spacer_tail {
-                    " "
-                } else {
-                    text(cell)
-                };
                 if let Some(run) = runs.last_mut()
                     && let Cells::Explicit(lengths) = &mut run.cells
                 {
@@ -964,13 +976,32 @@ pub(super) fn preview_rows<'a>(
                     lengths.push(cell_text.len() as u16);
                 }
             }
-            wire::Row {
+            Some(wire::Row {
                 index: index as u16,
                 wrapped,
                 runs,
-            }
+            })
         })
         .collect()
+}
+
+/// A preview's colors as frames carry them.
+pub(super) fn window_colors(colors: &PreviewColors) -> Colors {
+    let mut palette_overrides = [0u64; 4];
+    for (index, overridden) in colors.palette_overrides.iter().enumerate() {
+        palette_overrides[index / 64] |= u64::from(*overridden) << (index % 64);
+    }
+    Colors {
+        foreground: rgb(colors.foreground),
+        background: rgb(colors.background),
+        cursor: rgb(colors.cursor),
+        cursor_text: rgb(colors.cursor_text),
+        palette: colors.palette.iter().copied().map(rgb).collect(),
+        foreground_overridden: colors.foreground_overridden,
+        background_overridden: colors.background_overridden,
+        cursor_overridden: colors.cursor_overridden,
+        palette_overrides,
+    }
 }
 
 /// Style and link ids the client holds for one channel or one page.

@@ -323,11 +323,11 @@ pub trait HostCommands: Send {
     /// Stops read `id` of `connection`. It never settles. A directory creation that already
     /// started keeps what it created.
     fn cancel_read(&mut self, _connection: [u8; 32], _id: RequestId) {}
-    /// Reads visible text for Panes in this host's inventory without binding channels.
+    /// Reads windows onto visible text for Panes in this host's inventory without binding
+    /// channels.
     fn pane_previews(
         &self,
-        _panes: Vec<[u8; 32]>,
-        _preserve_palette: bool,
+        _targets: Vec<spaceterm_core::protocol::preview::Target>,
         _id: RequestId,
         _outbox: &Outbox,
     ) -> Dispatch {
@@ -826,14 +826,12 @@ impl<H: HostCommands> Served<H> {
         &self,
         peer: &Peer,
         id: RequestId,
-        panes: Vec<[u8; 32]>,
-        preserve_palette: bool,
+        targets: Vec<spaceterm_core::protocol::preview::Target>,
     ) -> Dispatch {
         let Some(connection) = self.connections.get(&peer.connection) else {
             return Dispatch::reply(Err(Refusal::Stale));
         };
-        self.host
-            .pane_previews(panes, preserve_palette, id, &connection.outbox)
+        self.host.pane_previews(targets, id, &connection.outbox)
     }
 
     /// Replies to each read that settled. A read cancelled or disconnected meanwhile has no
@@ -1571,11 +1569,8 @@ impl<H: HostCommands> Served<H> {
             Operation::WorktreeRead(read) => {
                 return self.read(peer, id, HostRead::Worktree(read));
             }
-            Operation::PanePreviews { panes } => {
-                return self.pane_previews(peer, id, panes, false);
-            }
-            Operation::PanePreviewsWithPalette { panes } => {
-                return self.pane_previews(peer, id, panes, true);
+            Operation::PanePreviewWindows(targets) => {
+                return self.pane_previews(peer, id, targets);
             }
             Operation::Shutdown => body(self.command(peer, Request::Shutdown)),
             // Scrollback pages reply from the terminal worker. Direct-network administration never
@@ -1584,7 +1579,8 @@ impl<H: HostCommands> Served<H> {
             Operation::ScrollbackPage { .. }
             | Operation::Direct(_)
             | Operation::Sessions { .. }
-            | Operation::Transfer(_) => Err(Refusal::Unsupported),
+            | Operation::Transfer(_)
+            | Operation::RetiredPanePreviews => Err(Refusal::Unsupported),
             Operation::Observe {
                 channel,
                 pane,

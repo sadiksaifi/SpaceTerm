@@ -1,8 +1,8 @@
 //! Encoder behavior that does not need the client decoder: sizes, scroll detection, baselines,
 //! table bounds and Scrollback epochs.
-use super::screen_encoder::{ScreenCapture, ScreenEncoder, encode_page};
+use super::screen_encoder::{ScreenCapture, ScreenEncoder, encode_page, window_rows};
 use super::*;
-use crate::terminal::emulator::TerminalEmulator;
+use crate::terminal::emulator::{PreviewExtent, TerminalEmulator};
 use crate::terminal::geometry::{BackingScale, CellGridSize, LogicalCellSize, TerminalGeometry};
 use spaceterm_core::protocol::frame::encode_core;
 use spaceterm_core::protocol::screen::{Cells, ScreenUpdate, ScrollShift, StyleRef};
@@ -450,6 +450,67 @@ fn per_frame_us(captures: &[ScreenCapture], iterations: u64) -> f64 {
         std::hint::black_box(update);
     }
     start.elapsed().as_secs_f64() * 1e6 / iterations as f64
+}
+
+/// A preview window starts at the grid's top-left, within the grid and the cell limit. It cuts a
+/// wide character at its edge into a blank in the character's style, and sends no trailing blank
+/// cell or row in the default style.
+#[test]
+fn a_preview_window_crops_its_grid_and_sends_no_trailing_blanks() {
+    use spaceterm_core::protocol::screen::{Run, Style, flags};
+
+    let mut emulator = TerminalEmulator::new(geometry(10, 6)).unwrap();
+    emulator.feed("ab   \r\n\r\n\x1b[41m  \x1b[0m\r\nxxxxxxx\x1b[1m界\x1b[0m".as_bytes());
+    let grid = emulator
+        .preview_grid(PreviewExtent {
+            columns: 8,
+            rows: u16::MAX,
+            max_cells: 8 * 4 + 7,
+        })
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        [grid.source_columns, grid.source_rows, grid.columns],
+        [10, 6, 8]
+    );
+    assert_eq!(grid.rows.len(), 4, "a wider window loses rows, not width");
+    let rows = window_rows(
+        grid.rows
+            .iter()
+            .map(|(row, wrapped)| (row.as_ref(), *wrapped)),
+        grid.columns,
+    );
+    let run = |style, text: &str| Run {
+        style,
+        link: None,
+        text: text.into(),
+        cells: Cells::Explicit(text.chars().map(|_| 1).collect()),
+    };
+    let styled = |background, flags| {
+        StyleRef::Inline(Style {
+            background,
+            flags,
+            ..Style::DEFAULT
+        })
+    };
+    let sent = rows
+        .iter()
+        .map(|row| (row.index, row.runs.clone()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        sent,
+        [
+            (0, vec![run(StyleRef::Default, "ab")]),
+            (2, vec![run(styled(pane::Color::Palette(1), 0), "  ")]),
+            (
+                3,
+                vec![
+                    run(StyleRef::Default, "xxxxxxx"),
+                    run(styled(pane::Color::Default, flags::BOLD), " "),
+                ]
+            ),
+        ]
+    );
 }
 
 /// Prints the encoder's median time per frame over three rounds for each workload. Run it in a

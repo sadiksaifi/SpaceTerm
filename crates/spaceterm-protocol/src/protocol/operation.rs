@@ -109,10 +109,13 @@ pub enum Operation {
         target: crate::hierarchy::CloseTarget,
         confirmation: crate::hierarchy::CloseConfirmation,
     },
-    /// Reads visible text in request order without using a Pane channel. Resolves palette colors.
-    PanePreviews { panes: Vec<crate::hierarchy::Id> },
-    /// Reads the same visible text, with indexed colors kept as palette entries.
-    PanePreviewsWithPalette { panes: Vec<crate::hierarchy::Id> },
+    /// Reads a window onto each Pane's visible text without using a Pane channel, replied
+    /// `ReplyBody::PanePreviewWindows` in request order. Work 3.3 and later only. It replaced
+    /// work 3.2's two preview operations in place under ADR 0035.
+    PanePreviewWindows(Vec<super::preview::Target>),
+    /// Never sent. It holds the variant index of work 3.2's second preview operation, so the
+    /// variants after it keep theirs, and SpaceTerm Core closes a connection that sends it.
+    RetiredPanePreviews,
     /// Makes the channel's client its Pane's Active Client, as focus and input on the channel do.
     /// A client sends it for an interaction that never reaches SpaceTerm Core, such as scrolling
     /// its Scrollback Cache. A channel claimed without a size never becomes Active.
@@ -150,7 +153,7 @@ pub enum ReplyBody {
     Run(RunReply),
     /// The live Terminal Session IDs, for `Operation::Sessions`.
     Sessions(Vec<crate::hierarchy::Id>),
-    PanePreviews(Vec<super::preview::PanePreview>),
+    PanePreviewWindows(Vec<super::preview::PaneWindow>),
     Transfer(Result<crate::transfer::Reply, crate::transfer::Error>),
 }
 
@@ -272,9 +275,7 @@ impl Operation {
                 command.len() <= MAX_RUN_COMMAND_BYTES && !command.chars().any(|c| c.is_control()),
             ),
             Self::ScrollbackPage { rows, .. } => check((1..=limits::MAX_PAGE_ROWS).contains(rows)),
-            Self::PanePreviews { panes } | Self::PanePreviewsWithPalette { panes } => {
-                super::preview::validate_request(panes)
-            }
+            Self::PanePreviewWindows(targets) => super::preview::validate_request(targets),
             Self::DirectoryRead(directories::Operation::Entries { path }) => path.validate(),
             Self::Transfer(request) => request.validate(),
             _ => Ok(()),
@@ -288,6 +289,8 @@ impl Operation {
             Self::Transfer(_) | Self::DirectoryRead(directories::Operation::Entries { .. }) => {
                 super::version::transfers(selected)
             }
+            Self::PanePreviewWindows(_) => super::version::preview_windows(selected),
+            Self::RetiredPanePreviews => false,
             _ => true,
         }
     }
@@ -309,7 +312,7 @@ impl ReplyBody {
     /// Bulk replies travel at L2 in chunks of at most [`limits::BULK_CHUNK_BYTES`].
     pub fn bulk(&self) -> bool {
         match self {
-            Self::Page(_) | Self::Graphics(_) | Self::PanePreviews(_) => true,
+            Self::Page(_) | Self::Graphics(_) | Self::PanePreviewWindows(_) => true,
             Self::Directory(Ok(directories::Value::Entries { .. })) => true,
             Self::Transfer(Ok(reply)) => reply.bulk(),
             _ => false,
@@ -319,7 +322,7 @@ impl ReplyBody {
     pub fn validate(&self) -> Result<(), Fatal> {
         match self {
             Self::Page(page) => page.validate(),
-            Self::PanePreviews(previews) => super::preview::validate_reply(previews),
+            Self::PanePreviewWindows(windows) => super::preview::validate_reply(windows),
             Self::Directory(Ok(value)) => directories::validate(value),
             Self::Transfer(Ok(reply)) => reply.validate(),
             _ => Ok(()),

@@ -1282,8 +1282,7 @@ impl HostCommands for WorkspaceHost {
     }
     fn pane_previews(
         &self,
-        panes: Vec<Id>,
-        preserve_palette: bool,
+        targets: Vec<spaceterm_core::protocol::preview::Target>,
         id: RequestId,
         outbox: &Outbox,
     ) -> Dispatch {
@@ -1293,8 +1292,7 @@ impl HostCommands for WorkspaceHost {
             return Dispatch::reply(Err(Refusal::Stale));
         }
         super::preview::read(
-            panes,
-            preserve_palette,
+            targets,
             |pane| match self.state.pane(pane) {
                 Some(_) => self.panes.get(&pane).map_or(
                     super::preview::Source::NotStarted,

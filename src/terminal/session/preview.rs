@@ -1,7 +1,7 @@
 //! Read-only requests for the visible grid, ordered with that worker's PTY output.
 
 use super::*;
-use crate::terminal::emulator::PreviewGrid;
+use crate::terminal::emulator::{PreviewExtent, PreviewGrid};
 use spaceterm_core::protocol::Refusal;
 
 /// An active synchronized transaction can keep the screen held indefinitely. Preview callers
@@ -9,19 +9,43 @@ use spaceterm_core::protocol::Refusal;
 const MAX_PREVIEW_WAIT: Duration = Duration::from_secs(1);
 
 pub(crate) enum PreviewCapture {
+    /// `None` when the screen stayed held past the read's deadline.
     Live(Option<Box<PreviewGrid>>),
     Ended,
 }
 
 pub(super) struct PreviewRead {
-    events: TerminalEventPublisher,
-    answer: Option<Box<dyn FnOnce(PreviewCapture) + Send>>,
-    deadline: Instant,
+    pub(super) events: TerminalEventPublisher,
+    pub(super) extent: PreviewExtent,
+    pub(super) answer: Option<Box<dyn FnOnce(PreviewCapture) + Send>>,
+    pub(super) deadline: Instant,
+}
+
+/// Tells whether a Terminal Session has ended. A preview reply still waiting on other Panes
+/// checks it before it sends a screen it captured, because an ended session's output is never
+/// sent (ADR 0053). It holds the session's events weakly, so a waiting reply never keeps an
+/// ended session's last screen alive. A session whose events are gone has ended.
+#[derive(Clone)]
+pub(crate) struct PreviewFence(pub(super) std::sync::Weak<Mutex<subscriptions::EventState>>);
+
+impl PreviewFence {
+    pub(crate) fn ended(&self) -> bool {
+        self.0
+            .upgrade()
+            .is_none_or(|events| TerminalEventPublisher(events).stopped())
+    }
 }
 
 impl TerminalRuntime {
+    pub(crate) fn preview_fence(&self) -> PreviewFence {
+        PreviewFence(Arc::downgrade(&self.event_publisher.0))
+    }
+
+    /// Reads up to `extent` of the active grid. `Capacity` when another read of this Terminal
+    /// Session is still waiting.
     pub(crate) fn read_preview(
         &self,
+        extent: PreviewExtent,
         answer: impl FnOnce(PreviewCapture) + Send + 'static,
     ) -> Result<(), Refusal> {
         if !self.event_publisher.begin_preview() {
@@ -29,6 +53,7 @@ impl TerminalRuntime {
         }
         let read = PreviewRead {
             events: self.event_publisher.clone(),
+            extent,
             answer: Some(Box::new(answer)),
             deadline: Instant::now() + MAX_PREVIEW_WAIT,
         };
@@ -41,9 +66,15 @@ impl TerminalRuntime {
 }
 
 impl TerminalWorker {
+    /// A read past its deadline gets no screen, even one synchronized output released on this
+    /// turn, whether it waited in the command queue or in the schedule.
     pub(super) fn read_preview(&mut self, read: PreviewRead) -> bool {
-        match self.emulator.preview_grid() {
-            Ok(None) if Instant::now() < read.deadline => self.schedules.preview = Some(read),
+        if Instant::now() >= read.deadline {
+            read.finish(None);
+            return true;
+        }
+        match self.emulator.preview_grid(read.extent) {
+            Ok(None) => self.schedules.preview = Some(read),
             grid => read.finish(grid.ok().flatten()),
         }
         true

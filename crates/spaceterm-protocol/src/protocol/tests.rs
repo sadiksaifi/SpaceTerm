@@ -1925,3 +1925,217 @@ fn stream_headers_decode_only_on_data_streams() {
         DecodeError::WrongDirection
     );
 }
+
+fn preview_window() -> preview::Window {
+    preview::Window {
+        stamp: preview::Stamp(u64::MAX),
+        source_columns: 120,
+        source_rows: 40,
+        columns: 80,
+        row_count: 30,
+        colors: screen::Colors {
+            foreground: [1, 2, 3],
+            background: [4, 5, 6],
+            cursor: [7, 8, 9],
+            cursor_text: [10, 11, 12],
+            palette: vec![[0; 3]; 256],
+            foreground_overridden: true,
+            background_overridden: false,
+            cursor_overridden: false,
+            palette_overrides: [1, 0, 0, 1 << 63],
+        },
+        reversed: false,
+        rows: vec![Row {
+            index: 29,
+            wrapped: true,
+            runs: vec![Run {
+                style: StyleRef::Default,
+                link: None,
+                text: "界".into(),
+                cells: Cells::Explicit(vec![3, 0]),
+            }],
+        }],
+    }
+}
+
+/// Work 3.3 replaced both preview operations in place, so the variants after them keep the
+/// indices that released builds send: `Activate` stays 25 and `Transfer` 26.
+#[test]
+fn preview_windows_take_the_preview_slot_and_keep_later_indices() {
+    use preview::{Anchor, Target};
+    let target = Target {
+        pane: [1; 32],
+        anchor: Anchor::TopLeft,
+        columns: 2,
+        rows: 3,
+        known: None,
+    };
+    let mut expected = vec![0, 0, 0, 40, 0x01, 7, 23, 1];
+    expected.extend_from_slice(&[1; 32]);
+    expected.extend_from_slice(&[0, 2, 3, 0]); // TopLeft, columns, rows, no stamp
+    assert_eq!(
+        client_bytes(&request(Operation::PanePreviewWindows(vec![target]))),
+        expected
+    );
+    assert_eq!(
+        client_bytes(&request(Operation::Activate {
+            channel: Channel(1)
+        })),
+        [0, 0, 0, 4, 0x01, 7, 25, 1]
+    );
+    assert_eq!(
+        core_bytes(&reply(ReplyBody::PanePreviewWindows(vec![
+            preview::PaneWindow {
+                pane: [2; 32],
+                state: preview::WindowState::Missing,
+            }
+        ])))[..10],
+        [0, 0, 0, 38, 0x42, 7, 0, 11, 1, 2]
+    );
+}
+
+#[test]
+fn preview_windows_round_trip_and_refuse_what_no_request_can_ask_for() {
+    use preview::{Anchor, Capture, PaneWindow, Stamp, Target, WindowState};
+    let target = |pane: u8| Target {
+        pane: [pane; 32],
+        anchor: Anchor::TopLeft,
+        columns: u16::MAX,
+        rows: u16::MAX,
+        known: Some(Stamp(9)),
+    };
+    let accepted = |operation: Operation| {
+        decode_client(&client_bytes(&request(operation)))
+            .unwrap()
+            .is_some()
+    };
+    // A size beyond any grid is clamped by SpaceTerm Core, never refused.
+    let most: Vec<_> = (0..preview::MAX_WINDOW_PANES as u8).map(target).collect();
+    assert!(accepted(Operation::PanePreviewWindows(most.clone())));
+    client_round_trip(request(Operation::PanePreviewWindows(most.clone())));
+    for refused in [
+        Vec::new(),
+        (0..=preview::MAX_WINDOW_PANES as u8).map(target).collect(),
+        vec![target(1), target(1)],
+        vec![Target {
+            columns: 0,
+            ..target(1)
+        }],
+        vec![Target {
+            rows: 0,
+            ..target(1)
+        }],
+    ] {
+        let wire = encode_client(&request(Operation::PanePreviewWindows(refused))).unwrap();
+        assert_eq!(
+            Assembler::default()
+                .client(RawFrame::parse(&wire.frames[0]).unwrap())
+                .unwrap_err(),
+            DecodeError::OutOfBounds
+        );
+    }
+
+    let live = |capture| PaneWindow {
+        pane: [3; 32],
+        state: WindowState::Live {
+            session: [4; 32],
+            capture,
+        },
+    };
+    core_round_trip(reply(ReplyBody::PanePreviewWindows(vec![
+        PaneWindow {
+            pane: [1; 32],
+            state: WindowState::Missing,
+        },
+        PaneWindow {
+            pane: [2; 32],
+            state: WindowState::NotStarted,
+        },
+        live(Capture::Screen(preview_window())),
+        live(Capture::Unchanged),
+        live(Capture::Unavailable),
+        PaneWindow {
+            pane: [5; 32],
+            state: WindowState::Ended { session: None },
+        },
+        PaneWindow {
+            pane: [6; 32],
+            state: WindowState::Ended {
+                session: Some([7; 32]),
+            },
+        },
+    ])));
+    let refused = |change: &dyn Fn(&mut preview::Window)| {
+        let mut window = preview_window();
+        change(&mut window);
+        let message = reply(ReplyBody::PanePreviewWindows(vec![live(Capture::Screen(
+            window,
+        ))]));
+        let wire = encode_core(&message).unwrap();
+        Assembler::default()
+            .core(RawFrame::parse(&wire.frames[0]).unwrap())
+            .err()
+            == Some(DecodeError::OutOfBounds)
+    };
+    assert!(!refused(&|_| {}));
+    // Sent larger than the source is a later anchor's business, not a bound.
+    assert!(!refused(&|window| window.source_rows = 1));
+    assert!(refused(&|window| window.columns = pane::MAX_COLUMNS + 1));
+    assert!(refused(&|window| window.row_count = 0));
+    assert!(refused(&|window| window.source_columns = 0));
+    assert!(refused(&|window| window.source_rows = pane::MAX_ROWS + 1));
+    assert!(refused(&|window| window
+        .colors
+        .palette
+        .pop()
+        .map_or((), drop)));
+    assert!(refused(&|window| window.rows[0].index = 30));
+    assert!(refused(&|window| window.columns = 1));
+    assert!(refused(&|window| window.rows[0].runs[0].link = Some(0)));
+    assert!(refused(
+        &|window| window.rows[0].runs[0].style = StyleRef::Id(1)
+    ));
+    // A spacer head ends a soft-wrapped row, as in a screen update.
+    let head = Run {
+        style: StyleRef::Default,
+        link: None,
+        text: String::new(),
+        cells: Cells::SpacerHead,
+    };
+    let narrow = Run {
+        style: StyleRef::Default,
+        link: None,
+        text: "x".into(),
+        cells: Cells::Narrow,
+    };
+    // The spacer head fills the window's last column.
+    let wide_text = Run {
+        text: "x".repeat(79),
+        ..narrow.clone()
+    };
+    assert!(!refused(&|window| {
+        window.rows[0].runs = vec![wide_text.clone(), head.clone()];
+    }));
+    assert!(refused(&|window| {
+        window.rows[0].runs = vec![narrow.clone(), head.clone()];
+    }));
+    assert!(refused(&|window| {
+        window.rows[0].wrapped = false;
+        window.rows[0].runs = vec![head.clone(), narrow.clone()];
+    }));
+    assert!(refused(&|window| {
+        window.rows[0].runs = vec![head.clone(), narrow.clone()];
+    }));
+    assert!(refused(&|window| {
+        window.rows[0].wrapped = false;
+        window.rows[0].runs = vec![narrow.clone(), head.clone()];
+    }));
+    let empty = reply(ReplyBody::PanePreviewWindows(Vec::new()));
+    let wire = encode_core(&empty).unwrap();
+    assert_eq!(
+        Assembler::default()
+            .core(RawFrame::parse(&wire.frames[0]).unwrap())
+            .unwrap_err(),
+        DecodeError::OutOfBounds
+    );
+}

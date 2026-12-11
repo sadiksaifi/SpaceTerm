@@ -5046,3 +5046,27 @@ fn a_debug_build_runs_ghostty_with_safety_checks_but_without_per_grapheme_page_v
     use libghostty_vt::build_info::{OptimizeMode, optimize_mode};
     assert_eq!(optimize_mode().unwrap(), OptimizeMode::ReleaseSafe);
 }
+
+/// A preview's top-left is the active grid's, never the history a scrolled viewport shows.
+#[test]
+fn a_preview_reads_the_active_grid_while_the_viewport_shows_history() {
+    let mut emulator = emulator(10, 3);
+    emulator.feed(b"HISTORY\r\nx\r\ny\r\nACTIVE\r\nb\r\nc");
+    emulator
+        .terminal
+        .scroll_viewport(libghostty_vt::terminal::ScrollViewport::Top);
+    let grid = emulator
+        .preview_grid(PreviewExtent {
+            columns: 10,
+            rows: 3,
+            max_cells: 30,
+        })
+        .unwrap()
+        .unwrap();
+    let first: String = grid.rows[0]
+        .0
+        .iter()
+        .map(|cell| cell.text.as_str())
+        .collect();
+    assert!(first.starts_with("ACTIVE"), "{first:?}");
+}
