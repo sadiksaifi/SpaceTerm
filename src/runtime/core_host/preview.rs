@@ -51,11 +51,16 @@ enum Answer {
     Held {
         session: Id,
     },
+    /// A captured screen, kept as its encoding: the memory it holds is the bytes the budget
+    /// counts.
     Screen {
         session: Id,
-        window: Window,
-        /// The window's encoded size.
-        bytes: usize,
+        stamp: Stamp,
+        encoded: Vec<u8>,
+    },
+    /// A screen past the budget. Only its session is kept.
+    Rejected {
+        session: Id,
     },
 }
 
@@ -63,9 +68,9 @@ impl Answer {
     /// A screen the client already holds needs no body.
     fn arrived(self, target: &Target) -> Self {
         match self {
-            Self::Screen {
-                session, window, ..
-            } if target.known == Some(window.stamp) => Self::Held { session },
+            Self::Screen { session, stamp, .. } if target.known == Some(stamp) => {
+                Self::Held { session }
+            }
             answer => answer,
         }
     }
@@ -75,6 +80,7 @@ impl Answer {
         match self {
             Self::Held { session }
             | Self::Screen { session, .. }
+            | Self::Rejected { session }
             | Self::State(WindowState::Live { session, .. })
                 if ended =>
             {
@@ -87,12 +93,38 @@ impl Answer {
     }
 }
 
-/// A reply is owed even when some of the Panes' workers end before handling the read.
+/// Rejects every screen the budget already rules out. Captured screens fill `budget` encoded
+/// bytes in request order up to the first that doesn't fit, and every screen from there is
+/// rejected. The first screen is sent even past `budget`. A screen counts against the budget even
+/// if its session ends before the reply is assembled.
 ///
-/// The batch keeps every captured screen until the reply is assembled. Which screens fit the
-/// budget depends on every earlier Pane, and an earlier screen's session can still end and free
-/// its room, so no screen is provably unsendable before then. That holds at most one window per
-/// Pane, each within [`MAX_WINDOW_BYTES`].
+/// A Pane that hasn't answered can only add a screen ahead of later ones, which leaves them less
+/// room, so a screen rejected here stays rejected. A batch waiting on a slow Pane therefore holds
+/// at most its first screen and `budget` bytes of later ones.
+fn fit(answers: &mut [Answer], budget: usize) {
+    let mut first = true;
+    let mut used = 0;
+    let mut full = false;
+    for answer in answers {
+        match answer {
+            Answer::Rejected { .. } => full = true,
+            Answer::Screen {
+                session, encoded, ..
+            } => {
+                used += encoded.len();
+                if first {
+                    first = false;
+                } else if full || used > budget {
+                    *answer = Answer::Rejected { session: *session };
+                    full = true;
+                }
+            }
+            Answer::Pending | Answer::State(_) | Answer::Held { .. } => {}
+        }
+    }
+}
+
+/// A reply is owed even when some of the Panes' workers end before handling the read.
 struct Batch {
     reply: PreviewReply,
     targets: Vec<Target>,
@@ -103,19 +135,19 @@ struct Batch {
 
 impl Batch {
     fn record(&self, index: usize, answer: Answer) {
-        self.answers.lock().unwrap_or_else(|e| e.into_inner())[index] =
-            answer.arrived(&self.targets[index]);
+        let mut answers = self.answers.lock().unwrap_or_else(|e| e.into_inner());
+        answers[index] = answer.arrived(&self.targets[index]);
+        fit(&mut answers, REPLY_BUDGET);
     }
 
     fn result(self) -> Result<ReplyBody, Refusal> {
         let answers = self.answers.into_inner().unwrap_or_else(|e| e.into_inner());
         let fences = self.fences.into_inner().unwrap_or_else(|e| e.into_inner());
-        let answers = answers
-            .into_iter()
-            .zip(fences)
-            .map(|(answer, fence)| answer.fenced(fence.is_some_and(|fence| fence.ended())))
-            .collect();
-        windows(self.targets, answers, REPLY_BUDGET).map(ReplyBody::PanePreviewWindows)
+        let ended = fences
+            .iter()
+            .map(|fence| fence.as_ref().is_some_and(PreviewFence::ended))
+            .collect::<Vec<_>>();
+        windows(self.targets, answers, &ended, REPLY_BUDGET).map(ReplyBody::PanePreviewWindows)
     }
 
     fn send(self) {
@@ -123,50 +155,34 @@ impl Batch {
     }
 }
 
-/// Answers each Pane in request order, or fails when a Pane was never answered. A screen the
-/// client holds is `Unchanged`. Screens fill `budget` encoded bytes in request order up to the
-/// first that doesn't fit, and every screen from there is `Unavailable`. The first screen is
-/// sent even past `budget` when it is within [`MAX_WINDOW_BYTES`]. The answers alone decide the
-/// reply, so the order in which Panes answered never changes it.
+/// Answers each Pane in request order, or fails when a Pane was never answered. Screens are
+/// chosen by [`fit`] before the Panes whose sessions `ended` answer `Ended`, so the answers alone
+/// decide the reply, whatever order the Panes answered in. A screen the client holds is
+/// `Unchanged`.
 fn windows(
     targets: Vec<Target>,
-    answers: Vec<Answer>,
+    mut answers: Vec<Answer>,
+    ended: &[bool],
     budget: usize,
 ) -> Result<Vec<PaneWindow>, Refusal> {
-    let mut used = 0;
-    let mut sent_any = false;
-    let mut full = false;
+    fit(&mut answers, budget);
     targets
         .into_iter()
         .zip(answers)
-        .map(|(target, answer)| {
-            let state = match answer {
+        .zip(ended)
+        .map(|((target, answer), ended)| {
+            let live = |session, capture| WindowState::Live { session, capture };
+            let state = match answer.fenced(*ended) {
                 Answer::Pending => return Err(Refusal::Failed),
                 Answer::State(state) => state,
-                Answer::Held { session } => WindowState::Live {
-                    session,
-                    capture: Capture::Unchanged,
-                },
+                Answer::Held { session } => live(session, Capture::Unchanged),
+                Answer::Rejected { session } => live(session, Capture::Unavailable),
                 Answer::Screen {
+                    session, encoded, ..
+                } => live(
                     session,
-                    window,
-                    bytes,
-                } => {
-                    let fits = if sent_any {
-                        !full && used + bytes <= budget
-                    } else {
-                        bytes <= MAX_WINDOW_BYTES
-                    };
-                    let capture = if fits {
-                        sent_any = true;
-                        used += bytes;
-                        Capture::Screen(window)
-                    } else {
-                        full |= sent_any;
-                        Capture::Unavailable
-                    };
-                    WindowState::Live { session, capture }
-                }
+                    Window::decode(&encoded).map_or(Capture::Unavailable, Capture::Screen),
+                ),
             };
             Ok(PaneWindow {
                 pane: target.pane,
@@ -262,31 +278,29 @@ pub(super) fn read<'a>(
 }
 
 fn captured(session: Id, capture: PreviewCapture) -> Answer {
+    let unavailable = Answer::State(WindowState::Live {
+        session,
+        capture: Capture::Unavailable,
+    });
     match capture {
         PreviewCapture::Live(Some(grid)) => match window(&grid) {
-            Some((window, bytes)) => Answer::Screen {
+            Some((stamp, encoded)) if encoded.len() <= MAX_WINDOW_BYTES => Answer::Screen {
                 session,
-                window,
-                bytes,
+                stamp,
+                encoded,
             },
-            None => Answer::State(WindowState::Live {
-                session,
-                capture: Capture::Unavailable,
-            }),
+            _ => unavailable,
         },
-        PreviewCapture::Live(None) => Answer::State(WindowState::Live {
-            session,
-            capture: Capture::Unavailable,
-        }),
+        PreviewCapture::Live(None) => unavailable,
         PreviewCapture::Ended => Answer::State(WindowState::Ended {
             session: Some(session),
         }),
     }
 }
 
-/// The window and its encoded size. Its stamp hashes the window's own encoding, so equal stamps
+/// The window's stamp and encoding. Its stamp hashes the window's own encoding, so equal stamps
 /// mean equal windows. Clients treat the stamp as opaque, so a later Core may derive it otherwise.
-fn window(grid: &PreviewGrid) -> Option<(Window, usize)> {
+fn window(grid: &PreviewGrid) -> Option<(Stamp, Vec<u8>)> {
     let mut window = Window {
         stamp: Stamp(0),
         source_columns: grid.source_columns,
@@ -302,12 +316,11 @@ fn window(grid: &PreviewGrid) -> Option<(Window, usize)> {
             grid.columns,
         ),
     };
-    let encoded = window.encoded().ok()?;
-    let digest = Sha256::digest(&encoded);
+    let digest = Sha256::digest(window.encoded().ok()?);
     let mut stamp = [0; 8];
     stamp.copy_from_slice(&digest[..8]);
     window.stamp = Stamp(u64::from_le_bytes(stamp));
-    Some((window, encoded.len()))
+    Some((window.stamp, window.encoded().ok()?))
 }
 
 #[cfg(test)]
@@ -340,21 +353,51 @@ mod tests {
         }
     }
 
-    fn screen(stamp: u64) -> Answer {
+    /// A captured screen of `rows`, for the Pane whose session is `[pane; 32]`.
+    fn captured_screen(pane: u8, stamp: u64, rows: Vec<Row>) -> Answer {
         let window = Window {
             stamp: Stamp(stamp),
-            source_columns: 80,
-            source_rows: 24,
-            columns: 80,
-            row_count: 24,
+            source_columns: 512,
+            source_rows: 256,
+            columns: 512,
+            row_count: 256,
             colors: colors(),
             reversed: false,
-            rows: Vec::new(),
+            rows,
         };
         Answer::Screen {
-            session: [stamp as u8; 32],
-            bytes: window.encoded().unwrap().len(),
-            window,
+            session: [pane; 32],
+            stamp: window.stamp,
+            encoded: window.encoded().unwrap(),
+        }
+    }
+
+    fn screen(stamp: u64) -> Answer {
+        captured_screen(stamp as u8, stamp, Vec::new())
+    }
+
+    /// A screen whose one row holds `text` bytes.
+    fn sized(pane: u8, text: usize) -> Answer {
+        captured_screen(
+            pane,
+            u64::from(pane),
+            vec![Row {
+                index: 0,
+                wrapped: false,
+                runs: vec![Run {
+                    style: StyleRef::Default,
+                    link: None,
+                    text: "x".repeat(text),
+                    cells: Cells::Narrow,
+                }],
+            }],
+        )
+    }
+
+    fn bytes(answer: &Answer) -> usize {
+        match answer {
+            Answer::Screen { encoded, .. } => encoded.len(),
+            _ => 0,
         }
     }
 
@@ -367,37 +410,50 @@ mod tests {
                     Capture::Unchanged => "unchanged",
                     Capture::Screen(_) => "screen",
                 }),
+                WindowState::Ended { .. } => Some("ended"),
                 _ => None,
             })
             .collect()
     }
 
+    /// Records `arrivals` in their order as a batch does, then assembles the reply with the
+    /// sessions of the Panes in `ended` ended.
+    fn assemble(
+        targets: &[Target],
+        arrivals: Vec<(usize, Answer)>,
+        ended: &[usize],
+        budget: usize,
+    ) -> Vec<PaneWindow> {
+        let mut answers: Vec<_> = targets.iter().map(|_| Answer::Pending).collect();
+        for (index, answer) in arrivals {
+            answers[index] = answer.arrived(&targets[index]);
+            fit(&mut answers, budget);
+        }
+        let ended = (0..targets.len())
+            .map(|index| ended.contains(&index))
+            .collect::<Vec<_>>();
+        windows(targets.to_vec(), answers, &ended, budget).unwrap()
+    }
+
     #[test]
     fn screens_fill_the_budget_in_order_and_the_first_is_always_sent() {
-        let Answer::Screen { bytes, .. } = screen(1) else {
-            unreachable!()
-        };
+        let one = bytes(&screen(2));
         let read = |budget| {
-            let targets = vec![
+            let targets = [
                 target(1, Some(Stamp(1))),
                 target(2, None),
                 target(3, Some(Stamp(9))),
                 target(4, None),
                 target(5, None),
             ];
-            let answers = vec![
-                screen(1),
-                screen(2),
-                screen(3),
-                Answer::State(WindowState::NotStarted),
-                screen(5),
+            let arrivals = vec![
+                (0, screen(1)),
+                (1, screen(2)),
+                (2, screen(3)),
+                (3, Answer::State(WindowState::NotStarted)),
+                (4, screen(5)),
             ];
-            let answers = targets
-                .iter()
-                .zip(answers)
-                .map(|(target, answer)| answer.arrived(target))
-                .collect();
-            windows(targets, answers, budget).unwrap()
+            assemble(&targets, arrivals, &[], budget)
         };
         let none = read(0);
         assert_eq!(
@@ -416,7 +472,7 @@ mod tests {
         );
         assert_eq!(none[3].state, WindowState::NotStarted);
         assert_eq!(
-            captures(&read(2 * bytes)),
+            captures(&read(2 * one)),
             [
                 Some("unchanged"),
                 Some("screen"),
@@ -426,110 +482,102 @@ mod tests {
             ]
         );
         assert!(
-            windows(vec![target(1, None)], vec![Answer::Pending], 0).is_err(),
+            windows(vec![target(1, None)], vec![Answer::Pending], &[false], 0).is_err(),
             "a Pane never answered fails the read"
         );
     }
 
-    /// A Pane's index and the answer it gives.
-    type Arrival = (usize, fn() -> Answer);
-
-    /// Records `arrivals` in their order as a batch does, ends the sessions of the Panes in
-    /// `ended`, then assembles the reply.
-    fn assemble(
-        targets: &[Target],
-        arrivals: &[Arrival],
-        ended: &[usize],
-        budget: usize,
-    ) -> Vec<Option<&'static str>> {
-        let mut answers: Vec<_> = targets.iter().map(|_| Answer::Pending).collect();
-        for (index, answer) in arrivals {
-            answers[*index] = answer().arrived(&targets[*index]);
-        }
-        let answers = answers
-            .into_iter()
-            .enumerate()
-            .map(|(index, answer)| answer.fenced(ended.contains(&index)))
-            .collect();
-        let windows = windows(targets.to_vec(), answers, budget).unwrap();
-        windows
-            .iter()
-            .map(|window| match &window.state {
-                WindowState::Ended { .. } => Some("ended"),
-                _ => captures(std::slice::from_ref(window))[0],
-            })
-            .collect()
-    }
-
-    /// The reply depends on the answers in request order, never on which Pane answered first,
-    /// and an earlier Pane whose session ended leaves its room to the next screens.
+    /// The reply depends on the answers in request order, never on which Pane answered first.
+    /// A screen counts against the budget even when its session ends before the reply is sent.
     #[test]
     fn the_reply_is_decided_in_request_order_whatever_order_panes_answer_in() {
-        const MIB: usize = 1024 * 1024;
-        fn sized(bytes: usize) -> Answer {
-            let Answer::Screen {
-                session, window, ..
-            } = screen(1)
-            else {
-                unreachable!()
-            };
-            Answer::Screen {
-                session,
-                window,
-                bytes,
-            }
-        }
         let targets = [target(1, None), target(2, None), target(3, None)];
-        let a: fn() -> Answer = || sized(3 * MIB / 2);
-        let b: fn() -> Answer = || sized(MIB);
-        let c: fn() -> Answer = || sized(MIB / 4);
+        let (a, b, c) = (|| sized(1, 6000), || sized(2, 4000), || sized(3, 1000));
+        // The first and the third fit, the second does not, so nothing after it is sent.
+        let budget = bytes(&a()) + bytes(&c());
         let first_only = [Some("screen"), Some("unavailable"), Some("unavailable")];
-        assert_eq!(
-            assemble(&targets, &[(0, a), (1, b), (2, c)], &[], 2 * MIB),
-            first_only
-        );
-        assert_eq!(
-            assemble(&targets, &[(0, a), (2, c), (1, b)], &[], 2 * MIB),
-            first_only
-        );
-        assert_eq!(
-            assemble(&targets, &[(2, c), (1, b), (0, a)], &[], 2 * MIB),
-            first_only
-        );
-        // The first Pane's session ends before the reply is assembled.
-        let rest = [Some("ended"), Some("screen"), Some("screen")];
-        assert_eq!(
-            assemble(&targets, &[(0, a), (1, b), (2, c)], &[0], 2 * MIB),
-            rest
-        );
-        assert_eq!(
-            assemble(&targets, &[(2, c), (1, b), (0, a)], &[0], 2 * MIB),
-            rest
-        );
+        for arrivals in [
+            vec![(0, a()), (1, b()), (2, c())],
+            vec![(0, a()), (2, c()), (1, b())],
+            vec![(2, c()), (1, b()), (0, a())],
+            vec![(1, b()), (2, c()), (0, a())],
+        ] {
+            assert_eq!(
+                captures(&assemble(&targets, arrivals, &[], budget)),
+                first_only
+            );
+        }
+        let ended = [Some("ended"), Some("unavailable"), Some("unavailable")];
+        for arrivals in [
+            vec![(0, a()), (1, b()), (2, c())],
+            vec![(2, c()), (1, b()), (0, a())],
+        ] {
+            assert_eq!(captures(&assemble(&targets, arrivals, &[0], budget)), ended);
+        }
     }
 
-    /// A screen the client holds is `Unchanged` while its session runs, and `Ended` once it
-    /// has ended: the client must stop showing it.
+    /// While one Pane waits, the batch holds at most its first screen and the budget's worth of
+    /// later ones, however many dense screens the other Panes send.
     #[test]
-    fn a_held_screen_of_an_ended_session_is_ended() {
-        let targets = [target(1, Some(Stamp(1))), target(2, None)];
-        let arrivals: [Arrival; 2] = [
-            (0, || screen(1)),
-            (1, || {
-                Answer::State(WindowState::Live {
-                    session: [2; 32],
-                    capture: Capture::Unavailable,
-                })
-            }),
-        ];
-        assert_eq!(
-            assemble(&targets, &arrivals, &[], 0),
-            [Some("unchanged"), Some("unavailable")]
-        );
-        assert_eq!(
-            assemble(&targets, &arrivals, &[0, 1], 0),
-            [Some("ended"), Some("ended")]
-        );
+    fn a_delayed_pane_leaves_the_batch_holding_one_reply_of_dense_screens() {
+        // Every cell its own run in its own style: the most a window's rows can hold per cell.
+        let dense_rows = (0..(MAX_WINDOW_CELLS / 512) as u16)
+            .map(|index| Row {
+                index,
+                wrapped: false,
+                runs: (0..512u16)
+                    .map(|column| Run {
+                        style: StyleRef::Inline(Style {
+                            foreground: Color::Rgb([column as u8, index as u8, 1]),
+                            background: Color::Rgb([1, column as u8, index as u8]),
+                            underline_color: Color::Rgb([index as u8, 1, column as u8]),
+                            flags: flags::INVERSE | flags::OVERLINE,
+                            underline: 1,
+                        }),
+                        link: None,
+                        text: "x".into(),
+                        cells: Cells::Explicit(vec![1]),
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        let dense = |pane| captured_screen(pane, u64::from(pane), dense_rows.clone());
+        let window = bytes(&dense(0));
+        assert!(window * 4 > REPLY_BUDGET, "each window is dense: {window}");
+
+        let targets: Vec<_> = (0..MAX_WINDOW_PANES as u8)
+            .map(|pane| target(pane, None))
+            .collect();
+        // Pane 0 waits on synchronized output while every other Pane answers.
+        let mut answers: Vec<_> = targets.iter().map(|_| Answer::Pending).collect();
+        for pane in 1..MAX_WINDOW_PANES {
+            answers[pane] = dense(pane as u8);
+            fit(&mut answers, REPLY_BUDGET);
+            let held: usize = answers.iter().map(bytes).sum();
+            assert!(
+                held <= MAX_WINDOW_BYTES + REPLY_BUDGET,
+                "after Pane {pane} the batch holds {held} bytes"
+            );
+        }
+        let held = answers
+            .iter()
+            .filter(|answer| matches!(answer, Answer::Screen { .. }))
+            .count();
+        assert_eq!(held, REPLY_BUDGET / window);
+
+        // Pane 0 answers last, and the reply is the same as if it had answered first.
+        answers[0] = dense(0);
+        let ended = vec![false; targets.len()];
+        let late = windows(targets.clone(), answers, &ended, REPLY_BUDGET).unwrap();
+        let mut arrivals = vec![(0, dense(0))];
+        arrivals.extend((1..MAX_WINDOW_PANES).map(|pane| (pane, dense(pane as u8))));
+        let early = assemble(&targets, arrivals, &[], REPLY_BUDGET);
+        assert_eq!(late, early);
+        let sent = captures(&late)
+            .iter()
+            .filter(|capture| **capture == Some("screen"))
+            .count();
+        assert_eq!(sent, REPLY_BUDGET / window);
     }
 
     /// Every window the Core can capture fits [`MAX_WINDOW_BYTES`], so the first screen always

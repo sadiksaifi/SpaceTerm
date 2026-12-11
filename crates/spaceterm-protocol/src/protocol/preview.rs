@@ -128,6 +128,11 @@ impl Window {
         postcard::to_allocvec(self).map_err(|_| super::frame::EncodeError::Unencodable)
     }
 
+    /// A window from [`Window::encoded`].
+    pub fn decode(bytes: &[u8]) -> Option<Self> {
+        postcard::from_bytes(bytes).ok()
+    }
+
     fn validate(&self) -> Result<(), Fatal> {
         check((1..=MAX_COLUMNS).contains(&self.source_columns))?;
         check((1..=MAX_ROWS).contains(&self.source_rows))?;
