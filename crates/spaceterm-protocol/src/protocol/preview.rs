@@ -142,6 +142,7 @@ impl Window {
         )?;
         for row in &self.rows {
             check(row.index < self.row_count && row.runs.len() <= usize::from(self.columns))?;
+            check(row.spacer_head_placed())?;
             let mut width = 0;
             for run in &row.runs {
                 check(run.link.is_none())?;

@@ -155,6 +155,16 @@ pub struct Row {
     pub runs: Vec<Run>,
 }
 
+impl Row {
+    /// A spacer head ends a soft-wrapped row.
+    pub(super) fn spacer_head_placed(&self) -> bool {
+        self.runs
+            .iter()
+            .position(|run| run.cells == Cells::SpacerHead)
+            .is_none_or(|index| self.wrapped && index + 1 == self.runs.len())
+    }
+}
+
 /// Consecutive cells sharing one style and one link.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Run {
@@ -381,13 +391,7 @@ fn tables(
     for row in rows {
         check(row.index < max_rows)?;
         check(row.runs.len() <= usize::from(crate::pane::MAX_COLUMNS))?;
-        // A spacer head ends a soft-wrapped row.
-        check(
-            row.runs
-                .iter()
-                .position(|run| run.cells == Cells::SpacerHead)
-                .is_none_or(|index| row.wrapped && index + 1 == row.runs.len()),
-        )?;
+        check(row.spacer_head_placed())?;
         let mut columns = 0;
         for run in &row.runs {
             check(match run.style {

@@ -2095,6 +2095,33 @@ fn preview_windows_round_trip_and_refuse_what_no_request_can_ask_for() {
     assert!(refused(
         &|window| window.rows[0].runs[0].style = StyleRef::Id(1)
     ));
+    // A spacer head ends a soft-wrapped row, as in a screen update.
+    let head = Run {
+        style: StyleRef::Default,
+        link: None,
+        text: String::new(),
+        cells: Cells::SpacerHead,
+    };
+    let narrow = Run {
+        style: StyleRef::Default,
+        link: None,
+        text: "x".into(),
+        cells: Cells::Narrow,
+    };
+    assert!(!refused(&|window| {
+        window.rows[0].runs = vec![narrow.clone(), head.clone()];
+    }));
+    assert!(refused(&|window| {
+        window.rows[0].wrapped = false;
+        window.rows[0].runs = vec![head.clone(), narrow.clone()];
+    }));
+    assert!(refused(&|window| {
+        window.rows[0].runs = vec![head.clone(), narrow.clone()];
+    }));
+    assert!(refused(&|window| {
+        window.rows[0].wrapped = false;
+        window.rows[0].runs = vec![narrow.clone(), head.clone()];
+    }));
     let empty = reply(ReplyBody::PanePreviewWindows(Vec::new()));
     let wire = encode_core(&empty).unwrap();
     assert_eq!(
