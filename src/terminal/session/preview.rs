@@ -63,9 +63,15 @@ impl TerminalRuntime {
 }
 
 impl TerminalWorker {
+    /// A read past its deadline gets no screen, even one synchronized output released on this
+    /// turn, whether it waited in the command queue or in the schedule.
     pub(super) fn read_preview(&mut self, read: PreviewRead) -> bool {
+        if Instant::now() >= read.deadline {
+            read.finish(None);
+            return true;
+        }
         match self.emulator.preview_grid(read.extent) {
-            Ok(None) if Instant::now() < read.deadline => self.schedules.preview = Some(read),
+            Ok(None) => self.schedules.preview = Some(read),
             grid => read.finish(grid.ok().flatten()),
         }
         true
