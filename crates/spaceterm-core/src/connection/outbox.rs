@@ -264,6 +264,10 @@ impl Outbox {
                 if state.l2.len() >= limits::MAX_L2_MESSAGES
                     || state.l2_bytes + bytes > limits::MAX_L2_BYTES
                 {
+                    if preview.is_some() {
+                        // Other bulk replies fill the queue. The client can read again later.
+                        return Err(OutboxError::Capacity);
+                    }
                     return Err(state.overflow());
                 }
                 state.l2_bytes += bytes;

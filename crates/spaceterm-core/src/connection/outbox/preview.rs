@@ -6,8 +6,8 @@ use crate::connection::carrier::{Carrier, CarrierError, Flush, Offer};
 /// Preview replies one connection holds at once, from the read until its last frame is taken for
 /// writing. A read past it is refused with `Capacity`, which the client can retry.
 pub const MAX_PREVIEWS_IN_FLIGHT: usize = 4;
-/// The largest preview reply a producer may send. Every preview in flight at this size together
-/// fill at most half of the bulk queue, so previews never stall the connection.
+/// The largest preview reply a producer may send. A preview reply that does not fit the room
+/// other bulk replies leave is refused with `Capacity` instead of stalling the connection.
 pub const MAX_PREVIEW_REPLY_BYTES: usize = 4 * 1024 * 1024;
 const _: () = assert!(MAX_PREVIEWS_IN_FLIGHT * MAX_PREVIEW_REPLY_BYTES <= limits::MAX_L2_BYTES / 2);
 const _: () = assert!(MAX_PREVIEWS_IN_FLIGHT <= limits::MAX_L2_MESSAGES / 2);
@@ -25,11 +25,14 @@ impl PreviewReply {
         let sent = self
             .outbox
             .reply_with_preview(self.id, result, Some(&self.token));
-        if let Err(OutboxError::Encode(error)) = sent {
-            let refusal = match error {
-                EncodeError::TooLarge => Refusal::Capacity,
-                EncodeError::Unencodable => Refusal::Failed,
-            };
+        let refusal = match sent {
+            Err(OutboxError::Encode(EncodeError::TooLarge) | OutboxError::Capacity) => {
+                Some(Refusal::Capacity)
+            }
+            Err(OutboxError::Encode(EncodeError::Unencodable)) => Some(Refusal::Failed),
+            _ => None,
+        };
+        if let Some(refusal) = refusal {
             let _ = self
                 .outbox
                 .reply_with_preview(self.id, Err(refusal), Some(&self.token));
