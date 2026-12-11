@@ -1,13 +1,36 @@
 //! The checks a Pane preview window reply needs its request for. The protocol checks the rest
 //! when the reply is decoded.
 
-use crate::protocol::ReplyBody;
 use crate::protocol::preview::{Anchor, Capture, Target, WindowState};
+use crate::protocol::{Operation, ReplyBody};
+
+/// What a request's reply must answer, as far as the link checks it.
+pub(super) enum Expected {
+    Windows(Vec<Target>),
+    /// Any reply but preview windows.
+    Other,
+}
+
+impl Expected {
+    pub(super) fn of(operation: &Operation) -> Self {
+        match operation {
+            Operation::PanePreviewWindows(targets) => Self::Windows(targets.clone()),
+            _ => Self::Other,
+        }
+    }
+
+    pub(super) fn answered_by(&self, body: &ReplyBody) -> bool {
+        match self {
+            Self::Windows(targets) => answers(targets, body),
+            Self::Other => !matches!(body, ReplyBody::PanePreviewWindows(_)),
+        }
+    }
+}
 
 /// Whether `body` answers `targets`: one window per target in request order, none larger than
 /// asked, a top-left window no larger than its grid, and `Unchanged` only where the target named
 /// the screen it holds.
-pub(super) fn answers(targets: &[Target], body: &ReplyBody) -> bool {
+fn answers(targets: &[Target], body: &ReplyBody) -> bool {
     let ReplyBody::PanePreviewWindows(windows) = body else {
         return false;
     };

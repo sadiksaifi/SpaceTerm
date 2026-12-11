@@ -138,14 +138,16 @@ impl<F: Fn(ChannelEvent) + Send + Sync> ChannelSink for F {
 }
 
 type Callback = Box<dyn FnOnce(Result<ReplyBody, RequestError>) + Send>;
-/// Whether a reply body answers the request it settles.
-type ReplyCheck = Box<dyn Fn(&ReplyBody) -> bool + Send>;
 
 enum Waiter {
     Slot(Arc<ReplySlot>),
-    /// A slot whose reply must answer its request; one that doesn't ends the link.
-    Checked(Arc<ReplySlot>, ReplyCheck),
     Callback(Callback),
+}
+
+/// A request in flight: who waits for its reply, and what that reply must answer.
+struct InFlight {
+    waiter: Waiter,
+    expected: preview::Expected,
 }
 
 #[derive(Default)]
@@ -191,7 +193,7 @@ impl WeakLink {
 
 struct State {
     next_id: u32,
-    requests: HashMap<RequestId, Waiter>,
+    requests: HashMap<RequestId, InFlight>,
     next_channel: u32,
     /// Handles reserved locally but not yet introduced on the wire.
     unbound: usize,
@@ -443,21 +445,14 @@ impl CoreLink {
     /// Reads a window onto the visible text of each of up to
     /// [`crate::protocol::preview::MAX_WINDOW_PANES`] distinct Panes on this Machine, without
     /// opening a channel. The reply is [`ReplyBody::PanePreviewWindows`] and answers `targets`
-    /// in order: a reply that doesn't ends the link as [`LinkError::Violation`]. A connection
-    /// below work 3.3 refuses it as [`LinkError::Unsupported`].
+    /// in order: every request checks this, and a reply that doesn't ends the link as
+    /// [`LinkError::Violation`]. A connection below work 3.3 refuses it as
+    /// [`LinkError::Unsupported`].
     pub fn read_pane_preview_windows(
         &self,
         targets: Vec<crate::protocol::preview::Target>,
     ) -> Result<PendingReply, LinkError> {
-        let operation = Operation::PanePreviewWindows(targets.clone());
-        let slot = Arc::new(ReplySlot::default());
-        let check = Box::new(move |body: &ReplyBody| preview::answers(&targets, body));
-        let id = self.send_request(operation, Waiter::Checked(Arc::clone(&slot), check))?;
-        Ok(PendingReply {
-            link: self.clone(),
-            id,
-            slot,
-        })
+        self.request(Operation::PanePreviewWindows(targets))
     }
 
     /// Sends a request whose reply `then` receives on the I/O thread. `then` must not block.
@@ -586,21 +581,21 @@ impl CoreLink {
         match message {
             CoreMessage::Reply(reply) => {
                 let Reply { id, result } = *reply;
-                let waiter = {
+                let in_flight = {
                     let mut state = self.lock();
-                    let waiter = state.requests.remove(&id);
+                    let in_flight = state.requests.remove(&id);
                     if state.send_releases() {
                         drop(state);
                         self.wake();
                     }
-                    waiter
+                    in_flight
                 };
-                let Some(waiter) = waiter else {
+                let Some(InFlight { waiter, expected }) = in_flight else {
                     self.fail(LinkError::Violation);
                     return Err(LinkError::Violation);
                 };
                 if let Ok(body) = &result
-                    && !waiter.answers(body)
+                    && !expected.answered_by(body)
                 {
                     waiter.complete(Err(RequestError::Link(LinkError::Violation)));
                     self.fail(LinkError::Violation);
@@ -801,8 +796,8 @@ impl CoreLink {
                 .collect();
             (std::mem::take(&mut state.requests), channels)
         };
-        for waiter in waiters.into_values() {
-            waiter.complete(Err(RequestError::Link(error)));
+        for in_flight in waiters.into_values() {
+            in_flight.waiter.complete(Err(RequestError::Link(error)));
         }
         self.shared.revisions.notify_all();
         for sink in channels {
@@ -896,6 +891,7 @@ impl State {
                 break id;
             }
         };
+        let expected = preview::Expected::of(&operation);
         let message = ClientMessage::Request(Box::new(Request { id, operation }));
         message.validate().map_err(|_| LinkError::OutOfBounds)?;
         let wire = encode_client(&message).map_err(|_| LinkError::OutOfBounds)?;
@@ -903,7 +899,7 @@ impl State {
             frame,
             counted: false,
         }));
-        self.requests.insert(id, waiter);
+        self.requests.insert(id, InFlight { waiter, expected });
         Ok(id)
     }
 
@@ -957,16 +953,9 @@ impl State {
 }
 
 impl Waiter {
-    fn answers(&self, body: &ReplyBody) -> bool {
-        match self {
-            Self::Checked(_, check) => check(body),
-            Self::Slot(_) | Self::Callback(_) => true,
-        }
-    }
-
     fn complete(self, result: Result<ReplyBody, RequestError>) {
         match self {
-            Self::Slot(slot) | Self::Checked(slot, _) => {
+            Self::Slot(slot) => {
                 *slot.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
                 slot.ready.notify_all();
             }
@@ -1506,10 +1495,10 @@ mod tests {
             live(1, Capture::Screen(window.clone())),
             live(2, Capture::Unchanged),
         ];
-        let reply = |body: ReplyBody| {
+        let reply_to = |operation: Operation, body: ReplyBody| {
             let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
             link.select_work(crate::protocol::version::WORK);
-            let pending = link.read_pane_preview_windows(targets.clone()).unwrap();
+            let pending = link.request(operation).unwrap();
             let wire = encode_core(&CoreMessage::Reply(Box::new(Reply {
                 id: pending.id(),
                 result: Ok(body),
@@ -1521,6 +1510,8 @@ mod tests {
                 .try_for_each(|bytes| link.receive(RawFrame::parse(bytes).unwrap(), now));
             (received, pending.try_take().unwrap())
         };
+        // Every request path checks the reply, not only `read_pane_preview_windows`.
+        let reply = |body| reply_to(Operation::PanePreviewWindows(targets.clone()), body);
 
         let (received, result) = reply(ReplyBody::PanePreviewWindows(answered.clone()));
         assert_eq!(received, Ok(()));
@@ -1557,6 +1548,13 @@ mod tests {
                 Err(RequestError::Link(LinkError::Violation))
             ));
         }
+
+        // Preview windows never answer another operation.
+        let (received, _) = reply_to(
+            Operation::Sessions { fence: false },
+            ReplyBody::PanePreviewWindows(answered.clone()),
+        );
+        assert_eq!(received, Err(LinkError::Violation));
 
         let older = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
         older.select_work(crate::protocol::version::ProtocolVersion { major: 3, minor: 2 });
