@@ -23,19 +23,22 @@ pub(super) struct PreviewRead {
 
 /// Tells whether a Terminal Session has ended. A preview reply still waiting on other Panes
 /// checks it before it sends a screen it captured, because an ended session's output is never
-/// sent (ADR 0053).
+/// sent (ADR 0053). It holds the session's events weakly, so a waiting reply never keeps an
+/// ended session's last screen alive. A session whose events are gone has ended.
 #[derive(Clone)]
-pub(crate) struct PreviewFence(TerminalEventPublisher);
+pub(crate) struct PreviewFence(pub(super) std::sync::Weak<Mutex<subscriptions::EventState>>);
 
 impl PreviewFence {
     pub(crate) fn ended(&self) -> bool {
-        self.0.stopped()
+        self.0
+            .upgrade()
+            .is_none_or(|events| TerminalEventPublisher(events).stopped())
     }
 }
 
 impl TerminalRuntime {
     pub(crate) fn preview_fence(&self) -> PreviewFence {
-        PreviewFence(self.event_publisher.clone())
+        PreviewFence(Arc::downgrade(&self.event_publisher.0))
     }
 
     /// Reads up to `extent` of the active grid. `Capacity` when another read of this Terminal
