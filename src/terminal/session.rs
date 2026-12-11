@@ -4,7 +4,7 @@ use crate::terminal::key::InputModifiers;
 pub(crate) mod clipboard;
 mod input;
 mod preview;
-pub(crate) use preview::PreviewCapture;
+pub(crate) use preview::{PreviewCapture, PreviewFence};
 mod run;
 pub(crate) use run::{Progress, RunAdmission, RunReply};
 mod scrollback;
@@ -1559,6 +1559,8 @@ impl TerminalWorker {
         // Presentation deadlines must advance even when PTY readers keep the queue nonempty.
         // The emulator separately enforces the prompt cap and synchronized-output inactivity.
         let now = Instant::now();
+        // A preview past its deadline misses a screen that synchronized output held until now.
+        self.settle_preview(now);
         if !self.release_synchronized_output_if_due(now) {
             return None;
         }
@@ -1658,6 +1660,7 @@ impl TerminalWorker {
                     if let Some(command) = self.schedules.take_due(now) {
                         return Some(self.note_normal_command(command));
                     }
+                    self.settle_preview(now);
                     if synchronized_output_deadline.is_some()
                         && !self.release_synchronized_output_if_due(now)
                     {
