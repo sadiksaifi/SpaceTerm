@@ -873,6 +873,14 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         .unwrap()
         .tabs[0]
         .root_pane;
+    let neighbor_workspace = create_workspace(&mut binding, 3);
+    let neighbor = workspace_inventory(&mut binding)
+        .workspaces
+        .into_iter()
+        .find(|workspace| workspace.id == neighbor_workspace)
+        .unwrap()
+        .tabs[0]
+        .root_pane;
     let missing = [9; 32];
     let mut served = Served::new(binding);
     served.ticker(Arc::new(|| {}));
@@ -899,16 +907,24 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         panic!("the person claims the Pane");
     };
     person.show(&mut served, CHANNEL, false);
-    let write = |served: &mut Served<WorkspaceHost>, serial, events| {
+    fn write_to(
+        served: &mut Served<WorkspaceHost>,
+        channel: Channel,
+        serial: u32,
+        events: Vec<InputEvent>,
+    ) {
         served.input(
             &CONTROLLER,
             protocol::Input {
-                channel: CHANNEL,
+                channel,
                 serial,
                 generation: 1,
                 events,
             },
         );
+    }
+    let write = |served: &mut Served<WorkspaceHost>, serial, events| {
+        write_to(served, CHANNEL, serial, events);
     };
     write(
         &mut served,
@@ -1039,51 +1055,95 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
     );
     assert_ne!(small.stamp, shown.stamp);
 
-    // The title proves that the worker consumed the synchronized-update start. Keep the update
-    // open until the preview request has entered the same worker queue as the shell's input.
-    write(
+    // A second running Pane, read beside the first at a size of its own.
+    const NEIGHBOR: Channel = Channel(2);
+    let claimed = person.reply(
         &mut served,
-        3,
-        vec![text(concat!(
-            "printf '\\033[?2026h\\033]2;PREVIEW-HOLD\\007'; read -r release; ",
-            "printf '\\033[32mPREVIEW-%s\\033[0m\\033[?2026l\\n' settled\r",
-        ))],
+        Operation::Claim(protocol::Claim {
+            channel: NEIGHBOR,
+            attachment: Attachment {
+                workspace: neighbor_workspace,
+                generation: 1,
+            },
+            pane: neighbor,
+            claim: AttachmentClaim::Select { explicit: true },
+            size: Some(size()),
+            style: None,
+        }),
     );
-    let until = Instant::now() + DEADLINE;
-    loop {
-        served.tick(Instant::now());
-        pump(&agent, &link);
-        if link.inventory().is_some_and(|(_, revision)| {
-            revision
-                .inventory
-                .workspaces
-                .iter()
-                .flat_map(|workspace| &workspace.tabs)
-                .flat_map(|tab| &tab.panes)
-                .any(|entry| {
-                    entry.id == pane
-                        && entry
-                            .presentation
-                            .as_ref()
-                            .is_some_and(|metadata| metadata.title == "PREVIEW-HOLD")
-                })
-        }) {
-            break;
-        }
-        assert!(
-            Instant::now() < until,
-            "the terminal starts synchronized output"
+    let Ok(ReplyBody::Claim(ClaimReply::Attached { .. })) = claimed else {
+        panic!("the person claims the neighbor Pane");
+    };
+    person.show(&mut served, NEIGHBOR, false);
+    write_to(
+        &mut served,
+        NEIGHBOR,
+        1,
+        vec![InputEvent::Focus(FocusTarget::Terminal)],
+    );
+    let extent = |window: &PaneWindow| screen(window).map(|shown| (shown.columns, shown.row_count));
+    let side_by_side = || vec![target(pane, 10, 2, None), target(neighbor, 20, 3, None)];
+    let windows = read(&mut served, &agent, &link, side_by_side());
+    assert_eq!(
+        windows.iter().map(extent).collect::<Vec<_>>(),
+        [Some((10, 2)), Some((20, 3))]
+    );
+
+    // Holds a Pane's screen in synchronized output until its shell reads a line. The title
+    // proves that the worker consumed the synchronized-update start, so a later preview request
+    // enters the same worker queue as the shell's input.
+    fn hold(
+        served: &mut Served<WorkspaceHost>,
+        agent: &Client,
+        link: &CoreLink,
+        channel: Channel,
+        serial: u32,
+        pane: [u8; 32],
+        title: &str,
+    ) {
+        write_to(
+            served,
+            channel,
+            serial,
+            vec![text(&format!(
+                "printf '\\033[?2026h\\033]2;{title}\\007'; read -r release; \
+                 printf '\\033[32mPREVIEW-%s\\033[0m\\033[?2026l\\n' settled\r"
+            ))],
         );
-        std::thread::sleep(Duration::from_millis(5));
+        let until = Instant::now() + DEADLINE;
+        loop {
+            served.tick(Instant::now());
+            pump(agent, link);
+            if link.inventory().is_some_and(|(_, revision)| {
+                revision
+                    .inventory
+                    .workspaces
+                    .iter()
+                    .flat_map(|workspace| &workspace.tabs)
+                    .flat_map(|tab| &tab.panes)
+                    .any(|entry| {
+                        entry.id == pane
+                            && entry
+                                .presentation
+                                .as_ref()
+                                .is_some_and(|metadata| metadata.title == title)
+                    })
+            }) {
+                return;
+            }
+            assert!(
+                Instant::now() < until,
+                "the terminal starts synchronized output"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
+
+    hold(&mut served, &agent, &link, CHANNEL, 3, pane, "PREVIEW-HOLD");
     let pending = request(&mut served, &agent, &link, vec![all(None)]);
-    // While that read waits on the session, another read of it answers that Pane alone.
-    let busy = read(
-        &mut served,
-        &agent,
-        &link,
-        vec![all(None), target(cold, 1, 1, None)],
-    );
+    // While that read waits on the session, another read of it answers that Pane alone, and the
+    // neighbor still sends its screen at its own size.
+    let busy = read(&mut served, &agent, &link, side_by_side());
     assert_eq!(
         busy[0].state,
         WindowState::Live {
@@ -1091,7 +1151,7 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
             capture: Capture::Unavailable,
         }
     );
-    assert_eq!(busy[1].state, WindowState::NotStarted);
+    assert_eq!(extent(&busy[1]), Some((20, 3)));
     write(&mut served, 4, vec![text("done\r")]);
     let windows = receive(&mut served, &agent, &link, pending);
     assert!(
@@ -1099,6 +1159,23 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         "a held read needs the complete synchronized screen: {windows:?}"
     );
 
+    // The first Pane is captured while the reply waits on its neighbor, then its shell fails.
+    // The reply sends none of its output (ADR 0053).
+    hold(
+        &mut served,
+        &agent,
+        &link,
+        NEIGHBOR,
+        2,
+        neighbor,
+        "PREVIEW-WAIT",
+    );
+    let pending = request(
+        &mut served,
+        &agent,
+        &link,
+        vec![all(None), target(neighbor, 20, 3, None)],
+    );
     write(&mut served, 5, vec![text("exit 7\r")]);
     let ended = WindowState::Ended {
         session: Some(lease.session),
@@ -1117,6 +1194,14 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         );
         std::thread::sleep(Duration::from_millis(5));
     }
+    assert!(
+        pending.try_take().is_none(),
+        "the neighbor's held read outlived its deadline before the shell exit was seen"
+    );
+    write_to(&mut served, NEIGHBOR, 3, vec![text("done\r")]);
+    let windows = receive(&mut served, &agent, &link, pending);
+    assert_eq!(windows[0].state, ended);
+    assert_eq!(extent(&windows[1]), Some((20, 3)));
     served.tick(Instant::now());
     assert_eq!(served.host().running_lease(pane), None);
     let windows = read(&mut served, &agent, &link, vec![all(None)]);
