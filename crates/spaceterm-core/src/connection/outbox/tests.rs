@@ -395,6 +395,80 @@ fn a_reply_holds_its_request_id_until_its_last_frame_is_taken() {
     );
 }
 
+/// Preview replies can't stall the connection: a read past those in flight is refused, and a
+/// reply past the preview bound is answered `Capacity`. Either leaves the connection open, so
+/// the client retries.
+#[test]
+fn preview_replies_stay_within_their_share_of_the_bulk_queue() {
+    use crate::protocol::preview::{PaneWindow, WindowState};
+    let (outbox, _) = fresh();
+    let mut replies = Vec::new();
+    for id in 0..MAX_PREVIEWS_IN_FLIGHT as u32 {
+        outbox.begin(RequestId(id)).unwrap();
+        replies.push(outbox.preview_reply(RequestId(id)).unwrap());
+    }
+    let extra = RequestId(MAX_PREVIEWS_IN_FLIGHT as u32);
+    outbox.begin(extra).unwrap();
+    assert_eq!(
+        outbox.preview_reply(extra).err(),
+        Some(OutboxError::Capacity)
+    );
+    // A reply leaves flight with its last frame.
+    let window = |text: String| {
+        Ok(ReplyBody::PanePreviewWindows(vec![PaneWindow {
+            pane: [1; 32],
+            state: WindowState::Live {
+                session: [2; 32],
+                capture: crate::protocol::preview::Capture::Screen(
+                    crate::protocol::preview::Window {
+                        stamp: crate::protocol::preview::Stamp(1),
+                        source_columns: 1,
+                        source_rows: 1,
+                        columns: 1,
+                        row_count: 1,
+                        colors: crate::protocol::screen::Colors {
+                            foreground: [0; 3],
+                            background: [0; 3],
+                            cursor: [0; 3],
+                            cursor_text: [0; 3],
+                            palette: vec![[0; 3]; 256],
+                            foreground_overridden: false,
+                            background_overridden: false,
+                            cursor_overridden: false,
+                            palette_overrides: [0; 4],
+                        },
+                        reversed: false,
+                        rows: vec![crate::protocol::screen::Row {
+                            index: 0,
+                            wrapped: false,
+                            runs: vec![crate::protocol::screen::Run {
+                                style: crate::protocol::screen::StyleRef::Default,
+                                link: None,
+                                text,
+                                cells: crate::protocol::screen::Cells::Narrow,
+                            }],
+                        }],
+                    },
+                ),
+            },
+        }]))
+    };
+    let first = replies.remove(0);
+    first.send(window("x".into()));
+    while outbox.next_frame().is_some() {}
+    outbox
+        .preview_reply(extra)
+        .unwrap()
+        .send(window("x".repeat(MAX_PREVIEW_REPLY_BYTES)));
+    let messages = drain(&outbox);
+    assert!(
+        matches!(&messages[..], [CoreMessage::Reply(reply)]
+            if reply.id == extra && matches!(reply.result, Err(Refusal::Capacity))),
+        "{messages:?}"
+    );
+    assert!(!outbox.is_closing());
+}
+
 /// Queued replies and Pane events are bounded by bytes at L1 and L2, and passing a bound closes
 /// the connection with `Goodbye(Stalled)`.
 #[test]

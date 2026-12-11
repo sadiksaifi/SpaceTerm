@@ -3,6 +3,15 @@
 use super::*;
 use crate::connection::carrier::{Carrier, CarrierError, Flush, Offer};
 
+/// Preview replies one connection holds at once, from the read until its last frame is taken for
+/// writing. A read past it is refused with `Capacity`, which the client can retry.
+pub const MAX_PREVIEWS_IN_FLIGHT: usize = 4;
+/// The largest preview reply a producer may send. Every preview in flight at this size together
+/// fill at most half of the bulk queue, so previews never stall the connection.
+pub const MAX_PREVIEW_REPLY_BYTES: usize = 4 * 1024 * 1024;
+const _: () = assert!(MAX_PREVIEWS_IN_FLIGHT * MAX_PREVIEW_REPLY_BYTES <= limits::MAX_L2_BYTES / 2);
+const _: () = assert!(MAX_PREVIEWS_IN_FLIGHT <= limits::MAX_L2_MESSAGES / 2);
+
 /// Settles a specific preview read. End All Sessions can retire it before the worker answers.
 #[derive(Clone)]
 pub struct PreviewReply {
@@ -29,11 +38,15 @@ impl PreviewReply {
 }
 
 impl Outbox {
+    /// Starts preview read `id`. `Capacity` when [`MAX_PREVIEWS_IN_FLIGHT`] are already held.
     pub fn preview_reply(&self, id: RequestId) -> Result<PreviewReply, OutboxError> {
         let mut state = self.lock();
         state.open()?;
         if state.requests.get(&id) != Some(&false) || state.previews.contains_key(&id) {
             return Err(OutboxError::Misuse);
+        }
+        if state.previews.len() >= MAX_PREVIEWS_IN_FLIGHT {
+            return Err(OutboxError::Capacity);
         }
         let token = Arc::new(());
         state.previews.insert(id, Arc::clone(&token));

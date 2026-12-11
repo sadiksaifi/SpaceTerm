@@ -15,13 +15,29 @@ pub(crate) enum PreviewCapture {
 }
 
 pub(super) struct PreviewRead {
-    events: TerminalEventPublisher,
-    extent: PreviewExtent,
-    answer: Option<Box<dyn FnOnce(PreviewCapture) + Send>>,
-    deadline: Instant,
+    pub(super) events: TerminalEventPublisher,
+    pub(super) extent: PreviewExtent,
+    pub(super) answer: Option<Box<dyn FnOnce(PreviewCapture) + Send>>,
+    pub(super) deadline: Instant,
+}
+
+/// Tells whether a Terminal Session has ended. A preview reply still waiting on other Panes
+/// checks it before it sends a screen it captured, because an ended session's output is never
+/// sent (ADR 0053).
+#[derive(Clone)]
+pub(crate) struct PreviewFence(TerminalEventPublisher);
+
+impl PreviewFence {
+    pub(crate) fn ended(&self) -> bool {
+        self.0.stopped()
+    }
 }
 
 impl TerminalRuntime {
+    pub(crate) fn preview_fence(&self) -> PreviewFence {
+        PreviewFence(self.event_publisher.clone())
+    }
+
     /// Reads up to `extent` of the active grid. `Capacity` when another read of this Terminal
     /// Session is still waiting.
     pub(crate) fn read_preview(

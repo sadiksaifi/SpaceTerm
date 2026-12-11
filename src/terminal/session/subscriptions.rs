@@ -142,6 +142,12 @@ impl TerminalEventPublisher {
             .is_closed()
     }
 
+    /// The session ended, or its worker stopped.
+    pub(super) fn stopped(&self) -> bool {
+        let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        state.stopped || state.finished.is_some()
+    }
+
     pub(super) fn close(&self) {
         let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         state.stopped = true;
