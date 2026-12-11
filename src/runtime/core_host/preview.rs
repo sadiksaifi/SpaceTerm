@@ -51,12 +51,12 @@ enum Answer {
     Held {
         session: Id,
     },
-    /// A captured screen, kept as its encoding: the memory it holds is the bytes the budget
-    /// counts.
+    /// A captured screen, kept as its encoding in an allocation of exactly its length: the
+    /// memory it holds is the bytes the budget counts.
     Screen {
         session: Id,
         stamp: Stamp,
-        encoded: Vec<u8>,
+        encoded: Box<[u8]>,
     },
     /// A screen past the budget. Only its session is kept.
     Rejected {
@@ -65,6 +65,15 @@ enum Answer {
 }
 
 impl Answer {
+    fn screen(session: Id, stamp: Stamp, encoded: Vec<u8>) -> Self {
+        Self::Screen {
+            session,
+            stamp,
+            // An encoder's buffer grows past its length; the batch keeps only the length.
+            encoded: encoded.into_boxed_slice(),
+        }
+    }
+
     /// A screen the client already holds needs no body.
     fn arrived(self, target: &Target) -> Self {
         match self {
@@ -284,11 +293,9 @@ fn captured(session: Id, capture: PreviewCapture) -> Answer {
     });
     match capture {
         PreviewCapture::Live(Some(grid)) => match window(&grid) {
-            Some((stamp, encoded)) if encoded.len() <= MAX_WINDOW_BYTES => Answer::Screen {
-                session,
-                stamp,
-                encoded,
-            },
+            Some((stamp, encoded)) if encoded.len() <= MAX_WINDOW_BYTES => {
+                Answer::screen(session, stamp, encoded)
+            }
             _ => unavailable,
         },
         PreviewCapture::Live(None) => unavailable,
@@ -365,11 +372,7 @@ mod tests {
             reversed: false,
             rows,
         };
-        Answer::Screen {
-            session: [pane; 32],
-            stamp: window.stamp,
-            encoded: window.encoded().unwrap(),
-        }
+        Answer::screen([pane; 32], window.stamp, window.encoded().unwrap())
     }
 
     fn screen(stamp: u64) -> Answer {
@@ -394,9 +397,10 @@ mod tests {
         )
     }
 
+    /// The memory a screen's encoding holds: its whole allocation, not only its length.
     fn bytes(answer: &Answer) -> usize {
         match answer {
-            Answer::Screen { encoded, .. } => encoded.len(),
+            Answer::Screen { encoded, .. } => std::mem::size_of_val::<[u8]>(encoded),
             _ => 0,
         }
     }
@@ -553,9 +557,11 @@ mod tests {
         for pane in 1..MAX_WINDOW_PANES {
             answers[pane] = dense(pane as u8);
             fit(&mut answers, REPLY_BUDGET);
+            // The first screen is sent even past the budget, so the batch may hold it and one
+            // budget of later screens.
             let held: usize = answers.iter().map(bytes).sum();
             assert!(
-                held <= MAX_WINDOW_BYTES + REPLY_BUDGET,
+                held <= window + REPLY_BUDGET,
                 "after Pane {pane} the batch holds {held} bytes"
             );
         }
