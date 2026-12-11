@@ -206,7 +206,7 @@ impl TerminalEmulator {
         let rows = extent.rows.min(source_rows).min(most_rows);
         let read = columns + u16::from(source_columns > columns);
         let rows = (0..u32::from(rows))
-            .map(|y| self.grid_row(y, read, Point::Viewport, None))
+            .map(|y| self.grid_row(y, read, Point::Active, None))
             .collect::<Result<Vec<_>, _>>()?;
         let appearance = &self.applied_appearance.appearance.colors;
         let reversed = self.terminal.mode(Mode::REVERSE_COLORS)?;
