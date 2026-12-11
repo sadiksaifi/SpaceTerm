@@ -2108,7 +2108,15 @@ fn preview_windows_round_trip_and_refuse_what_no_request_can_ask_for() {
         text: "x".into(),
         cells: Cells::Narrow,
     };
+    // The spacer head fills the window's last column.
+    let wide_text = Run {
+        text: "x".repeat(79),
+        ..narrow.clone()
+    };
     assert!(!refused(&|window| {
+        window.rows[0].runs = vec![wide_text.clone(), head.clone()];
+    }));
+    assert!(refused(&|window| {
         window.rows[0].runs = vec![narrow.clone(), head.clone()];
     }));
     assert!(refused(&|window| {

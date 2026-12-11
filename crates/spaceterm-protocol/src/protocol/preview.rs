@@ -6,7 +6,7 @@
 //! the wire.
 
 use super::message::check;
-use super::screen::{Colors, Row, StyleRef, flags};
+use super::screen::{Cells, Colors, Row, StyleRef, flags};
 use super::{Fatal, limits};
 use crate::hierarchy::Id;
 use crate::pane::{MAX_COLUMNS, MAX_ROWS};
@@ -154,6 +154,8 @@ impl Window {
                 check(run.text.len() <= usize::from(self.columns) * limits::MAX_CELL_BYTES)?;
                 width += run.width();
                 check(width <= usize::from(self.columns) && run.covers_text())?;
+                // A spacer head fills the window's last column, as in a screen.
+                check(run.cells != Cells::SpacerHead || width == usize::from(self.columns))?;
             }
         }
         Ok(())
