@@ -40,6 +40,36 @@ impl PreviewReply {
     }
 }
 
+impl State {
+    /// Refuses queued previews with `Capacity`, newest first, until a bulk reply of `bytes` fits
+    /// L2. A preview whose writing has started is no longer queued and keeps its room.
+    pub(super) fn reclaim_previews(&mut self, bytes: usize) -> Result<(), OutboxError> {
+        while self.l2.len() >= limits::MAX_L2_MESSAGES
+            || self.l2_bytes + bytes > limits::MAX_L2_BYTES
+        {
+            let Some(index) = self
+                .l2
+                .iter()
+                .rposition(|(id, _)| self.previews.contains_key(id))
+            else {
+                break;
+            };
+            let Some((id, frames)) = self.l2.remove(index) else {
+                break;
+            };
+            self.l2_bytes -= size(&frames);
+            self.previews.remove(&id);
+            let refusal = encode(&CoreMessage::Reply(Box::new(Reply {
+                id,
+                result: Err(Refusal::Capacity),
+            })))?;
+            // The id stays in flight until the refusal's last frame is taken for writing.
+            self.push_l1(Entry::Message(refusal, Some(id)))?;
+        }
+        Ok(())
+    }
+}
+
 impl Outbox {
     /// Starts preview read `id`. `Capacity` when [`MAX_PREVIEWS_IN_FLIGHT`] are already held.
     pub fn preview_reply(&self, id: RequestId) -> Result<PreviewReply, OutboxError> {

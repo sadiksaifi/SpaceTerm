@@ -414,6 +414,17 @@ fn widest_row(index: u16) -> crate::protocol::screen::Row {
     }
 }
 
+/// A Scrollback page of `rows` of the widest rows.
+fn scrollback_page(rows: u16) -> Result<ReplyBody, Refusal> {
+    Ok(ReplyBody::Page(crate::protocol::Page {
+        epoch: 1,
+        start: 0,
+        rows: (0..rows).map(widest_row).collect(),
+        styles: vec![],
+        links: vec![],
+    }))
+}
+
 /// A preview reply of one window of `rows` of the widest rows.
 fn preview_body(rows: u16) -> Result<ReplyBody, Refusal> {
     use crate::protocol::preview::{Capture, PaneWindow, Stamp, Window, WindowState};
@@ -451,20 +462,11 @@ fn preview_body(rows: u16) -> Result<ReplyBody, Refusal> {
 #[test]
 fn a_preview_reply_that_does_not_fit_the_bulk_queue_is_refused() {
     let (outbox, _) = fresh();
-    let page = |rows: u16| {
-        Ok(ReplyBody::Page(crate::protocol::Page {
-            epoch: 1,
-            start: 0,
-            rows: (0..rows).map(widest_row).collect(),
-            styles: vec![],
-            links: vec![],
-        }))
-    };
     // The writer is blocked: nothing is taken while three Scrollback pages of about 10.5 MiB
     // leave less room than the preview needs.
     for id in 0..3 {
         outbox.begin(RequestId(id)).unwrap();
-        outbox.reply(RequestId(id), page(330)).unwrap();
+        outbox.reply(RequestId(id), scrollback_page(330)).unwrap();
     }
     let preview = RequestId(3);
     outbox.begin(preview).unwrap();
@@ -492,6 +494,43 @@ fn a_preview_reply_that_does_not_fit_the_bulk_queue_is_refused() {
         drain(&outbox).as_slice(),
         [CoreMessage::Reply(reply)] if reply.id == again && reply.result.is_ok()
     ));
+}
+
+/// A preview queued first never makes a later reply that would otherwise fit close the
+/// connection: the reply takes the preview's room and the preview is refused with `Capacity`.
+#[test]
+fn a_reply_takes_the_room_of_a_queued_preview() {
+    let (outbox, _) = fresh();
+    let preview = RequestId(0);
+    outbox.begin(preview).unwrap();
+    outbox
+        .preview_reply(preview)
+        .unwrap()
+        .send(preview_body(32));
+    // The writer is blocked while three Scrollback pages of about 10.5 MiB follow. They fit the
+    // queue only without the preview.
+    for id in 1..=3 {
+        outbox.begin(RequestId(id)).unwrap();
+        outbox.reply(RequestId(id), scrollback_page(330)).unwrap();
+    }
+    assert!(!outbox.is_closing(), "the preview made a reply stall");
+    let messages = drain(&outbox);
+    assert_eq!(messages.len(), 4);
+    assert!(
+        matches!(&messages[0], CoreMessage::Reply(reply)
+            if reply.id == preview && matches!(reply.result, Err(Refusal::Capacity))),
+        "{:?}",
+        messages[0]
+    );
+    for (message, id) in messages[1..].iter().zip(1..) {
+        assert!(
+            matches!(message, CoreMessage::Reply(reply)
+                if reply.id == RequestId(id) && reply.result.is_ok()),
+            "{message:?}"
+        );
+    }
+    // The refused preview's id left flight with its refusal.
+    assert!(!outbox.owes_replies());
 }
 
 /// Preview replies can't stall the connection: a read past those in flight is refused, and a

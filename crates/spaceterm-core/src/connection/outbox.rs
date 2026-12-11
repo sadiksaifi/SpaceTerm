@@ -261,6 +261,10 @@ impl Outbox {
             }
             if bulk {
                 let bytes = size(&frames);
+                if preview.is_none() {
+                    // A preview never takes room a reply would otherwise have.
+                    state.reclaim_previews(bytes)?;
+                }
                 if state.l2.len() >= limits::MAX_L2_MESSAGES
                     || state.l2_bytes + bytes > limits::MAX_L2_BYTES
                 {
