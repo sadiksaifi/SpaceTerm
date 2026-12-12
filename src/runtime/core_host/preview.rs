@@ -181,7 +181,7 @@ impl Batch {
         fit(&mut answers, REPLY_BUDGET);
     }
 
-    /// Sends the reply, and checks its sessions again just before its first frame is written,
+    /// Sends the reply, and checks its sessions again until the carrier accepts its first frame,
     /// so one that ended while the reply waited is never sent as live.
     fn send(self) {
         let answers = self.answers.into_inner().unwrap_or_else(|e| e.into_inner());
@@ -259,14 +259,18 @@ impl Unsent {
         }
     }
 
-    /// The reply to send instead, when a session it sends as live has ended.
-    fn recheck(self) -> Option<ReplyBody> {
+    /// The reply to send instead, when a session it sends as live has ended. The outbox may ask
+    /// again while the carrier refuses the reply's first frame.
+    fn recheck(&self) -> Option<ReplyBody> {
         let fenced = self
             .fences
             .iter()
             .map(|fence| Fenced::of(fence.as_ref()))
             .collect::<Vec<_>>();
-        amended(self.windows, &fenced)
+        if !fenced.iter().any(|fence| matches!(fence, Fenced::Ended(_))) {
+            return None;
+        }
+        amended(self.windows.clone(), &fenced)
             .map(|windows| ReplyBody::PanePreviewWindows(at(windows, self.work)))
     }
 }

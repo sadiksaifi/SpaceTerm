@@ -166,11 +166,12 @@ impl Window {
         let Some(mut over) = whole.checked_sub(bytes).filter(|over| *over > 0) else {
             return true;
         };
-        // Fewer rows only shorten the counts before them, so each row frees at least its own
-        // encoding.
         while let Some(row) = self.rows.pop() {
-            self.row_count = row.index;
-            let freed = size(&row);
+            let count = std::mem::replace(&mut self.row_count, row.index);
+            // The row, and whatever its two counts' varints shrink by.
+            let freed = size(&row) + size(&count) - size(&self.row_count)
+                + size(&(self.rows.len() + 1))
+                - size(&self.rows.len());
             if freed >= over {
                 return self.row_count > 0;
             }

@@ -1114,3 +1114,31 @@ fn semantic_messages_are_encoded_one_per_turn() {
     }
     assert!(take(&outbox).is_none());
 }
+
+/// The body a recheck returns keeps the bound of every preview reply.
+#[test]
+fn a_preview_replaced_by_a_body_over_its_bound_is_refused_with_capacity() {
+    let (outbox, _) = fresh();
+    outbox.begin(RequestId(1)).unwrap();
+    let over = preview_body(160).unwrap();
+    assert!(
+        encode(&CoreMessage::Reply(Box::new(Reply {
+            id: RequestId(1),
+            result: Ok(over.clone()),
+        })))
+        .is_ok_and(|frames| size(&frames) > MAX_PREVIEW_REPLY_BYTES),
+        "the replacement passes the preview bound and stays inside the message bound"
+    );
+    let mut over = Some(over);
+    outbox
+        .preview_reply(RequestId(1))
+        .unwrap()
+        .send_rechecked(preview_body(1), move || over.take());
+    let messages = drain(&outbox);
+    assert!(
+        matches!(&messages[..], [CoreMessage::Reply(reply)]
+            if reply.id == RequestId(1) && matches!(reply.result, Err(Refusal::Capacity))),
+        "{messages:?}"
+    );
+    assert!(!outbox.owes_replies());
+}

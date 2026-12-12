@@ -132,6 +132,8 @@ struct State {
     /// The carrier can still send preview bytes. QUIC does not expose acknowledgements for bytes
     /// on an open stream, so its first offered preview keeps this set until the connection ends.
     buffered_preview: bool,
+    /// The preview whose first frame the carrier has not accepted yet. It can still be replaced.
+    unaccepted: Option<preview::Unaccepted>,
     /// A partially sent preview cannot be replaced by a refusal on the same stream.
     aborted: bool,
     inventory: Option<Frames>,
@@ -666,10 +668,12 @@ impl Outbox {
             let (ticket, presentation, end) = match taken? {
                 Taken::Frame(frame, priority) => return Some((frame, priority)),
                 Taken::Skip => continue,
-                Taken::Recheck(id, frames, recheck) => {
-                    let frames = preview::rechecked(id, frames, recheck);
+                Taken::Recheck(id, frames, mut recheck) => {
+                    let frames = preview::rechecked(id, frames, &mut recheck);
                     let mut state = self.lock();
-                    let taken = state.resume_preview(id, frames);
+                    // A carrier may refuse the first frame; until it accepts one, the check runs
+                    // again before each retry.
+                    let taken = state.resume_preview(id, frames, carrier.then_some(recheck));
                     state.took(&taken, carrier);
                     match taken {
                         Some(Taken::Frame(frame, priority)) => return Some((frame, priority)),

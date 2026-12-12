@@ -181,8 +181,16 @@ struct Shared {
 }
 
 impl Drop for Shared {
-    /// The last handle is gone: the I/O thread wakes, finds no link and closes the carrier.
+    /// The last handle is gone: the I/O thread wakes, finds no link and closes the carrier. A
+    /// reply no handle waits for any more, such as a [`DiscardedReply`]'s, settles as closed.
     fn drop(&mut self) {
+        let state = self.state.get_mut().unwrap_or_else(|e| e.into_inner());
+        let error = state.closed.unwrap_or(LinkError::Closed);
+        for in_flight in std::mem::take(&mut state.requests).into_values() {
+            if let Waiter::Slot(_) = in_flight.waiter {
+                in_flight.waiter.complete(Err(RequestError::Link(error)));
+            }
+        }
         self.wake.wake();
     }
 }
@@ -1716,6 +1724,46 @@ mod tests {
         assert_eq!(reply_at(3), Err(LinkError::Violation));
     }
 
+    /// A Work 3.3 build's reply for an ended session, frozen as it went on the wire, still
+    /// answers a request on a connection that selected Work 3.3.
+    #[test]
+    fn a_work_3_3_reply_with_an_ended_session_answers_at_work_3_3() {
+        use crate::protocol::preview::{Anchor, PaneWindow, Target, WindowState};
+        use crate::protocol::version::ProtocolVersion;
+
+        let now = Instant::now();
+        let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+        link.select_work(ProtocolVersion { major: 3, minor: 3 });
+        let pending = link
+            .read_pane_preview_windows(vec![Target {
+                pane: [2; 32],
+                anchor: Anchor::TopLeft,
+                columns: 40,
+                rows: 10,
+                known: None,
+            }])
+            .unwrap();
+        // The protocol crate's `work_3_3_ended_reply`, with this request's id: one window for
+        // Pane `[2; 32]`, whose session `[7; 32]` ended.
+        let id = u8::try_from(pending.id().0).unwrap();
+        assert!(id < 0x80, "the id is one varint byte");
+        let mut bytes = vec![0, 0, 0, 71, 0x42, id, 0, 11, 1];
+        bytes.extend_from_slice(&[2; 32]);
+        bytes.extend_from_slice(&[3, 1]);
+        bytes.extend_from_slice(&[7; 32]);
+
+        link.receive(RawFrame::parse(&bytes).unwrap(), now).unwrap();
+
+        assert!(matches!(
+            pending.try_take(),
+            Some(Ok(ReplyBody::PanePreviewWindows(windows)))
+                if windows == [PaneWindow {
+                    pane: [2; 32],
+                    state: WindowState::Ended { session: Some([7; 32]) },
+                }]
+        ));
+    }
+
     /// A reply its caller let go is dropped when it arrives, and the handle still tells when
     /// the request settled.
     #[test]
@@ -1760,7 +1808,24 @@ mod tests {
         link.close();
         assert!(discarded.settled());
         assert!(!held(&discarded));
+
+        // So does dropping the last handle to the link, with nothing left to answer it.
+        let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+        link.select_work(crate::protocol::version::WORK);
+        let discarded = link
+            .request(Operation::Sessions { fence: false })
+            .unwrap()
+            .discard();
+        let waiter = std::thread::spawn({
+            let slot = Arc::clone(&discarded.slot);
+            move || DiscardedReply { slot }.wait_for(std::time::Duration::from_secs(10))
+        });
+        drop(link);
+        assert!(waiter.join().unwrap(), "a waiter is woken");
+        assert!(discarded.settled());
+        assert!(!held(&discarded));
     }
+
     #[test]
     fn transfer_progress_reaches_only_the_follower_of_its_transfer_until_it_unfollows() {
         use crate::transfer::{EntryProgress, Phase, Progress, TransferId};

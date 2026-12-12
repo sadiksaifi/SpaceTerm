@@ -440,6 +440,122 @@ mod tests {
         assert!(carrier.accepted.is_empty());
     }
 
+    /// A carrier that refuses bulk frames until opened, and keeps the frames it accepts.
+    struct BulkGate {
+        open: bool,
+        accepted: Vec<Vec<u8>>,
+        bell: UnixStream,
+    }
+
+    impl Carrier for BulkGate {
+        fn offer(&mut self, frame: &[u8], priority: Priority) -> Result<Offer, CarrierError> {
+            if priority == Priority::L2 && !self.open {
+                return Ok(Offer::Full);
+            }
+            self.accepted.push(frame.to_vec());
+            Ok(Offer::Accepted)
+        }
+        fn flush(&mut self) -> Result<Flush, CarrierError> {
+            Ok(Flush {
+                progressed: false,
+                pending: !self.open,
+            })
+        }
+        fn receive(&mut self) -> Result<Option<RawFrame>, CarrierError> {
+            Ok(None)
+        }
+        fn readiness(&self) -> Readiness {
+            Readiness {
+                read: self.bell.as_raw_fd(),
+                write: None,
+                progress: None,
+                deadline: None,
+                signal: None,
+            }
+        }
+        fn close(&mut self) {}
+    }
+
+    /// Nothing of a preview has left while the carrier refuses its first frame, so a session that
+    /// ends meanwhile is never sent as live.
+    #[test]
+    fn a_session_that_ends_while_the_carrier_refuses_its_preview_is_sent_as_ended() {
+        use crate::protocol::preview::{Capture, PaneWindow, WindowState};
+        use crate::protocol::{CoreMessage, ReplyBody, RequestId, frame::Assembler};
+        let windows = |state, panes| {
+            ReplyBody::PanePreviewWindows(vec![
+                PaneWindow {
+                    pane: [1; 32],
+                    state
+                };
+                panes
+            ])
+        };
+        let live = WindowState::Live {
+            session: [2; 32],
+            capture: Capture::Unavailable,
+        };
+        let gone = WindowState::EndedWithCause {
+            session: Some([2; 32]),
+            cause: Some(crate::pane::SessionEnd::Exited { code: 3 }),
+        };
+        // A reply of one frame, and one of several whose later frames must never follow.
+        for panes in [1, 3000] {
+            let (bell, _peer) = UnixStream::pair().unwrap();
+            let mut carrier = BulkGate {
+                open: false,
+                accepted: Vec::new(),
+                bell,
+            };
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            let ended = Arc::new(AtomicBool::new(false));
+            let checked = Arc::clone(&ended);
+            let replacement = windows(gone.clone(), 1);
+            outbox
+                .preview_reply(id)
+                .unwrap()
+                .send_rechecked(Ok(windows(live.clone(), panes)), move || {
+                    checked.load(Ordering::SeqCst).then(|| replacement.clone())
+                });
+            let mut held = Vec::new();
+            let write_once = |carrier: &mut BulkGate, held: &mut Vec<(Vec<u8>, Priority)>| {
+                let mut writer = PreviewWriter {
+                    carrier,
+                    outbox: &outbox,
+                };
+                write(&mut writer, held, |lowest| {
+                    outbox.next_carrier_frame(lowest)
+                })
+                .unwrap();
+            };
+            write_once(&mut carrier, &mut held);
+            assert_eq!(held.len(), 1, "the carrier refused the first frame");
+
+            ended.store(true, Ordering::SeqCst);
+            carrier.open = true;
+            write_once(&mut carrier, &mut held);
+
+            assert!(held.is_empty());
+            let mut assembler = Assembler::default();
+            let messages: Vec<_> = carrier
+                .accepted
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect();
+            assert_eq!(carrier.accepted.len(), 1, "{panes} panes");
+            assert!(
+                matches!(&messages[..], [CoreMessage::Reply(reply)]
+                    if reply.id == id
+                        && matches!(&reply.result, Ok(ReplyBody::PanePreviewWindows(windows))
+                            if windows == &[PaneWindow { pane: [1; 32], state: gone.clone() }])),
+                "{messages:?}"
+            );
+            assert!(!outbox.owes_replies());
+        }
+    }
+
     #[test]
     fn an_end_all_clear_aborts_a_carrier_that_can_still_retransmit_a_preview() {
         for retransmits_bulk in [false, true] {

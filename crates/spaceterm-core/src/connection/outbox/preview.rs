@@ -15,15 +15,27 @@ pub const MAX_PREVIEW_REPLY_BYTES: usize = 4 * 1024 * 1024;
 const _: () = assert!(MAX_PREVIEWS_IN_FLIGHT * MAX_PREVIEW_REPLY_BYTES <= limits::MAX_L2_BYTES / 2);
 const _: () = assert!(MAX_PREVIEWS_IN_FLIGHT <= limits::MAX_L2_MESSAGES / 2);
 
-/// Runs on the connection's I/O thread just before a queued preview reply's first frame is
-/// taken for writing, outside the outbox lock. A body it returns goes out instead of the reply.
-pub type Recheck = Box<dyn FnOnce() -> Option<ReplyBody> + Send>;
+/// Runs on the connection's I/O thread, outside the outbox lock, just before a queued preview
+/// reply's first frame is taken for writing, and again before each retry of that frame after the
+/// carrier refused it. A body it returns goes out instead of the reply. Its bound is
+/// [`MAX_PREVIEW_REPLY_BYTES`], as the reply's.
+pub type Recheck = Box<dyn FnMut() -> Option<ReplyBody> + Send>;
 
 /// One preview read in flight.
 pub(super) struct Preview {
     token: Arc<()>,
     /// Set while its reply waits in the queue.
     recheck: Option<Recheck>,
+}
+
+/// The preview being written whose first frame the carrier refused or has not been offered.
+pub(super) struct Unaccepted {
+    id: RequestId,
+    recheck: Recheck,
+    /// The carrier refused the first frame, so the next offer is a retry.
+    refused: bool,
+    /// The first frame of the body that replaced the reply, offered instead of the held frame.
+    replaced: Option<Vec<u8>>,
 }
 
 /// Settles a specific preview read. End All Sessions can retire it before the worker answers.
@@ -39,12 +51,12 @@ impl PreviewReply {
         self.send_rechecked(result, || None);
     }
 
-    /// Sends `result`, and runs `recheck` just before its first frame is written, so a reply that
-    /// waited in the queue can still be replaced by the body `recheck` returns.
+    /// Sends `result`, and runs `recheck` before its first frame is written, so a reply that
+    /// waited in the queue can still be replaced by the body `recheck` returns. See [`Recheck`].
     pub fn send_rechecked(
         self,
         result: Result<ReplyBody, Refusal>,
-        recheck: impl FnOnce() -> Option<ReplyBody> + Send + 'static,
+        recheck: impl FnMut() -> Option<ReplyBody> + Send + 'static,
     ) {
         let sent =
             self.outbox
@@ -88,25 +100,64 @@ impl State {
     }
 
     /// Starts writing preview `id` after its recheck, unless End All Sessions already answered
-    /// it while the recheck ran.
-    pub(super) fn resume_preview(&mut self, id: RequestId, frames: Frames) -> Option<Taken> {
+    /// it while the recheck ran. A carrier's I/O thread passes `recheck` on, to run again while
+    /// the carrier refuses the first frame.
+    pub(super) fn resume_preview(
+        &mut self,
+        id: RequestId,
+        frames: Frames,
+        recheck: Option<Recheck>,
+    ) -> Option<Taken> {
         if self.closing || !self.previews.contains_key(&id) {
             return None;
         }
         self.writing_preview = true;
-        Some(self.first(frames, Some(id), Priority::L2))
+        let taken = self.first(frames, Some(id), Priority::L2);
+        if let (Taken::Frame(..), Some(recheck)) = (&taken, recheck) {
+            self.unaccepted = Some(Unaccepted {
+                id,
+                recheck,
+                refused: false,
+                replaced: None,
+            });
+        }
+        Some(taken)
+    }
+
+    /// Writes `frames` in place of the preview being written, whose first frame is still held.
+    /// Returns the first frame to offer instead.
+    fn replace_preview(&mut self, frames: Frames) -> Option<Vec<u8>> {
+        let mut frames = frames.into_iter();
+        let first = frames.next()?;
+        let reply = self.l2_rest_reply.take();
+        self.l2_rest = frames.collect();
+        if self.l2_rest.is_empty() {
+            self.answered(reply);
+        } else {
+            self.l2_rest_reply = reply;
+        }
+        Some(first)
     }
 }
 
 /// The frames to write for preview `id`, which waited in the queue as `frames`.
-pub(super) fn rechecked(id: RequestId, frames: Frames, recheck: Recheck) -> Frames {
-    let Some(body) = recheck() else {
-        return frames;
-    };
-    let reply = |result| CoreMessage::Reply(Box::new(Reply { id, result }));
-    encode(&reply(Ok(body)))
-        .or_else(|_| encode(&reply(Err(Refusal::Failed))))
-        .unwrap_or_default()
+pub(super) fn rechecked(id: RequestId, frames: Frames, recheck: &mut Recheck) -> Frames {
+    match recheck() {
+        Some(body) => replacement(id, body),
+        None => frames,
+    }
+}
+
+/// Preview `id` answered with `body` instead, or refused with `Capacity` when `body` is over the
+/// bound every preview reply keeps.
+fn replacement(id: RequestId, body: ReplyBody) -> Frames {
+    let reply = |result| encode(&CoreMessage::Reply(Box::new(Reply { id, result })));
+    match reply(Ok(body)) {
+        Ok(frames) if size(&frames) <= MAX_PREVIEW_REPLY_BYTES => Ok(frames),
+        Ok(_) | Err(OutboxError::Encode(EncodeError::TooLarge)) => reply(Err(Refusal::Capacity)),
+        Err(_) => reply(Err(Refusal::Failed)),
+    }
+    .unwrap_or_default()
 }
 
 impl Outbox {
@@ -139,6 +190,7 @@ impl Outbox {
     pub fn discard_previews(&self) {
         let _ = self.with(|state| {
             let previews = std::mem::take(&mut state.previews);
+            state.unaccepted = None;
             if state.writing_preview || state.buffered_preview {
                 // A partial bulk message must never be completed after the clear. There is no
                 // frame that can replace its suffix, so the connection ends without draining.
@@ -167,6 +219,9 @@ impl Outbox {
     }
 
     /// The clear and an L2 offer share the queue lock, including retries of a held frame.
+    ///
+    /// Until the carrier accepts a preview's first frame, nothing of it has left, so each retry
+    /// checks the reply again first and may offer the first frame of its replacement instead.
     pub(crate) fn offer(
         &self,
         carrier: &mut dyn Carrier,
@@ -181,12 +236,35 @@ impl Outbox {
             drop(state);
             return carrier.offer(frame, level);
         }
-        let offered = carrier.offer(frame, level)?;
+        // Only the held first frame is offered at L2 while this is set: the writer takes no
+        // other bulk frame while it holds one.
+        let mut unaccepted = state.unaccepted.take();
+        if let Some(first) = unaccepted.as_mut().filter(|first| first.refused) {
+            drop(state);
+            let body = (first.recheck)();
+            state = self.lock();
+            if state.aborted {
+                return Err(CarrierError::Closed);
+            }
+            if let Some(body) = body {
+                first.replaced = state.replace_preview(replacement(first.id, body));
+            }
+        }
+        let offered = match unaccepted
+            .as_ref()
+            .and_then(|first| first.replaced.as_deref())
+        {
+            Some(replaced) => carrier.offer(replaced, level)?,
+            None => carrier.offer(frame, level)?,
+        };
         if offered == Offer::Accepted {
             state.buffered_preview = true;
             if state.l2_rest.is_empty() {
                 state.writing_preview = false;
             }
+        } else if let Some(mut first) = unaccepted {
+            first.refused = true;
+            state.unaccepted = Some(first);
         }
         Ok(offered)
     }
