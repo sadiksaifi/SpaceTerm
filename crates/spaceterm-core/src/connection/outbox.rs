@@ -33,6 +33,8 @@ use std::time::Instant;
 mod semantics;
 pub use semantics::{SemanticEncoding, SemanticTicket, Semantics};
 mod preview;
+#[cfg(test)]
+pub(crate) use preview::WHILE_ENCODING;
 pub use preview::{MAX_PREVIEW_REPLY_BYTES, MAX_PREVIEWS_IN_FLIGHT, PreviewReply, Recheck};
 
 /// A Pane's screen state captured under the `PaneService` lock and encoded later outside it.

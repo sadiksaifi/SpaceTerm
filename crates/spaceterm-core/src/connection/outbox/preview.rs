@@ -177,6 +177,15 @@ impl State {
         Some(held.id)
     }
 
+    /// Drops the preview whose first frame the writer is offering, unwritten, because the
+    /// connection is ending, as when the pairing was revoked: the goodbye goes out, never the
+    /// preview.
+    fn drop_preview(&mut self) -> Offer {
+        self.drop_unaccepted();
+        self.drop_held = false;
+        Offer::Accepted
+    }
+
     /// Answers preview `id` with `frames` of a normal reply, which go on L1.
     fn answer_on_l1(&mut self, id: RequestId, frames: Frames) {
         self.previews.remove(&id);
@@ -186,9 +195,18 @@ impl State {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Runs on the writer's thread as a replacement starts to encode, so a test can act then.
+    pub(crate) static WHILE_ENCODING: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
 /// Preview `id` answered with `body` instead, or refused with `Capacity` when `body` is over the
 /// bound every preview reply keeps.
 pub(super) fn replacement(id: RequestId, body: ReplyBody) -> Replacement {
+    #[cfg(test)]
+    WHILE_ENCODING.with_borrow_mut(|during| during.as_mut().map(|during| during()));
     let bulk = body.bulk();
     let reply = |result| encode(&CoreMessage::Reply(Box::new(Reply { id, result })));
     let refusal = |refusal| Replacement {
@@ -288,28 +306,34 @@ impl Outbox {
             drop(state);
             return carrier.offer(frame, level);
         }
-        if let Some(mut recheck) = state
+        if let Some((id, mut recheck)) = state
             .unaccepted
             .as_mut()
-            .and_then(|first| first.recheck.take())
+            .and_then(|first| Some((first.id, first.recheck.take()?)))
         {
+            // The check and the encoding of a body it returns both run outside the lock, so a
+            // clear or a goodbye never waits for them.
             drop(state);
-            let body = recheck();
+            let replaced = recheck().map(|body| replacement(id, body));
             state = self.lock();
             if state.aborted {
                 return Err(CarrierError::Closed);
             }
             if std::mem::take(&mut state.drop_held) {
-                // End All Sessions settled the read while the check ran.
+                // End All Sessions settled the read meanwhile.
                 return Ok(Offer::Accepted);
+            }
+            if state.closing || state.unaccepted.as_ref().map(|first| first.id) != Some(id) {
+                return Ok(state.drop_preview());
             }
             if let Some(first) = state.unaccepted.as_mut() {
                 first.recheck = Some(recheck);
             }
-            if let (Some(body), Some(id)) = (body, state.unaccepted.as_ref().map(|first| first.id))
-            {
-                let replaced = state.replace_preview(id, replacement(id, body));
-                match (replaced, state.unaccepted.as_mut()) {
+            if let Some(replaced) = replaced {
+                match (
+                    state.replace_preview(id, replaced),
+                    state.unaccepted.as_mut(),
+                ) {
                     (Some(replaced), Some(first)) => first.replaced = Some(replaced),
                     _ => {
                         state.unaccepted = None;
@@ -319,10 +343,7 @@ impl Outbox {
             }
         }
         if state.closing && state.unaccepted.is_some() {
-            // Ending, as when the pairing was revoked: the goodbye goes out, never the preview.
-            state.drop_unaccepted();
-            state.drop_held = false;
-            return Ok(Offer::Accepted);
+            return Ok(state.drop_preview());
         }
         let offered = match state
             .unaccepted

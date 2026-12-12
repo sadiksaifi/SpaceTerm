@@ -729,6 +729,95 @@ mod tests {
         );
     }
 
+    /// A revocation or End All Sessions while the first offer encodes a preview's replacement
+    /// never waits for it, and wins: the revoked connection gets only its goodbye, and a clear
+    /// answers the read `Stale` and leaves the connection open.
+    #[test]
+    fn a_revocation_or_clear_while_a_replacement_encodes_wins_over_it() {
+        use crate::connection::outbox::WHILE_ENCODING;
+        use crate::pane::Refusal;
+        use crate::protocol::preview::{PaneWindow, WindowState};
+        use crate::protocol::{CoreMessage, ReplyBody, RequestId, frame::Assembler};
+        type Act = fn(&Outbox);
+        let revoke: Act = |outbox| outbox.goodbye(Fatal::Revoked).unwrap();
+        let clear: Act = Outbox::discard_previews;
+        for (revoking, act) in [(true, revoke), (false, clear)] {
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            let windows = |state| {
+                ReplyBody::PanePreviewWindows(vec![PaneWindow {
+                    pane: [1; 32],
+                    state,
+                }])
+            };
+            let replacement = windows(WindowState::EndedWithCause {
+                session: Some([2; 32]),
+                cause: None,
+            });
+            outbox
+                .preview_reply(id)
+                .unwrap()
+                .send_rechecked(Ok(windows(WindowState::NotStarted)), move || {
+                    Some(replacement.clone())
+                });
+            // Another thread acts while this one encodes. It must not wait for the encoding.
+            let waited = Arc::new(AtomicBool::new(false));
+            let during = outbox.clone();
+            let late = Arc::clone(&waited);
+            WHILE_ENCODING.set(Some(Box::new(move || {
+                let (acted, done) = mpsc::channel();
+                let outbox = during.clone();
+                std::thread::spawn(move || {
+                    act(&outbox);
+                    let _ = acted.send(());
+                });
+                if done.recv_timeout(Duration::from_secs(5)).is_err() {
+                    late.store(true, Ordering::SeqCst);
+                }
+            })));
+            let (bell, _peer) = UnixStream::pair().unwrap();
+            let mut carrier = BulkGate {
+                open: true,
+                accepted: Vec::new(),
+                bell,
+            };
+            let mut writer = PreviewWriter {
+                carrier: &mut carrier,
+                outbox: &outbox,
+            };
+            let written = write(&mut writer, &mut Vec::new(), |lowest| {
+                outbox.next_carrier_frame(lowest)
+            });
+            WHILE_ENCODING.set(None);
+            assert!(written.is_ok());
+            assert!(
+                !waited.load(Ordering::SeqCst),
+                "the act waited for the encoding"
+            );
+
+            let mut assembler = Assembler::default();
+            let messages: Vec<_> = carrier
+                .accepted
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect();
+            if revoking {
+                assert!(
+                    matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
+                    "{messages:?}"
+                );
+            } else {
+                assert!(
+                    matches!(&messages[..], [CoreMessage::Reply(reply)]
+                        if reply.id == id && matches!(reply.result, Err(Refusal::Stale))),
+                    "{messages:?}"
+                );
+                assert!(!outbox.aborted() && !outbox.is_closing());
+            }
+        }
+    }
+
     /// A carrier whose normal stream takes `normal` more frames, and whose bulk stream has room
     /// only once the normal stream refused a frame.
     struct NormalGate {

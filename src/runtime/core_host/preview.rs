@@ -16,7 +16,7 @@ use spaceterm_core::protocol::limits::MAX_CELL_BYTES;
 use spaceterm_core::protocol::preview::{
     Anchor, Capture, MAX_WINDOW_PANES, PaneWindow, Stamp, Target, Window, WindowState,
 };
-use spaceterm_core::protocol::version::{self, ProtocolVersion};
+use spaceterm_core::protocol::version::ProtocolVersion;
 use spaceterm_core::protocol::{Refusal, ReplyBody, RequestId};
 use std::sync::{Arc, Mutex};
 
@@ -214,14 +214,11 @@ fn at(windows: Vec<PaneWindow>, work: ProtocolVersion) -> Vec<PaneWindow> {
         .collect()
 }
 
-/// A queued reply's states, so a session that ends before the reply is written is never sent as
-/// live. It keeps no screen, except in a work 3.4 reply that answers a Pane as ended without a
-/// cause yet: the cause may arrive while the reply waits, and the reply then goes out with it and
-/// with every screen it had.
+/// A queued reply's states without its screens, so a session that ends before the reply is
+/// written is never sent as live.
 struct Unsent {
     windows: Vec<PaneWindow>,
-    /// The fence of each Pane the reply sends as live, or, at work 3.4 and later, as ended
-    /// without a cause yet.
+    /// The fence of each Pane the reply sends as live.
     fences: Vec<Option<PreviewFence>>,
     work: ProtocolVersion,
 }
@@ -232,35 +229,38 @@ impl Unsent {
         fences: Vec<Option<PreviewFence>>,
         work: ProtocolVersion,
     ) -> Self {
-        let causes = version::ended_causes(work);
-        let fences: Vec<_> = windows
+        let fences = windows
             .iter()
             .zip(fences)
             .map(|(window, fence)| {
-                fence.filter(|_| match window.state {
-                    WindowState::Live { .. } => true,
-                    WindowState::EndedWithCause { cause: None, .. } => causes,
-                    _ => false,
-                })
+                fence.filter(|_| matches!(window.state, WindowState::Live { .. }))
             })
             .collect();
-        let awaits_cause = windows.iter().zip(&fences).any(|(window, fence)| {
-            fence.is_some() && matches!(window.state, WindowState::EndedWithCause { .. })
-        });
+        let windows = windows
+            .iter()
+            .map(|window| PaneWindow {
+                pane: window.pane,
+                state: match &window.state {
+                    WindowState::Live {
+                        session,
+                        capture: Capture::Screen(_),
+                    } => WindowState::Live {
+                        session: *session,
+                        capture: Capture::Unavailable,
+                    },
+                    state => state.clone(),
+                },
+            })
+            .collect();
         Self {
-            windows: match awaits_cause {
-                true => windows.to_vec(),
-                false => without_screens(windows.iter().cloned()),
-            },
+            windows,
             fences,
             work,
         }
     }
 
-    /// The reply to send instead, when a session it sends as live has ended, or one it sends as
-    /// ended has said why since. A live session that ended takes every screen out of the reply;
-    /// a cause alone changes only its own Pane. The outbox may ask again while the carrier
-    /// refuses the reply's first frame.
+    /// The reply to send instead, when a session it sends as live has ended. The outbox may ask
+    /// again while the carrier refuses the reply's first frame.
     fn recheck(&self) -> Option<ReplyBody> {
         let fenced = self
             .fences
@@ -270,43 +270,14 @@ impl Unsent {
         if !fenced.iter().any(|fence| matches!(fence, Fenced::Ended(_))) {
             return None;
         }
-        let live_ended = self.windows.iter().zip(&fenced).any(|(window, fence)| {
-            matches!(
-                (&window.state, fence),
-                (WindowState::Live { .. }, Fenced::Ended(_))
-            )
-        });
-        let windows = match live_ended {
-            true => without_screens(self.windows.iter().cloned()),
-            false => self.windows.clone(),
-        };
-        amended(windows, &fenced)
+        amended(self.windows.clone(), &fenced)
             .map(|windows| ReplyBody::PanePreviewWindows(at(windows, self.work)))
     }
 }
 
-/// `windows` with every captured screen `Unavailable`, so the client reads those Panes again.
-fn without_screens(windows: impl Iterator<Item = PaneWindow>) -> Vec<PaneWindow> {
-    windows
-        .map(|window| PaneWindow {
-            pane: window.pane,
-            state: match window.state {
-                WindowState::Live {
-                    session,
-                    capture: Capture::Screen(_),
-                } => WindowState::Live {
-                    session,
-                    capture: Capture::Unavailable,
-                },
-                state => state,
-            },
-        })
-        .collect()
-}
-
-/// `unsent` with each live Pane whose session `fenced` says ended answering `Ended`, and each
-/// ended Pane without a cause taking the cause `fenced` now knows, or `None` when nothing
-/// changed. Other Panes keep their state.
+/// `unsent` with each live Pane whose session `fenced` says ended answering `Ended`, and no
+/// screen at all, or `None` when every live Pane still runs. Other Panes keep their state, so
+/// a Pane whose screen the reply leaves out answers `Unavailable`, and the client reads again.
 fn amended(unsent: Vec<PaneWindow>, fenced: &[Fenced]) -> Option<Vec<PaneWindow>> {
     let mut changed = false;
     let windows = unsent
@@ -318,22 +289,6 @@ fn amended(unsent: Vec<PaneWindow>, fenced: &[Fenced]) -> Option<Vec<PaneWindow>
                 PaneWindow {
                     pane: window.pane,
                     state: ended(*session, *cause),
-                }
-            }
-            (
-                WindowState::EndedWithCause {
-                    session,
-                    cause: None,
-                },
-                Fenced::Ended(Some(cause)),
-            ) => {
-                changed = true;
-                PaneWindow {
-                    pane: window.pane,
-                    state: WindowState::EndedWithCause {
-                        session: *session,
-                        cause: Some(*cause),
-                    },
                 }
             }
             _ => window,
@@ -924,92 +879,6 @@ mod tests {
             WindowState::Ended {
                 session: Some([2; 32])
             }
-        );
-    }
-
-    /// A reply that answers a Pane ended before its session said why sends the cause it gives
-    /// while the reply waits to be written, and keeps every other Pane's screen. A work 3.3
-    /// reply carries no cause to wait for.
-    #[test]
-    fn a_cause_given_while_an_ended_reply_waits_reaches_the_wire() {
-        use crate::terminal::session::TerminalSessionExit;
-        use spaceterm_core::protocol::frame::Assembler;
-        use spaceterm_core::protocol::{CoreMessage, RawFrame};
-
-        let Answer::Screen { encoded, .. } = sized(1, 10) else {
-            unreachable!()
-        };
-        let live = PaneWindow {
-            pane: [1; 32],
-            state: WindowState::Live {
-                session: [1; 32],
-                capture: Capture::Screen(Window::decode(&encoded).unwrap()),
-            },
-        };
-        let windows = vec![
-            live.clone(),
-            PaneWindow {
-                pane: [2; 32],
-                state: ended([2; 32], None),
-            },
-        ];
-        let (fence, exit) = PreviewFence::stopped_for_test();
-        let older = ProtocolVersion { major: 3, minor: 3 };
-        assert!(Unsent::of(&windows, vec![None, Some(fence.clone())], older).fences[1].is_none());
-
-        let outbox = Outbox::new(Arc::new(|| {}), WORK);
-        outbox.begin(RequestId(1)).unwrap();
-        let unsent = Unsent::of(&windows, vec![None, Some(fence)], WORK);
-        outbox.preview_reply(RequestId(1)).unwrap().send_rechecked(
-            Ok(ReplyBody::PanePreviewWindows(at(windows.clone(), WORK))),
-            move || unsent.recheck(),
-        );
-        exit(TerminalSessionExit::ExitCode(3));
-
-        let mut assembler = Assembler::default();
-        let mut sent = None;
-        while let Some((frame, _)) = outbox.next_frame() {
-            if let Some(CoreMessage::Reply(reply)) =
-                assembler.core(RawFrame::parse(&frame).unwrap()).unwrap()
-            {
-                sent = Some(reply.result);
-            }
-        }
-        let Some(Ok(ReplyBody::PanePreviewWindows(sent))) = sent else {
-            panic!("expected a preview: {sent:?}");
-        };
-        assert_eq!(
-            sent,
-            [
-                live,
-                PaneWindow {
-                    pane: [2; 32],
-                    state: ended([2; 32], Some(SessionEnd::Exited { code: 3 })),
-                }
-            ]
-        );
-
-        // A live session that ends still takes every screen out of such a reply.
-        let (ending, _) = PreviewFence::stopped_for_test();
-        let (waiting, _) = PreviewFence::stopped_for_test();
-        let mut three = windows;
-        three.insert(
-            0,
-            PaneWindow {
-                pane: [3; 32],
-                state: WindowState::Live {
-                    session: [3; 32],
-                    capture: Capture::Unavailable,
-                },
-            },
-        );
-        let unsent = Unsent::of(&three, vec![Some(ending), None, Some(waiting)], WORK);
-        let Some(ReplyBody::PanePreviewWindows(sent)) = unsent.recheck() else {
-            panic!("the ended live session changes the reply");
-        };
-        assert_eq!(
-            captures(&sent),
-            [Some("ended"), Some("unavailable"), Some("ended")]
         );
     }
 
