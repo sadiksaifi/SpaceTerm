@@ -1384,6 +1384,7 @@ fn bounded_output_should_preserve_the_control_lane_and_unblock_the_producer() {
         clipboard_authority: Arc::default(),
         commands: command_tx.clone(),
         events: reader_events,
+        pty_stop: Default::default(),
     };
 
     let producer = thread::spawn(move || {
@@ -1439,6 +1440,7 @@ fn a_trickling_shell_gets_one_read_per_worker_receive() {
         clipboard_authority: Arc::default(),
         commands: command_tx,
         events: reader_events,
+        pty_stop: Default::default(),
     };
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let producer = thread::spawn({
@@ -1498,6 +1500,7 @@ fn a_short_burst_after_idle_reaches_the_first_frame_after_a_busy_worker() {
         clipboard_authority: Arc::default(),
         commands: command_tx.clone(),
         events: reader_events,
+        pty_stop: Default::default(),
     };
     let producer = thread::spawn(move || {
         for _ in 0..TRICKLE_READS {
@@ -4802,6 +4805,42 @@ fn a_session_whose_pty_stopped_is_ended_for_previews_while_a_clipboard_request_w
     worker.finish();
 }
 
+/// A PTY that stops while a clipboard request already waits leaves its stop unread, because the
+/// worker defers reads until the request settles. Previews treat the session as ended from the
+/// moment the reader reports the stop.
+#[test]
+fn a_pty_that_stops_during_a_clipboard_request_is_ended_for_previews_at_once() {
+    let (mut worker, _records, requests, reader_tx, commands) = clipboard_worker();
+    let (events, _events_receiver) = async_channel::bounded(PTY_OUTPUT_QUEUE_CAPACITY);
+    worker.events = events.into();
+    let (accessibility, _accessibility_receiver) = async_channel::bounded(1);
+    worker.accessibility = accessibility;
+    let fence = PreviewFence::of(&worker.events);
+    assert!(worker.feed_test_output(vec![b"before\x1b]52;c;?\x07after".to_vec()]));
+    assert!(worker.clipboard.pending());
+
+    let reader = TerminalSessionNativePtyOutputSink {
+        activity: None,
+        clipboard_authority: Arc::default(),
+        commands,
+        events: reader_tx,
+        pty_stop: worker.events.pty_stop(),
+    };
+    assert!(reader.publish(NativePtyOutput::Stopped(None)));
+    let ready = worker.commands.receiver.recv().unwrap();
+    assert!(matches!(ready, Command::ReaderReady(_)));
+    assert!(worker.process_command(ready));
+    assert!(
+        worker.clipboard.pending(),
+        "the stop waits behind the request"
+    );
+
+    assert!(fence.ended(), "the PTY stopped");
+    assert_eq!(fence.exit(), None);
+    drop(requests);
+    worker.finish();
+}
+
 #[test]
 fn clipboard_wait_keeps_selection_queries_live_and_orders_read_before_later_replies() {
     let (mut worker, records, requests, _reader_tx, _commands) = clipboard_worker();
@@ -5634,6 +5673,7 @@ fn runtime_receipts_in_an_earlier_or_later_session_refuse_a_paused_scan() {
                         clipboard_authority: Arc::default(),
                         commands,
                         events,
+                        pty_stop: Default::default(),
                     };
                     assert!(sink.publish(NativePtyOutput::Bytes(OWNED_PROMPT.to_vec())));
                 } else {

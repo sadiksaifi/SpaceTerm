@@ -16,7 +16,7 @@ use spaceterm_core::protocol::limits::MAX_CELL_BYTES;
 use spaceterm_core::protocol::preview::{
     Anchor, Capture, MAX_WINDOW_PANES, PaneWindow, Stamp, Target, Window, WindowState,
 };
-use spaceterm_core::protocol::version::ProtocolVersion;
+use spaceterm_core::protocol::version::{self, ProtocolVersion};
 use spaceterm_core::protocol::{Refusal, ReplyBody, RequestId};
 use std::sync::{Arc, Mutex};
 
@@ -218,7 +218,8 @@ fn at(windows: Vec<PaneWindow>, work: ProtocolVersion) -> Vec<PaneWindow> {
 /// written is never sent as live.
 struct Unsent {
     windows: Vec<PaneWindow>,
-    /// The fence of each Pane the reply sends as live.
+    /// The fence of each Pane the reply sends as live, or, at work 3.4 and later, as ended
+    /// without a cause yet.
     fences: Vec<Option<PreviewFence>>,
     work: ProtocolVersion,
 }
@@ -233,7 +234,11 @@ impl Unsent {
             .iter()
             .zip(fences)
             .map(|(window, fence)| {
-                fence.filter(|_| matches!(window.state, WindowState::Live { .. }))
+                fence.filter(|_| match window.state {
+                    WindowState::Live { .. } => true,
+                    WindowState::EndedWithCause { cause: None, .. } => version::ended_causes(work),
+                    _ => false,
+                })
             })
             .collect();
         let windows = windows
@@ -259,8 +264,9 @@ impl Unsent {
         }
     }
 
-    /// The reply to send instead, when a session it sends as live has ended. The outbox may ask
-    /// again while the carrier refuses the reply's first frame.
+    /// The reply to send instead, when a session it sends as live has ended, or one it sends as
+    /// ended has said why since. The outbox may ask again while the carrier refuses the reply's
+    /// first frame.
     fn recheck(&self) -> Option<ReplyBody> {
         let fenced = self
             .fences
@@ -276,8 +282,9 @@ impl Unsent {
 }
 
 /// `unsent` with each live Pane whose session `fenced` says ended answering `Ended`, and no
-/// screen at all, or `None` when every live Pane still runs. Other Panes keep their state, so
-/// a Pane whose screen the reply leaves out answers `Unavailable`, and the client reads again.
+/// screen at all, and each ended Pane without a cause taking the cause `fenced` now knows, or
+/// `None` when nothing changed. Other Panes keep their state, so a Pane whose screen the reply
+/// leaves out answers `Unavailable`, and the client reads again.
 fn amended(unsent: Vec<PaneWindow>, fenced: &[Fenced]) -> Option<Vec<PaneWindow>> {
     let mut changed = false;
     let windows = unsent
@@ -289,6 +296,22 @@ fn amended(unsent: Vec<PaneWindow>, fenced: &[Fenced]) -> Option<Vec<PaneWindow>
                 PaneWindow {
                     pane: window.pane,
                     state: ended(*session, *cause),
+                }
+            }
+            (
+                WindowState::EndedWithCause {
+                    session,
+                    cause: None,
+                },
+                Fenced::Ended(Some(cause)),
+            ) => {
+                changed = true;
+                PaneWindow {
+                    pane: window.pane,
+                    state: WindowState::EndedWithCause {
+                        session: *session,
+                        cause: Some(*cause),
+                    },
                 }
             }
             _ => window,
@@ -879,6 +902,49 @@ mod tests {
             WindowState::Ended {
                 session: Some([2; 32])
             }
+        );
+    }
+
+    /// A reply that answers a Pane ended before its session said why sends the cause it gives
+    /// while the reply waits to be written. A work 3.3 reply carries no cause to wait for.
+    #[test]
+    fn a_cause_given_while_an_ended_reply_waits_reaches_the_wire() {
+        use crate::terminal::session::TerminalSessionExit;
+        use spaceterm_core::protocol::frame::Assembler;
+        use spaceterm_core::protocol::{CoreMessage, RawFrame};
+
+        let windows = vec![PaneWindow {
+            pane: [1; 32],
+            state: ended([1; 32], None),
+        }];
+        let (fence, exit) = PreviewFence::stopped_for_test();
+        let older = ProtocolVersion { major: 3, minor: 3 };
+        assert!(Unsent::of(&windows, vec![Some(fence.clone())], older).fences[0].is_none());
+
+        let outbox = Outbox::new(Arc::new(|| {}), WORK);
+        outbox.begin(RequestId(1)).unwrap();
+        let unsent = Unsent::of(&windows, vec![Some(fence)], WORK);
+        outbox.preview_reply(RequestId(1)).unwrap().send_rechecked(
+            Ok(ReplyBody::PanePreviewWindows(at(windows, WORK))),
+            move || unsent.recheck(),
+        );
+        exit(TerminalSessionExit::ExitCode(3));
+
+        let mut assembler = Assembler::default();
+        let mut sent = None;
+        while let Some((frame, _)) = outbox.next_frame() {
+            if let Some(CoreMessage::Reply(reply)) =
+                assembler.core(RawFrame::parse(&frame).unwrap()).unwrap()
+            {
+                sent = Some(reply.result);
+            }
+        }
+        let Some(Ok(ReplyBody::PanePreviewWindows(sent))) = sent else {
+            panic!("expected a preview: {sent:?}");
+        };
+        assert_eq!(
+            sent[0].state,
+            ended([1; 32], Some(SessionEnd::Exited { code: 3 }))
         );
     }
 

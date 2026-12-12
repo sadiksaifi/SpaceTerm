@@ -157,6 +157,12 @@ impl TerminalEventPublisher {
         state.ending || state.stopped || state.finished.is_some()
     }
 
+    /// Lets the PTY reader tell previews the PTY stopped, without keeping the session's events
+    /// alive.
+    pub(super) fn pty_stop(&self) -> PtyStop {
+        PtyStop(Arc::downgrade(&self.0))
+    }
+
     /// The worker consumed the PTY's stop, so previews treat the session as ended from now on,
     /// and learn how once the worker classifies it with `end`: the `Exited` or `Failed` event
     /// it publishes after the last screen. Subscribers still receive the events in their order.
@@ -263,6 +269,18 @@ impl EventState {
                 self.finished = Some(Err(failure.clone()));
             }
             _ => {}
+        }
+    }
+}
+
+/// The PTY reader's handle for marking the session ended for previews when the PTY stops.
+#[derive(Default)]
+pub(super) struct PtyStop(std::sync::Weak<Mutex<EventState>>);
+
+impl PtyStop {
+    pub(super) fn mark(&self) {
+        if let Some(events) = self.0.upgrade() {
+            TerminalEventPublisher(events).ending(None);
         }
     }
 }

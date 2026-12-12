@@ -1043,6 +1043,7 @@ impl ReaderTransport {
         commands: CommandSender<Command>,
         clipboard_authority: Arc<ClipboardAuthority>,
         activity: spaceterm_core::idle_restart::Activity,
+        pty_stop: subscriptions::PtyStop,
     ) -> Self {
         let (events, event_rx) = reader_output::reader_output(PTY_OUTPUT_QUEUE_CAPACITY);
         Self {
@@ -1051,6 +1052,7 @@ impl ReaderTransport {
                 commands,
                 events,
                 clipboard_authority,
+                pty_stop,
             }),
             event_rx,
         }
@@ -1066,6 +1068,9 @@ struct TerminalSessionNativePtyOutputSink {
     clipboard_authority: Arc<ClipboardAuthority>,
     commands: CommandSender<Command>,
     events: ReaderOutputSender,
+    /// Tells previews the PTY stopped as the reader reports it, however long the worker takes
+    /// to consume the stop, for example while a clipboard request defers its output.
+    pty_stop: subscriptions::PtyStop,
 }
 
 impl NativePtyOutputSink for TerminalSessionNativePtyOutputSink {
@@ -1073,6 +1078,9 @@ impl NativePtyOutputSink for TerminalSessionNativePtyOutputSink {
         self.activity.clone()
     }
     fn publish(&self, output: NativePtyOutput) -> bool {
+        if matches!(output, NativePtyOutput::Stopped(_)) {
+            self.pty_stop.mark();
+        }
         // ReaderReady orders bounded PTY output against the reliable control command lane.
         let epoch = self.clipboard_authority.output_epoch();
         let receipt = self

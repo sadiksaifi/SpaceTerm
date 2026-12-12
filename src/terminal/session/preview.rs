@@ -53,6 +53,21 @@ impl PreviewFence {
     }
 }
 
+#[cfg(test)]
+impl PreviewFence {
+    /// A fence over a session whose PTY stopped, and the way to report how it exited.
+    pub(crate) fn stopped_for_test() -> (Self, impl Fn(TerminalSessionExit)) {
+        let (events, _) = async_channel::bounded(1);
+        let publisher = TerminalEventPublisher::from(events);
+        publisher.ending(None);
+        let fence = Self::of(&publisher);
+        let exit = move |exit| {
+            let _ = publisher.try_send(TerminalSessionEvent::Exited(exit));
+        };
+        (fence, exit)
+    }
+}
+
 impl TerminalRuntime {
     pub(crate) fn preview_fence(&self) -> PreviewFence {
         PreviewFence::of(&self.event_publisher)
