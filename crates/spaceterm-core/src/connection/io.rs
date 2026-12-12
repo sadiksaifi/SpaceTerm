@@ -82,7 +82,9 @@ pub fn serve(
         }
         // File bytes move after the frames, so a request never waits behind them on this
         // thread. A stream that stopped at its bound for one turn continues without waiting.
-        if let Some(transfers) = connection.transfers()
+        // A revoked peer gets no more file bytes either.
+        if !outbox.revoked()
+            && let Some(transfers) = connection.transfers()
             && let Some(table) = transfers.table()
             && let Some(streams) = carrier.data_streams()
         {
@@ -400,7 +402,7 @@ mod tests {
     }
 
     #[test]
-    fn an_end_all_clear_discards_a_preview_frame_held_by_the_writer() {
+    fn an_end_all_clear_drops_a_preview_frame_held_by_the_writer() {
         let (bell, _) = UnixStream::pair().unwrap();
         let mut carrier = BulkBlocked {
             accepted: Vec::new(),
@@ -431,13 +433,815 @@ mod tests {
 
         outbox.discard_previews();
 
-        assert!(matches!(
-            write(&mut writer, &mut held, |lowest| outbox
-                .next_carrier_frame(lowest)),
-            Err(CarrierError::Closed)
-        ));
-        assert!(outbox.aborted());
-        assert!(carrier.accepted.is_empty());
+        // Nothing of the preview left, so its frame is dropped and the read answered `Stale`.
+        write(&mut writer, &mut held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+        assert!(held.is_empty());
+        assert!(!outbox.aborted());
+        assert_eq!(carrier.accepted, [Priority::L1]);
+    }
+
+    /// A carrier that refuses bulk frames until opened, and keeps the frames it accepts.
+    struct BulkGate {
+        open: bool,
+        accepted: Vec<Vec<u8>>,
+        bell: UnixStream,
+    }
+
+    impl Carrier for BulkGate {
+        fn offer(&mut self, frame: &[u8], priority: Priority) -> Result<Offer, CarrierError> {
+            if priority == Priority::L2 && !self.open {
+                return Ok(Offer::Full);
+            }
+            self.accepted.push(frame.to_vec());
+            Ok(Offer::Accepted)
+        }
+        fn flush(&mut self) -> Result<Flush, CarrierError> {
+            Ok(Flush {
+                progressed: false,
+                pending: !self.open,
+            })
+        }
+        fn receive(&mut self) -> Result<Option<RawFrame>, CarrierError> {
+            Ok(None)
+        }
+        fn readiness(&self) -> Readiness {
+            Readiness {
+                read: self.bell.as_raw_fd(),
+                write: None,
+                progress: None,
+                deadline: None,
+                signal: None,
+            }
+        }
+        fn close(&mut self) {}
+    }
+
+    /// Nothing of a preview has left while the carrier refuses its first frame, so a session that
+    /// ends meanwhile is never sent as live.
+    #[test]
+    fn a_session_that_ends_while_the_carrier_refuses_its_preview_is_sent_as_ended() {
+        use crate::protocol::preview::{Capture, PaneWindow, WindowState};
+        use crate::protocol::{CoreMessage, ReplyBody, RequestId, frame::Assembler};
+        let windows = |state, panes| {
+            ReplyBody::PanePreviewWindows(vec![
+                PaneWindow {
+                    pane: [1; 32],
+                    state
+                };
+                panes
+            ])
+        };
+        let live = WindowState::Live {
+            session: [2; 32],
+            capture: Capture::Unavailable,
+        };
+        let gone = WindowState::EndedWithCause {
+            session: Some([2; 32]),
+            cause: Some(crate::pane::SessionEnd::Exited { code: 3 }),
+        };
+        // A reply of one frame, and one of several whose later frames must never follow.
+        for panes in [1, 3000] {
+            let (bell, _peer) = UnixStream::pair().unwrap();
+            let mut carrier = BulkGate {
+                open: false,
+                accepted: Vec::new(),
+                bell,
+            };
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            let ended = Arc::new(AtomicBool::new(false));
+            let checked = Arc::clone(&ended);
+            let replacement = windows(gone.clone(), 1);
+            outbox
+                .preview_reply(id)
+                .unwrap()
+                .send_rechecked(Ok(windows(live.clone(), panes)), move || {
+                    checked.load(Ordering::SeqCst).then(|| replacement.clone())
+                });
+            let mut held = Vec::new();
+            let write_once = |carrier: &mut BulkGate, held: &mut Vec<(Vec<u8>, Priority)>| {
+                let mut writer = PreviewWriter {
+                    carrier,
+                    outbox: &outbox,
+                };
+                write(&mut writer, held, |lowest| {
+                    outbox.next_carrier_frame(lowest)
+                })
+                .unwrap();
+            };
+            write_once(&mut carrier, &mut held);
+            assert_eq!(held.len(), 1, "the carrier refused the first frame");
+
+            ended.store(true, Ordering::SeqCst);
+            carrier.open = true;
+            write_once(&mut carrier, &mut held);
+
+            assert!(held.is_empty());
+            let mut assembler = Assembler::default();
+            let messages: Vec<_> = carrier
+                .accepted
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect();
+            assert_eq!(carrier.accepted.len(), 1, "{panes} panes");
+            assert!(
+                matches!(&messages[..], [CoreMessage::Reply(reply)]
+                    if reply.id == id
+                        && matches!(&reply.result, Ok(ReplyBody::PanePreviewWindows(windows))
+                            if windows == &[PaneWindow { pane: [1; 32], state: gone.clone() }])),
+                "{messages:?}"
+            );
+            assert!(!outbox.owes_replies());
+        }
+    }
+
+    /// The replies whole messages in `frames` carry, in order. A frame that joins the wrong
+    /// message fails to decode.
+    fn replies(frames: &[Vec<u8>]) -> Vec<crate::protocol::Reply> {
+        let mut assembler = crate::protocol::frame::Assembler::default();
+        frames
+            .iter()
+            .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+            .map(|message| match message {
+                crate::protocol::CoreMessage::Reply(reply) => *reply,
+                other => panic!("{other:?}"),
+            })
+            .collect()
+    }
+
+    /// A session that ends after its preview's first frame is taken, and before a carrier with
+    /// room accepts it at once, is still never sent as live.
+    #[test]
+    fn a_session_that_ends_before_the_first_offer_of_its_preview_is_sent_as_ended() {
+        use crate::protocol::preview::{Capture, PaneWindow, WindowState};
+        use crate::protocol::{ReplyBody, RequestId};
+        let windows = |state| {
+            ReplyBody::PanePreviewWindows(vec![PaneWindow {
+                pane: [1; 32],
+                state,
+            }])
+        };
+        let gone = WindowState::EndedWithCause {
+            session: Some([2; 32]),
+            cause: None,
+        };
+        let (bell, _peer) = UnixStream::pair().unwrap();
+        let mut carrier = BulkGate {
+            open: true,
+            accepted: Vec::new(),
+            bell,
+        };
+        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let id = RequestId(1);
+        outbox.begin(id).unwrap();
+        let ended = Arc::new(AtomicBool::new(false));
+        let checked = Arc::clone(&ended);
+        let replacement = windows(gone.clone());
+        outbox.preview_reply(id).unwrap().send_rechecked(
+            Ok(windows(WindowState::Live {
+                session: [2; 32],
+                capture: Capture::Unavailable,
+            })),
+            move || checked.load(Ordering::SeqCst).then(|| replacement.clone()),
+        );
+
+        let (frame, level) = outbox.next_carrier_frame(Priority::L2).unwrap();
+        ended.store(true, Ordering::SeqCst);
+        assert_eq!(
+            outbox.offer(&mut carrier, &frame, level).unwrap(),
+            Offer::Accepted
+        );
+
+        let replies = replies(&carrier.accepted);
+        assert!(
+            matches!(&replies[..], [reply] if reply.id == id
+                && matches!(&reply.result, Ok(ReplyBody::PanePreviewWindows(windows))
+                    if windows[0].state == gone)),
+            "{replies:?}"
+        );
+        assert!(!outbox.owes_replies());
+    }
+
+    /// A queued preview whose check runs `during` once, and the outbox it waits in.
+    fn preview_checked_with(during: impl Fn(&Outbox) + Send + 'static) -> Outbox {
+        use crate::protocol::preview::{PaneWindow, WindowState};
+        use crate::protocol::{ReplyBody, RequestId};
+        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let id = RequestId(1);
+        outbox.begin(id).unwrap();
+        let inside = outbox.clone();
+        let mut ran = false;
+        outbox.preview_reply(id).unwrap().send_rechecked(
+            Ok(ReplyBody::PanePreviewWindows(vec![PaneWindow {
+                pane: [1; 32],
+                state: WindowState::NotStarted,
+            }])),
+            move || {
+                if !std::mem::replace(&mut ran, true) {
+                    during(&inside);
+                }
+                None
+            },
+        );
+        outbox
+    }
+
+    /// End All Sessions while the first offer checks a preview settles that read with `Stale`.
+    /// Nothing of it has left, so the connection and its other requests carry on.
+    #[test]
+    fn an_end_all_clear_while_a_preview_is_checked_leaves_the_connection_open() {
+        use crate::pane::Refusal;
+        use crate::protocol::{ReplyBody, RequestId};
+        let outbox = preview_checked_with(Outbox::discard_previews);
+        let other = RequestId(2);
+        outbox.begin(other).unwrap();
+        let (bell, _peer) = UnixStream::pair().unwrap();
+        let mut carrier = BulkGate {
+            open: true,
+            accepted: Vec::new(),
+            bell,
+        };
+        let mut held = Vec::new();
+        let mut writer = PreviewWriter {
+            carrier: &mut carrier,
+            outbox: &outbox,
+        };
+        write(&mut writer, &mut held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+        outbox
+            .reply(other, Ok(ReplyBody::Sessions(vec![[3; 32]])))
+            .unwrap();
+        write(&mut writer, &mut held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+
+        assert!(!outbox.aborted());
+        assert!(!outbox.is_closing());
+        let replies = replies(&carrier.accepted);
+        assert!(
+            matches!(&replies[..], [stale, answered]
+                if stale.id == RequestId(1) && matches!(stale.result, Err(Refusal::Stale))
+                    && answered.id == other
+                    && matches!(answered.result, Ok(ReplyBody::Sessions(_)))),
+            "{replies:?}"
+        );
+        assert!(!outbox.owes_replies());
+    }
+
+    /// A pairing revoked while the first offer checks a preview gets its goodbye and never the
+    /// preview.
+    #[test]
+    fn a_connection_revoked_while_a_preview_is_checked_never_sends_it() {
+        use crate::protocol::{CoreMessage, frame::Assembler};
+        let outbox = preview_checked_with(|outbox| {
+            outbox.goodbye(Fatal::Revoked).unwrap();
+        });
+        let (bell, _peer) = UnixStream::pair().unwrap();
+        let mut carrier = BulkGate {
+            open: true,
+            accepted: Vec::new(),
+            bell,
+        };
+        let mut held = Vec::new();
+        let mut writer = PreviewWriter {
+            carrier: &mut carrier,
+            outbox: &outbox,
+        };
+        write(&mut writer, &mut held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+
+        let mut assembler = Assembler::default();
+        let messages: Vec<_> = carrier
+            .accepted
+            .iter()
+            .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+            .collect();
+        assert!(
+            matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
+            "{messages:?}"
+        );
+    }
+
+    /// A revocation or End All Sessions while the first offer encodes a preview's replacement
+    /// never waits for it, and wins: the revoked connection gets only its goodbye, and a clear
+    /// answers the read `Stale` and leaves the connection open.
+    #[test]
+    fn a_revocation_or_clear_while_a_replacement_encodes_wins_over_it() {
+        use crate::connection::outbox::WHILE_ENCODING;
+        use crate::pane::Refusal;
+        use crate::protocol::preview::{PaneWindow, WindowState};
+        use crate::protocol::{CoreMessage, ReplyBody, RequestId, frame::Assembler};
+        type Act = fn(&Outbox);
+        let revoke: Act = |outbox| outbox.goodbye(Fatal::Revoked).unwrap();
+        let clear: Act = Outbox::discard_previews;
+        for (revoking, act) in [(true, revoke), (false, clear)] {
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            let windows = |state| {
+                ReplyBody::PanePreviewWindows(vec![PaneWindow {
+                    pane: [1; 32],
+                    state,
+                }])
+            };
+            let replacement = windows(WindowState::EndedWithCause {
+                session: Some([2; 32]),
+                cause: None,
+            });
+            outbox
+                .preview_reply(id)
+                .unwrap()
+                .send_rechecked(Ok(windows(WindowState::NotStarted)), move || {
+                    Some(replacement.clone())
+                });
+            // Another thread acts while this one encodes. It must not wait for the encoding.
+            let waited = Arc::new(AtomicBool::new(false));
+            let during = outbox.clone();
+            let late = Arc::clone(&waited);
+            WHILE_ENCODING.set(Some(Box::new(move || {
+                let (acted, done) = mpsc::channel();
+                let outbox = during.clone();
+                std::thread::spawn(move || {
+                    act(&outbox);
+                    let _ = acted.send(());
+                });
+                if done.recv_timeout(Duration::from_secs(5)).is_err() {
+                    late.store(true, Ordering::SeqCst);
+                }
+            })));
+            let (bell, _peer) = UnixStream::pair().unwrap();
+            let mut carrier = BulkGate {
+                open: true,
+                accepted: Vec::new(),
+                bell,
+            };
+            let mut writer = PreviewWriter {
+                carrier: &mut carrier,
+                outbox: &outbox,
+            };
+            let written = write(&mut writer, &mut Vec::new(), |lowest| {
+                outbox.next_carrier_frame(lowest)
+            });
+            WHILE_ENCODING.set(None);
+            assert!(written.is_ok());
+            assert!(
+                !waited.load(Ordering::SeqCst),
+                "the act waited for the encoding"
+            );
+
+            let mut assembler = Assembler::default();
+            let messages: Vec<_> = carrier
+                .accepted
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect();
+            if revoking {
+                assert!(
+                    matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
+                    "{messages:?}"
+                );
+            } else {
+                assert!(
+                    matches!(&messages[..], [CoreMessage::Reply(reply)]
+                        if reply.id == id && matches!(reply.result, Err(Refusal::Stale))),
+                    "{messages:?}"
+                );
+                assert!(!outbox.aborted() && !outbox.is_closing());
+            }
+        }
+    }
+
+    /// A revocation between taking and offering the last frame of a bulk reply, a preview being
+    /// written or any other, drops that frame: the revoked peer gets the goodbye and never the
+    /// whole reply. Without the revocation, the same reply arrives whole.
+    #[test]
+    fn a_revocation_before_the_last_frame_of_a_bulk_reply_drops_it() {
+        use crate::connection::outbox::tests::{preview_body, scrollback_page};
+        use crate::protocol::{CoreMessage, ReplyBody, RequestId, frame::Assembler};
+        let body = |preview| match preview {
+            true => preview_body(4),
+            false => scrollback_page(4),
+        };
+        for preview in [true, false] {
+            // The writer offers each frame before it takes the next. `revoke_before` is the frame
+            // a revocation comes right before, after the writer took it.
+            let run = |revoke_before: Option<usize>| {
+                let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+                let id = RequestId(1);
+                outbox.begin(id).unwrap();
+                if preview {
+                    outbox
+                        .preview_reply(id)
+                        .unwrap()
+                        .send_rechecked(body(true), || None);
+                } else {
+                    outbox.reply(id, body(false)).unwrap();
+                }
+                let (bell, _peer) = UnixStream::pair().unwrap();
+                let mut carrier = BulkGate {
+                    open: true,
+                    accepted: Vec::new(),
+                    bell,
+                };
+                let mut taken = 0;
+                while let Some((frame, level)) = outbox.next_carrier_frame(Priority::L2) {
+                    if revoke_before == Some(taken) {
+                        outbox.goodbye(Fatal::Revoked).unwrap();
+                    }
+                    taken += 1;
+                    assert_eq!(
+                        outbox.offer(&mut carrier, &frame, level).unwrap(),
+                        Offer::Accepted
+                    );
+                }
+                (taken, carrier.accepted)
+            };
+
+            let (frames, whole) = run(None);
+            assert!(frames > 2, "a reply of several frames");
+            let replies = replies(&whole);
+            assert!(
+                matches!(&replies[..], [reply] if reply.id == RequestId(1)
+                && match (&reply.result, body(preview)) {
+                    (Ok(ReplyBody::PanePreviewWindows(got)), Ok(ReplyBody::PanePreviewWindows(sent))) => *got == sent,
+                    (Ok(ReplyBody::Page(got)), Ok(ReplyBody::Page(sent))) => *got == sent,
+                    _ => false,
+                }),
+                "preview: {preview}"
+            );
+
+            let (taken, accepted) = run(Some(frames - 1));
+            assert_eq!(taken, frames + 1, "the goodbye follows the reply's frames");
+            assert_eq!(accepted.len(), frames, "preview: {preview}");
+            let mut assembler = Assembler::default();
+            let messages: Vec<_> = accepted
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect();
+            assert!(
+                matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
+                "preview: {preview}: {messages:?}"
+            );
+        }
+    }
+
+    /// A carrier that refuses bulk frames until opened, keeps the frames it accepts, and records
+    /// whether the outbox lock was held each time it accepted one.
+    struct LockProbe {
+        outbox: Outbox,
+        open: bool,
+        unlocked: usize,
+        accepted: Vec<Vec<u8>>,
+        bell: UnixStream,
+    }
+
+    impl LockProbe {
+        fn new(outbox: &Outbox) -> (Self, UnixStream) {
+            let (bell, peer) = UnixStream::pair().unwrap();
+            let probe = Self {
+                outbox: outbox.clone(),
+                open: true,
+                unlocked: 0,
+                accepted: Vec::new(),
+                bell,
+            };
+            (probe, peer)
+        }
+
+        fn messages(&self) -> Vec<crate::protocol::CoreMessage> {
+            let mut assembler = crate::protocol::frame::Assembler::default();
+            self.accepted
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect()
+        }
+    }
+
+    impl Carrier for LockProbe {
+        fn offer(&mut self, frame: &[u8], priority: Priority) -> Result<Offer, CarrierError> {
+            if priority == Priority::L2 && !self.open {
+                return Ok(Offer::Full);
+            }
+            if !self.outbox.locked() {
+                self.unlocked += 1;
+            }
+            self.accepted.push(frame.to_vec());
+            Ok(Offer::Accepted)
+        }
+        fn flush(&mut self) -> Result<Flush, CarrierError> {
+            Ok(Flush {
+                progressed: false,
+                pending: false,
+            })
+        }
+        fn receive(&mut self) -> Result<Option<RawFrame>, CarrierError> {
+            Ok(None)
+        }
+        fn readiness(&self) -> Readiness {
+            Readiness {
+                read: self.bell.as_raw_fd(),
+                write: None,
+                progress: None,
+                deadline: None,
+                signal: None,
+            }
+        }
+        fn close(&mut self) {}
+    }
+
+    /// Writes everything `outbox` has for `carrier`, as the I/O thread does.
+    fn write_all(carrier: &mut LockProbe, outbox: &Outbox, held: &mut Vec<(Vec<u8>, Priority)>) {
+        let mut writer = PreviewWriter { carrier, outbox };
+        write(&mut writer, held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+    }
+
+    /// The carrier takes every frame, of every level, under the outbox lock, so a revocation
+    /// comes either before an offer, which then drops the frame, or after the carrier took it.
+    /// A frame taken before the revocation goes out before the goodbye, and nothing else after.
+    #[test]
+    fn the_carrier_takes_every_frame_under_the_outbox_lock() {
+        use crate::connection::outbox::tests::{preview_body, scrollback_page};
+        use crate::pane::Refusal;
+        use crate::protocol::{CoreMessage, RequestId};
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Kind {
+            Normal,
+            Page,
+            Preview,
+        }
+        for kind in [Kind::Normal, Kind::Page, Kind::Preview] {
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            match kind {
+                Kind::Normal => outbox.reply(id, Err(Refusal::Stale)).unwrap(),
+                Kind::Page => outbox.reply(id, scrollback_page(4)).unwrap(),
+                Kind::Preview => outbox.preview_reply(id).unwrap().send(preview_body(4)),
+            }
+            let (mut carrier, _peer) = LockProbe::new(&outbox);
+            let (frame, level) = outbox.next_carrier_frame(Priority::L2).unwrap();
+            assert_eq!(level == Priority::L1, kind == Kind::Normal);
+            assert_eq!(
+                outbox.offer(&mut carrier, &frame, level).unwrap(),
+                Offer::Accepted
+            );
+            outbox.goodbye(Fatal::Revoked).unwrap();
+            write_all(&mut carrier, &outbox, &mut Vec::new());
+
+            assert_eq!(
+                carrier.unlocked, 0,
+                "{kind:?}: a frame taken without the lock"
+            );
+            assert_eq!(
+                carrier.accepted.len(),
+                2,
+                "{kind:?}: the first frame and the goodbye"
+            );
+            let messages = carrier.messages();
+            match kind {
+                Kind::Normal => assert!(
+                    matches!(&messages[..], [CoreMessage::Reply(reply), CoreMessage::Goodbye(Fatal::Revoked)]
+                        if reply.id == id && matches!(reply.result, Err(Refusal::Stale))),
+                    "{messages:?}"
+                ),
+                _ => assert!(
+                    matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
+                    "{kind:?}: {messages:?}"
+                ),
+            }
+        }
+    }
+
+    /// A revocation after another goodbye, such as `Stalled` while the writer holds the last
+    /// frame of a reply the carrier refused, still drops that frame. The connection gets one
+    /// goodbye: `Revoked` replaces the other while it waits, and otherwise the other stays.
+    #[test]
+    fn a_revocation_after_another_goodbye_still_drops_a_held_frame() {
+        use crate::connection::outbox::tests::scrollback_page;
+        use crate::protocol::{CoreMessage, RequestId};
+        for taken in [false, true] {
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            outbox.reply(id, scrollback_page(4)).unwrap();
+            let (mut carrier, _peer) = LockProbe::new(&outbox);
+            // Every frame but the last leaves; the carrier refuses the last, which the writer
+            // holds.
+            let mut frames = Vec::new();
+            while let Some((frame, level)) = outbox.next_carrier_frame(Priority::L2) {
+                frames.push((frame, level));
+                if frames.len() > 1 {
+                    let (frame, level) = frames.remove(0);
+                    outbox.offer(&mut carrier, &frame, level).unwrap();
+                }
+            }
+            let (last, level) = frames.pop().unwrap();
+            assert!(carrier.accepted.len() > 1, "a reply of several frames");
+            carrier.open = false;
+            assert_eq!(
+                outbox.offer(&mut carrier, &last, level).unwrap(),
+                Offer::Full
+            );
+            let mut held = vec![(last, level)];
+
+            outbox.goodbye(Fatal::Stalled).unwrap();
+            if taken {
+                // The writer takes the goodbye, which leaves before the held frame.
+                write_all(&mut carrier, &outbox, &mut held);
+            }
+            let revoked = outbox.goodbye(Fatal::Revoked);
+            carrier.open = true;
+            write_all(&mut carrier, &outbox, &mut held);
+
+            assert!(held.is_empty());
+            let messages = carrier.messages();
+            let goodbye = if taken {
+                Fatal::Stalled
+            } else {
+                Fatal::Revoked
+            };
+            assert!(
+                matches!(&messages[..], [CoreMessage::Goodbye(fatal)] if *fatal == goodbye),
+                "taken: {taken}: {messages:?}"
+            );
+            assert_eq!(revoked.is_ok(), !taken);
+        }
+    }
+
+    /// End All Sessions after a revocation, while the carrier may still hold bytes of a preview,
+    /// leaves the revocation's close as it is: the goodbye still leaves, and no other frame.
+    #[test]
+    fn an_end_all_clear_after_a_revocation_keeps_its_goodbye() {
+        use crate::connection::outbox::tests::{preview_body, scrollback_page};
+        use crate::protocol::{CoreMessage, RequestId};
+        for whole in [true, false] {
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            // A preview the carrier took whole, or only the first frame of.
+            outbox.preview_reply(id).unwrap().send_rechecked(
+                if whole {
+                    preview_body(1)
+                } else {
+                    preview_body(4)
+                },
+                || None,
+            );
+            let (mut carrier, _peer) = LockProbe::new(&outbox);
+            let (frame, level) = outbox.next_carrier_frame(Priority::L2).unwrap();
+            assert_eq!(
+                outbox.offer(&mut carrier, &frame, level).unwrap(),
+                Offer::Accepted
+            );
+            let other = RequestId(2);
+            outbox.begin(other).unwrap();
+            outbox.reply(other, scrollback_page(1)).unwrap();
+
+            outbox.goodbye(Fatal::Revoked).unwrap();
+            outbox.discard_previews();
+
+            assert!(!outbox.aborted(), "whole: {whole}");
+            write_all(&mut carrier, &outbox, &mut Vec::new());
+            let messages = carrier.messages();
+            let goodbye = messages.last();
+            assert!(
+                matches!(goodbye, Some(CoreMessage::Goodbye(Fatal::Revoked))),
+                "whole: {whole}: {messages:?}"
+            );
+            assert_eq!(
+                carrier.accepted.len(),
+                2,
+                "the preview's first frame and the goodbye"
+            );
+        }
+    }
+
+    /// A carrier whose normal stream takes `normal` more frames, and whose bulk stream has room
+    /// only once the normal stream refused a frame.
+    struct NormalGate {
+        normal: usize,
+        normal_refused: bool,
+        accepted: Vec<Vec<u8>>,
+        bell: UnixStream,
+    }
+
+    impl Carrier for NormalGate {
+        fn offer(&mut self, frame: &[u8], priority: Priority) -> Result<Offer, CarrierError> {
+            match priority {
+                Priority::L2 if !self.normal_refused => return Ok(Offer::Full),
+                Priority::L1 if self.normal == 0 => {
+                    self.normal_refused = true;
+                    return Ok(Offer::Full);
+                }
+                Priority::L1 => self.normal -= 1,
+                _ => {}
+            }
+            self.accepted.push(frame.to_vec());
+            Ok(Offer::Accepted)
+        }
+        fn flush(&mut self) -> Result<Flush, CarrierError> {
+            Ok(Flush {
+                progressed: false,
+                pending: self.normal == 0,
+            })
+        }
+        fn receive(&mut self) -> Result<Option<RawFrame>, CarrierError> {
+            Ok(None)
+        }
+        fn readiness(&self) -> Readiness {
+            Readiness {
+                read: self.bell.as_raw_fd(),
+                write: None,
+                progress: None,
+                deadline: None,
+                signal: None,
+            }
+        }
+        fn close(&mut self) {}
+    }
+
+    /// A preview replaced by a refusal is answered as a normal reply, after a normal reply whose
+    /// later frames still wait, never inside it.
+    #[test]
+    fn a_preview_refused_while_a_normal_reply_is_half_written_follows_that_reply() {
+        use crate::pane::Refusal;
+        use crate::protocol::preview::{PaneWindow, WindowState};
+        use crate::protocol::{ReplyBody, RequestId};
+        let (bell, _peer) = UnixStream::pair().unwrap();
+        let mut carrier = NormalGate {
+            normal: 0,
+            normal_refused: false,
+            accepted: Vec::new(),
+            bell,
+        };
+        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let preview = RequestId(1);
+        outbox.begin(preview).unwrap();
+        let over = Arc::new(AtomicBool::new(false));
+        let checked = Arc::clone(&over);
+        // Over the preview bound and inside the message bound.
+        let oversized = ReplyBody::PanePreviewWindows(vec![
+            PaneWindow {
+                pane: [1; 32],
+                state: WindowState::NotStarted,
+            };
+            5 * 1024 * 1024 / 33
+        ]);
+        outbox.preview_reply(preview).unwrap().send_rechecked(
+            Ok(ReplyBody::PanePreviewWindows(vec![PaneWindow {
+                pane: [1; 32],
+                state: WindowState::NotStarted,
+            }])),
+            move || checked.load(Ordering::SeqCst).then(|| oversized.clone()),
+        );
+        let write_once = |carrier: &mut NormalGate, held: &mut Vec<(Vec<u8>, Priority)>| {
+            let mut writer = PreviewWriter {
+                carrier,
+                outbox: &outbox,
+            };
+            write(&mut writer, held, |lowest| {
+                outbox.next_carrier_frame(lowest)
+            })
+            .unwrap();
+        };
+        let mut held = Vec::new();
+        write_once(&mut carrier, &mut held);
+        assert_eq!(held.len(), 1, "the preview's first frame waits");
+
+        // A normal reply of two frames: the first leaves, the second waits, and then the bulk
+        // stream has room for the preview, which a body over its bound replaces.
+        let normal = RequestId(2);
+        outbox.begin(normal).unwrap();
+        outbox
+            .reply(normal, Ok(ReplyBody::Sessions(vec![[3; 32]; 48 * 1024])))
+            .unwrap();
+        carrier.normal = 1;
+        over.store(true, Ordering::SeqCst);
+        write_once(&mut carrier, &mut held);
+        carrier.normal = usize::MAX;
+        write_once(&mut carrier, &mut held);
+
+        let replies = replies(&carrier.accepted);
+        assert!(
+            matches!(&replies[..], [first, second]
+                if first.id == normal && matches!(first.result, Ok(ReplyBody::Sessions(_)))
+                    && second.id == preview
+                    && matches!(second.result, Err(Refusal::Capacity))),
+            "{replies:?}"
+        );
+        assert!(!outbox.owes_replies());
     }
 
     #[test]
@@ -601,6 +1405,191 @@ mod tests {
         fn shutdown(&mut self) -> Result<(), crate::CoreError> {
             Ok(())
         }
+    }
+
+    /// Data streams that take every byte written to them.
+    #[derive(Default)]
+    struct DataSink {
+        opened: u64,
+        written: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl spaceterm_client::connection::data::DataStreams for DataSink {
+        fn enable(&mut self, _: usize) {}
+        fn accept(&mut self) -> Option<spaceterm_client::connection::data::DataStream> {
+            None
+        }
+        fn read(
+            &mut self,
+            _: spaceterm_client::connection::data::DataStream,
+            _: &mut Vec<u8>,
+            _: usize,
+        ) -> spaceterm_client::connection::data::DataRead {
+            spaceterm_client::connection::data::DataRead::Blocked
+        }
+        fn open(&mut self) -> Option<spaceterm_client::connection::data::DataStream> {
+            self.opened += 1;
+            Some(spaceterm_client::connection::data::DataStream(self.opened))
+        }
+        fn write(
+            &mut self,
+            _: spaceterm_client::connection::data::DataStream,
+            bytes: &[u8],
+        ) -> spaceterm_client::connection::data::DataWrite {
+            self.written.lock().unwrap().extend_from_slice(bytes);
+            spaceterm_client::connection::data::DataWrite::Wrote(bytes.len())
+        }
+        fn finish(&mut self, _: spaceterm_client::connection::data::DataStream) {}
+        fn abandon(&mut self, _: spaceterm_client::connection::data::DataStream) {}
+    }
+
+    /// A carrier with data streams whose peer stopped sending, as a severed one reads.
+    struct Severed {
+        data: DataSink,
+        accepted: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        bell: UnixStream,
+    }
+
+    impl Carrier for Severed {
+        fn offer(&mut self, frame: &[u8], _: Priority) -> Result<Offer, CarrierError> {
+            self.accepted.lock().unwrap().push(frame.to_vec());
+            Ok(Offer::Accepted)
+        }
+        fn flush(&mut self) -> Result<Flush, CarrierError> {
+            Ok(Flush {
+                progressed: false,
+                pending: false,
+            })
+        }
+        fn receive(&mut self) -> Result<Option<RawFrame>, CarrierError> {
+            Err(CarrierError::Closed)
+        }
+        fn readiness(&self) -> Readiness {
+            Readiness {
+                read: self.bell.as_raw_fd(),
+                write: None,
+                progress: None,
+                deadline: None,
+                signal: None,
+            }
+        }
+        fn close(&mut self) {}
+        fn data_streams(
+            &mut self,
+        ) -> Option<&mut dyn spaceterm_client::connection::data::DataStreams> {
+            Some(&mut self.data)
+        }
+    }
+
+    /// A revoked connection moves no more bytes of a download, which the peer could still read
+    /// before the goodbye. Every other close moves them as before: `Stalled`, `Stopping`, and a
+    /// peer that closed, which ends the connection before any bytes move.
+    #[test]
+    fn a_revoked_connection_moves_no_more_file_bytes() {
+        use crate::protocol::{CoreMessage, frame::Assembler};
+        use std::io::Write;
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Close {
+            Revoked,
+            Stalled,
+            Stopping,
+            PeerClosed,
+        }
+        let uploads = crate::migration::fixtures::scratch("revoked-transfers");
+        let host = crate::transfer::TransferHost::open(
+            &uploads,
+            Arc::new(crate::transfer::SystemClock),
+            Arc::new(crate::transfer::SystemSpace),
+            crate::transfer::Limits::default(),
+        )
+        .unwrap();
+        for close in [
+            Close::Revoked,
+            Close::Stalled,
+            Close::Stopping,
+            Close::PeerClosed,
+        ] {
+            let (waker, wake) = Waker::new().unwrap();
+            let (sync, _) = super::super::sync::SyncWorker::spawn().unwrap();
+            let outbox = Outbox::new(wake, crate::protocol::version::WORK);
+            let peer = super::super::service::Peer {
+                client: [1; 32],
+                connection: [2; 32],
+                pairing: None,
+            };
+            let table = spaceterm_client::connection::data::DataTable::new(outbox.waker());
+            // A download already wrote bytes for the carrier to move.
+            let mut download = table.open().unwrap();
+            download.write_all(b"file bytes").unwrap();
+            let connection =
+                AdmittedConnection::new(peer, outbox.clone(), sync, None, Instant::now())
+                    .with_transfers(crate::transfer::ConnectionTransfers::new(
+                        Arc::clone(&host),
+                        &peer,
+                        &outbox,
+                        Some(table),
+                    ));
+            match close {
+                Close::Revoked => outbox.goodbye(Fatal::Revoked).unwrap(),
+                Close::Stalled => outbox.goodbye(Fatal::Stalled).unwrap(),
+                Close::Stopping | Close::PeerClosed => {}
+            }
+            let (bell, _peer) = UnixStream::pair().unwrap();
+            let written = Arc::default();
+            let accepted = Arc::default();
+            let carrier = Severed {
+                data: DataSink {
+                    opened: 0,
+                    written: Arc::clone(&written),
+                },
+                accepted: Arc::clone(&accepted),
+                bell,
+            };
+            let service: SharedPaneService =
+                Arc::new(std::sync::Mutex::new(Box::new(Counting(Arc::default()))));
+            serve(
+                Box::new(carrier),
+                connection,
+                &waker,
+                &service,
+                &AtomicBool::new(close == Close::Stopping),
+            );
+
+            let moved = written.lock().unwrap().clone();
+            let expected: &[u8] = match close {
+                Close::Revoked | Close::PeerClosed => b"",
+                Close::Stalled | Close::Stopping => b"file bytes",
+            };
+            assert_eq!(moved, expected, "{close:?}");
+            let mut assembler = Assembler::default();
+            let messages: Vec<_> = accepted
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect();
+            let goodbye = match close {
+                Close::Revoked => Some(Fatal::Revoked),
+                Close::Stalled => Some(Fatal::Stalled),
+                Close::Stopping => Some(Fatal::Stopping),
+                Close::PeerClosed => None,
+            };
+            let goodbyes: Vec<_> = messages
+                .iter()
+                .map(|message| match message {
+                    CoreMessage::Goodbye(fatal) => Some(*fatal),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                goodbyes,
+                goodbye.into_iter().map(Some).collect::<Vec<_>>(),
+                "{close:?}"
+            );
+            drop(download);
+        }
+        host.stop();
+        let _ = std::fs::remove_dir_all(&uploads);
     }
 
     #[test]

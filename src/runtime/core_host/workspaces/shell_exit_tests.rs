@@ -511,3 +511,86 @@ fn a_start_session_without_a_size_keeps_the_active_client() {
     );
     host.shutdown().unwrap();
 }
+
+/// A preview reply still waiting to be written when its Pane's shell exits answers that Pane
+/// `Ended` with the exit's cause, never with the screen it captured (ADR 0053).
+#[test]
+fn a_preview_waiting_to_be_written_when_its_shell_exits_says_why_instead() {
+    use spaceterm_core::protocol::frame::Assembler;
+    use spaceterm_core::protocol::preview::{Anchor, Capture, Target, WindowState};
+    use spaceterm_core::protocol::{CoreMessage, RawFrame};
+
+    let read = |host: &WorkspaceHost, outbox: &Outbox, pane: Id| {
+        outbox.begin(RequestId(1)).unwrap();
+        let target = Target {
+            pane,
+            anchor: Anchor::TopLeft,
+            columns: 80,
+            rows: 24,
+            known: None,
+        };
+        assert!(matches!(
+            host.pane_previews(vec![target], RequestId(1), outbox),
+            Dispatch::Deferred
+        ));
+    };
+    let reply = |outbox: &Outbox| {
+        let until = Instant::now() + Duration::from_secs(12);
+        let mut assembler = Assembler::default();
+        loop {
+            while let Some((frame, _)) = outbox.next_frame() {
+                let frame = RawFrame::parse(&frame).unwrap();
+                if let Some(CoreMessage::Reply(reply)) = assembler.core(frame).unwrap() {
+                    let Ok(ReplyBody::PanePreviewWindows(mut windows)) = reply.result else {
+                        panic!("expected a preview: {:?}", reply.result);
+                    };
+                    return windows.remove(0).state;
+                }
+            }
+            assert!(Instant::now() < until, "the preview did not settle");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+
+    let mut host = WorkspaceHost::new(host());
+    host.prepare_initial_organization().unwrap();
+    let pane = workspace_inventory(&mut host).workspaces[0].tabs[0].root_pane;
+    let lease = start(&mut host, 1, pane);
+    command(&mut host, 1, lease, "printf 'PREVIEW-BEFORE-EXIT\\n'");
+    await_text(&mut host, lease, "PREVIEW-BEFORE-EXIT");
+    let queued = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+    let probe = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+    host.connected([3; 32], [3; 32], &queued);
+    host.connected([4; 32], [4; 32], &probe);
+    read(&host, &queued, pane);
+    // The terminal worker runs both reads in order. Once it answers the probe with a screen,
+    // the first reply waits in its own connection's outbox, whose writer takes nothing.
+    let until = Instant::now() + Duration::from_secs(12);
+    loop {
+        read(&host, &probe, pane);
+        match reply(&probe) {
+            WindowState::Live {
+                capture: Capture::Screen(_),
+                ..
+            } => break,
+            WindowState::Live {
+                capture: Capture::Unavailable,
+                ..
+            } if Instant::now() < until => continue,
+            state => panic!("expected a screen: {state:?}"),
+        }
+    }
+
+    assert!(matches!(
+        exit_with(&mut host, 1, lease, "exit 3"),
+        PaneEvent::SessionEnded
+    ));
+    assert_eq!(
+        reply(&queued),
+        WindowState::EndedWithCause {
+            session: Some(lease.session),
+            cause: Some(SessionEnd::Exited { code: 3 }),
+        }
+    );
+    host.shutdown().unwrap();
+}

@@ -33,7 +33,9 @@ use std::time::Instant;
 mod semantics;
 pub use semantics::{SemanticEncoding, SemanticTicket, Semantics};
 mod preview;
-pub use preview::{MAX_PREVIEW_REPLY_BYTES, MAX_PREVIEWS_IN_FLIGHT, PreviewReply};
+#[cfg(test)]
+pub(crate) use preview::WHILE_ENCODING;
+pub use preview::{MAX_PREVIEW_REPLY_BYTES, MAX_PREVIEWS_IN_FLIGHT, PreviewReply, Recheck};
 
 /// A Pane's screen state captured under the `PaneService` lock and encoded later outside it.
 /// It owns its snapshot, for example through an `Arc`, and never borrows service state.
@@ -122,17 +124,30 @@ struct State {
     /// The reply whose last frame is the last of `l1_rest`.
     l1_rest_reply: Option<RequestId>,
     l2: VecDeque<(RequestId, Frames)>,
+    /// Bytes of the queued bulk replies other than previews, which have room of their own.
     l2_bytes: usize,
     l2_rest: VecDeque<Vec<u8>>,
     l2_rest_reply: Option<RequestId>,
-    previews: BTreeMap<RequestId, Arc<()>>,
-    /// The in-progress L2 message is a preview, including a frame held by the I/O loop.
+    previews: BTreeMap<RequestId, preview::Preview>,
+    /// The in-progress L2 message is a preview that has started to leave: the carrier accepted its
+    /// first frame, or a writer without a carrier took it.
     writing_preview: bool,
     /// The carrier can still send preview bytes. QUIC does not expose acknowledgements for bytes
     /// on an open stream, so its first offered preview keeps this set until the connection ends.
     buffered_preview: bool,
+    /// The preview whose first frame the carrier has not accepted yet. It can still be replaced.
+    unaccepted: Option<preview::Unaccepted>,
+    /// The writer's held frame belongs to a preview that was settled or dropped before the
+    /// carrier accepted it, so its next bulk offer drops it unwritten.
+    drop_held: bool,
     /// A partially sent preview cannot be replaced by a refusal on the same stream.
     aborted: bool,
+    /// The peer's access was revoked: it receives nothing more but L0 frames and the goodbye,
+    /// not even a frame the writer took before. Set even when another close came first.
+    revoked: bool,
+    /// The last frame of `l0` is a goodbye the writer has not taken yet. Nothing joins `l0` once
+    /// the connection is closing, so the goodbye stays last until it is taken.
+    goodbye: bool,
     inventory: Option<Frames>,
     inventory_queued: bool,
     update_facts: Option<Frames>,
@@ -175,6 +190,8 @@ enum Taken {
     Frame(Vec<u8>, Priority),
     Present(FrameTicket, Box<dyn Presentation>, Option<Frames>),
     Semantics(semantics::Work),
+    /// A queued preview reply to check again before its first frame is written.
+    Recheck(RequestId, Frames, Recheck),
     Skip,
 }
 
@@ -198,6 +215,15 @@ impl Outbox {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether some thread holds the outbox lock, for a test carrier to see that it runs under it.
+    #[cfg(test)]
+    pub(crate) fn locked(&self) -> bool {
+        matches!(
+            self.shared.state.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     fn with<T>(
@@ -238,7 +264,7 @@ impl Outbox {
         &self,
         id: RequestId,
         result: Result<ReplyBody, Refusal>,
-        preview: Option<&Arc<()>>,
+        preview: Option<(&Arc<()>, Recheck)>,
     ) -> Result<(), OutboxError> {
         let bulk = matches!(&result, Ok(body) if body.bulk());
         let frames = encode(&CoreMessage::Reply(Box::new(Reply { id, result })))?;
@@ -247,11 +273,8 @@ impl Outbox {
         }
         self.with(|state| {
             state.open()?;
-            if let Some(token) = preview
-                && !state
-                    .previews
-                    .get(&id)
-                    .is_some_and(|current| Arc::ptr_eq(current, token))
+            if let Some((token, _)) = &preview
+                && !state.preview_current(id, token)
             {
                 // End All Sessions already settled this read. The request id may have been reused.
                 return Ok(());
@@ -260,21 +283,19 @@ impl Outbox {
                 return Err(OutboxError::Misuse);
             }
             if bulk {
-                let bytes = size(&frames);
-                if preview.is_none() {
-                    // A preview never takes room a reply would otherwise have.
-                    state.reclaim_previews(bytes)?;
-                }
-                if state.l2.len() >= limits::MAX_L2_MESSAGES
-                    || state.l2_bytes + bytes > limits::MAX_L2_BYTES
-                {
-                    if preview.is_some() {
-                        // Other bulk replies fill the queue. The client can read again later.
-                        return Err(OutboxError::Capacity);
+                match preview {
+                    // A preview waits in room of its own, which its bounds limit.
+                    Some((_, recheck)) => state.queue_preview(id, recheck),
+                    None => {
+                        let bytes = size(&frames);
+                        if state.l2.len() >= limits::MAX_L2_MESSAGES
+                            || state.l2_bytes + bytes > limits::MAX_L2_BYTES
+                        {
+                            return Err(state.overflow());
+                        }
+                        state.l2_bytes += bytes;
                     }
-                    return Err(state.overflow());
                 }
-                state.l2_bytes += bytes;
                 state.l2.push_back((id, frames));
             } else {
                 state.push_l1(Entry::Message(frames, Some(id)))?;
@@ -384,13 +405,29 @@ impl Outbox {
     }
 
     /// Queues the final message. Afterwards only L0 frames already queued and this one are
-    /// written, and producers receive `Closed`.
+    /// written, and producers receive `Closed`. A frame the writer already took still goes out,
+    /// except after `Revoked`.
+    ///
+    /// A connection gets one goodbye. `Revoked` still takes effect when another close came first:
+    /// it replaces that goodbye while the writer has not taken it, and otherwise returns `Closed`
+    /// with only the frames already queued at L0 left to write.
     pub fn goodbye(&self, fatal: Fatal) -> Result<(), OutboxError> {
         let frames = encode(&CoreMessage::Goodbye(fatal))?;
         self.with(|state| {
-            state.open()?;
+            let revoked = fatal == Fatal::Revoked;
+            if state.closing && revoked {
+                state.revoked = true;
+                if !state.goodbye || state.aborted || frames.len() != 1 {
+                    return Err(OutboxError::Closed);
+                }
+                state.l0.pop_back();
+            } else {
+                state.open()?;
+            }
             state.l0.extend(frames);
+            state.goodbye = true;
             state.closing = true;
+            state.revoked = revoked;
             Ok(())
         })
     }
@@ -642,7 +679,9 @@ impl Outbox {
 
     /// The next whole frame to write and its level. Only the connection's I/O thread calls this.
     /// It encodes presentation outside the outbox lock. A frame this server cannot encode ends
-    /// its channel with `PaneEvent::Failed`; the connection continues.
+    /// its channel with `PaneEvent::Failed`; the connection continues. The caller writes the frame
+    /// outside the lock, so a goodbye can come between the two. A connection's I/O thread writes
+    /// through its carrier instead, whose offers the lock orders with every goodbye.
     pub fn next_frame(&self) -> Option<(Vec<u8>, Priority)> {
         self.next_frame_within(Priority::L2)
     }
@@ -662,17 +701,28 @@ impl Outbox {
             let taken = {
                 let mut state = self.lock();
                 let taken = state.take(lowest);
-                if !carrier
-                    && matches!(taken, Some(Taken::Frame(_, Priority::L2)))
-                    && state.l2_rest.is_empty()
-                {
-                    state.writing_preview = false;
-                }
+                state.took(&taken, carrier);
                 taken
             };
             let (ticket, presentation, end) = match taken? {
                 Taken::Frame(frame, priority) => return Some((frame, priority)),
                 Taken::Skip => continue,
+                Taken::Recheck(id, frames, mut recheck) => {
+                    // A carrier's writer checks right before each offer of the first frame
+                    // instead, until the carrier accepts it.
+                    let replaced = match carrier {
+                        true => None,
+                        false => recheck().map(|body| preview::replacement(id, body)),
+                    };
+                    let mut state = self.lock();
+                    let taken =
+                        state.resume_preview(id, frames, replaced, carrier.then_some(recheck));
+                    state.took(&taken, carrier);
+                    match taken {
+                        Some(Taken::Frame(frame, priority)) => return Some((frame, priority)),
+                        _ => continue,
+                    }
+                }
                 Taken::Semantics(work) => match self.semantics_frame(work) {
                     Some(frame) => return Some((frame, Priority::L1)),
                     None => continue,
@@ -791,6 +841,7 @@ impl State {
         if !self.closing {
             if let Ok(frames) = encode(&CoreMessage::Goodbye(Fatal::Stalled)) {
                 self.l0.extend(frames);
+                self.goodbye = true;
             }
             self.closing = true;
         }
@@ -837,6 +888,7 @@ impl State {
     fn take(&mut self, lowest: Priority) -> Option<Taken> {
         if let Some(frame) = self.l0.pop_front() {
             self.l0_bytes = self.l0_bytes.saturating_sub(frame.len());
+            self.goodbye &= !self.l0.is_empty();
             return Some(Taken::Frame(frame, Priority::L0));
         }
         if self.closing {
@@ -884,9 +936,25 @@ impl State {
             return Some(Taken::Frame(frame, Priority::L2));
         }
         let (id, frames) = self.l2.pop_front()?;
-        self.l2_bytes = self.l2_bytes.saturating_sub(size(&frames));
         self.writing_preview = self.previews.contains_key(&id);
+        if !self.writing_preview {
+            self.l2_bytes = self.l2_bytes.saturating_sub(size(&frames));
+        } else if let Some(recheck) = self.take_recheck(id) {
+            // Not writing yet: End All Sessions may still settle it while the recheck runs.
+            self.writing_preview = false;
+            return Some(Taken::Recheck(id, frames, recheck));
+        }
         Some(self.first(frames, Some(id), Priority::L2))
+    }
+
+    /// Without a carrier, the in-progress preview is written once its last frame is taken.
+    fn took(&mut self, taken: &Option<Taken>, carrier: bool) {
+        if !carrier
+            && matches!(taken, Some(Taken::Frame(_, Priority::L2)))
+            && self.l2_rest.is_empty()
+        {
+            self.writing_preview = false;
+        }
     }
 
     /// Returns the first frame of a message and keeps the rest ahead of its level's queue. A
@@ -961,4 +1029,4 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

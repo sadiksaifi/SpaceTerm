@@ -1994,6 +1994,177 @@ fn preview_windows_take_the_preview_slot_and_keep_later_indices() {
     );
 }
 
+/// Work 3.4 appends why a session ended after the variants a work 3.3 client reads, and a work
+/// 3.3 connection receives only the cause-free state.
+#[test]
+fn an_ended_cause_is_appended_and_left_out_below_work_3_4() {
+    use preview::{PaneWindow, WindowState};
+    let ended = WindowState::EndedWithCause {
+        session: Some([7; 32]),
+        cause: Some(pane::SessionEnd::Exited { code: 1 }),
+    };
+    let bytes = core_bytes(&reply(ReplyBody::PanePreviewWindows(vec![PaneWindow {
+        pane: [2; 32],
+        state: ended.clone(),
+    }])));
+    // The reply variant, one window, its Pane, then the state's variant index.
+    assert_eq!(bytes[7..10], [11, 1, 2]);
+    assert_eq!(bytes[41], 4);
+    for cause in [
+        None,
+        Some(pane::SessionEnd::EndAllSessions),
+        Some(pane::SessionEnd::Exited { code: u32::MAX }),
+        Some(pane::SessionEnd::Signaled),
+    ] {
+        core_round_trip(reply(ReplyBody::PanePreviewWindows(vec![PaneWindow {
+            pane: [2; 32],
+            state: WindowState::EndedWithCause {
+                session: None,
+                cause,
+            },
+        }])));
+    }
+    let work = |minor| version::ProtocolVersion { major: 3, minor };
+    assert_eq!(ended.clone().at(work(4)), ended);
+    assert_eq!(
+        ended.at(work(3)),
+        WindowState::Ended {
+            session: Some([7; 32])
+        }
+    );
+    assert_eq!(WindowState::NotStarted.at(work(3)), WindowState::NotStarted);
+}
+
+/// A Work 3.3 reply with an ended session, as Work 3.3 builds encode it: request id 7, one
+/// window for Pane `[2; 32]` whose session `[7; 32]` ended.
+fn work_3_3_ended_reply() -> Vec<u8> {
+    let mut bytes = vec![0, 0, 0, 71, 0x42, 7, 0, 11, 1];
+    bytes.extend_from_slice(&[2; 32]);
+    bytes.extend_from_slice(&[3, 1]); // `Ended`, then `Some`.
+    bytes.extend_from_slice(&[7; 32]);
+    bytes
+}
+
+/// An ended cause sent to a Work 3.3 connection encodes exactly as Work 3.3 builds send `Ended`.
+#[test]
+fn an_ended_cause_downgraded_to_work_3_3_encodes_as_work_3_3_did() {
+    use preview::{PaneWindow, WindowState};
+    let work_3_3 = version::ProtocolVersion { major: 3, minor: 3 };
+    for cause in [None, Some(pane::SessionEnd::Exited { code: 1 })] {
+        let state = WindowState::EndedWithCause {
+            session: Some([7; 32]),
+            cause,
+        }
+        .at(work_3_3);
+        assert_eq!(
+            core_bytes(&reply(ReplyBody::PanePreviewWindows(vec![PaneWindow {
+                pane: [2; 32],
+                state,
+            }]))),
+            work_3_3_ended_reply()
+        );
+    }
+}
+
+/// A window cut to a byte bound loses rows from the bottom, keeps its width, and encodes within
+/// the bound whatever its stamp.
+#[test]
+fn a_preview_window_cut_to_a_bound_keeps_its_width_and_top_rows() {
+    let row = |index| Row {
+        index,
+        wrapped: false,
+        runs: vec![Run {
+            style: StyleRef::Default,
+            link: None,
+            text: "x".repeat(80),
+            cells: Cells::Narrow,
+        }],
+    };
+    let mut window = preview::Window {
+        stamp: preview::Stamp(0),
+        // Rows 1, 3 and 5 are blank.
+        rows: [0, 2, 4, 6].map(row).to_vec(),
+        row_count: 8,
+        ..preview_window()
+    };
+    let whole = window.encoded().unwrap().len();
+    let mut same = window.clone();
+    assert!(same.cut_to(whole + 9), "the widest stamp still fits");
+    assert_eq!(same, window);
+
+    assert!(window.cut_to(whole - 1));
+    assert_eq!(window.row_count, 6, "the blank rows above the cut row stay");
+    assert_eq!(window.rows, [0, 2, 4].map(row));
+    assert_eq!(window.columns, 80);
+    window.stamp = preview::Stamp(u64::MAX);
+    assert!(window.encoded().unwrap().len() < whole);
+    window.stamp = preview::Stamp(0);
+
+    let bytes = window.encoded().unwrap().len();
+    let mut top = window.clone();
+    assert!(top.cut_to(bytes - 81 * 2));
+    assert_eq!((top.row_count, top.rows.len()), (2, 1));
+    assert!(!window.cut_to(bytes - 81 * 3), "not even the top row fits");
+}
+
+/// A cut that crosses 128 also shortens the varints of the row count and the rows' length, and
+/// drops only blank rows when that alone fits.
+#[test]
+fn a_preview_window_cut_below_128_rows_counts_the_shorter_varints() {
+    let row = |index| Row {
+        index,
+        wrapped: false,
+        runs: vec![Run {
+            style: StyleRef::Default,
+            link: None,
+            text: "x".into(),
+            cells: Cells::Narrow,
+        }],
+    };
+    let widest = |window: &preview::Window| {
+        let mut window = window.clone();
+        window.stamp = preview::Stamp(u64::MAX);
+        window.encoded().unwrap().len()
+    };
+    // Only the row count crosses 128, then both counts do.
+    for populated in [vec![0, 127], (0..128).collect()] {
+        let window = preview::Window {
+            row_count: 128,
+            rows: populated.iter().copied().map(row).collect(),
+            ..preview_window()
+        };
+        let kept = preview::Window {
+            row_count: 127,
+            rows: populated[..populated.len() - 1]
+                .iter()
+                .copied()
+                .map(row)
+                .collect(),
+            ..window.clone()
+        };
+        let mut cut = window.clone();
+        assert!(cut.cut_to(widest(&kept)), "{} rows", populated.len());
+        assert_eq!(cut, kept, "{} rows", populated.len());
+    }
+
+    // A window one byte over whose last row is blank fits by dropping blank rows to 127, and
+    // keeps every stored row.
+    let window = preview::Window {
+        row_count: 128,
+        rows: vec![row(0), row(100)],
+        ..preview_window()
+    };
+    let mut cut = window.clone();
+    assert!(cut.cut_to(widest(&window) - 1));
+    assert_eq!(
+        cut,
+        preview::Window {
+            row_count: 127,
+            ..window
+        }
+    );
+}
+
 #[test]
 fn preview_windows_round_trip_and_refuse_what_no_request_can_ask_for() {
     use preview::{Anchor, Capture, PaneWindow, Stamp, Target, WindowState};

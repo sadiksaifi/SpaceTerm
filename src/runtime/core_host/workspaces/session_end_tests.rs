@@ -764,6 +764,23 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
     };
     assert_eq!(
         windows[0].state,
+        WindowState::EndedWithCause {
+            session: Some(old.session),
+            cause: Some(spaceterm_core::pane::SessionEnd::EndAllSessions),
+        }
+    );
+    // A work 3.3 connection learns only that the session ended.
+    let older = Outbox::new(
+        Arc::new(|| {}),
+        spaceterm_core::protocol::version::ProtocolVersion { major: 3, minor: 3 },
+    );
+    host.connected([5; 32], [5; 32], &older);
+    read_preview(&host, &older, RequestId(1), pane);
+    let Ok(ReplyBody::PanePreviewWindows(windows)) = preview_reply(&older, RequestId(1)) else {
+        panic!("the kept Pane should have a preview status");
+    };
+    assert_eq!(
+        windows[0].state,
         WindowState::Ended {
             session: Some(old.session),
         }
