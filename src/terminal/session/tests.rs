@@ -4770,6 +4770,38 @@ fn clipboard_request_survives_reader_exit_until_output_is_resumed() {
     worker.finish();
 }
 
+/// A clipboard request can hold back a session's end after its PTY stopped. Previews treat the
+/// session as ended from the stop, and learn how it ended once the worker classifies it.
+#[test]
+fn a_session_whose_pty_stopped_is_ended_for_previews_while_a_clipboard_request_waits() {
+    let (mut worker, _records, requests, reader_tx, commands) = clipboard_worker();
+    let (events, _events_receiver) = async_channel::bounded(PTY_OUTPUT_QUEUE_CAPACITY);
+    worker.events = events.into();
+    let (accessibility, _accessibility_receiver) = async_channel::bounded(1);
+    worker.accessibility = accessibility;
+    let fence = PreviewFence::of(&worker.events);
+    assert!(
+        reader_tx
+            .send(NativePtyOutput::Bytes(
+                b"before\x1b]52;c;?\x07after".to_vec()
+            ))
+            .is_some()
+    );
+    assert!(reader_tx.send(NativePtyOutput::Stopped(None)).is_some());
+    commands.send(Command::ReaderReady(Some(3))).unwrap();
+    assert!(worker.process_reader_events(Some(3)));
+    assert!(worker.clipboard.pending());
+
+    assert!(fence.ended(), "the PTY stopped");
+    assert_eq!(fence.exit(), None, "the end is not classified yet");
+
+    drop(requests.try_recv().unwrap());
+    let command = worker.commands.receiver.recv().unwrap();
+    assert!(!worker.process_command(command));
+    assert_eq!(fence.exit(), Some(&TerminalSessionExit::Success));
+    worker.finish();
+}
+
 #[test]
 fn clipboard_wait_keeps_selection_queries_live_and_orders_read_before_later_replies() {
     let (mut worker, records, requests, _reader_tx, _commands) = clipboard_worker();

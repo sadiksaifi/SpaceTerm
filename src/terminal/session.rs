@@ -2134,6 +2134,9 @@ impl TerminalWorker {
         self.events.note_output();
 
         if let Some(read_error) = reader_stopped {
+            // No preview sends this session as live once its PTY stopped, even while a clipboard
+            // request holds back the end.
+            self.events.ending(None);
             if self.clipboard.pending() {
                 self.clipboard.reader_stop = Some(read_error);
                 true
@@ -2157,7 +2160,7 @@ impl TerminalWorker {
             self.native_pty.wait_for_exit(FINAL_CHILD_WAIT_TIMEOUT),
         );
         // A preview reply waiting to be written must not send the last screen as live.
-        self.events.ending(&event);
+        self.events.ending(Some(&event));
         self.emulator.mark_metadata_stale();
         if !self.publish_screen_snapshot() || !self.publish_final_accessibility() {
             return false;

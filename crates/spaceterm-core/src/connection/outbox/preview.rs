@@ -28,10 +28,12 @@ pub(super) struct Preview {
     recheck: Option<Recheck>,
 }
 
-/// The preview being written whose first frame the carrier has not accepted yet.
+/// The preview whose first frame the writer holds and the carrier has not accepted yet. Nothing
+/// of it has left, so it can still be replaced, settled or dropped.
 pub(super) struct Unaccepted {
     id: RequestId,
-    recheck: Recheck,
+    /// Taken out while it runs.
+    recheck: Option<Recheck>,
     /// The first frame of the body that replaced the reply, offered instead of the held frame.
     replaced: Option<Vec<u8>>,
 }
@@ -108,7 +110,8 @@ impl State {
 
     /// Starts writing preview `id`, or the body that replaced it, unless End All Sessions
     /// already answered it while the recheck ran. A carrier's I/O thread passes `recheck` on, to
-    /// run before each offer of the first frame.
+    /// run before each offer of the first frame; the preview counts as written only once the
+    /// carrier accepts that frame.
     pub(super) fn resume_preview(
         &mut self,
         id: RequestId,
@@ -130,12 +133,12 @@ impl State {
             Some(replaced) => replaced.frames,
             None => frames,
         };
-        self.writing_preview = true;
+        self.writing_preview = recheck.is_none();
         let taken = self.first(frames, Some(id), Priority::L2);
         if let (Taken::Frame(..), Some(recheck)) = (&taken, recheck) {
             self.unaccepted = Some(Unaccepted {
                 id,
-                recheck,
+                recheck: Some(recheck),
                 replaced: None,
             });
         }
@@ -162,6 +165,16 @@ impl State {
             self.l2_rest_reply = reply;
         }
         first
+    }
+
+    /// Forgets the preview whose first frame the writer holds, so its next offer drops that frame
+    /// unwritten. Returns its id.
+    fn drop_unaccepted(&mut self) -> Option<RequestId> {
+        let held = self.unaccepted.take()?;
+        self.drop_held = true;
+        self.l2_rest.clear();
+        self.l2_rest_reply = None;
+        Some(held.id)
     }
 
     /// Answers preview `id` with `frames` of a normal reply, which go on L1.
@@ -219,7 +232,8 @@ impl Outbox {
     pub fn discard_previews(&self) {
         let _ = self.with(|state| {
             let previews = std::mem::take(&mut state.previews);
-            state.unaccepted = None;
+            // A held first frame the carrier has not accepted is dropped, and its read settled.
+            let held = state.drop_unaccepted();
             if state.writing_preview || state.buffered_preview {
                 // A partial bulk message must never be completed after the clear. There is no
                 // frame that can replace its suffix, so the connection ends without draining.
@@ -230,7 +244,8 @@ impl Outbox {
             // Queued previews take none of the room other bulk replies count.
             state.l2.retain(|(id, _)| !previews.contains_key(id));
             if !state.closing {
-                for id in previews.into_keys() {
+                let held = held.filter(|id| !previews.contains_key(id));
+                for id in previews.into_keys().chain(held) {
                     let frames = encode(&CoreMessage::Reply(Box::new(Reply {
                         id,
                         result: Err(Refusal::Stale),
@@ -250,8 +265,10 @@ impl Outbox {
     /// The clear and an L2 offer share the queue lock, including retries of a held frame.
     ///
     /// Until the carrier accepts a preview's first frame, nothing of it has left, so each offer
-    /// checks the reply again first and may offer the first frame of its replacement instead. A
-    /// replacement that goes on L1 drops the held frame unwritten.
+    /// checks the reply again first and may offer the first frame of its replacement instead. The
+    /// held frame is dropped unwritten when a replacement goes on L1, when End All Sessions
+    /// settled the read, or when the connection is closing, so a goodbye such as `Revoked` goes
+    /// out with no preview before it.
     pub(crate) fn offer(
         &self,
         carrier: &mut dyn Carrier,
@@ -262,28 +279,53 @@ impl Outbox {
         if state.aborted {
             return Err(CarrierError::Closed);
         }
-        if level != Priority::L2 || !state.writing_preview {
+        if level == Priority::L2 && std::mem::take(&mut state.drop_held) {
+            return Ok(Offer::Accepted);
+        }
+        // Only the held first frame is offered at L2 while `unaccepted` is set: the writer takes
+        // no other bulk frame while it holds one.
+        if level != Priority::L2 || !(state.writing_preview || state.unaccepted.is_some()) {
             drop(state);
             return carrier.offer(frame, level);
         }
-        // Only the held first frame is offered at L2 while this is set: the writer takes no
-        // other bulk frame while it holds one.
-        let mut unaccepted = state.unaccepted.take();
-        if let Some(first) = unaccepted.as_mut() {
+        if let Some(mut recheck) = state
+            .unaccepted
+            .as_mut()
+            .and_then(|first| first.recheck.take())
+        {
             drop(state);
-            let body = (first.recheck)();
+            let body = recheck();
             state = self.lock();
             if state.aborted {
                 return Err(CarrierError::Closed);
             }
-            if let Some(body) = body {
-                first.replaced = state.replace_preview(first.id, replacement(first.id, body));
-                if first.replaced.is_none() {
-                    return Ok(Offer::Accepted);
+            if std::mem::take(&mut state.drop_held) {
+                // End All Sessions settled the read while the check ran.
+                return Ok(Offer::Accepted);
+            }
+            if let Some(first) = state.unaccepted.as_mut() {
+                first.recheck = Some(recheck);
+            }
+            if let (Some(body), Some(id)) = (body, state.unaccepted.as_ref().map(|first| first.id))
+            {
+                let replaced = state.replace_preview(id, replacement(id, body));
+                match (replaced, state.unaccepted.as_mut()) {
+                    (Some(replaced), Some(first)) => first.replaced = Some(replaced),
+                    _ => {
+                        state.unaccepted = None;
+                        return Ok(Offer::Accepted);
+                    }
                 }
             }
         }
-        let offered = match unaccepted
+        if state.closing && state.unaccepted.is_some() {
+            // Ending, as when the pairing was revoked: the goodbye goes out, never the preview.
+            state.drop_unaccepted();
+            state.drop_held = false;
+            return Ok(Offer::Accepted);
+        }
+        let offered = match state
+            .unaccepted
             .as_ref()
             .and_then(|first| first.replaced.as_deref())
         {
@@ -291,12 +333,9 @@ impl Outbox {
             None => carrier.offer(frame, level)?,
         };
         if offered == Offer::Accepted {
+            state.unaccepted = None;
             state.buffered_preview = true;
-            if state.l2_rest.is_empty() {
-                state.writing_preview = false;
-            }
-        } else {
-            state.unaccepted = unaccepted;
+            state.writing_preview = !state.l2_rest.is_empty();
         }
         Ok(offered)
     }

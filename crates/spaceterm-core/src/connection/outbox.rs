@@ -127,13 +127,17 @@ struct State {
     l2_rest: VecDeque<Vec<u8>>,
     l2_rest_reply: Option<RequestId>,
     previews: BTreeMap<RequestId, preview::Preview>,
-    /// The in-progress L2 message is a preview, including a frame held by the I/O loop.
+    /// The in-progress L2 message is a preview that has started to leave: the carrier accepted its
+    /// first frame, or a writer without a carrier took it.
     writing_preview: bool,
     /// The carrier can still send preview bytes. QUIC does not expose acknowledgements for bytes
     /// on an open stream, so its first offered preview keeps this set until the connection ends.
     buffered_preview: bool,
     /// The preview whose first frame the carrier has not accepted yet. It can still be replaced.
     unaccepted: Option<preview::Unaccepted>,
+    /// The writer's held frame belongs to a preview that was settled or dropped before the
+    /// carrier accepted it, so its next bulk offer drops it unwritten.
+    drop_held: bool,
     /// A partially sent preview cannot be replaced by a refusal on the same stream.
     aborted: bool,
     inventory: Option<Frames>,

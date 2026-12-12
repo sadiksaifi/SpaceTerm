@@ -400,7 +400,7 @@ mod tests {
     }
 
     #[test]
-    fn an_end_all_clear_discards_a_preview_frame_held_by_the_writer() {
+    fn an_end_all_clear_drops_a_preview_frame_held_by_the_writer() {
         let (bell, _) = UnixStream::pair().unwrap();
         let mut carrier = BulkBlocked {
             accepted: Vec::new(),
@@ -431,13 +431,14 @@ mod tests {
 
         outbox.discard_previews();
 
-        assert!(matches!(
-            write(&mut writer, &mut held, |lowest| outbox
-                .next_carrier_frame(lowest)),
-            Err(CarrierError::Closed)
-        ));
-        assert!(outbox.aborted());
-        assert!(carrier.accepted.is_empty());
+        // Nothing of the preview left, so its frame is dropped and the read answered `Stale`.
+        write(&mut writer, &mut held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+        assert!(held.is_empty());
+        assert!(!outbox.aborted());
+        assert_eq!(carrier.accepted, [Priority::L1]);
     }
 
     /// A carrier that refuses bulk frames until opened, and keeps the frames it accepts.
@@ -621,6 +622,111 @@ mod tests {
             "{replies:?}"
         );
         assert!(!outbox.owes_replies());
+    }
+
+    /// A queued preview whose check runs `during` once, and the outbox it waits in.
+    fn preview_checked_with(during: impl Fn(&Outbox) + Send + 'static) -> Outbox {
+        use crate::protocol::preview::{PaneWindow, WindowState};
+        use crate::protocol::{ReplyBody, RequestId};
+        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let id = RequestId(1);
+        outbox.begin(id).unwrap();
+        let inside = outbox.clone();
+        let mut ran = false;
+        outbox.preview_reply(id).unwrap().send_rechecked(
+            Ok(ReplyBody::PanePreviewWindows(vec![PaneWindow {
+                pane: [1; 32],
+                state: WindowState::NotStarted,
+            }])),
+            move || {
+                if !std::mem::replace(&mut ran, true) {
+                    during(&inside);
+                }
+                None
+            },
+        );
+        outbox
+    }
+
+    /// End All Sessions while the first offer checks a preview settles that read with `Stale`.
+    /// Nothing of it has left, so the connection and its other requests carry on.
+    #[test]
+    fn an_end_all_clear_while_a_preview_is_checked_leaves_the_connection_open() {
+        use crate::pane::Refusal;
+        use crate::protocol::{ReplyBody, RequestId};
+        let outbox = preview_checked_with(Outbox::discard_previews);
+        let other = RequestId(2);
+        outbox.begin(other).unwrap();
+        let (bell, _peer) = UnixStream::pair().unwrap();
+        let mut carrier = BulkGate {
+            open: true,
+            accepted: Vec::new(),
+            bell,
+        };
+        let mut held = Vec::new();
+        let mut writer = PreviewWriter {
+            carrier: &mut carrier,
+            outbox: &outbox,
+        };
+        write(&mut writer, &mut held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+        outbox
+            .reply(other, Ok(ReplyBody::Sessions(vec![[3; 32]])))
+            .unwrap();
+        write(&mut writer, &mut held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+
+        assert!(!outbox.aborted());
+        assert!(!outbox.is_closing());
+        let replies = replies(&carrier.accepted);
+        assert!(
+            matches!(&replies[..], [stale, answered]
+                if stale.id == RequestId(1) && matches!(stale.result, Err(Refusal::Stale))
+                    && answered.id == other
+                    && matches!(answered.result, Ok(ReplyBody::Sessions(_)))),
+            "{replies:?}"
+        );
+        assert!(!outbox.owes_replies());
+    }
+
+    /// A pairing revoked while the first offer checks a preview gets its goodbye and never the
+    /// preview.
+    #[test]
+    fn a_connection_revoked_while_a_preview_is_checked_never_sends_it() {
+        use crate::protocol::{CoreMessage, frame::Assembler};
+        let outbox = preview_checked_with(|outbox| {
+            outbox.goodbye(Fatal::Revoked).unwrap();
+        });
+        let (bell, _peer) = UnixStream::pair().unwrap();
+        let mut carrier = BulkGate {
+            open: true,
+            accepted: Vec::new(),
+            bell,
+        };
+        let mut held = Vec::new();
+        let mut writer = PreviewWriter {
+            carrier: &mut carrier,
+            outbox: &outbox,
+        };
+        write(&mut writer, &mut held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+
+        let mut assembler = Assembler::default();
+        let messages: Vec<_> = carrier
+            .accepted
+            .iter()
+            .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+            .collect();
+        assert!(
+            matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
+            "{messages:?}"
+        );
     }
 
     /// A carrier whose normal stream takes `normal` more frames, and whose bulk stream has room
