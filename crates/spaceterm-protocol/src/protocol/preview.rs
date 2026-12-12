@@ -166,7 +166,21 @@ impl Window {
         let Some(mut over) = whole.checked_sub(bytes).filter(|over| *over > 0) else {
             return true;
         };
-        while let Some(row) = self.rows.pop() {
+        loop {
+            // Blank rows below the last stored row cost nothing but the row count's varint. When
+            // dropping just enough of them to shorten it fits, every stored row stays.
+            let width = size(&self.row_count);
+            let below = (width > 1).then(|| (1u32 << (7 * (width - 1))) - 1);
+            let floor = self.rows.last().map_or(1, |row| u32::from(row.index) + 1);
+            if let Some(below) = below.filter(|below| *below >= floor)
+                && width - size(&below) >= over
+            {
+                self.row_count = u16::try_from(below).unwrap_or(self.row_count);
+                return true;
+            }
+            let Some(row) = self.rows.pop() else {
+                return false;
+            };
             let count = std::mem::replace(&mut self.row_count, row.index);
             // The row, and whatever its two counts' varints shrink by.
             let freed = size(&row) + size(&count) - size(&self.row_count)
@@ -177,7 +191,6 @@ impl Window {
             }
             over -= freed;
         }
-        false
     }
 
     fn validate(&self) -> Result<(), Fatal> {

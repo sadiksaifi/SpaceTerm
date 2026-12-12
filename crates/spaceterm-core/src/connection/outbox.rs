@@ -669,11 +669,15 @@ impl Outbox {
                 Taken::Frame(frame, priority) => return Some((frame, priority)),
                 Taken::Skip => continue,
                 Taken::Recheck(id, frames, mut recheck) => {
-                    let frames = preview::rechecked(id, frames, &mut recheck);
+                    // A carrier's writer checks right before each offer of the first frame
+                    // instead, until the carrier accepts it.
+                    let replaced = match carrier {
+                        true => None,
+                        false => recheck().map(|body| preview::replacement(id, body)),
+                    };
                     let mut state = self.lock();
-                    // A carrier may refuse the first frame; until it accepts one, the check runs
-                    // again before each retry.
-                    let taken = state.resume_preview(id, frames, carrier.then_some(recheck));
+                    let taken =
+                        state.resume_preview(id, frames, replaced, carrier.then_some(recheck));
                     state.took(&taken, carrier);
                     match taken {
                         Some(Taken::Frame(frame, priority)) => return Some((frame, priority)),

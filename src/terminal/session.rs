@@ -2156,6 +2156,8 @@ impl TerminalWorker {
             read_error,
             self.native_pty.wait_for_exit(FINAL_CHILD_WAIT_TIMEOUT),
         );
+        // A preview reply waiting to be written must not send the last screen as live.
+        self.events.ending(&event);
         self.emulator.mark_metadata_stale();
         if !self.publish_screen_snapshot() || !self.publish_final_accessibility() {
             return false;

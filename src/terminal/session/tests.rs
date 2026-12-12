@@ -931,6 +931,73 @@ fn shell_exit_should_flush_a_pending_synchronized_output_transaction() {
     session.shutdown();
 }
 
+/// The final screen goes out before the session's end, and a preview fence already knows of the
+/// end while it does, so a waiting preview reply never sends that screen as live.
+#[test]
+fn a_preview_fence_knows_how_a_session_ended_before_its_final_screen_is_published() {
+    let (result, reader_steps, records) = start_scripted_session(ScriptedPtyOptions {
+        exit_code: 3,
+        ..ScriptedPtyOptions::default()
+    });
+    let (mut session, _events, _accessibility) = result.unwrap();
+    let fence = session.preview_fence();
+    let queue: Arc<std::sync::OnceLock<async_channel::Receiver<TerminalSessionEvent>>> =
+        Arc::default();
+    // Each event as the subscriber receives it, with what the fence said at that moment.
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let notifier: SubscriptionNotifier = {
+        let queue = Arc::clone(&queue);
+        let received = Arc::clone(&received);
+        Arc::new(move || {
+            let Some(queue) = queue.get() else {
+                return;
+            };
+            while let Ok(event) = queue.try_recv() {
+                received
+                    .lock()
+                    .unwrap()
+                    .push((event, fence.ended(), fence.exit().cloned()));
+            }
+        })
+    };
+    let subscription = session.subscribe_notifying(Some(notifier));
+    queue.set(subscription.events.clone()).unwrap();
+
+    // Held by synchronized output, the screen is published only once the shell exits.
+    reader_steps
+        .send(ReaderStep::Bytes(b"\x1b[?2026hfinal output".to_vec()))
+        .unwrap();
+    reader_steps.send(ReaderStep::Eof).unwrap();
+    records.wait_for("the worker to finish", |state| state.pty_drops == 1);
+
+    let received = received.lock().unwrap();
+    let final_screen = received
+        .iter()
+        .position(|(event, _, _)| {
+            matches!(event, TerminalSessionEvent::Screen(screen)
+                if screen_text(screen).contains("final output"))
+        })
+        .expect("the final screen");
+    assert!(
+        matches!(
+            received[final_screen + 1..],
+            [(
+                TerminalSessionEvent::Exited(TerminalSessionExit::ExitCode(3)),
+                _,
+                _
+            )]
+        ),
+        "the end still follows the final screen"
+    );
+    let (_, ended, exit) = &received[final_screen];
+    assert_eq!(
+        (*ended, exit.clone()),
+        (true, Some(TerminalSessionExit::ExitCode(3)))
+    );
+    drop(received);
+    session.shutdown();
+}
+
 /// A resize clears a prompt the shell redraws. The session publishes the resized screen only once
 /// the shell has drawn the prompt again, so the prompt never blinks out while a Pane resizes.
 #[test]

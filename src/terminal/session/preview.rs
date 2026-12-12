@@ -44,7 +44,7 @@ impl PreviewFence {
     pub(crate) fn ended(&self) -> bool {
         self.events
             .upgrade()
-            .is_none_or(|events| TerminalEventPublisher(events).stopped())
+            .is_none_or(|events| TerminalEventPublisher(events).ended_for_previews())
     }
 
     /// How the session exited, once it said, even after its events are gone.

@@ -2107,7 +2107,8 @@ fn a_preview_window_cut_to_a_bound_keeps_its_width_and_top_rows() {
     assert!(!window.cut_to(bytes - 81 * 3), "not even the top row fits");
 }
 
-/// A cut that crosses 128 also shortens the varints of the row count and the rows' length.
+/// A cut that crosses 128 also shortens the varints of the row count and the rows' length, and
+/// drops only blank rows when that alone fits.
 #[test]
 fn a_preview_window_cut_below_128_rows_counts_the_shorter_varints() {
     let row = |index| Row {
@@ -2145,6 +2146,23 @@ fn a_preview_window_cut_below_128_rows_counts_the_shorter_varints() {
         assert!(cut.cut_to(widest(&kept)), "{} rows", populated.len());
         assert_eq!(cut, kept, "{} rows", populated.len());
     }
+
+    // A window one byte over whose last row is blank fits by dropping blank rows to 127, and
+    // keeps every stored row.
+    let window = preview::Window {
+        row_count: 128,
+        rows: vec![row(0), row(100)],
+        ..preview_window()
+    };
+    let mut cut = window.clone();
+    assert!(cut.cut_to(widest(&window) - 1));
+    assert_eq!(
+        cut,
+        preview::Window {
+            row_count: 127,
+            ..window
+        }
+    );
 }
 
 #[test]

@@ -53,6 +53,8 @@ pub(super) struct EventState {
     /// How the session exited, apart from the rest, so a preview fence can keep it after the
     /// session's events are gone.
     exit: Arc<std::sync::OnceLock<TerminalSessionExit>>,
+    /// The worker saw the session end and still publishes its last screen before the end.
+    ending: bool,
     pub(super) stopped: bool,
     pub(super) line: LineState,
     client_effects: std::collections::VecDeque<ClientEffectRequest>,
@@ -70,6 +72,7 @@ impl From<async_channel::Sender<TerminalSessionEvent>> for TerminalEventPublishe
             preview_pending: false,
             finished: None,
             exit: Arc::default(),
+            ending: false,
             stopped: false,
             line: LineState::default(),
             client_effects: std::collections::VecDeque::new(),
@@ -146,10 +149,22 @@ impl TerminalEventPublisher {
             .is_closed()
     }
 
-    /// The session ended, or its worker stopped.
-    pub(super) fn stopped(&self) -> bool {
+    /// Whether previews treat the session as ended: it ended, its worker stopped, or the worker
+    /// saw it end and has yet to say so.
+    pub(super) fn ended_for_previews(&self) -> bool {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        state.stopped || state.finished.is_some()
+        state.ending || state.stopped || state.finished.is_some()
+    }
+
+    /// The worker saw the session end with `end`, an `Exited` or `Failed` event it publishes
+    /// after the last screen. Previews learn of it now; subscribers still receive the events in
+    /// their order.
+    pub(super) fn ending(&self, end: &TerminalSessionEvent) {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        state.ending = true;
+        if let TerminalSessionEvent::Exited(exit) = end {
+            let _ = state.exit.set(exit.clone());
+        }
     }
 
     /// How the session exits, once it said.
