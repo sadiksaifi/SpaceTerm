@@ -892,28 +892,45 @@ mod tests {
         }
     }
 
-    /// A carrier that, while it takes its first frame other than L0, revokes the connection from
-    /// another thread and gives the revocation time to finish.
-    struct RevokingGate {
+    /// A carrier that refuses bulk frames until opened, keeps the frames it accepts, and records
+    /// whether the outbox lock was held each time it accepted one.
+    struct LockProbe {
         outbox: Outbox,
-        revoker: Option<std::thread::JoinHandle<()>>,
-        /// Whether the revocation finished before this carrier accepted the frame.
-        accepted_after_revocation: bool,
+        open: bool,
+        unlocked: usize,
         accepted: Vec<Vec<u8>>,
         bell: UnixStream,
     }
 
-    impl Carrier for RevokingGate {
+    impl LockProbe {
+        fn new(outbox: &Outbox) -> (Self, UnixStream) {
+            let (bell, peer) = UnixStream::pair().unwrap();
+            let probe = Self {
+                outbox: outbox.clone(),
+                open: true,
+                unlocked: 0,
+                accepted: Vec::new(),
+                bell,
+            };
+            (probe, peer)
+        }
+
+        fn messages(&self) -> Vec<crate::protocol::CoreMessage> {
+            let mut assembler = crate::protocol::frame::Assembler::default();
+            self.accepted
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect()
+        }
+    }
+
+    impl Carrier for LockProbe {
         fn offer(&mut self, frame: &[u8], priority: Priority) -> Result<Offer, CarrierError> {
-            if priority != Priority::L0 && self.revoker.is_none() {
-                let (revoked, done) = mpsc::channel();
-                let outbox = self.outbox.clone();
-                self.revoker = Some(std::thread::spawn(move || {
-                    outbox.goodbye(Fatal::Revoked).unwrap();
-                    let _ = revoked.send(());
-                }));
-                self.accepted_after_revocation =
-                    done.recv_timeout(Duration::from_millis(500)).is_ok();
+            if priority == Priority::L2 && !self.open {
+                return Ok(Offer::Full);
+            }
+            if !self.outbox.locked() {
+                self.unlocked += 1;
             }
             self.accepted.push(frame.to_vec());
             Ok(Offer::Accepted)
@@ -939,67 +956,172 @@ mod tests {
         fn close(&mut self) {}
     }
 
-    /// A revocation while the carrier takes a normal or bulk frame waits until it took it, so the
-    /// carrier never accepts a frame after a revocation. The frame goes out before the goodbye,
-    /// and nothing after it but the goodbye.
+    /// Writes everything `outbox` has for `carrier`, as the I/O thread does.
+    fn write_all(carrier: &mut LockProbe, outbox: &Outbox, held: &mut Vec<(Vec<u8>, Priority)>) {
+        let mut writer = PreviewWriter { carrier, outbox };
+        write(&mut writer, held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .unwrap();
+    }
+
+    /// The carrier takes every frame, of every level, under the outbox lock, so a revocation
+    /// comes either before an offer, which then drops the frame, or after the carrier took it.
+    /// A frame taken before the revocation goes out before the goodbye, and nothing else after.
     #[test]
-    fn a_revocation_while_the_carrier_takes_a_frame_follows_it() {
-        use crate::connection::outbox::tests::scrollback_page;
+    fn the_carrier_takes_every_frame_under_the_outbox_lock() {
+        use crate::connection::outbox::tests::{preview_body, scrollback_page};
         use crate::pane::Refusal;
-        use crate::protocol::{CoreMessage, RequestId, frame::Assembler};
-        for bulk in [false, true] {
+        use crate::protocol::{CoreMessage, RequestId};
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Kind {
+            Normal,
+            Page,
+            Preview,
+        }
+        for kind in [Kind::Normal, Kind::Page, Kind::Preview] {
             let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
             let id = RequestId(1);
             outbox.begin(id).unwrap();
-            match bulk {
-                true => outbox.reply(id, scrollback_page(4)).unwrap(),
-                false => outbox.reply(id, Err(Refusal::Stale)).unwrap(),
+            match kind {
+                Kind::Normal => outbox.reply(id, Err(Refusal::Stale)).unwrap(),
+                Kind::Page => outbox.reply(id, scrollback_page(4)).unwrap(),
+                Kind::Preview => outbox.preview_reply(id).unwrap().send(preview_body(4)),
             }
-            let (bell, _peer) = UnixStream::pair().unwrap();
-            let mut carrier = RevokingGate {
-                outbox: outbox.clone(),
-                revoker: None,
-                accepted_after_revocation: false,
-                accepted: Vec::new(),
-                bell,
-            };
+            let (mut carrier, _peer) = LockProbe::new(&outbox);
             let (frame, level) = outbox.next_carrier_frame(Priority::L2).unwrap();
-            assert_eq!(level, if bulk { Priority::L2 } else { Priority::L1 });
+            assert_eq!(level == Priority::L1, kind == Kind::Normal);
             assert_eq!(
                 outbox.offer(&mut carrier, &frame, level).unwrap(),
                 Offer::Accepted
             );
-            carrier.revoker.take().unwrap().join().unwrap();
-            assert!(
-                !carrier.accepted_after_revocation,
-                "bulk: {bulk}: the carrier accepted a frame after the revocation"
-            );
-            let mut writer = PreviewWriter {
-                carrier: &mut carrier,
-                outbox: &outbox,
-            };
-            write(&mut writer, &mut Vec::new(), |lowest| {
-                outbox.next_carrier_frame(lowest)
-            })
-            .unwrap();
+            outbox.goodbye(Fatal::Revoked).unwrap();
+            write_all(&mut carrier, &outbox, &mut Vec::new());
 
-            let mut assembler = Assembler::default();
-            let messages: Vec<_> = carrier
-                .accepted
-                .iter()
-                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
-                .collect();
-            match bulk {
-                true => assert_eq!(carrier.accepted.len(), 2, "the first frame and the goodbye"),
-                false => assert!(
+            assert_eq!(
+                carrier.unlocked, 0,
+                "{kind:?}: a frame taken without the lock"
+            );
+            assert_eq!(
+                carrier.accepted.len(),
+                2,
+                "{kind:?}: the first frame and the goodbye"
+            );
+            let messages = carrier.messages();
+            match kind {
+                Kind::Normal => assert!(
                     matches!(&messages[..], [CoreMessage::Reply(reply), CoreMessage::Goodbye(Fatal::Revoked)]
                         if reply.id == id && matches!(reply.result, Err(Refusal::Stale))),
                     "{messages:?}"
                 ),
+                _ => assert!(
+                    matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
+                    "{kind:?}: {messages:?}"
+                ),
             }
+        }
+    }
+
+    /// A revocation after another goodbye, such as `Stalled` while the writer holds the last
+    /// frame of a reply the carrier refused, still drops that frame. The connection gets one
+    /// goodbye: `Revoked` replaces the other while it waits, and otherwise the other stays.
+    #[test]
+    fn a_revocation_after_another_goodbye_still_drops_a_held_frame() {
+        use crate::connection::outbox::tests::scrollback_page;
+        use crate::protocol::{CoreMessage, RequestId};
+        for taken in [false, true] {
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            outbox.reply(id, scrollback_page(4)).unwrap();
+            let (mut carrier, _peer) = LockProbe::new(&outbox);
+            // Every frame but the last leaves; the carrier refuses the last, which the writer
+            // holds.
+            let mut frames = Vec::new();
+            while let Some((frame, level)) = outbox.next_carrier_frame(Priority::L2) {
+                frames.push((frame, level));
+                if frames.len() > 1 {
+                    let (frame, level) = frames.remove(0);
+                    outbox.offer(&mut carrier, &frame, level).unwrap();
+                }
+            }
+            let (last, level) = frames.pop().unwrap();
+            assert!(carrier.accepted.len() > 1, "a reply of several frames");
+            carrier.open = false;
+            assert_eq!(
+                outbox.offer(&mut carrier, &last, level).unwrap(),
+                Offer::Full
+            );
+            let mut held = vec![(last, level)];
+
+            outbox.goodbye(Fatal::Stalled).unwrap();
+            if taken {
+                // The writer takes the goodbye, which leaves before the held frame.
+                write_all(&mut carrier, &outbox, &mut held);
+            }
+            let revoked = outbox.goodbye(Fatal::Revoked);
+            carrier.open = true;
+            write_all(&mut carrier, &outbox, &mut held);
+
+            assert!(held.is_empty());
+            let messages = carrier.messages();
+            let goodbye = if taken {
+                Fatal::Stalled
+            } else {
+                Fatal::Revoked
+            };
             assert!(
-                matches!(messages.last(), Some(CoreMessage::Goodbye(Fatal::Revoked))),
-                "bulk: {bulk}: {messages:?}"
+                matches!(&messages[..], [CoreMessage::Goodbye(fatal)] if *fatal == goodbye),
+                "taken: {taken}: {messages:?}"
+            );
+            assert_eq!(revoked.is_ok(), !taken);
+        }
+    }
+
+    /// End All Sessions after a revocation, while the carrier may still hold bytes of a preview,
+    /// leaves the revocation's close as it is: the goodbye still leaves, and no other frame.
+    #[test]
+    fn an_end_all_clear_after_a_revocation_keeps_its_goodbye() {
+        use crate::connection::outbox::tests::{preview_body, scrollback_page};
+        use crate::protocol::{CoreMessage, RequestId};
+        for whole in [true, false] {
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            // A preview the carrier took whole, or only the first frame of.
+            outbox.preview_reply(id).unwrap().send_rechecked(
+                if whole {
+                    preview_body(1)
+                } else {
+                    preview_body(4)
+                },
+                || None,
+            );
+            let (mut carrier, _peer) = LockProbe::new(&outbox);
+            let (frame, level) = outbox.next_carrier_frame(Priority::L2).unwrap();
+            assert_eq!(
+                outbox.offer(&mut carrier, &frame, level).unwrap(),
+                Offer::Accepted
+            );
+            let other = RequestId(2);
+            outbox.begin(other).unwrap();
+            outbox.reply(other, scrollback_page(1)).unwrap();
+
+            outbox.goodbye(Fatal::Revoked).unwrap();
+            outbox.discard_previews();
+
+            assert!(!outbox.aborted(), "whole: {whole}");
+            write_all(&mut carrier, &outbox, &mut Vec::new());
+            let messages = carrier.messages();
+            let goodbye = messages.last();
+            assert!(
+                matches!(goodbye, Some(CoreMessage::Goodbye(Fatal::Revoked))),
+                "whole: {whole}: {messages:?}"
+            );
+            assert_eq!(
+                carrier.accepted.len(),
+                2,
+                "the preview's first frame and the goodbye"
             );
         }
     }

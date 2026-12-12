@@ -143,8 +143,11 @@ struct State {
     /// A partially sent preview cannot be replaced by a refusal on the same stream.
     aborted: bool,
     /// The peer's access was revoked: it receives nothing more but L0 frames and the goodbye,
-    /// not even a frame the writer took before.
+    /// not even a frame the writer took before. Set even when another close came first.
     revoked: bool,
+    /// The last frame of `l0` is a goodbye the writer has not taken yet. Nothing joins `l0` once
+    /// the connection is closing, so the goodbye stays last until it is taken.
+    goodbye: bool,
     inventory: Option<Frames>,
     inventory_queued: bool,
     update_facts: Option<Frames>,
@@ -212,6 +215,15 @@ impl Outbox {
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
         self.shared.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether some thread holds the outbox lock, for a test carrier to see that it runs under it.
+    #[cfg(test)]
+    pub(crate) fn locked(&self) -> bool {
+        matches!(
+            self.shared.state.try_lock(),
+            Err(std::sync::TryLockError::WouldBlock)
+        )
     }
 
     fn with<T>(
@@ -395,13 +407,27 @@ impl Outbox {
     /// Queues the final message. Afterwards only L0 frames already queued and this one are
     /// written, and producers receive `Closed`. A frame the writer already took still goes out,
     /// except after `Revoked`.
+    ///
+    /// A connection gets one goodbye. `Revoked` still takes effect when another close came first:
+    /// it replaces that goodbye while the writer has not taken it, and otherwise returns `Closed`
+    /// with only the frames already queued at L0 left to write.
     pub fn goodbye(&self, fatal: Fatal) -> Result<(), OutboxError> {
         let frames = encode(&CoreMessage::Goodbye(fatal))?;
         self.with(|state| {
-            state.open()?;
+            let revoked = fatal == Fatal::Revoked;
+            if state.closing && revoked {
+                state.revoked = true;
+                if !state.goodbye || state.aborted || frames.len() != 1 {
+                    return Err(OutboxError::Closed);
+                }
+                state.l0.pop_back();
+            } else {
+                state.open()?;
+            }
             state.l0.extend(frames);
+            state.goodbye = true;
             state.closing = true;
-            state.revoked = fatal == Fatal::Revoked;
+            state.revoked = revoked;
             Ok(())
         })
     }
@@ -815,6 +841,7 @@ impl State {
         if !self.closing {
             if let Ok(frames) = encode(&CoreMessage::Goodbye(Fatal::Stalled)) {
                 self.l0.extend(frames);
+                self.goodbye = true;
             }
             self.closing = true;
         }
@@ -861,6 +888,7 @@ impl State {
     fn take(&mut self, lowest: Priority) -> Option<Taken> {
         if let Some(frame) = self.l0.pop_front() {
             self.l0_bytes = self.l0_bytes.saturating_sub(frame.len());
+            self.goodbye &= !self.l0.is_empty();
             return Some(Taken::Frame(frame, Priority::L0));
         }
         if self.closing {

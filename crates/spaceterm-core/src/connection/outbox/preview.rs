@@ -252,9 +252,11 @@ impl Outbox {
             let previews = std::mem::take(&mut state.previews);
             // A held first frame the carrier has not accepted is dropped, and its read settled.
             let held = state.drop_unaccepted();
-            if state.writing_preview || state.buffered_preview {
+            if (state.writing_preview || state.buffered_preview) && !state.revoked {
                 // A partial bulk message must never be completed after the clear. There is no
                 // frame that can replace its suffix, so the connection ends without draining.
+                // After a revocation nothing but L0 is written anymore, so the preview is never
+                // completed and the connection keeps its goodbye.
                 state.aborted = true;
                 state.closing = true;
                 state.l2_rest.clear();
