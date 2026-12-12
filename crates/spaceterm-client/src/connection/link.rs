@@ -152,8 +152,18 @@ struct InFlight {
 
 #[derive(Default)]
 struct ReplySlot {
-    value: Mutex<Option<Result<ReplyBody, RequestError>>>,
+    value: Mutex<Settled>,
     ready: Condvar,
+}
+
+#[derive(Default)]
+struct Settled {
+    /// The reply, until its caller takes it.
+    reply: Option<Result<ReplyBody, RequestError>>,
+    /// The caller let the reply go, so it is dropped when it arrives.
+    discarded: bool,
+    /// The reply arrived, or the link ended.
+    done: bool,
 }
 
 /// Clones share one connection.
@@ -892,7 +902,7 @@ impl State {
                 break id;
             }
         };
-        let expected = preview::Expected::of(&operation);
+        let expected = preview::Expected::of(&operation, self.selected_work());
         let message = ClientMessage::Request(Box::new(Request { id, operation }));
         message.validate().map_err(|_| LinkError::OutOfBounds)?;
         let wire = encode_client(&message).map_err(|_| LinkError::OutOfBounds)?;
@@ -957,15 +967,25 @@ impl Waiter {
     fn complete(self, result: Result<ReplyBody, RequestError>) {
         match self {
             Self::Slot(slot) => {
-                *slot.value.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
+                let mut settled = slot.value.lock().unwrap_or_else(|e| e.into_inner());
+                settled.done = true;
+                let dropped = if settled.discarded {
+                    Some(result)
+                } else {
+                    settled.reply = Some(result);
+                    None
+                };
+                drop(settled);
                 slot.ready.notify_all();
+                drop(dropped);
             }
             Self::Callback(then) => then(result),
         }
     }
 }
 
-/// The reply to one request.
+/// The reply to one request. Dropping it, or [`PendingReply::discard`], drops the reply when it
+/// arrives.
 pub struct PendingReply {
     link: CoreLink,
     id: RequestId,
@@ -981,7 +1001,7 @@ impl PendingReply {
     pub fn wait(self) -> Result<ReplyBody, RequestError> {
         let mut value = self.slot.value.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(result) = value.take() {
+            if let Some(result) = value.reply.take() {
                 return result;
             }
             value = self
@@ -1003,7 +1023,7 @@ impl PendingReply {
     pub(crate) fn wait_until(&self, deadline: Instant) -> Option<Result<ReplyBody, RequestError>> {
         let mut value = self.slot.value.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            if let Some(result) = value.take() {
+            if let Some(result) = value.reply.take() {
                 return Some(result);
             }
             let remaining = deadline.checked_duration_since(Instant::now())?;
@@ -1022,7 +1042,20 @@ impl PendingReply {
             .value
             .lock()
             .unwrap_or_else(|e| e.into_inner())
+            .reply
             .take()
+    }
+
+    /// Lets the reply go: it is dropped when it arrives, or now if it already arrived. The
+    /// request stays in flight on the link until its reply arrives or the link ends, which the
+    /// returned handle tells without holding the reply.
+    pub fn discard(self) -> DiscardedReply {
+        let mut settled = self.slot.value.lock().unwrap_or_else(|e| e.into_inner());
+        settled.discarded = true;
+        let dropped = settled.reply.take();
+        drop(settled);
+        drop(dropped);
+        DiscardedReply { slot: self.slot }
     }
 
     /// Abandons a cancellable read. Its reply still arrives and is dropped.
@@ -1030,6 +1063,41 @@ impl PendingReply {
         let _ = self
             .link
             .send(&ClientMessage::Cancel(Cancel { id: self.id }), false);
+    }
+}
+
+/// A request whose reply its caller let go with [`PendingReply::discard`].
+pub struct DiscardedReply {
+    slot: Arc<ReplySlot>,
+}
+
+impl DiscardedReply {
+    /// Whether the reply arrived, or the link ended.
+    pub fn settled(&self) -> bool {
+        self.slot
+            .value
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .done
+    }
+
+    /// Waits up to `timeout` for the reply to arrive or the link to end. `false` when neither
+    /// happened.
+    pub fn wait_for(&self, timeout: std::time::Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        let mut settled = self.slot.value.lock().unwrap_or_else(|e| e.into_inner());
+        while !settled.done {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            settled = self
+                .slot
+                .ready
+                .wait_timeout(settled, remaining)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        true
     }
 }
 
@@ -1606,6 +1674,92 @@ mod tests {
             older.read_pane_preview_windows(targets.clone()),
             Err(LinkError::Unsupported)
         ));
+    }
+
+    /// An ended session's cause answers a request sent at work 3.4 or later, and breaks the
+    /// protocol on an older connection, which never carries it.
+    #[test]
+    fn an_ended_cause_answers_only_a_work_3_4_preview_request() {
+        use crate::pane::SessionEnd;
+        use crate::protocol::preview::{Anchor, PaneWindow, Target, WindowState};
+        use crate::protocol::version::ProtocolVersion;
+
+        let now = Instant::now();
+        let target = Target {
+            pane: [1; 32],
+            anchor: Anchor::TopLeft,
+            columns: 40,
+            rows: 10,
+            known: None,
+        };
+        let ended = PaneWindow {
+            pane: [1; 32],
+            state: WindowState::EndedWithCause {
+                session: Some([9; 32]),
+                cause: Some(SessionEnd::Exited { code: 1 }),
+            },
+        };
+        let reply_at = |minor| {
+            let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+            link.select_work(ProtocolVersion { major: 3, minor });
+            let pending = link.read_pane_preview_windows(vec![target]).unwrap();
+            let wire = encode_core(&CoreMessage::Reply(Box::new(Reply {
+                id: pending.id(),
+                result: Ok(ReplyBody::PanePreviewWindows(vec![ended.clone()])),
+            })))
+            .unwrap();
+            wire.frames
+                .iter()
+                .try_for_each(|bytes| link.receive(RawFrame::parse(bytes).unwrap(), now))
+        };
+        assert_eq!(reply_at(4), Ok(()));
+        assert_eq!(reply_at(3), Err(LinkError::Violation));
+    }
+
+    /// A reply its caller let go is dropped when it arrives, and the handle still tells when
+    /// the request settled.
+    #[test]
+    fn a_discarded_reply_is_dropped_when_it_arrives() {
+        let now = Instant::now();
+        let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+        link.select_work(crate::protocol::version::WORK);
+        let answer = |id| {
+            let wire = encode_core(&CoreMessage::Reply(Box::new(Reply {
+                id,
+                result: Ok(ReplyBody::Sessions(vec![[1; 32]])),
+            })))
+            .unwrap();
+            for bytes in &wire.frames {
+                link.receive(RawFrame::parse(bytes).unwrap(), now).unwrap();
+            }
+        };
+        let held =
+            |discarded: &DiscardedReply| discarded.slot.value.lock().unwrap().reply.is_some();
+
+        let pending = link.request(Operation::Sessions { fence: false }).unwrap();
+        let id = pending.id();
+        let discarded = pending.discard();
+        assert!(!discarded.settled());
+        assert!(!discarded.wait_for(std::time::Duration::ZERO));
+        answer(id);
+        assert!(discarded.wait_for(std::time::Duration::ZERO));
+        assert!(!held(&discarded), "the late reply is dropped on arrival");
+
+        // A reply that already arrived goes when its caller lets it go.
+        let pending = link.request(Operation::Sessions { fence: false }).unwrap();
+        answer(pending.id());
+        let discarded = pending.discard();
+        assert!(discarded.settled());
+        assert!(!held(&discarded));
+
+        // The link ending settles a request it never answered.
+        let discarded = link
+            .request(Operation::Sessions { fence: false })
+            .unwrap()
+            .discard();
+        link.close();
+        assert!(discarded.settled());
+        assert!(!held(&discarded));
     }
     #[test]
     fn transfer_progress_reaches_only_the_follower_of_its_transfer_until_it_unfollows() {

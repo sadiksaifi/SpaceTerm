@@ -1,4 +1,5 @@
 //! Bounded, channel-free windows onto a Pane's visible terminal text. Work 3.3 and later only.
+//! Work 3.4 adds why a Pane's session ended.
 //!
 //! The client names the columns and rows it wants for each Pane. SpaceTerm Core sends up to that
 //! much, never more than the session's grid, and within its own operating limits, which are
@@ -9,7 +10,8 @@ use super::message::check;
 use super::screen::{Cells, Colors, Row, StyleRef, flags};
 use super::{Fatal, limits};
 use crate::hierarchy::Id;
-use crate::pane::{MAX_COLUMNS, MAX_ROWS};
+use crate::pane::{MAX_COLUMNS, MAX_ROWS, SessionEnd};
+use crate::version::{self, ProtocolVersion};
 use serde::{Deserialize, Serialize};
 
 /// Most Panes one request reads.
@@ -55,16 +57,38 @@ pub enum WindowState {
         session: Id,
         capture: Capture,
     },
-    /// The session ended. Its output is never sent (ADR 0053).
+    /// The session ended. Its output is never sent (ADR 0053). Below work 3.4 only: later
+    /// connections receive [`WindowState::EndedWithCause`] instead.
     Ended {
         session: Option<Id>,
     },
+    /// The session ended, and why, as `Restored::session_ended` says it. `cause` is `None` when
+    /// this SpaceTerm Core did not see why, such as for a shell that exited with code 0, whose
+    /// Pane closes. Its output is never sent (ADR 0053). Work 3.4 and later only.
+    EndedWithCause {
+        session: Option<Id>,
+        cause: Option<SessionEnd>,
+    },
+}
+
+impl WindowState {
+    /// The state as a connection at `selected` has it: below work 3.4 an ended session's cause
+    /// is left out.
+    pub fn at(self, selected: ProtocolVersion) -> Self {
+        match self {
+            Self::EndedWithCause { session, .. } if !version::ended_causes(selected) => {
+                Self::Ended { session }
+            }
+            state => state,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Capture {
     /// No screen this time: another read of the session is waiting, the screen stayed held past
-    /// the read's deadline, or the reply had no room left. Ask again later.
+    /// the read's deadline, the reply had no room left, or another Pane's session in the reply
+    /// ended while the reply waited to be written. Ask again later.
     Unavailable,
     /// The screen still has the stamp the request named in [`Target::known`].
     Unchanged,
@@ -133,6 +157,28 @@ impl Window {
         postcard::from_bytes(bytes).ok()
     }
 
+    /// Drops the window's bottom rows until it encodes to at most `bytes` with any stamp. It
+    /// keeps its width. `false` when not even its top row fits.
+    pub fn cut_to(&mut self, bytes: usize) -> bool {
+        let stamp = std::mem::replace(&mut self.stamp, Stamp(u64::MAX));
+        let whole = size(&*self);
+        self.stamp = stamp;
+        let Some(mut over) = whole.checked_sub(bytes).filter(|over| *over > 0) else {
+            return true;
+        };
+        // Fewer rows only shorten the counts before them, so each row frees at least its own
+        // encoding.
+        while let Some(row) = self.rows.pop() {
+            self.row_count = row.index;
+            let freed = size(&row);
+            if freed >= over {
+                return self.row_count > 0;
+            }
+            over -= freed;
+        }
+        false
+    }
+
     fn validate(&self) -> Result<(), Fatal> {
         check((1..=MAX_COLUMNS).contains(&self.source_columns))?;
         check((1..=MAX_ROWS).contains(&self.source_rows))?;
@@ -165,4 +211,9 @@ impl Window {
         }
         Ok(())
     }
+}
+
+/// The encoded length of `value`, as a reply carries it.
+fn size(value: &impl Serialize) -> usize {
+    postcard::experimental::serialized_size(value).unwrap_or(usize::MAX)
 }

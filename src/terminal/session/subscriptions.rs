@@ -50,6 +50,9 @@ pub(super) struct EventState {
     screen: Option<Arc<ScreenSnapshot>>,
     preview_pending: bool,
     finished: Option<Result<TerminalSessionExit, TerminalSessionFailure>>,
+    /// How the session exited, apart from the rest, so a preview fence can keep it after the
+    /// session's events are gone.
+    exit: Arc<std::sync::OnceLock<TerminalSessionExit>>,
     pub(super) stopped: bool,
     pub(super) line: LineState,
     client_effects: std::collections::VecDeque<ClientEffectRequest>,
@@ -66,6 +69,7 @@ impl From<async_channel::Sender<TerminalSessionEvent>> for TerminalEventPublishe
             screen: None,
             preview_pending: false,
             finished: None,
+            exit: Arc::default(),
             stopped: false,
             line: LineState::default(),
             client_effects: std::collections::VecDeque::new(),
@@ -148,6 +152,17 @@ impl TerminalEventPublisher {
         state.stopped || state.finished.is_some()
     }
 
+    /// How the session exits, once it said.
+    pub(super) fn exit(&self) -> Arc<std::sync::OnceLock<TerminalSessionExit>> {
+        Arc::clone(
+            &self
+                .0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .exit,
+        )
+    }
+
     pub(super) fn close(&self) {
         let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
         state.stopped = true;
@@ -224,6 +239,7 @@ impl EventState {
             TerminalSessionEvent::Screen(screen) => self.screen = Some(Arc::clone(screen)),
             TerminalSessionEvent::Exited(exit) => {
                 stop(&mut self.line);
+                let _ = self.exit.set(exit.clone());
                 self.finished = Some(Ok(exit.clone()));
             }
             TerminalSessionEvent::Failed(failure) => {

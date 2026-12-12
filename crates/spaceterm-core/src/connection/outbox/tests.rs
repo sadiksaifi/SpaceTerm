@@ -457,13 +457,13 @@ fn preview_body(rows: u16) -> Result<ReplyBody, Refusal> {
     }]))
 }
 
-/// A preview reply that doesn't fit the room other bulk replies leave is refused with
-/// `Capacity`, and the connection keeps the replies it already queued.
+/// Scrollback pages that fill the bulk queue leave a preview reply its own room: the preview
+/// is queued, not refused, and every reply goes out in order.
 #[test]
-fn a_preview_reply_that_does_not_fit_the_bulk_queue_is_refused() {
+fn scrollback_pages_that_fill_the_bulk_queue_leave_a_preview_its_room() {
     let (outbox, _) = fresh();
     // The writer is blocked: nothing is taken while three Scrollback pages of about 10.5 MiB
-    // leave less room than the preview needs.
+    // leave less of the bulk queue than the preview takes.
     for id in 0..3 {
         outbox.begin(RequestId(id)).unwrap();
         outbox.reply(RequestId(id), scrollback_page(330)).unwrap();
@@ -474,32 +474,23 @@ fn a_preview_reply_that_does_not_fit_the_bulk_queue_is_refused() {
         .preview_reply(preview)
         .unwrap()
         .send(preview_body(32));
-    assert!(
-        !outbox.is_closing(),
-        "a preview never stalls the connection"
-    );
+    assert!(!outbox.is_closing());
     let messages = drain(&outbox);
-    assert_eq!(messages.len(), 4, "the Scrollback pages are still sent");
-    assert!(
-        matches!(&messages[0], CoreMessage::Reply(reply)
-            if reply.id == preview && matches!(reply.result, Err(Refusal::Capacity))),
-        "{:?}",
-        messages[0]
-    );
-    // Once the queue drains, the client reads again.
-    let again = RequestId(4);
-    outbox.begin(again).unwrap();
-    outbox.preview_reply(again).unwrap().send(preview_body(32));
-    assert!(matches!(
-        drain(&outbox).as_slice(),
-        [CoreMessage::Reply(reply)] if reply.id == again && reply.result.is_ok()
-    ));
+    assert_eq!(messages.len(), 4);
+    for (message, id) in messages.iter().zip(0..) {
+        assert!(
+            matches!(message, CoreMessage::Reply(reply)
+                if reply.id == RequestId(id) && reply.result.is_ok()),
+            "{message:?}"
+        );
+    }
+    assert!(!outbox.owes_replies());
 }
 
-/// A preview queued first never makes a later reply that would otherwise fit close the
-/// connection: the reply takes the preview's room and the preview is refused with `Capacity`.
+/// A queued preview takes none of the room other bulk replies have: pages that fit the queue
+/// without it still fit with it, and the preview still goes out.
 #[test]
-fn a_reply_takes_the_room_of_a_queued_preview() {
+fn a_queued_preview_takes_no_room_from_later_bulk_replies() {
     let (outbox, _) = fresh();
     let preview = RequestId(0);
     outbox.begin(preview).unwrap();
@@ -516,20 +507,96 @@ fn a_reply_takes_the_room_of_a_queued_preview() {
     assert!(!outbox.is_closing(), "the preview made a reply stall");
     let messages = drain(&outbox);
     assert_eq!(messages.len(), 4);
-    assert!(
-        matches!(&messages[0], CoreMessage::Reply(reply)
-            if reply.id == preview && matches!(reply.result, Err(Refusal::Capacity))),
-        "{:?}",
-        messages[0]
-    );
-    for (message, id) in messages[1..].iter().zip(1..) {
+    for (message, id) in messages.iter().zip(0..) {
         assert!(
             matches!(message, CoreMessage::Reply(reply)
                 if reply.id == RequestId(id) && reply.result.is_ok()),
             "{message:?}"
         );
     }
-    // The refused preview's id left flight with its refusal.
+    assert!(!outbox.owes_replies());
+}
+
+/// A queued preview reply is checked again on the I/O thread just before its first frame is
+/// taken for writing, outside the outbox lock, and a body the check returns goes out instead.
+#[test]
+fn a_queued_preview_is_checked_again_just_before_it_is_written() {
+    use std::sync::atomic::AtomicBool;
+    let ended = |id| -> Result<ReplyBody, Refusal> {
+        Ok(ReplyBody::PanePreviewWindows(vec![
+            crate::protocol::preview::PaneWindow {
+                pane: [id; 32],
+                state: crate::protocol::preview::WindowState::EndedWithCause {
+                    session: Some([2; 32]),
+                    cause: None,
+                },
+            },
+        ]))
+    };
+    let (outbox, _) = fresh();
+    outbox.begin(RequestId(0)).unwrap();
+    outbox.reply(RequestId(0), scrollback_page(1)).unwrap();
+    let checked = Arc::new(AtomicBool::new(false));
+    for (id, replace) in [(1, true), (2, false)] {
+        outbox.begin(RequestId(id)).unwrap();
+        let checked = Arc::clone(&checked);
+        let inside = outbox.clone();
+        outbox
+            .preview_reply(RequestId(id))
+            .unwrap()
+            .send_rechecked(preview_body(1), move || {
+                // The outbox lock is free while the check runs.
+                drop(inside.lock());
+                checked.store(true, Ordering::Relaxed);
+                replace.then(|| ended(id as u8).unwrap())
+            });
+    }
+    assert!(
+        !checked.load(Ordering::Relaxed),
+        "nothing is checked while queued"
+    );
+    let messages = drain(&outbox);
+    assert!(checked.load(Ordering::Relaxed));
+    let bodies: Vec<_> = messages
+        .iter()
+        .map(|message| match message {
+            CoreMessage::Reply(reply) => (reply.id.0, reply.result.as_ref().ok().cloned()),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(bodies.len(), 3);
+    assert!(
+        matches!(bodies[1], (1, Some(ReplyBody::PanePreviewWindows(ref windows)))
+        if matches!(windows[0].state, crate::protocol::preview::WindowState::EndedWithCause { .. }))
+    );
+    assert!(
+        matches!(bodies[2], (2, Some(ReplyBody::PanePreviewWindows(ref windows)))
+        if matches!(windows[0].state, crate::protocol::preview::WindowState::Live { .. }))
+    );
+    assert!(!outbox.owes_replies());
+}
+
+/// End All Sessions while a queued preview is checked again settles it with `Stale`, and the
+/// preview is never written after.
+#[test]
+fn a_preview_settled_while_it_is_checked_again_is_never_written() {
+    let (outbox, _) = fresh();
+    outbox.begin(RequestId(0)).unwrap();
+    let inside = outbox.clone();
+    outbox
+        .preview_reply(RequestId(0))
+        .unwrap()
+        .send_rechecked(preview_body(1), move || {
+            inside.discard_previews();
+            None
+        });
+    let messages = drain(&outbox);
+    assert!(
+        matches!(&messages[..], [CoreMessage::Reply(reply)]
+            if reply.id == RequestId(0) && matches!(reply.result, Err(Refusal::Stale))),
+        "{messages:?}"
+    );
+    assert!(!outbox.is_closing());
     assert!(!outbox.owes_replies());
 }
 

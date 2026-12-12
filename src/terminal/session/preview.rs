@@ -21,24 +21,41 @@ pub(super) struct PreviewRead {
     pub(super) deadline: Instant,
 }
 
-/// Tells whether a Terminal Session has ended. A preview reply still waiting on other Panes
-/// checks it before it sends a screen it captured, because an ended session's output is never
-/// sent (ADR 0053). It holds the session's events weakly, so a waiting reply never keeps an
-/// ended session's last screen alive. A session whose events are gone has ended.
+/// Tells whether and how a Terminal Session has ended. A preview reply still waiting on other
+/// Panes, or to be written, checks it before it sends a screen it captured, because an ended
+/// session's output is never sent (ADR 0053). It holds the session's events weakly, so a waiting
+/// reply never keeps an ended session's last screen alive. A session whose events are gone has
+/// ended.
 #[derive(Clone)]
-pub(crate) struct PreviewFence(pub(super) std::sync::Weak<Mutex<subscriptions::EventState>>);
+pub(crate) struct PreviewFence {
+    events: std::sync::Weak<Mutex<subscriptions::EventState>>,
+    /// How the session exited, which outlives its events.
+    exit: Arc<std::sync::OnceLock<TerminalSessionExit>>,
+}
 
 impl PreviewFence {
+    pub(super) fn of(events: &TerminalEventPublisher) -> Self {
+        Self {
+            events: Arc::downgrade(&events.0),
+            exit: events.exit(),
+        }
+    }
+
     pub(crate) fn ended(&self) -> bool {
-        self.0
+        self.events
             .upgrade()
             .is_none_or(|events| TerminalEventPublisher(events).stopped())
+    }
+
+    /// How the session exited, once it said, even after its events are gone.
+    pub(crate) fn exit(&self) -> Option<&TerminalSessionExit> {
+        self.exit.get()
     }
 }
 
 impl TerminalRuntime {
     pub(crate) fn preview_fence(&self) -> PreviewFence {
-        PreviewFence(Arc::downgrade(&self.event_publisher.0))
+        PreviewFence::of(&self.event_publisher)
     }
 
     /// Reads up to `extent` of the active grid. `Capacity` when another read of this Terminal

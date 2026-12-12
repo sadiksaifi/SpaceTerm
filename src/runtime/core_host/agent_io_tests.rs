@@ -1177,14 +1177,15 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         vec![all(None), target(neighbor, 20, 3, None)],
     );
     write(&mut served, 5, vec![text("exit 7\r")]);
-    let ended = WindowState::Ended {
+    let ended = WindowState::EndedWithCause {
         session: Some(lease.session),
+        cause: Some(spaceterm_core::pane::SessionEnd::Exited { code: 7 }),
     };
     let until = Instant::now() + DEADLINE;
     loop {
         served.tick(Instant::now());
         let windows = read(&mut served, &agent, &link, vec![all(None)]);
-        if matches!(windows[0].state, WindowState::Ended { .. }) {
+        if matches!(windows[0].state, WindowState::EndedWithCause { .. }) {
             assert_eq!(windows[0].state, ended);
             break;
         }

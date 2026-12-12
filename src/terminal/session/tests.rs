@@ -6109,21 +6109,39 @@ fn only_a_run_the_pty_queued_is_a_submitted_line() {
     worker.finish();
 }
 
-/// A preview waiting on other Panes asks whether a session ended without keeping its events,
-/// and with them its last screen, alive.
+/// A preview waiting on other Panes asks whether and how a session ended without keeping its
+/// events, and with them its last screen, alive.
 #[test]
-fn a_preview_fence_holds_no_session_events() {
+fn a_preview_fence_tells_how_a_session_ended_and_holds_no_session_events() {
     let (events, _receiver) = async_channel::bounded(1);
     let publisher = TerminalEventPublisher::from(events);
-    let fence = PreviewFence(Arc::downgrade(&publisher.0));
+    let fence = PreviewFence::of(&publisher);
     assert!(!fence.ended());
     assert_eq!(Arc::strong_count(&publisher.0), 1);
+    assert_eq!(fence.exit(), None);
     publisher.close();
     assert!(fence.ended(), "a stopped session has ended");
+    assert_eq!(fence.exit(), None, "it stopped without saying how");
 
     let (events, _receiver) = async_channel::bounded(1);
     let publisher = TerminalEventPublisher::from(events);
-    let fence = PreviewFence(Arc::downgrade(&publisher.0));
+    let fence = PreviewFence::of(&publisher);
+    let _ = publisher.try_send(TerminalSessionEvent::Exited(TerminalSessionExit::ExitCode(
+        1,
+    )));
+    assert!(fence.ended());
+    assert_eq!(fence.exit(), Some(&TerminalSessionExit::ExitCode(1)));
+    assert_eq!(Arc::strong_count(&publisher.0), 1);
+    drop(publisher);
+    assert_eq!(
+        fence.exit(),
+        Some(&TerminalSessionExit::ExitCode(1)),
+        "how it exited outlives the session's events"
+    );
+
+    let (events, _receiver) = async_channel::bounded(1);
+    let publisher = TerminalEventPublisher::from(events);
+    let fence = PreviewFence::of(&publisher);
     drop(publisher);
     assert!(fence.ended(), "a session whose events are gone has ended");
 }
