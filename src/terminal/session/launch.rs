@@ -325,6 +325,7 @@ impl TerminalRuntime {
             command_tx.clone(),
             Arc::clone(&clipboard_authority),
             event_tx.receipt_activity(),
+            event_tx.pty_stop(),
         );
         let (accessibility_tx, accessibility_rx) = async_channel::bounded(1);
         let native_pty_close = NativePtyCloseHandle::default();

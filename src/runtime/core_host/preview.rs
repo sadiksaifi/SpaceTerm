@@ -11,28 +11,32 @@ use spaceterm_core::connection::outbox::{
 use spaceterm_core::connection::service::Dispatch;
 use spaceterm_core::connection::sync::SyncWorker;
 use spaceterm_core::hierarchy::Id;
-use spaceterm_core::pane::MAX_ROWS;
+use spaceterm_core::pane::{MAX_COLUMNS, SessionEnd};
 use spaceterm_core::protocol::limits::MAX_CELL_BYTES;
 use spaceterm_core::protocol::preview::{
     Anchor, Capture, MAX_WINDOW_PANES, PaneWindow, Stamp, Target, Window, WindowState,
 };
+use spaceterm_core::protocol::version::{self, ProtocolVersion};
 use spaceterm_core::protocol::{Refusal, ReplyBody, RequestId};
 use std::sync::{Arc, Mutex};
 
 // Operating limits, not protocol bounds: tune them after measuring.
-/// Most cells of one Pane's window. A wider window keeps its width and loses rows.
-const MAX_WINDOW_CELLS: usize = 32 * 1024;
+/// Most cells of one Pane's window. A wider window keeps its width and loses rows. It covers a
+/// card that shows a 1,400 by 1,600 point window at 7.5 points.
+const MAX_WINDOW_CELLS: usize = 72 * 1024;
 /// Encoded window bytes one reply carries, filled in request order.
 const REPLY_BUDGET: usize = 2 * 1024 * 1024;
-/// More than any window encodes to: its fields and colors, each row's header, and each cell as
-/// a run of its own with an inline style and the longest cell text. The first screen of a reply
-/// is sent even past [`REPLY_BUDGET`] when it is within this, so every read makes progress.
-const MAX_WINDOW_BYTES: usize =
-    2 * 1024 + MAX_ROWS as usize * 8 + MAX_WINDOW_CELLS * (MAX_CELL_BYTES + 32);
+/// Most bytes one window encodes to. A denser window loses rows from the bottom until it fits,
+/// so the first screen of a reply, which is sent even past [`REPLY_BUDGET`], always goes out.
+const MAX_WINDOW_BYTES: usize = 3 * 1024 * 1024;
+/// More than any window's fields and colors, and its widest row: each cell a run of its own with
+/// an inline style and the longest cell text. A window always keeps its top row.
+const MAX_ROW_WINDOW_BYTES: usize = 2 * 1024 + 8 + MAX_COLUMNS as usize * (MAX_CELL_BYTES + 32);
 /// What a reply holds besides its screens: each Pane's ID and state.
 const MAX_STATE_BYTES: usize = MAX_WINDOW_PANES * 128;
 const _: () = assert!(
-    REPLY_BUDGET <= MAX_WINDOW_BYTES
+    MAX_ROW_WINDOW_BYTES <= MAX_WINDOW_BYTES
+        && REPLY_BUDGET <= MAX_WINDOW_BYTES
         && MAX_WINDOW_BYTES + MAX_STATE_BYTES <= MAX_PREVIEW_REPLY_BYTES
 );
 
@@ -85,20 +89,46 @@ impl Answer {
     }
 
     /// An ended Terminal Session's output is never sent (ADR 0053), not even as `Unchanged`.
-    fn fenced(self, ended: bool) -> Self {
+    fn fenced(self, fence: Fenced) -> Self {
         match self {
             Self::Held { session }
             | Self::Screen { session, .. }
             | Self::Rejected { session }
-            | Self::State(WindowState::Live { session, .. })
-                if ended =>
-            {
-                Self::State(WindowState::Ended {
-                    session: Some(session),
-                })
-            }
+            | Self::State(WindowState::Live { session, .. }) => match fence {
+                Fenced::Running => self,
+                Fenced::Ended(cause) => Self::State(ended(session, cause)),
+            },
             answer => answer,
         }
+    }
+}
+
+/// What a live Pane's Terminal Session says when its answer is sent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Fenced {
+    Running,
+    /// Why, when this SpaceTerm Core saw it.
+    Ended(Option<SessionEnd>),
+}
+
+impl Fenced {
+    fn of(fence: Option<&PreviewFence>) -> Self {
+        match fence {
+            Some(fence) if fence.ended() => Self::Ended(cause(fence)),
+            _ => Self::Running,
+        }
+    }
+}
+
+/// Why the session behind `fence` ended, as a claim's `Restored::session_ended` would say.
+fn cause(fence: &PreviewFence) -> Option<SessionEnd> {
+    fence.exit().and_then(super::pane_host::kept_exit)
+}
+
+fn ended(session: Id, cause: Option<SessionEnd>) -> WindowState {
+    WindowState::EndedWithCause {
+        session: Some(session),
+        cause,
     }
 }
 
@@ -136,6 +166,8 @@ fn fit(answers: &mut [Answer], budget: usize) {
 /// A reply is owed even when some of the Panes' workers end before handling the read.
 struct Batch {
     reply: PreviewReply,
+    /// The work version the connection's admission selected.
+    work: ProtocolVersion,
     targets: Vec<Target>,
     answers: Mutex<Vec<Answer>>,
     /// Each live Pane's Terminal Session, which may end while the batch waits on another Pane.
@@ -149,39 +181,163 @@ impl Batch {
         fit(&mut answers, REPLY_BUDGET);
     }
 
-    fn result(self) -> Result<ReplyBody, Refusal> {
+    /// Sends the reply, and checks its sessions again until the carrier accepts its first frame,
+    /// so one that ended while the reply waited is never sent as live.
+    fn send(self) {
         let answers = self.answers.into_inner().unwrap_or_else(|e| e.into_inner());
         let fences = self.fences.into_inner().unwrap_or_else(|e| e.into_inner());
-        let ended = fences
+        let fenced = fences
             .iter()
-            .map(|fence| fence.as_ref().is_some_and(PreviewFence::ended))
+            .map(|fence| Fenced::of(fence.as_ref()))
             .collect::<Vec<_>>();
-        windows(self.targets, answers, &ended, REPLY_BUDGET).map(ReplyBody::PanePreviewWindows)
-    }
-
-    fn send(self) {
-        self.reply.clone().send(self.result());
+        let work = self.work;
+        match windows(self.targets, answers, &fenced, REPLY_BUDGET) {
+            Ok(windows) => {
+                let unsent = Unsent::of(&windows, fences, work);
+                self.reply.send_rechecked(
+                    Ok(ReplyBody::PanePreviewWindows(at(windows, work))),
+                    move || unsent.recheck(),
+                );
+            }
+            Err(refusal) => self.reply.send(Err(refusal)),
+        }
     }
 }
 
+fn at(windows: Vec<PaneWindow>, work: ProtocolVersion) -> Vec<PaneWindow> {
+    windows
+        .into_iter()
+        .map(|window| PaneWindow {
+            pane: window.pane,
+            state: window.state.at(work),
+        })
+        .collect()
+}
+
+/// A queued reply's states without its screens, so a session that ends before the reply is
+/// written is never sent as live.
+struct Unsent {
+    windows: Vec<PaneWindow>,
+    /// The fence of each Pane the reply sends as live, or, at work 3.4 and later, as ended
+    /// without a cause yet.
+    fences: Vec<Option<PreviewFence>>,
+    work: ProtocolVersion,
+}
+
+impl Unsent {
+    fn of(
+        windows: &[PaneWindow],
+        fences: Vec<Option<PreviewFence>>,
+        work: ProtocolVersion,
+    ) -> Self {
+        let fences = windows
+            .iter()
+            .zip(fences)
+            .map(|(window, fence)| {
+                fence.filter(|_| match window.state {
+                    WindowState::Live { .. } => true,
+                    WindowState::EndedWithCause { cause: None, .. } => version::ended_causes(work),
+                    _ => false,
+                })
+            })
+            .collect();
+        let windows = windows
+            .iter()
+            .map(|window| PaneWindow {
+                pane: window.pane,
+                state: match &window.state {
+                    WindowState::Live {
+                        session,
+                        capture: Capture::Screen(_),
+                    } => WindowState::Live {
+                        session: *session,
+                        capture: Capture::Unavailable,
+                    },
+                    state => state.clone(),
+                },
+            })
+            .collect();
+        Self {
+            windows,
+            fences,
+            work,
+        }
+    }
+
+    /// The reply to send instead, when a session it sends as live has ended, or one it sends as
+    /// ended has said why since. The outbox may ask again while the carrier refuses the reply's
+    /// first frame.
+    fn recheck(&self) -> Option<ReplyBody> {
+        let fenced = self
+            .fences
+            .iter()
+            .map(|fence| Fenced::of(fence.as_ref()))
+            .collect::<Vec<_>>();
+        if !fenced.iter().any(|fence| matches!(fence, Fenced::Ended(_))) {
+            return None;
+        }
+        amended(self.windows.clone(), &fenced)
+            .map(|windows| ReplyBody::PanePreviewWindows(at(windows, self.work)))
+    }
+}
+
+/// `unsent` with each live Pane whose session `fenced` says ended answering `Ended`, and no
+/// screen at all, and each ended Pane without a cause taking the cause `fenced` now knows, or
+/// `None` when nothing changed. Other Panes keep their state, so a Pane whose screen the reply
+/// leaves out answers `Unavailable`, and the client reads again.
+fn amended(unsent: Vec<PaneWindow>, fenced: &[Fenced]) -> Option<Vec<PaneWindow>> {
+    let mut changed = false;
+    let windows = unsent
+        .into_iter()
+        .zip(fenced)
+        .map(|(window, fence)| match (&window.state, fence) {
+            (WindowState::Live { session, .. }, Fenced::Ended(cause)) => {
+                changed = true;
+                PaneWindow {
+                    pane: window.pane,
+                    state: ended(*session, *cause),
+                }
+            }
+            (
+                WindowState::EndedWithCause {
+                    session,
+                    cause: None,
+                },
+                Fenced::Ended(Some(cause)),
+            ) => {
+                changed = true;
+                PaneWindow {
+                    pane: window.pane,
+                    state: WindowState::EndedWithCause {
+                        session: *session,
+                        cause: Some(*cause),
+                    },
+                }
+            }
+            _ => window,
+        })
+        .collect();
+    changed.then_some(windows)
+}
+
 /// Answers each Pane in request order, or fails when a Pane was never answered. Screens are
-/// chosen by [`fit`] before the Panes whose sessions `ended` answer `Ended`, so the answers alone
-/// decide the reply, whatever order the Panes answered in. A screen the client holds is
-/// `Unchanged`.
+/// chosen by [`fit`] before the Panes whose sessions `fenced` says ended answer `Ended`, so the
+/// answers alone decide the reply, whatever order the Panes answered in. A screen the client
+/// holds is `Unchanged`.
 fn windows(
     targets: Vec<Target>,
     mut answers: Vec<Answer>,
-    ended: &[bool],
+    fenced: &[Fenced],
     budget: usize,
 ) -> Result<Vec<PaneWindow>, Refusal> {
     fit(&mut answers, budget);
     targets
         .into_iter()
         .zip(answers)
-        .zip(ended)
-        .map(|((target, answer), ended)| {
+        .zip(fenced)
+        .map(|((target, answer), fence)| {
             let live = |session, capture| WindowState::Live { session, capture };
-            let state = match answer.fenced(*ended) {
+            let state = match answer.fenced(*fence) {
                 Answer::Pending => return Err(Refusal::Failed),
                 Answer::State(state) => state,
                 Answer::Held { session } => live(session, Capture::Unchanged),
@@ -217,6 +373,7 @@ pub(super) fn read<'a>(
     };
     let batch = Arc::new(Batch {
         reply,
+        work: outbox.work(),
         answers: Mutex::new((0..targets.len()).map(|_| Answer::Pending).collect()),
         fences: Mutex::new(vec![None; targets.len()]),
         targets,
@@ -234,14 +391,15 @@ pub(super) fn read<'a>(
             Source::Pane(pane) => pane,
         };
         if let Some(session) = pane.preview_cleared {
-            let ended = WindowState::Ended {
-                session: Some(session),
-            };
-            batch.record(index, Answer::State(ended));
+            // End All Sessions leaves the cause of a Pane it ended no Session in.
+            let cause = pane
+                .dormant
+                .map_or(SessionEnd::EndAllSessions, |dormant| dormant.end);
+            batch.record(index, Answer::State(ended(session, Some(cause))));
         } else if let Some(live) = &pane.pane {
             let session = live.target.session;
-            batch.fences.lock().unwrap_or_else(|e| e.into_inner())[index] =
-                Some(live.runtime.preview_fence());
+            let fence = live.runtime.preview_fence();
+            batch.fences.lock().unwrap_or_else(|e| e.into_inner())[index] = Some(fence.clone());
             // Each anchor reads its own part of the grid.
             let Anchor::TopLeft = target.anchor;
             let extent = PreviewExtent {
@@ -252,7 +410,7 @@ pub(super) fn read<'a>(
             let result = live.runtime.read_preview(extent, {
                 let batch = Arc::clone(&batch);
                 move |capture| {
-                    batch.record(index, captured(session, capture));
+                    batch.record(index, captured(session, capture, &fence));
                     if let Some(batch) = Arc::into_inner(batch) {
                         batch.send();
                     }
@@ -267,10 +425,11 @@ pub(super) fn read<'a>(
                 batch.record(index, Answer::State(busy));
             }
         } else if let Some(dormant) = &pane.dormant {
-            let ended = WindowState::Ended {
+            let state = WindowState::EndedWithCause {
                 session: dormant.session.map(|target| target.session),
+                cause: Some(dormant.end),
             };
-            batch.record(index, Answer::State(ended));
+            batch.record(index, Answer::State(state));
         } else {
             batch.record(index, Answer::State(WindowState::NotStarted));
         }
@@ -286,7 +445,7 @@ pub(super) fn read<'a>(
     Dispatch::Deferred
 }
 
-fn captured(session: Id, capture: PreviewCapture) -> Answer {
+fn captured(session: Id, capture: PreviewCapture, fence: &PreviewFence) -> Answer {
     let unavailable = Answer::State(WindowState::Live {
         session,
         capture: Capture::Unavailable,
@@ -299,16 +458,14 @@ fn captured(session: Id, capture: PreviewCapture) -> Answer {
             _ => unavailable,
         },
         PreviewCapture::Live(None) => unavailable,
-        PreviewCapture::Ended => Answer::State(WindowState::Ended {
-            session: Some(session),
-        }),
+        PreviewCapture::Ended => Answer::State(ended(session, cause(fence))),
     }
 }
 
 /// The window's stamp and encoding. Its stamp hashes the window's own encoding, so equal stamps
 /// mean equal windows. Clients treat the stamp as opaque, so a later Core may derive it otherwise.
 fn window(grid: &PreviewGrid) -> Option<(Stamp, Vec<u8>)> {
-    let mut window = Window {
+    stamped(Window {
         stamp: Stamp(0),
         source_columns: grid.source_columns,
         source_rows: grid.source_rows,
@@ -322,7 +479,14 @@ fn window(grid: &PreviewGrid) -> Option<(Stamp, Vec<u8>)> {
                 .map(|(row, wrapped)| (row.as_ref(), *wrapped)),
             grid.columns,
         ),
-    };
+    })
+}
+
+/// `window` within [`MAX_WINDOW_BYTES`], stamped, and its encoding.
+fn stamped(mut window: Window) -> Option<(Stamp, Vec<u8>)> {
+    if !window.cut_to(MAX_WINDOW_BYTES) {
+        return None;
+    }
     let digest = Sha256::digest(window.encoded().ok()?);
     let mut stamp = [0; 8];
     stamp.copy_from_slice(&digest[..8]);
@@ -335,6 +499,7 @@ mod tests {
     use super::*;
     use spaceterm_core::pane::Color;
     use spaceterm_core::protocol::screen::{Cells, Colors, Row, Run, Style, StyleRef, flags};
+    use spaceterm_core::protocol::version::WORK;
 
     fn target(pane: u8, known: Option<Stamp>) -> Target {
         Target {
@@ -414,7 +579,7 @@ mod tests {
                     Capture::Unchanged => "unchanged",
                     Capture::Screen(_) => "screen",
                 }),
-                WindowState::Ended { .. } => Some("ended"),
+                WindowState::EndedWithCause { .. } => Some("ended"),
                 _ => None,
             })
             .collect()
@@ -433,10 +598,16 @@ mod tests {
             answers[index] = answer.arrived(&targets[index]);
             fit(&mut answers, budget);
         }
-        let ended = (0..targets.len())
-            .map(|index| ended.contains(&index))
+        let fenced = (0..targets.len())
+            .map(|index| {
+                if ended.contains(&index) {
+                    Fenced::Ended(None)
+                } else {
+                    Fenced::Running
+                }
+            })
             .collect::<Vec<_>>();
-        windows(targets.to_vec(), answers, &ended, budget).unwrap()
+        windows(targets.to_vec(), answers, &fenced, budget).unwrap()
     }
 
     #[test]
@@ -486,7 +657,13 @@ mod tests {
             ]
         );
         assert!(
-            windows(vec![target(1, None)], vec![Answer::Pending], &[false], 0).is_err(),
+            windows(
+                vec![target(1, None)],
+                vec![Answer::Pending],
+                &[Fenced::Running],
+                0
+            )
+            .is_err(),
             "a Pane never answered fails the read"
         );
     }
@@ -573,8 +750,8 @@ mod tests {
 
         // Pane 0 answers last, and the reply is the same as if it had answered first.
         answers[0] = dense(0);
-        let ended = vec![false; targets.len()];
-        let late = windows(targets.clone(), answers, &ended, REPLY_BUDGET).unwrap();
+        let fenced = vec![Fenced::Running; targets.len()];
+        let late = windows(targets.clone(), answers, &fenced, REPLY_BUDGET).unwrap();
         let mut arrivals = vec![(0, dense(0))];
         arrivals.extend((1..MAX_WINDOW_PANES).map(|pane| (pane, dense(pane as u8))));
         let early = assemble(&targets, arrivals, &[], REPLY_BUDGET);
@@ -586,10 +763,9 @@ mod tests {
         assert_eq!(sent, REPLY_BUDGET / window);
     }
 
-    /// Every window the Core can capture fits [`MAX_WINDOW_BYTES`], so the first screen always
-    /// goes out and no reply passes [`MAX_PREVIEW_REPLY_BYTES`].
-    #[test]
-    fn the_densest_window_fits_the_bound_every_reply_keeps() {
+    /// A window as dense as the Core can capture, every cell its own run in an inline style
+    /// with the longest cell text.
+    fn densest(columns: u16, rows: u16) -> Window {
         let style = StyleRef::Inline(Style {
             foreground: Color::Rgb([255; 3]),
             background: Color::Rgb([255; 3]),
@@ -598,16 +774,15 @@ mod tests {
             underline: 5,
         });
         let cell = "\u{1f600}".repeat(MAX_CELL_BYTES / 4);
-        let columns = (MAX_WINDOW_CELLS / usize::from(MAX_ROWS)) as u16;
-        let window = Window {
-            stamp: Stamp(u64::MAX),
+        Window {
+            stamp: Stamp(0),
             source_columns: columns,
-            source_rows: MAX_ROWS,
+            source_rows: rows,
             columns,
-            row_count: MAX_ROWS,
+            row_count: rows,
             colors: colors(),
             reversed: true,
-            rows: (0..MAX_ROWS)
+            rows: (0..rows)
                 .map(|index| Row {
                     index,
                     wrapped: true,
@@ -621,7 +796,182 @@ mod tests {
                         .collect(),
                 })
                 .collect(),
+        }
+    }
+
+    /// A window at the cell limit that encodes past [`MAX_WINDOW_BYTES`] loses rows from the
+    /// bottom until it fits, so the first screen always goes out and no reply passes
+    /// [`MAX_PREVIEW_REPLY_BYTES`]. A window that fits, and the widest row alone, stay whole.
+    #[test]
+    fn the_densest_window_loses_rows_to_fit_the_bound_every_reply_keeps() {
+        let columns = (MAX_WINDOW_CELLS / usize::from(spaceterm_core::pane::MAX_ROWS)) as u16;
+        let rows = spaceterm_core::pane::MAX_ROWS;
+        let window = densest(columns, rows);
+        assert!(window.encoded().unwrap().len() > MAX_WINDOW_BYTES);
+        let (stamp, encoded) = stamped(window).unwrap();
+        assert!(encoded.len() <= MAX_WINDOW_BYTES);
+        let sent = Window::decode(&encoded).unwrap();
+        assert_eq!(sent.stamp, stamp);
+        assert_eq!(sent.columns, columns, "the window keeps its width");
+        assert!(sent.row_count > 1 && sent.row_count < rows);
+        assert_eq!(sent.rows.len(), usize::from(sent.row_count));
+
+        let (_, encoded) = stamped(densest(columns, 8)).unwrap();
+        assert_eq!(Window::decode(&encoded).unwrap().row_count, 8);
+        let (_, encoded) = stamped(densest(MAX_COLUMNS, 1)).unwrap();
+        assert_eq!(Window::decode(&encoded).unwrap().row_count, 1);
+    }
+
+    /// The phone reads as much of each Pane as fits its own window at a card's 7.5 point text:
+    /// a column half the font size wide, a row 1.2 times as tall, each count rounded up to a
+    /// multiple of 8, as `previewSize` in spaceterm-mobile asks.
+    #[test]
+    fn a_large_tablet_window_at_the_smallest_card_text_fits_one_window() {
+        let count = |points: f64, cell: f64| ((points / cell / 8.0).ceil() * 8.0) as usize;
+        let cells = count(1400.0, 7.5 * 0.5) * count(1600.0, 7.5 * 1.2);
+        assert!(cells <= MAX_WINDOW_CELLS, "{cells} cells");
+    }
+
+    /// A reply still queued when a session in it ends answers that Pane `Ended` with its cause
+    /// instead, and sends no screen at all. A reply whose sessions all still run goes out as it
+    /// is.
+    #[test]
+    fn a_session_that_ends_while_its_reply_waits_is_not_sent_as_live() {
+        let live = |pane: u8, capture| PaneWindow {
+            pane: [pane; 32],
+            state: WindowState::Live {
+                session: [pane; 32],
+                capture,
+            },
         };
-        assert!(window.encoded().unwrap().len() <= MAX_WINDOW_BYTES);
+        let Answer::Screen { encoded, .. } = sized(1, 10) else {
+            unreachable!()
+        };
+        let screen = || Capture::Screen(Window::decode(&encoded).unwrap());
+        let windows = vec![
+            live(1, screen()),
+            live(2, Capture::Unchanged),
+            live(3, screen()),
+            PaneWindow {
+                pane: [4; 32],
+                state: WindowState::NotStarted,
+            },
+        ];
+        let unsent = Unsent::of(&windows, vec![None, None, None, None], WORK).windows;
+        assert_eq!(
+            captures(&unsent),
+            [
+                Some("unavailable"),
+                Some("unchanged"),
+                Some("unavailable"),
+                None
+            ],
+            "a queued reply keeps none of its screens twice"
+        );
+        assert_eq!(amended(unsent.clone(), &[Fenced::Running; 4]), None);
+
+        let exited = Some(SessionEnd::Exited { code: 1 });
+        let fenced = [
+            Fenced::Running,
+            Fenced::Ended(exited),
+            Fenced::Running,
+            Fenced::Ended(None),
+        ];
+        let sent = amended(unsent, &fenced).unwrap();
+        assert_eq!(
+            captures(&sent),
+            [
+                Some("unavailable"),
+                Some("ended"),
+                Some("unavailable"),
+                None
+            ]
+        );
+        assert_eq!(
+            sent[1].state,
+            WindowState::EndedWithCause {
+                session: Some([2; 32]),
+                cause: exited,
+            }
+        );
+        assert_eq!(sent[3].state, WindowState::NotStarted);
+        // A work 3.3 connection receives the ended Pane without its cause.
+        let older = ProtocolVersion { major: 3, minor: 3 };
+        assert_eq!(
+            at(sent, older)[1].state,
+            WindowState::Ended {
+                session: Some([2; 32])
+            }
+        );
+    }
+
+    /// A reply that answers a Pane ended before its session said why sends the cause it gives
+    /// while the reply waits to be written. A work 3.3 reply carries no cause to wait for.
+    #[test]
+    fn a_cause_given_while_an_ended_reply_waits_reaches_the_wire() {
+        use crate::terminal::session::TerminalSessionExit;
+        use spaceterm_core::protocol::frame::Assembler;
+        use spaceterm_core::protocol::{CoreMessage, RawFrame};
+
+        let windows = vec![PaneWindow {
+            pane: [1; 32],
+            state: ended([1; 32], None),
+        }];
+        let (fence, exit) = PreviewFence::stopped_for_test();
+        let older = ProtocolVersion { major: 3, minor: 3 };
+        assert!(Unsent::of(&windows, vec![Some(fence.clone())], older).fences[0].is_none());
+
+        let outbox = Outbox::new(Arc::new(|| {}), WORK);
+        outbox.begin(RequestId(1)).unwrap();
+        let unsent = Unsent::of(&windows, vec![Some(fence)], WORK);
+        outbox.preview_reply(RequestId(1)).unwrap().send_rechecked(
+            Ok(ReplyBody::PanePreviewWindows(at(windows, WORK))),
+            move || unsent.recheck(),
+        );
+        exit(TerminalSessionExit::ExitCode(3));
+
+        let mut assembler = Assembler::default();
+        let mut sent = None;
+        while let Some((frame, _)) = outbox.next_frame() {
+            if let Some(CoreMessage::Reply(reply)) =
+                assembler.core(RawFrame::parse(&frame).unwrap()).unwrap()
+            {
+                sent = Some(reply.result);
+            }
+        }
+        let Some(Ok(ReplyBody::PanePreviewWindows(sent))) = sent else {
+            panic!("expected a preview: {sent:?}");
+        };
+        assert_eq!(
+            sent[0].state,
+            ended([1; 32], Some(SessionEnd::Exited { code: 3 }))
+        );
+    }
+
+    /// A screen captured before its session ended answers `Ended` with the cause the session
+    /// gave, not with the screen.
+    #[test]
+    fn an_ended_session_answers_with_its_cause() {
+        let signaled = Fenced::Ended(Some(SessionEnd::Signaled));
+        for answer in [
+            screen(1),
+            Answer::Held { session: [1; 32] },
+            Answer::Rejected { session: [1; 32] },
+        ] {
+            let Answer::State(state) = answer.fenced(signaled) else {
+                panic!("an ended session's answer stays");
+            };
+            assert_eq!(
+                state,
+                WindowState::EndedWithCause {
+                    session: Some([1; 32]),
+                    cause: Some(SessionEnd::Signaled),
+                }
+            );
+        }
+        assert!(matches!(
+            screen(1).fenced(Fenced::Running),
+            Answer::Screen { .. }
+        ));
     }
 }

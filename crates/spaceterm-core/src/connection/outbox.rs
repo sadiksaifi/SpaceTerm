@@ -33,7 +33,7 @@ use std::time::Instant;
 mod semantics;
 pub use semantics::{SemanticEncoding, SemanticTicket, Semantics};
 mod preview;
-pub use preview::{MAX_PREVIEW_REPLY_BYTES, MAX_PREVIEWS_IN_FLIGHT, PreviewReply};
+pub use preview::{MAX_PREVIEW_REPLY_BYTES, MAX_PREVIEWS_IN_FLIGHT, PreviewReply, Recheck};
 
 /// A Pane's screen state captured under the `PaneService` lock and encoded later outside it.
 /// It owns its snapshot, for example through an `Arc`, and never borrows service state.
@@ -122,15 +122,22 @@ struct State {
     /// The reply whose last frame is the last of `l1_rest`.
     l1_rest_reply: Option<RequestId>,
     l2: VecDeque<(RequestId, Frames)>,
+    /// Bytes of the queued bulk replies other than previews, which have room of their own.
     l2_bytes: usize,
     l2_rest: VecDeque<Vec<u8>>,
     l2_rest_reply: Option<RequestId>,
-    previews: BTreeMap<RequestId, Arc<()>>,
-    /// The in-progress L2 message is a preview, including a frame held by the I/O loop.
+    previews: BTreeMap<RequestId, preview::Preview>,
+    /// The in-progress L2 message is a preview that has started to leave: the carrier accepted its
+    /// first frame, or a writer without a carrier took it.
     writing_preview: bool,
     /// The carrier can still send preview bytes. QUIC does not expose acknowledgements for bytes
     /// on an open stream, so its first offered preview keeps this set until the connection ends.
     buffered_preview: bool,
+    /// The preview whose first frame the carrier has not accepted yet. It can still be replaced.
+    unaccepted: Option<preview::Unaccepted>,
+    /// The writer's held frame belongs to a preview that was settled or dropped before the
+    /// carrier accepted it, so its next bulk offer drops it unwritten.
+    drop_held: bool,
     /// A partially sent preview cannot be replaced by a refusal on the same stream.
     aborted: bool,
     inventory: Option<Frames>,
@@ -175,6 +182,8 @@ enum Taken {
     Frame(Vec<u8>, Priority),
     Present(FrameTicket, Box<dyn Presentation>, Option<Frames>),
     Semantics(semantics::Work),
+    /// A queued preview reply to check again before its first frame is written.
+    Recheck(RequestId, Frames, Recheck),
     Skip,
 }
 
@@ -238,7 +247,7 @@ impl Outbox {
         &self,
         id: RequestId,
         result: Result<ReplyBody, Refusal>,
-        preview: Option<&Arc<()>>,
+        preview: Option<(&Arc<()>, Recheck)>,
     ) -> Result<(), OutboxError> {
         let bulk = matches!(&result, Ok(body) if body.bulk());
         let frames = encode(&CoreMessage::Reply(Box::new(Reply { id, result })))?;
@@ -247,11 +256,8 @@ impl Outbox {
         }
         self.with(|state| {
             state.open()?;
-            if let Some(token) = preview
-                && !state
-                    .previews
-                    .get(&id)
-                    .is_some_and(|current| Arc::ptr_eq(current, token))
+            if let Some((token, _)) = &preview
+                && !state.preview_current(id, token)
             {
                 // End All Sessions already settled this read. The request id may have been reused.
                 return Ok(());
@@ -260,21 +266,19 @@ impl Outbox {
                 return Err(OutboxError::Misuse);
             }
             if bulk {
-                let bytes = size(&frames);
-                if preview.is_none() {
-                    // A preview never takes room a reply would otherwise have.
-                    state.reclaim_previews(bytes)?;
-                }
-                if state.l2.len() >= limits::MAX_L2_MESSAGES
-                    || state.l2_bytes + bytes > limits::MAX_L2_BYTES
-                {
-                    if preview.is_some() {
-                        // Other bulk replies fill the queue. The client can read again later.
-                        return Err(OutboxError::Capacity);
+                match preview {
+                    // A preview waits in room of its own, which its bounds limit.
+                    Some((_, recheck)) => state.queue_preview(id, recheck),
+                    None => {
+                        let bytes = size(&frames);
+                        if state.l2.len() >= limits::MAX_L2_MESSAGES
+                            || state.l2_bytes + bytes > limits::MAX_L2_BYTES
+                        {
+                            return Err(state.overflow());
+                        }
+                        state.l2_bytes += bytes;
                     }
-                    return Err(state.overflow());
                 }
-                state.l2_bytes += bytes;
                 state.l2.push_back((id, frames));
             } else {
                 state.push_l1(Entry::Message(frames, Some(id)))?;
@@ -662,17 +666,28 @@ impl Outbox {
             let taken = {
                 let mut state = self.lock();
                 let taken = state.take(lowest);
-                if !carrier
-                    && matches!(taken, Some(Taken::Frame(_, Priority::L2)))
-                    && state.l2_rest.is_empty()
-                {
-                    state.writing_preview = false;
-                }
+                state.took(&taken, carrier);
                 taken
             };
             let (ticket, presentation, end) = match taken? {
                 Taken::Frame(frame, priority) => return Some((frame, priority)),
                 Taken::Skip => continue,
+                Taken::Recheck(id, frames, mut recheck) => {
+                    // A carrier's writer checks right before each offer of the first frame
+                    // instead, until the carrier accepts it.
+                    let replaced = match carrier {
+                        true => None,
+                        false => recheck().map(|body| preview::replacement(id, body)),
+                    };
+                    let mut state = self.lock();
+                    let taken =
+                        state.resume_preview(id, frames, replaced, carrier.then_some(recheck));
+                    state.took(&taken, carrier);
+                    match taken {
+                        Some(Taken::Frame(frame, priority)) => return Some((frame, priority)),
+                        _ => continue,
+                    }
+                }
                 Taken::Semantics(work) => match self.semantics_frame(work) {
                     Some(frame) => return Some((frame, Priority::L1)),
                     None => continue,
@@ -884,9 +899,25 @@ impl State {
             return Some(Taken::Frame(frame, Priority::L2));
         }
         let (id, frames) = self.l2.pop_front()?;
-        self.l2_bytes = self.l2_bytes.saturating_sub(size(&frames));
         self.writing_preview = self.previews.contains_key(&id);
+        if !self.writing_preview {
+            self.l2_bytes = self.l2_bytes.saturating_sub(size(&frames));
+        } else if let Some(recheck) = self.take_recheck(id) {
+            // Not writing yet: End All Sessions may still settle it while the recheck runs.
+            self.writing_preview = false;
+            return Some(Taken::Recheck(id, frames, recheck));
+        }
         Some(self.first(frames, Some(id), Priority::L2))
+    }
+
+    /// Without a carrier, the in-progress preview is written once its last frame is taken.
+    fn took(&mut self, taken: &Option<Taken>, carrier: bool) {
+        if !carrier
+            && matches!(taken, Some(Taken::Frame(_, Priority::L2)))
+            && self.l2_rest.is_empty()
+        {
+            self.writing_preview = false;
+        }
     }
 
     /// Returns the first frame of a message and keeps the rest ahead of its level's queue. A

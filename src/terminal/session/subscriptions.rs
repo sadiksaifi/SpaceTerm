@@ -50,6 +50,12 @@ pub(super) struct EventState {
     screen: Option<Arc<ScreenSnapshot>>,
     preview_pending: bool,
     finished: Option<Result<TerminalSessionExit, TerminalSessionFailure>>,
+    /// How the session exited, apart from the rest, so a preview fence can keep it after the
+    /// session's events are gone.
+    exit: Arc<std::sync::OnceLock<TerminalSessionExit>>,
+    /// The worker saw the PTY stop. It may still wait to classify the end, and publishes the
+    /// last screen before the end.
+    ending: bool,
     pub(super) stopped: bool,
     pub(super) line: LineState,
     client_effects: std::collections::VecDeque<ClientEffectRequest>,
@@ -66,6 +72,8 @@ impl From<async_channel::Sender<TerminalSessionEvent>> for TerminalEventPublishe
             screen: None,
             preview_pending: false,
             finished: None,
+            exit: Arc::default(),
+            ending: false,
             stopped: false,
             line: LineState::default(),
             client_effects: std::collections::VecDeque::new(),
@@ -142,10 +150,39 @@ impl TerminalEventPublisher {
             .is_closed()
     }
 
-    /// The session ended, or its worker stopped.
-    pub(super) fn stopped(&self) -> bool {
+    /// Whether previews treat the session as ended: it ended, its worker stopped, or the worker
+    /// saw its PTY stop and has yet to say so.
+    pub(super) fn ended_for_previews(&self) -> bool {
         let state = self.0.lock().unwrap_or_else(|error| error.into_inner());
-        state.stopped || state.finished.is_some()
+        state.ending || state.stopped || state.finished.is_some()
+    }
+
+    /// Lets the PTY reader tell previews the PTY stopped, without keeping the session's events
+    /// alive.
+    pub(super) fn pty_stop(&self) -> PtyStop {
+        PtyStop(Arc::downgrade(&self.0))
+    }
+
+    /// The worker consumed the PTY's stop, so previews treat the session as ended from now on,
+    /// and learn how once the worker classifies it with `end`: the `Exited` or `Failed` event
+    /// it publishes after the last screen. Subscribers still receive the events in their order.
+    pub(super) fn ending(&self, end: Option<&TerminalSessionEvent>) {
+        let mut state = self.0.lock().unwrap_or_else(|error| error.into_inner());
+        state.ending = true;
+        if let Some(TerminalSessionEvent::Exited(exit)) = end {
+            let _ = state.exit.set(exit.clone());
+        }
+    }
+
+    /// How the session exits, once it said.
+    pub(super) fn exit(&self) -> Arc<std::sync::OnceLock<TerminalSessionExit>> {
+        Arc::clone(
+            &self
+                .0
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .exit,
+        )
     }
 
     pub(super) fn close(&self) {
@@ -224,6 +261,7 @@ impl EventState {
             TerminalSessionEvent::Screen(screen) => self.screen = Some(Arc::clone(screen)),
             TerminalSessionEvent::Exited(exit) => {
                 stop(&mut self.line);
+                let _ = self.exit.set(exit.clone());
                 self.finished = Some(Ok(exit.clone()));
             }
             TerminalSessionEvent::Failed(failure) => {
@@ -231,6 +269,18 @@ impl EventState {
                 self.finished = Some(Err(failure.clone()));
             }
             _ => {}
+        }
+    }
+}
+
+/// The PTY reader's handle for marking the session ended for previews when the PTY stops.
+#[derive(Default)]
+pub(super) struct PtyStop(std::sync::Weak<Mutex<EventState>>);
+
+impl PtyStop {
+    pub(super) fn mark(&self) {
+        if let Some(events) = self.0.upgrade() {
+            TerminalEventPublisher(events).ending(None);
         }
     }
 }

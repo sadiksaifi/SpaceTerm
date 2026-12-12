@@ -1143,7 +1143,9 @@ impl OwnedPane {
 /// person's own `exit`, so the Pane closes as terminals conventionally do. A nonzero code or a
 /// signal keeps the Pane, so the person learns why the shell ended. A shutdown the server asked
 /// for belongs to whatever asked for it.
-fn kept_exit(exit: &crate::terminal::session::TerminalSessionExit) -> Option<pane::SessionEnd> {
+pub(super) fn kept_exit(
+    exit: &crate::terminal::session::TerminalSessionExit,
+) -> Option<pane::SessionEnd> {
     use crate::terminal::session::TerminalSessionExit;
     match exit {
         TerminalSessionExit::ExitCode(code) if *code != 0 => {

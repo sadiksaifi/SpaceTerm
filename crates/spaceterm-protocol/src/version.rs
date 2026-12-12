@@ -14,8 +14,9 @@ pub struct ProtocolVersion {
 /// Terminal Session by its Active Client under ADR 0069. It carries everything work 2.1 had and
 /// replaces work 2 in place. Work 3.1 adds the spacer-head cells of [`MINOR_SPACER_HEADS`].
 /// Work 3.2 adds the Transfers of [`MINOR_TRANSFERS`]. Work 3.3 replaces the Pane previews with the
-/// client-sized windows of [`MINOR_PREVIEW_WINDOWS`].
-pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 3 };
+/// client-sized windows of [`MINOR_PREVIEW_WINDOWS`]. Work 3.4 adds the ended-session causes of
+/// [`MINOR_ENDED_CAUSES`].
+pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 4 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
 
@@ -104,6 +105,16 @@ pub fn preview_windows(selected: ProtocolVersion) -> bool {
         || (selected.major == WORK.major && selected.minor >= MINOR_PREVIEW_WINDOWS)
 }
 
+/// Work minor that carries `preview::WindowState::EndedWithCause`, which says why a Pane's
+/// session ended. An older connection receives `preview::WindowState::Ended` instead.
+pub const MINOR_ENDED_CAUSES: u16 = 4;
+
+/// Whether a work connection at `selected` carries why a previewed Pane's session ended.
+pub fn ended_causes(selected: ProtocolVersion) -> bool {
+    selected.major > WORK.major
+        || (selected.major == WORK.major && selected.minor >= MINOR_ENDED_CAUSES)
+}
+
 /// Service minor that adds the Stop grant.
 pub const MINOR_IDLE_RESTART: u16 = 3;
 
@@ -137,6 +148,15 @@ mod tests {
         assert!(transfers(v(3, 2)));
         assert!(transfers(v(3, 7)));
         assert!(!transfers(v(2, 9)));
+    }
+
+    #[test]
+    fn only_work_3_4_and_later_carry_ended_causes() {
+        assert!(!ended_causes(v(3, 3)));
+        assert!(ended_causes(v(3, 4)));
+        assert!(ended_causes(v(3, 9)));
+        assert!(ended_causes(v(4, 0)));
+        assert!(!ended_causes(v(2, 9)));
     }
 
     #[test]

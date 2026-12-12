@@ -931,6 +931,73 @@ fn shell_exit_should_flush_a_pending_synchronized_output_transaction() {
     session.shutdown();
 }
 
+/// The final screen goes out before the session's end, and a preview fence already knows of the
+/// end while it does, so a waiting preview reply never sends that screen as live.
+#[test]
+fn a_preview_fence_knows_how_a_session_ended_before_its_final_screen_is_published() {
+    let (result, reader_steps, records) = start_scripted_session(ScriptedPtyOptions {
+        exit_code: 3,
+        ..ScriptedPtyOptions::default()
+    });
+    let (mut session, _events, _accessibility) = result.unwrap();
+    let fence = session.preview_fence();
+    let queue: Arc<std::sync::OnceLock<async_channel::Receiver<TerminalSessionEvent>>> =
+        Arc::default();
+    // Each event as the subscriber receives it, with what the fence said at that moment.
+    let received = Arc::new(Mutex::new(Vec::new()));
+    let notifier: SubscriptionNotifier = {
+        let queue = Arc::clone(&queue);
+        let received = Arc::clone(&received);
+        Arc::new(move || {
+            let Some(queue) = queue.get() else {
+                return;
+            };
+            while let Ok(event) = queue.try_recv() {
+                received
+                    .lock()
+                    .unwrap()
+                    .push((event, fence.ended(), fence.exit().cloned()));
+            }
+        })
+    };
+    let subscription = session.subscribe_notifying(Some(notifier));
+    queue.set(subscription.events.clone()).unwrap();
+
+    // Held by synchronized output, the screen is published only once the shell exits.
+    reader_steps
+        .send(ReaderStep::Bytes(b"\x1b[?2026hfinal output".to_vec()))
+        .unwrap();
+    reader_steps.send(ReaderStep::Eof).unwrap();
+    records.wait_for("the worker to finish", |state| state.pty_drops == 1);
+
+    let received = received.lock().unwrap();
+    let final_screen = received
+        .iter()
+        .position(|(event, _, _)| {
+            matches!(event, TerminalSessionEvent::Screen(screen)
+                if screen_text(screen).contains("final output"))
+        })
+        .expect("the final screen");
+    assert!(
+        matches!(
+            received[final_screen + 1..],
+            [(
+                TerminalSessionEvent::Exited(TerminalSessionExit::ExitCode(3)),
+                _,
+                _
+            )]
+        ),
+        "the end still follows the final screen"
+    );
+    let (_, ended, exit) = &received[final_screen];
+    assert_eq!(
+        (*ended, exit.clone()),
+        (true, Some(TerminalSessionExit::ExitCode(3)))
+    );
+    drop(received);
+    session.shutdown();
+}
+
 /// A resize clears a prompt the shell redraws. The session publishes the resized screen only once
 /// the shell has drawn the prompt again, so the prompt never blinks out while a Pane resizes.
 #[test]
@@ -1317,6 +1384,7 @@ fn bounded_output_should_preserve_the_control_lane_and_unblock_the_producer() {
         clipboard_authority: Arc::default(),
         commands: command_tx.clone(),
         events: reader_events,
+        pty_stop: Default::default(),
     };
 
     let producer = thread::spawn(move || {
@@ -1372,6 +1440,7 @@ fn a_trickling_shell_gets_one_read_per_worker_receive() {
         clipboard_authority: Arc::default(),
         commands: command_tx,
         events: reader_events,
+        pty_stop: Default::default(),
     };
     let reads = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let producer = thread::spawn({
@@ -1431,6 +1500,7 @@ fn a_short_burst_after_idle_reaches_the_first_frame_after_a_busy_worker() {
         clipboard_authority: Arc::default(),
         commands: command_tx.clone(),
         events: reader_events,
+        pty_stop: Default::default(),
     };
     let producer = thread::spawn(move || {
         for _ in 0..TRICKLE_READS {
@@ -4703,6 +4773,74 @@ fn clipboard_request_survives_reader_exit_until_output_is_resumed() {
     worker.finish();
 }
 
+/// A clipboard request can hold back a session's end after its PTY stopped. Previews treat the
+/// session as ended from the stop, and learn how it ended once the worker classifies it.
+#[test]
+fn a_session_whose_pty_stopped_is_ended_for_previews_while_a_clipboard_request_waits() {
+    let (mut worker, _records, requests, reader_tx, commands) = clipboard_worker();
+    let (events, _events_receiver) = async_channel::bounded(PTY_OUTPUT_QUEUE_CAPACITY);
+    worker.events = events.into();
+    let (accessibility, _accessibility_receiver) = async_channel::bounded(1);
+    worker.accessibility = accessibility;
+    let fence = PreviewFence::of(&worker.events);
+    assert!(
+        reader_tx
+            .send(NativePtyOutput::Bytes(
+                b"before\x1b]52;c;?\x07after".to_vec()
+            ))
+            .is_some()
+    );
+    assert!(reader_tx.send(NativePtyOutput::Stopped(None)).is_some());
+    commands.send(Command::ReaderReady(Some(3))).unwrap();
+    assert!(worker.process_reader_events(Some(3)));
+    assert!(worker.clipboard.pending());
+
+    assert!(fence.ended(), "the PTY stopped");
+    assert_eq!(fence.exit(), None, "the end is not classified yet");
+
+    drop(requests.try_recv().unwrap());
+    let command = worker.commands.receiver.recv().unwrap();
+    assert!(!worker.process_command(command));
+    assert_eq!(fence.exit(), Some(&TerminalSessionExit::Success));
+    worker.finish();
+}
+
+/// A PTY that stops while a clipboard request already waits leaves its stop unread, because the
+/// worker defers reads until the request settles. Previews treat the session as ended from the
+/// moment the reader reports the stop.
+#[test]
+fn a_pty_that_stops_during_a_clipboard_request_is_ended_for_previews_at_once() {
+    let (mut worker, _records, requests, reader_tx, commands) = clipboard_worker();
+    let (events, _events_receiver) = async_channel::bounded(PTY_OUTPUT_QUEUE_CAPACITY);
+    worker.events = events.into();
+    let (accessibility, _accessibility_receiver) = async_channel::bounded(1);
+    worker.accessibility = accessibility;
+    let fence = PreviewFence::of(&worker.events);
+    assert!(worker.feed_test_output(vec![b"before\x1b]52;c;?\x07after".to_vec()]));
+    assert!(worker.clipboard.pending());
+
+    let reader = TerminalSessionNativePtyOutputSink {
+        activity: None,
+        clipboard_authority: Arc::default(),
+        commands,
+        events: reader_tx,
+        pty_stop: worker.events.pty_stop(),
+    };
+    assert!(reader.publish(NativePtyOutput::Stopped(None)));
+    let ready = worker.commands.receiver.recv().unwrap();
+    assert!(matches!(ready, Command::ReaderReady(_)));
+    assert!(worker.process_command(ready));
+    assert!(
+        worker.clipboard.pending(),
+        "the stop waits behind the request"
+    );
+
+    assert!(fence.ended(), "the PTY stopped");
+    assert_eq!(fence.exit(), None);
+    drop(requests);
+    worker.finish();
+}
+
 #[test]
 fn clipboard_wait_keeps_selection_queries_live_and_orders_read_before_later_replies() {
     let (mut worker, records, requests, _reader_tx, _commands) = clipboard_worker();
@@ -5535,6 +5673,7 @@ fn runtime_receipts_in_an_earlier_or_later_session_refuse_a_paused_scan() {
                         clipboard_authority: Arc::default(),
                         commands,
                         events,
+                        pty_stop: Default::default(),
                     };
                     assert!(sink.publish(NativePtyOutput::Bytes(OWNED_PROMPT.to_vec())));
                 } else {
@@ -6109,21 +6248,39 @@ fn only_a_run_the_pty_queued_is_a_submitted_line() {
     worker.finish();
 }
 
-/// A preview waiting on other Panes asks whether a session ended without keeping its events,
-/// and with them its last screen, alive.
+/// A preview waiting on other Panes asks whether and how a session ended without keeping its
+/// events, and with them its last screen, alive.
 #[test]
-fn a_preview_fence_holds_no_session_events() {
+fn a_preview_fence_tells_how_a_session_ended_and_holds_no_session_events() {
     let (events, _receiver) = async_channel::bounded(1);
     let publisher = TerminalEventPublisher::from(events);
-    let fence = PreviewFence(Arc::downgrade(&publisher.0));
+    let fence = PreviewFence::of(&publisher);
     assert!(!fence.ended());
     assert_eq!(Arc::strong_count(&publisher.0), 1);
+    assert_eq!(fence.exit(), None);
     publisher.close();
     assert!(fence.ended(), "a stopped session has ended");
+    assert_eq!(fence.exit(), None, "it stopped without saying how");
 
     let (events, _receiver) = async_channel::bounded(1);
     let publisher = TerminalEventPublisher::from(events);
-    let fence = PreviewFence(Arc::downgrade(&publisher.0));
+    let fence = PreviewFence::of(&publisher);
+    let _ = publisher.try_send(TerminalSessionEvent::Exited(TerminalSessionExit::ExitCode(
+        1,
+    )));
+    assert!(fence.ended());
+    assert_eq!(fence.exit(), Some(&TerminalSessionExit::ExitCode(1)));
+    assert_eq!(Arc::strong_count(&publisher.0), 1);
+    drop(publisher);
+    assert_eq!(
+        fence.exit(),
+        Some(&TerminalSessionExit::ExitCode(1)),
+        "how it exited outlives the session's events"
+    );
+
+    let (events, _receiver) = async_channel::bounded(1);
+    let publisher = TerminalEventPublisher::from(events);
+    let fence = PreviewFence::of(&publisher);
     drop(publisher);
     assert!(fence.ended(), "a session whose events are gone has ended");
 }
