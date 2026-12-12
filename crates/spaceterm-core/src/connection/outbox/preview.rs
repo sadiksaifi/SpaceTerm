@@ -282,6 +282,11 @@ impl Outbox {
         self.lock().aborted
     }
 
+    /// Whether the peer's access was revoked, so it gets nothing more but L0 frames.
+    pub(crate) fn revoked(&self) -> bool {
+        self.lock().revoked
+    }
+
     /// Every offer runs under the queue lock, so a clear or a goodbye comes either before an offer
     /// or after the carrier took its frame. After a revocation, every frame but L0 is dropped
     /// unwritten, including the rest of a bulk reply. Only a preview's check and the encoding of

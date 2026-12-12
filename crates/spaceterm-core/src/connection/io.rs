@@ -82,7 +82,9 @@ pub fn serve(
         }
         // File bytes move after the frames, so a request never waits behind them on this
         // thread. A stream that stopped at its bound for one turn continues without waiting.
-        if let Some(transfers) = connection.transfers()
+        // A revoked peer gets no more file bytes either.
+        if !outbox.revoked()
+            && let Some(transfers) = connection.transfers()
             && let Some(table) = transfers.table()
             && let Some(streams) = carrier.data_streams()
         {
@@ -1403,6 +1405,191 @@ mod tests {
         fn shutdown(&mut self) -> Result<(), crate::CoreError> {
             Ok(())
         }
+    }
+
+    /// Data streams that take every byte written to them.
+    #[derive(Default)]
+    struct DataSink {
+        opened: u64,
+        written: Arc<std::sync::Mutex<Vec<u8>>>,
+    }
+
+    impl spaceterm_client::connection::data::DataStreams for DataSink {
+        fn enable(&mut self, _: usize) {}
+        fn accept(&mut self) -> Option<spaceterm_client::connection::data::DataStream> {
+            None
+        }
+        fn read(
+            &mut self,
+            _: spaceterm_client::connection::data::DataStream,
+            _: &mut Vec<u8>,
+            _: usize,
+        ) -> spaceterm_client::connection::data::DataRead {
+            spaceterm_client::connection::data::DataRead::Blocked
+        }
+        fn open(&mut self) -> Option<spaceterm_client::connection::data::DataStream> {
+            self.opened += 1;
+            Some(spaceterm_client::connection::data::DataStream(self.opened))
+        }
+        fn write(
+            &mut self,
+            _: spaceterm_client::connection::data::DataStream,
+            bytes: &[u8],
+        ) -> spaceterm_client::connection::data::DataWrite {
+            self.written.lock().unwrap().extend_from_slice(bytes);
+            spaceterm_client::connection::data::DataWrite::Wrote(bytes.len())
+        }
+        fn finish(&mut self, _: spaceterm_client::connection::data::DataStream) {}
+        fn abandon(&mut self, _: spaceterm_client::connection::data::DataStream) {}
+    }
+
+    /// A carrier with data streams whose peer stopped sending, as a severed one reads.
+    struct Severed {
+        data: DataSink,
+        accepted: Arc<std::sync::Mutex<Vec<Vec<u8>>>>,
+        bell: UnixStream,
+    }
+
+    impl Carrier for Severed {
+        fn offer(&mut self, frame: &[u8], _: Priority) -> Result<Offer, CarrierError> {
+            self.accepted.lock().unwrap().push(frame.to_vec());
+            Ok(Offer::Accepted)
+        }
+        fn flush(&mut self) -> Result<Flush, CarrierError> {
+            Ok(Flush {
+                progressed: false,
+                pending: false,
+            })
+        }
+        fn receive(&mut self) -> Result<Option<RawFrame>, CarrierError> {
+            Err(CarrierError::Closed)
+        }
+        fn readiness(&self) -> Readiness {
+            Readiness {
+                read: self.bell.as_raw_fd(),
+                write: None,
+                progress: None,
+                deadline: None,
+                signal: None,
+            }
+        }
+        fn close(&mut self) {}
+        fn data_streams(
+            &mut self,
+        ) -> Option<&mut dyn spaceterm_client::connection::data::DataStreams> {
+            Some(&mut self.data)
+        }
+    }
+
+    /// A revoked connection moves no more bytes of a download, which the peer could still read
+    /// before the goodbye. Every other close moves them as before: `Stalled`, `Stopping`, and a
+    /// peer that closed, which ends the connection before any bytes move.
+    #[test]
+    fn a_revoked_connection_moves_no_more_file_bytes() {
+        use crate::protocol::{CoreMessage, frame::Assembler};
+        use std::io::Write;
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Close {
+            Revoked,
+            Stalled,
+            Stopping,
+            PeerClosed,
+        }
+        let uploads = crate::migration::fixtures::scratch("revoked-transfers");
+        let host = crate::transfer::TransferHost::open(
+            &uploads,
+            Arc::new(crate::transfer::SystemClock),
+            Arc::new(crate::transfer::SystemSpace),
+            crate::transfer::Limits::default(),
+        )
+        .unwrap();
+        for close in [
+            Close::Revoked,
+            Close::Stalled,
+            Close::Stopping,
+            Close::PeerClosed,
+        ] {
+            let (waker, wake) = Waker::new().unwrap();
+            let (sync, _) = super::super::sync::SyncWorker::spawn().unwrap();
+            let outbox = Outbox::new(wake, crate::protocol::version::WORK);
+            let peer = super::super::service::Peer {
+                client: [1; 32],
+                connection: [2; 32],
+                pairing: None,
+            };
+            let table = spaceterm_client::connection::data::DataTable::new(outbox.waker());
+            // A download already wrote bytes for the carrier to move.
+            let mut download = table.open().unwrap();
+            download.write_all(b"file bytes").unwrap();
+            let connection =
+                AdmittedConnection::new(peer, outbox.clone(), sync, None, Instant::now())
+                    .with_transfers(crate::transfer::ConnectionTransfers::new(
+                        Arc::clone(&host),
+                        &peer,
+                        &outbox,
+                        Some(table),
+                    ));
+            match close {
+                Close::Revoked => outbox.goodbye(Fatal::Revoked).unwrap(),
+                Close::Stalled => outbox.goodbye(Fatal::Stalled).unwrap(),
+                Close::Stopping | Close::PeerClosed => {}
+            }
+            let (bell, _peer) = UnixStream::pair().unwrap();
+            let written = Arc::default();
+            let accepted = Arc::default();
+            let carrier = Severed {
+                data: DataSink {
+                    opened: 0,
+                    written: Arc::clone(&written),
+                },
+                accepted: Arc::clone(&accepted),
+                bell,
+            };
+            let service: SharedPaneService =
+                Arc::new(std::sync::Mutex::new(Box::new(Counting(Arc::default()))));
+            serve(
+                Box::new(carrier),
+                connection,
+                &waker,
+                &service,
+                &AtomicBool::new(close == Close::Stopping),
+            );
+
+            let moved = written.lock().unwrap().clone();
+            let expected: &[u8] = match close {
+                Close::Revoked | Close::PeerClosed => b"",
+                Close::Stalled | Close::Stopping => b"file bytes",
+            };
+            assert_eq!(moved, expected, "{close:?}");
+            let mut assembler = Assembler::default();
+            let messages: Vec<_> = accepted
+                .lock()
+                .unwrap()
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect();
+            let goodbye = match close {
+                Close::Revoked => Some(Fatal::Revoked),
+                Close::Stalled => Some(Fatal::Stalled),
+                Close::Stopping => Some(Fatal::Stopping),
+                Close::PeerClosed => None,
+            };
+            let goodbyes: Vec<_> = messages
+                .iter()
+                .map(|message| match message {
+                    CoreMessage::Goodbye(fatal) => Some(*fatal),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(
+                goodbyes,
+                goodbye.into_iter().map(Some).collect::<Vec<_>>(),
+                "{close:?}"
+            );
+            drop(download);
+        }
+        host.stop();
+        let _ = std::fs::remove_dir_all(&uploads);
     }
 
     #[test]
