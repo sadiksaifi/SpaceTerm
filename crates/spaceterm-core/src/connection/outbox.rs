@@ -653,7 +653,9 @@ impl Outbox {
 
     /// The next whole frame to write and its level. Only the connection's I/O thread calls this.
     /// It encodes presentation outside the outbox lock. A frame this server cannot encode ends
-    /// its channel with `PaneEvent::Failed`; the connection continues.
+    /// its channel with `PaneEvent::Failed`; the connection continues. The caller writes the frame
+    /// outside the lock, so a goodbye can come between the two. A connection's I/O thread writes
+    /// through its carrier instead, whose offers the lock orders with every goodbye.
     pub fn next_frame(&self) -> Option<(Vec<u8>, Priority)> {
         self.next_frame_within(Priority::L2)
     }
@@ -999,4 +1001,4 @@ impl State {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

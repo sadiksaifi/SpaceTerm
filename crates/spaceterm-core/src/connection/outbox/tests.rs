@@ -415,7 +415,7 @@ fn widest_row(index: u16) -> crate::protocol::screen::Row {
 }
 
 /// A Scrollback page of `rows` of the widest rows.
-fn scrollback_page(rows: u16) -> Result<ReplyBody, Refusal> {
+pub(in crate::connection) fn scrollback_page(rows: u16) -> Result<ReplyBody, Refusal> {
     Ok(ReplyBody::Page(crate::protocol::Page {
         epoch: 1,
         start: 0,
@@ -426,7 +426,7 @@ fn scrollback_page(rows: u16) -> Result<ReplyBody, Refusal> {
 }
 
 /// A preview reply of one window of `rows` of the widest rows.
-fn preview_body(rows: u16) -> Result<ReplyBody, Refusal> {
+pub(in crate::connection) fn preview_body(rows: u16) -> Result<ReplyBody, Refusal> {
     use crate::protocol::preview::{Capture, PaneWindow, Stamp, Window, WindowState};
     use crate::protocol::screen::Colors;
     Ok(ReplyBody::PanePreviewWindows(vec![PaneWindow {

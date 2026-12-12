@@ -280,8 +280,10 @@ impl Outbox {
         self.lock().aborted
     }
 
-    /// The clear and an L2 offer share the queue lock, including retries of a held frame. After a
-    /// revocation, every frame but L0 is dropped unwritten, including the rest of a bulk reply.
+    /// Every offer runs under the queue lock, so a clear or a goodbye comes either before an offer
+    /// or after the carrier took its frame. After a revocation, every frame but L0 is dropped
+    /// unwritten, including the rest of a bulk reply. Only a preview's check and the encoding of
+    /// its replacement run outside the lock.
     ///
     /// Until the carrier accepts a preview's first frame, nothing of it has left, so each offer
     /// checks the reply again first and may offer the first frame of its replacement instead. The
@@ -309,7 +311,6 @@ impl Outbox {
         // Only the held first frame is offered at L2 while `unaccepted` is set: the writer takes
         // no other bulk frame while it holds one.
         if level != Priority::L2 || !(state.writing_preview || state.unaccepted.is_some()) {
-            drop(state);
             return carrier.offer(frame, level);
         }
         if let Some((id, mut recheck)) = state
