@@ -280,7 +280,8 @@ impl Outbox {
         self.lock().aborted
     }
 
-    /// The clear and an L2 offer share the queue lock, including retries of a held frame.
+    /// The clear and an L2 offer share the queue lock, including retries of a held frame. After a
+    /// revocation, every frame but L0 is dropped unwritten, including the rest of a bulk reply.
     ///
     /// Until the carrier accepts a preview's first frame, nothing of it has left, so each offer
     /// checks the reply again first and may offer the first frame of its replacement instead. The
@@ -296,6 +297,11 @@ impl Outbox {
         let mut state = self.lock();
         if state.aborted {
             return Err(CarrierError::Closed);
+        }
+        if state.revoked && level != Priority::L0 {
+            // A frame taken before the revocation, such as the rest of a bulk reply, is dropped.
+            state.drop_held = false;
+            return Ok(Offer::Accepted);
         }
         if level == Priority::L2 && std::mem::take(&mut state.drop_held) {
             return Ok(Offer::Accepted);

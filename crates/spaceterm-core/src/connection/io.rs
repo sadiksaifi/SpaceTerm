@@ -818,6 +818,75 @@ mod tests {
         }
     }
 
+    /// A revocation between taking and offering the last frame of a bulk reply, a preview or any
+    /// other, drops that frame: the revoked peer gets the goodbye and never the whole reply.
+    #[test]
+    fn a_revocation_before_the_last_frame_of_a_bulk_reply_drops_it() {
+        use crate::protocol::preview::{PaneWindow, WindowState};
+        use crate::protocol::{CoreMessage, ReplyBody, RequestId, frame::Assembler};
+        let body = || {
+            ReplyBody::PanePreviewWindows(vec![
+                PaneWindow {
+                    pane: [1; 32],
+                    state: WindowState::NotStarted,
+                };
+                3000
+            ])
+        };
+        for preview in [true, false] {
+            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let id = RequestId(1);
+            outbox.begin(id).unwrap();
+            if preview {
+                outbox.preview_reply(id).unwrap().send(Ok(body()));
+            } else {
+                outbox.reply(id, Ok(body())).unwrap();
+            }
+            let (bell, _peer) = UnixStream::pair().unwrap();
+            let mut carrier = BulkGate {
+                open: true,
+                accepted: Vec::new(),
+                bell,
+            };
+            let mut frames = Vec::new();
+            while let Some(frame) = outbox.next_carrier_frame(Priority::L2) {
+                frames.push(frame);
+            }
+            assert!(frames.len() > 1, "a reply of several frames");
+            let (last, level) = frames.pop().unwrap();
+            for (frame, level) in &frames {
+                assert_eq!(
+                    outbox.offer(&mut carrier, frame, *level).unwrap(),
+                    Offer::Accepted
+                );
+            }
+
+            outbox.goodbye(Fatal::Revoked).unwrap();
+            assert_eq!(
+                outbox.offer(&mut carrier, &last, level).unwrap(),
+                Offer::Accepted
+            );
+            let (goodbye, level) = outbox.next_carrier_frame(Priority::L2).unwrap();
+            outbox.offer(&mut carrier, &goodbye, level).unwrap();
+
+            assert_eq!(
+                carrier.accepted.len(),
+                frames.len() + 1,
+                "preview: {preview}"
+            );
+            let mut assembler = Assembler::default();
+            let messages: Vec<_> = carrier
+                .accepted
+                .iter()
+                .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
+                .collect();
+            assert!(
+                matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
+                "preview: {preview}: {messages:?}"
+            );
+        }
+    }
+
     /// A carrier whose normal stream takes `normal` more frames, and whose bulk stream has room
     /// only once the normal stream refused a frame.
     struct NormalGate {

@@ -142,6 +142,9 @@ struct State {
     drop_held: bool,
     /// A partially sent preview cannot be replaced by a refusal on the same stream.
     aborted: bool,
+    /// The peer's access was revoked: it receives nothing more but L0 frames and the goodbye,
+    /// not even a frame the writer took before.
+    revoked: bool,
     inventory: Option<Frames>,
     inventory_queued: bool,
     update_facts: Option<Frames>,
@@ -390,13 +393,15 @@ impl Outbox {
     }
 
     /// Queues the final message. Afterwards only L0 frames already queued and this one are
-    /// written, and producers receive `Closed`.
+    /// written, and producers receive `Closed`. A frame the writer already took still goes out,
+    /// except after `Revoked`.
     pub fn goodbye(&self, fatal: Fatal) -> Result<(), OutboxError> {
         let frames = encode(&CoreMessage::Goodbye(fatal))?;
         self.with(|state| {
             state.open()?;
             state.l0.extend(frames);
             state.closing = true;
+            state.revoked = fatal == Fatal::Revoked;
             Ok(())
         })
     }
