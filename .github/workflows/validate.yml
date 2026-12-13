@@ -1,0 +1,98 @@
+name: Validate
+
+# The release workflow calls this, so no release publishes unless both gates pass. Anyone can
+# also dispatch it on any ref to run the full gates on demand. No pull request runs it.
+on:
+  workflow_call:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: 'false'
+  MISE_LOCKED: 'true'
+  CARGO_INCREMENTAL: '0'
+  CARGO_TERM_COLOR: always
+  RUSTC_WRAPPER: ''
+
+# Each job prepares its machine and runs one gate task from .mise.toml, which lists what the gate
+# runs. The jobs hold no secret, so they may use the build cache. The cache key differs from the
+# release compilation's, so a release build never restores what a test run wrote.
+jobs:
+  macos:
+    name: Validate macos
+    runs-on: macos-26
+    timeout-minutes: 150
+    cache-mode: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          version: 2026.10.4
+      - name: Select Xcode and Metal
+        run: |
+          sudo xcode-select --switch /Applications/Xcode_26.6.app/Contents/Developer
+          mise run setup:metal:macos
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: validate-v1
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # Continue after a failed task so one run reports every failure. The step still fails.
+      - name: Run the macOS validation gate
+        run: mise run --continue-on-error validate:macos
+
+  linux:
+    name: Validate linux
+    runs-on: ubuntu-26.04
+    timeout-minutes: 90
+    cache-mode: write
+    steps:
+      - name: Free disk space for the debug build
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/local/.ghcup /opt/hostedtoolcache/CodeQL
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          version: 2026.10.4
+      - name: Install the system packages that .mise.toml declares
+        run: mise bootstrap packages apply --yes --update
+      # The runner image leaves directories on zsh's function path writable by others, so
+      # compinit stops at a prompt in every shell the tests start. A packaged zsh has none.
+      - name: Secure zsh's function directories
+        run: |
+          zsh -fc 'autoload -Uz compaudit; compaudit' | sort -u | while IFS= read -r directory; do
+            [ -d "$directory" ] || continue
+            echo "Securing $directory"
+            sudo chown root:root "$directory"
+            sudo chmod go-w "$directory"
+          done
+          test -z "$(zsh -fc 'autoload -Uz compaudit; compaudit')"
+      # Native tests use the account's systemd user manager and session bus, as on a desktop.
+      - name: Start this account's user session
+        run: |
+          sudo apt-get install --no-install-recommends -y dbus-user-session
+          sudo loginctl enable-linger "$USER"
+          runtime="/run/user/$(id -u)"
+          for _ in $(seq 60); do
+            [ -S "$runtime/bus" ] && break
+            sleep 1
+          done
+          test -S "$runtime/bus"
+          {
+            printf 'XDG_RUNTIME_DIR=%s\n' "$runtime"
+            printf 'DBUS_SESSION_BUS_ADDRESS=unix:path=%s/bus\n' "$runtime"
+          } >> "$GITHUB_ENV"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          prefix-key: validate-v1
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Run the Linux validation gate
+        run: mise run --continue-on-error validate:linux

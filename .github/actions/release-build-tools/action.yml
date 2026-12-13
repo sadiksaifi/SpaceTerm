@@ -1,9 +1,5 @@
 name: Prepare release compiler
 description: Install only native compilation tools and restore release-profile dependency caches
-inputs:
-  validation:
-    description: Install formatting and lint tools for the validation lane
-    default: 'false'
 outputs:
   zig-cache-key:
     description: Exact native toolchain key restored by this setup
@@ -17,20 +13,12 @@ runs:
       with:
         install_args: ${{ runner.os == 'macOS' && 'python zig rust github:sparkle-project/Sparkle' || 'python zig rust cargo:cargo-zigbuild' }}
         version: 2026.10.4
-    - name: Install validation tools
-      if: inputs.validation == 'true'
-      shell: bash
-      run: mise install ruff ty shellcheck git-cliff
     - name: Prepare native Linux compiler prerequisites
       if: runner.os == 'Linux'
       shell: bash
       run: |
         sudo apt-get update
         sudo apt-get install --no-install-recommends -y build-essential pkg-config cmake clang libclang-dev ncurses-bin
-    - name: Prepare native validation prerequisites
-      if: runner.os == 'Linux' && inputs.validation == 'true'
-      shell: bash
-      run: mise run release:setup-linux-validation
     - name: Select Xcode and Metal
       if: runner.os == 'macOS'
       shell: bash
@@ -53,7 +41,7 @@ runs:
     - uses: Swatinem/rust-cache@v2
       with:
         prefix-key: release-v1
-        shared-key: ${{ runner.os }}-${{ runner.arch }}-release-${{ inputs.validation }}-${{ steps.native.outputs.key }}-${{ hashFiles('.cargo/config.toml', '**/build.rs', 'third_party/**/patches/*.patch', '.gitmodules', 'packaging/linux/toolchain.json', 'mise.lock', 'rust-toolchain.toml') }}
+        shared-key: ${{ runner.os }}-${{ runner.arch }}-release-${{ steps.native.outputs.key }}-${{ hashFiles('.cargo/config.toml', '**/build.rs', 'third_party/**/patches/*.patch', '.gitmodules', 'packaging/linux/toolchain.json', 'mise.lock', 'rust-toolchain.toml') }}
         workspaces: '. -> target/release-build'
         save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     - name: Restore pinned Linux sysroot

@@ -40,32 +40,50 @@ env:
   TZ: UTC
 
 jobs:
-  validate:
-    name: Validate release
+  policy:
+    name: Check the version against the release policy
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-26.04
-    timeout-minutes: 60
-    cache-mode: write
+    timeout-minutes: 10
     permissions:
       contents: read
       actions: write
     steps:
       - uses: actions/checkout@v7
         with:
-          submodules: recursive
           persist-credentials: false
-      - uses: ./.github/actions/release-build-tools
+      - uses: jdx/mise-action@v5
         with:
-          validation: 'true'
+          install_args: python node npm:tagsmith
+          version: 2026.10.4
+          cache: false
       - name: Check the version against the Tagsmith release policy
         run: |
           git fetch --quiet --unshallow --tags origin
-          mise install node npm:tagsmith
           mise run release:policy "$RELEASE_VERSION"
-      - name: Validate tooling, source and migration fixtures
-        run: mise run release:check
       - name: Stop the run so no signing or notarization continues
         if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
+
+  # Both full validation gates, on macOS and Linux, start with compilation. They hold no secret.
+  validate:
+    name: Validate
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/validate.yml
+    cache-mode: write
+
+  stop-invalid:
+    name: Stop the run after a failed validation
+    needs: validate
+    if: failure()
+    runs-on: ubuntu-26.04
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Stop the run so no signing or notarization continues
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh run cancel "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY"
@@ -545,6 +563,7 @@ jobs:
   publish:
     name: Assemble and publish
     needs:
+      - policy
       - validate
       - compatibility-plan
       - compatibility
@@ -559,7 +578,7 @@ jobs:
     # The compatibility pairs alone may be skipped, when the plan has no pair.
     if: >-
       !cancelled() &&
-      needs.validate.result == 'success' &&
+      needs.policy.result == 'success' && needs.validate.result == 'success' &&
       needs.verify-core-macos.result == 'success' && needs.verify-core-linux.result == 'success' &&
       needs.verify-desktop-macos.result == 'success' && needs.verify-desktop-linux.result == 'success' &&
       needs.compatibility-plan.result == 'success' &&

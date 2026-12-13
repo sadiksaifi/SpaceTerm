@@ -274,7 +274,7 @@ run = "cargo test --package spaceterm-ui --lib --all-features --locked {{usage.f
 
 [tasks."test:migrations"]
 description = "Migrate every Data Generation fixture and parse it with the strict readers"
-# The fixture tests carry `migration` in their module paths. The release workflow runs this.
+# The fixture tests carry `migration` in their module paths. Both validation gates run them in test.
 run = "cargo test --all-targets --all-features --locked migration"
 
 [tasks."test:rustdoc"]
@@ -428,26 +428,6 @@ run = [
   "sudo apt-get install --no-install-recommends -y binutils ncurses-bin desktop-file-utils libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libxcb1 libx11-xcb1 libfontconfig1 libfreetype6 libvulkan1",
 ]
 
-[tasks."release:setup-linux-validation"]
-description = "Install the native packages that Linux release:check links and tests against"
-run = "sudo apt-get install --no-install-recommends -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libvulkan1 desktop-file-utils python3-gi gir1.2-glib-2.0"
-
-[tasks."release:check"]
-description = "Validate release policy and retained-data behavior alongside release compilation"
-env = { SPACETERM_RELEASE_PLAN = "" }
-run = [
-  { task = "test:tools" },
-  { task = "fmt:check" },
-  { task = "lint:python" },
-  { task = "lint:shell" },
-  "cargo test --release --package spaceterm-protocol --package spaceterm-core --package spaceterm-cli --package spaceterm-directories --package spaceterm-client --no-default-features --locked",
-  { task = "release:check-desktop-migrations" },
-]
-
-[tasks."release:check-desktop-migrations"]
-description = "Migrate and strictly read both desktop fixture roots with the desktop test code compiled"
-run = "cargo test --package spaceterm --lib --no-default-features --features desktop-tests --locked migration::tests::every_desktop_"
-
 [tasks."release:preview"]
 description = "Preview an annotated release tag without creating it"
 usage = 'arg "<version>" help="Stable SemVer to release"'
@@ -457,6 +437,23 @@ run = "tagsmith tag --target spaceterm --channel stable --version {{usage.versio
 description = "Validate an annotated release tag on origin"
 usage = 'arg "<tag>" help="Stable release tag, for example v1.2.3"'
 run = "tagsmith validate --tag {{usage.tag | quote}} --github-output"
+
+[tasks."libspaceterm:test"]
+description = "Test the three libspaceterm crates with every feature"
+run = "cargo test --package spaceterm-protocol --package spaceterm-client --package spaceterm-terminal-client --all-features --locked"
+
+[tasks."libspaceterm:preview"]
+description = "Check a libspaceterm version against the Tagsmith release policy without creating its tag"
+usage = 'arg "<version>" help="Stable SemVer to release"'
+run = "tagsmith tag --target libspaceterm --channel libspaceterm --version {{usage.version | quote}} --dry-run --json"
+
+[tasks."libspaceterm:tag"]
+description = "Create the annotated libspaceterm tag at HEAD, and push it only when asked"
+usage = '''
+arg "<version>" help="Stable SemVer to release"
+flag "--push" help="Push the tag to origin"
+'''
+run = "tagsmith tag --target libspaceterm --channel libspaceterm --version {{usage.version | quote}} {% if usage.push %}--push{% endif %} --json"
 
 [tasks."release:notes:preview"]
 description = "Preview release notes for changes since the last release"

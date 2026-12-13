@@ -20,12 +20,33 @@ class WorkflowBoundaryTests(unittest.TestCase):
         workflows = {}
         self.assertEqual(
             sorted(path.name for path in workflow_directory.iterdir()),
-            ["mobile-crates.yml", "release.yml"],
+            ["libspaceterm-release.yml", "release.yml", "validate.yml"],
         )
-        mobile = (workflow_directory / "mobile-crates.yml").read_text()
-        self.assertIn("\non: pull_request\n", mobile)
-        self.assertNotRegex(mobile, r"(?m)^\s*environment:")
-        self.assertNotRegex(mobile, r"\bsecrets\s*[.\[]")
+        # No workflow runs on a pull request or a push: each release validates for itself.
+        for path in workflow_directory.iterdir():
+            triggers = path.read_text().split("\non:\n", 1)[1].split("\n\n", 1)[0]
+            with self.subTest(workflow=path.name):
+                self.assertNotRegex(triggers, r"(?m)^  (?:pull_request|pull_request_target|push):")
+        # The gates hold no secret and run in no protected environment, so they may use caches.
+        gates = (workflow_directory / "validate.yml").read_text()
+        self.assertNotRegex(gates, r"(?m)^\s*environment:")
+        self.assertNotRegex(gates, r"\bsecrets\s*[.\[]")
+        for platform in ("macos", "linux"):
+            self.assertIn(f"run: mise run --continue-on-error validate:{platform}\n", gates)
+        # Only the tag job may write, and only after every libspaceterm check passed.
+        library = (workflow_directory / "libspaceterm-release.yml").read_text()
+        self.assertIn("\ncache-mode: none\n", library.split("jobs:\n", 1)[0])
+        self.assertNotRegex(library, r"\bsecrets\s*[.\[]")
+        library_jobs = re.split(r"^  ([a-z][a-z-]*):\n", library.split("jobs:\n", 1)[1], flags=re.M)
+        library_jobs = dict(zip(library_jobs[1::2], library_jobs[2::2], strict=True))
+        self.assertEqual(
+            [job for job, block in library_jobs.items() if "contents: write" in block], ["tag"]
+        )
+        self.assertIn("needs: [policy, test, external-consumer]\n", library_jobs["tag"])
+        self.assertIn(
+            "if: inputs.publish && github.ref == 'refs/heads/main'\n", library_jobs["tag"]
+        )
+        self.assertEqual(library.count("--push"), 1)
         for name in ("release",):
             text = (workflow_directory / f"{name}.yml").read_text()
             self.assertIn("MISE_LOCKED: 'true'", text)
@@ -60,7 +81,9 @@ class WorkflowBoundaryTests(unittest.TestCase):
         for job in ("core-macos", "core-linux"):
             platform = job.split("-")[1]
             self.assertIn(f"needs: compile-{platform}\n", workflows["release"][job])
-        self.assertIn("needs.validate.result == 'success'", workflows["release"]["publish"])
+        self.assertIn("uses: ./.github/workflows/validate.yml\n", workflows["release"]["validate"])
+        for job in ("policy", "validate"):
+            self.assertIn(f"needs.{job}.result == 'success'", workflows["release"]["publish"])
         # A rerun of a signer must reuse its finalized bytes: a packaged desktop resumed from an
         # earlier notarization embeds the earlier Core archives, and rebuilt archives differ.
         for job, lane in (
