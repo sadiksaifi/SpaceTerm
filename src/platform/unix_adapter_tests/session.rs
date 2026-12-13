@@ -626,10 +626,21 @@ fn a_real_integrated_shell_computing_in_a_builtin_trap_is_refused_and_finishes_a
             thread::sleep(Duration::from_millis(5));
         }
     };
-    let healthy = scan();
-    healthy
-        .freeze_and_grant()
-        .expect("the real integrated idle prompt must grant");
+    // Startup can still note activity after the scan, for example output or a command the
+    // session worker handles late under load. The grant then rightly refuses, so scan again
+    // until the idle prompt grants.
+    let deadline = Instant::now() + REAL_SHELL_DEADLINE;
+    let healthy = loop {
+        let lease = scan();
+        if lease.freeze_and_grant().is_ok() {
+            break lease;
+        }
+        lease.release();
+        assert!(
+            Instant::now() < deadline,
+            "the real integrated idle prompt must grant"
+        );
+    };
     healthy.verify_frozen().unwrap();
     healthy.release();
     let lease = scan();
