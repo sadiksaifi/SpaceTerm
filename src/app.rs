@@ -2935,7 +2935,9 @@ mod tests {
         fn confirm_quit(&self, _: &mut App) {}
     }
 
-    fn close_all_windows_with(
+    /// Starts a windowless client under `policy` that records its quit requests and every change
+    /// of its Dock presence. `status_area` says whether its status item is shown.
+    fn client_with_dock(
         policy: crate::platform::application_quit::LastWindowPolicy,
         status_area: bool,
         cx: &mut TestAppContext,
@@ -2955,6 +2957,15 @@ mod tests {
             );
             crate::status_menu::set_available(cx, status_area);
         });
+        (quit, dock)
+    }
+
+    fn close_all_windows_with(
+        policy: crate::platform::application_quit::LastWindowPolicy,
+        status_area: bool,
+        cx: &mut TestAppContext,
+    ) -> (Rc<CountingQuit>, Rc<RefCell<Vec<bool>>>) {
+        let (quit, dock) = client_with_dock(policy, status_area, cx);
         cx.add_window(|_, _| gpui::EmptyView);
         cx.add_window(|_, _| gpui::EmptyView);
         cx.update(|cx| cx.dispatch_action(&CloseAllWindows));
@@ -3020,6 +3031,43 @@ mod tests {
             window
                 .update(cx, |_, window, _| window.remove_window())
                 .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(quit.requests.get(), 1);
+    }
+
+    #[gpui::test]
+    fn losing_the_status_item_while_a_window_opens_keeps_the_client(cx: &mut TestAppContext) {
+        let (quit, _) = client_with_dock(
+            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
+            true,
+            cx,
+        );
+        // Both arrive before GPUI runs the open, as in one batch of native events.
+        cx.update(|cx| {
+            open_regular_window(cx, |_, _| {});
+            crate::status_menu::set_available(cx, false);
+        });
+        cx.run_until_parked();
+        assert_eq!(quit.requests.get(), 0);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    fn losing_the_status_item_quits_once_the_opening_window_leaves_none(
+        cx: &mut TestAppContext,
+    ) {
+        let (quit, _) = client_with_dock(
+            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
+            true,
+            cx,
+        );
+        cx.update(|cx| {
+            open_regular_window(cx, |opened, cx| {
+                let _ = opened.update(cx, |_, window, _| window.remove_window());
+            });
+            crate::status_menu::set_available(cx, false);
         });
         cx.run_until_parked();
         assert!(cx.update(|cx| cx.windows().is_empty()));

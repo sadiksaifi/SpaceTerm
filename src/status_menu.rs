@@ -44,9 +44,21 @@ pub(crate) fn set_available(cx: &mut App, available: bool) {
         status.available = available;
         lost
     };
-    if lost && cx.windows().is_empty() {
-        cx.dispatch_action(&crate::app::QuitApplication);
+    if lost {
+        quit_if_unreachable(cx);
     }
+}
+
+/// Quits a client that has neither a window nor its status item. A regular window still opening
+/// may reach the client, so the choice waits until every one has opened or failed to.
+fn quit_if_unreachable(cx: &mut App) {
+    if !cx.windows().is_empty() || available(cx) {
+        return;
+    }
+    if crate::ui::window_opening::after_regular_windows_open(cx, quit_if_unreachable) {
+        return;
+    }
+    cx.dispatch_action(&crate::app::QuitApplication);
 }
 
 /// Installs the platform's Dock presence switch. Only a platform with a Dock has one.
