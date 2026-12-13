@@ -3303,6 +3303,23 @@ mod tests {
     struct GlyphKeyAtlas {
         inner: gpui::HeadlessAtlas,
         requested: Mutex<Vec<gpui::AtlasKey>>,
+        /// The key of every tile this atlas handed out, so a painted sprite names its glyph.
+        tiles: Mutex<Vec<(gpui::AtlasTextureId, gpui::TileId, gpui::AtlasKey)>>,
+    }
+
+    impl GlyphKeyAtlas {
+        /// The glyph a painted sprite's tile holds.
+        fn glyph(&self, tile: &gpui::AtlasTile) -> gpui::RenderGlyphParams {
+            let tiles = self.tiles.lock().unwrap();
+            let (_, _, key) = tiles
+                .iter()
+                .find(|(texture, id, _)| *texture == tile.texture_id && *id == tile.tile_id)
+                .expect("every painted tile came from this atlas");
+            match key {
+                gpui::AtlasKey::Glyph(params) => params.clone(),
+                _ => panic!("a terminal batch paints only glyphs"),
+            }
+        }
     }
 
     impl gpui::PlatformAtlas for GlyphKeyAtlas {
@@ -3314,7 +3331,14 @@ mod tests {
             >,
         ) -> anyhow::Result<Option<gpui::AtlasTile>> {
             self.requested.lock().unwrap().push(key.clone());
-            self.inner.get_or_insert_with(key, build)
+            let tile = self.inner.get_or_insert_with(key.clone(), build)?;
+            if let Some(tile) = &tile {
+                self.tiles
+                    .lock()
+                    .unwrap()
+                    .push((tile.texture_id, tile.tile_id, key));
+            }
+            Ok(tile)
         }
 
         fn remove(&self, key: &gpui::AtlasKey) {
@@ -3365,6 +3389,8 @@ mod tests {
         atlas: Arc<GlyphKeyAtlas>,
         comparisons: Arc<AtomicUsize>,
         matching_dilation: bool,
+        /// Every glyph a preflight resolved in the frame before submission.
+        preflight_glyphs: Arc<Mutex<Vec<gpui::RenderGlyphParams>>>,
     }
 
     impl gpui::Render for GlyphKeyPaint {
@@ -3376,6 +3402,7 @@ mod tests {
             let atlas = Arc::clone(&self.atlas);
             let comparisons = Arc::clone(&self.comparisons);
             let matching_dilation = self.matching_dilation;
+            let preflight_glyphs = Arc::clone(&self.preflight_glyphs);
             gpui::canvas(
                 move |_, window, _| {
                     let mut batch = cursor_render_batches(window, false).remove(0);
@@ -3414,14 +3441,17 @@ mod tests {
                     // atlas sees each glyph key once per frame.
                     let prepared = glyph_keys(prepared);
                     let submitted = glyph_keys(submitted);
+                    let mut resolved = prepared.clone();
                     if let Some(baseline) = baseline {
+                        let baseline = glyph_keys(baseline);
                         assert!(
-                            glyph_keys(baseline)
+                            baseline
                                 .iter()
                                 .any(|key| !key.is_emoji && key.dilation == 0)
                         );
                         // A cursor color with the text's dilation needs no other glyph.
                         assert_eq!(prepared, []);
+                        resolved.extend(baseline);
                     } else {
                         assert!(
                             prepared
@@ -3434,8 +3464,10 @@ mod tests {
                                 .any(|key| !key.is_emoji && key.dilation == 4)
                         );
                     }
-                    // Submission paints only glyphs the preflight resolved.
+                    // Submission finds every glyph it paints in the window's glyph cache, which
+                    // the preflight filled. The painted sprites show which glyphs those were.
                     assert_eq!(submitted, []);
+                    *preflight_glyphs.lock().unwrap() = resolved;
                     comparisons.fetch_add(1, Ordering::Relaxed);
                 },
             )
@@ -3692,22 +3724,49 @@ mod tests {
                 move || Ok(Some(Box::new(GlyphKeyRenderer(Arc::clone(&atlas)))))
             },
         );
+        let preflight_glyphs = Arc::new(Mutex::new(Vec::new()));
         let handle = cx
             .open_window(size(px(80.0), px(28.0)), {
                 let atlas = Arc::clone(&atlas);
                 let comparisons = Arc::clone(&comparisons);
+                let preflight_glyphs = Arc::clone(&preflight_glyphs);
                 move |_, cx| {
                     cx.new(|_| GlyphKeyPaint {
                         atlas,
                         comparisons,
                         matching_dilation,
+                        preflight_glyphs,
                     })
                 }
             })
             .unwrap();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+        let painted = cx
+            .update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let mut tiles = Vec::new();
+                tiles.extend(window.painted_monochrome_sprites().iter().map(|sprite| sprite.tile));
+                tiles.extend(window.painted_subpixel_sprites().iter().map(|sprite| sprite.tile));
+                tiles.extend(window.painted_polychrome_sprites().iter().map(|sprite| sprite.tile));
+                tiles
+            })
             .unwrap();
         assert!(comparisons.load(Ordering::Relaxed) > 0);
+        // Preflight and submission use the same glyphs: submission paints every glyph the
+        // preflight resolved, and no other.
+        let painted = painted
+            .iter()
+            .map(|tile| atlas.glyph(tile))
+            .collect::<Vec<_>>();
+        let prepared = preflight_glyphs.lock().unwrap();
+        assert!(!prepared.is_empty());
+        assert!(
+            painted.iter().all(|glyph| prepared.contains(glyph)),
+            "submission painted a glyph the preflight did not resolve: painted={painted:#?}; prepared={prepared:#?}"
+        );
+        assert!(
+            prepared.iter().all(|glyph| painted.contains(glyph)),
+            "submission skipped a glyph the preflight resolved: painted={painted:#?}; prepared={prepared:#?}"
+        );
     }
 
     #[test]
