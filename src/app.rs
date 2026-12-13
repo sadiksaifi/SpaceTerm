@@ -261,7 +261,7 @@ pub(crate) fn init(
         if cx.windows().is_empty() && !pending.replace(true) {
             let adapter = adapter.clone();
             let pending = pending.clone();
-            cx.defer(move |cx| follow_last_window_policy(quits, adapter, pending, cx));
+            cx.defer(move |cx| follow_last_window_policy(quits, adapter, pending, false, cx));
         }
     })
     .detach();
@@ -315,23 +315,29 @@ pub(crate) fn init(
 /// Follows the last-window policy once the client has no window and no regular window is opening.
 /// A window still opening may keep the client reachable, so the policy waits until every one has
 /// opened or failed to. `pending` stays set until the policy has run, so closes in between start
-/// no second check.
+/// no second check. `waited` says whether the policy already waited for such a window.
 fn follow_last_window_policy(
     quits: bool,
     adapter: Rc<dyn ApplicationQuitAdapter>,
     pending: Rc<std::cell::Cell<bool>>,
+    waited: bool,
     cx: &mut App,
 ) {
     if cx.windows().is_empty() {
         let (waiting_adapter, waiting_pending) = (adapter.clone(), pending.clone());
         if crate::ui::window_opening::after_regular_windows_open(cx, move |cx| {
-            follow_last_window_policy(quits, waiting_adapter, waiting_pending, cx);
+            follow_last_window_policy(quits, waiting_adapter, waiting_pending, true, cx);
         }) {
             return;
         }
     }
     pending.set(false);
     if !cx.windows().is_empty() {
+        // A window that opened while the policy waited keeps the client windowed, so a Close
+        // All Windows that closed the last window before it ends here.
+        if waited {
+            dismissal_cancelled(cx);
+        }
         return;
     }
     if take_dismissal(cx) {
@@ -3103,6 +3109,43 @@ mod tests {
             cx.dispatch_action(&CloseAllWindows);
         });
         cx.run_until_parked();
+        assert_eq!(*dock.borrow(), [] as [bool; 0], "the window that opened keeps the Dock");
+
+        // Closing that window later is an ordinary close, not the earlier Close All Windows.
+        let window = opened.borrow_mut().take().unwrap();
+        cx.update(|cx| {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(*dock.borrow(), [] as [bool; 0]);
+        assert_eq!(quit.requests.get(), 0);
+    }
+
+    #[gpui::test]
+    fn a_window_that_opens_after_close_all_windows_closed_the_last_one_keeps_the_client_windowed(
+        cx: &mut TestAppContext,
+    ) {
+        let (quit, dock) = client_with_dock(
+            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
+            true,
+            cx,
+        );
+        let window = cx.add_window(|_, _| gpui::EmptyView);
+        // Close All Windows asked the window to close, and it closes later, as a Workspace Window
+        // does once its warning is answered. Meanwhile another window starts opening.
+        cx.update(|cx| cx.default_global::<Dismissal>().0 = true);
+        let opened = Rc::new(RefCell::new(None));
+        cx.update(|cx| {
+            let opened = Rc::clone(&opened);
+            open_regular_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
         assert_eq!(*dock.borrow(), [] as [bool; 0], "the window that opened keeps the Dock");
 
         // Closing that window later is an ordinary close, not the earlier Close All Windows.
