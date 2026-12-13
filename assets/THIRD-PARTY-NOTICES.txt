@@ -3,10 +3,10 @@ SpaceTerm Third-Party Notices
 
 AccessKit core, consumer and AT-SPI translation layer
 ---------------------------------------------------
-AccessKit 0.25.2, accesskit_consumer 0.39.3 and accesskit_atspi_common 0.21.2.
-Source and patch provenance are in https://github.com/sadiksaifi/accesskit,
-pinned to spaceterm-2026-12-13. The fork retains the upstream MIT, Apache-2.0
-and Chromium license files.
+accesskit, accesskit_consumer and accesskit_atspi_common, built from the
+commit of https://github.com/sadiksaifi/accesskit that Cargo.toml pins. That
+fork carries the patches and retains the upstream MIT, Apache-2.0 and Chromium
+license files.
 
 Copyright 2021 The AccessKit Authors. All rights reserved.
 MIT License

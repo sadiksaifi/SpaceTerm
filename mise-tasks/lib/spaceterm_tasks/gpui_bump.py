@@ -49,7 +49,7 @@ EXPECTED = {
 }
 PATCH_SECTION = "patch.crates-io"
 COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
-FIELD_PATTERN = re.compile(r'\b(?:tag|rev)(\s*=\s*")([^"]*)(")')
+FIELD_PATTERN = re.compile(r'\brev(\s*=\s*")([^"]*)(")')
 INLINE_PATTERN = re.compile(r"^([ \t]*)([\w-]+)([ \t]*=[ \t]*\{)([^}\n]*)(\}[^\n]*)")
 CHANNEL_PATTERN = re.compile(r'(?m)^([ \t]*channel[ \t]*=[ \t]*")([^"]*)("[^\n]*)$')
 BASE_FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml")
@@ -298,12 +298,12 @@ def require_no_override(root: Path) -> None:
 
 
 def reference(entry: dict) -> str | None:
-    value = entry.get("tag", entry.get("rev"))
+    value = entry.get("rev")
     return value if isinstance(value, str) else None
 
 
 def fork_references(tables: dict[str, object], fork: Fork) -> dict[Entry, str | None]:
-    """The tag or rev of every entry in the tables that takes a package from the fork."""
+    """The rev of every entry in the tables that takes a package from the fork."""
     if any(not isinstance(entries, dict) for entries in tables.values()):
         raise BumpError(Failure.DEPENDENCIES_UNEXPECTED)
     return {
@@ -352,7 +352,7 @@ def manifest_references(contents: str, root_manifest: bool) -> dict[Fork, dict[E
 
 
 def pin_references(contents: str, revisions: dict[Entry, str]) -> str:
-    """Point each entry at its revision with `rev`, replacing its `tag` or `rev` field."""
+    """Point each entry at its revision through its `rev` field."""
 
     def pinned(revision):
         return lambda field: "rev" + field[1] + revision + field[3]
@@ -364,7 +364,7 @@ def pin_references(contents: str, revisions: dict[Entry, str]) -> str:
     for line in contents.splitlines(keepends=True):
         if line.startswith("["):
             section = line.strip().strip("[]").replace("'", "")
-        if section in tables and re.match(r"^\s*(?:tag|rev)\s*=", line):
+        if section in tables and re.match(r"^\s*rev\s*=", line):
             line, count = FIELD_PATTERN.subn(pinned(tables[section]), line)
             if count != 1:
                 raise BumpError(Failure.DEPENDENCIES_UNEXPECTED)
@@ -398,7 +398,7 @@ def accesskit_commit(contents: str, packages: set[str]) -> str:
         if isinstance(entry, dict) and entry.get("git") == ACCESSKIT.url
     }
     revisions = {entry.get("rev") for entry in found.values()}
-    if not found or len(revisions) != 1 or any("tag" in entry for entry in found.values()):
+    if not found or len(revisions) != 1:
         raise BumpError(Failure.FORK_MANIFEST_INVALID)
     revision = revisions.pop()
     if not isinstance(revision, str) or not COMMIT_PATTERN.fullmatch(revision):
@@ -449,9 +449,9 @@ def lock_sources(contents: str, fork: Fork) -> dict[str, set[str]]:
 
 
 def locked_reference(source: str, fork: Fork) -> str:
-    """The tag or rev a Cargo.lock source from the fork was requested with."""
+    """The rev a Cargo.lock source from the fork was requested with."""
     selector = source.removeprefix(f"git+{fork.url}?").split("#", 1)[0].split("=", 1)
-    if len(selector) != 2 or selector[0] not in ("tag", "rev"):
+    if len(selector) != 2 or selector[0] != "rev":
         raise BumpError(Failure.LOCK_INVALID)
     return selector[1]
 

@@ -16,8 +16,9 @@ from spaceterm_tasks import gpui_bump as MODULE
 
 GPUI_URL = "https://github.com/sadiksaifi/gpui"
 ACCESSKIT_URL = "https://github.com/sadiksaifi/accesskit"
-OLD_GPUI = "spaceterm-2026-09-26"
-OLD_ACCESSKIT = "spaceterm-2026-09-20.1"
+OLD_GPUI = "a" * 40
+OLD_ACCESSKIT = "e" * 40
+OTHER = "f" * 40
 HEAD_GPUI = "b" * 40
 NEW_GPUI = "c" * 40
 NEW_ACCESSKIT = "d" * 40
@@ -31,9 +32,7 @@ ACCESSKIT_PACKAGES = (
 
 
 def field(reference):
-    """The manifest field that requests a reference: a rev for a full commit, else a tag."""
-    kind = "rev" if MODULE.COMMIT_PATTERN.fullmatch(reference) else "tag"
-    return f'{kind} = "{reference}"'
+    return f'rev = "{reference}"'
 
 
 def manifest(gpui=OLD_GPUI, accesskit=OLD_ACCESSKIT):
@@ -103,9 +102,7 @@ FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", OTHER_MEMBER, MEMBER
 
 def lockfile(gpui=OLD_GPUI, accesskit=OLD_ACCESSKIT):
     def source(url, reference):
-        if MODULE.COMMIT_PATTERN.fullmatch(reference):
-            return f"git+{url}?rev={reference}#{reference}"
-        return f"git+{url}?tag={reference}#1234"
+        return f"git+{url}?rev={reference}#{reference}"
 
     packages = [
         f'[[package]]\nname = "{name}"\nversion = "0.2.0"\nsource = "{source(url, reference)}"\n'
@@ -241,7 +238,7 @@ class GpuiBumpTests(unittest.TestCase):
             (self.root / "rust-toolchain.toml").read_text(), TOOLCHAIN.replace("1.98.1", channel)
         )
 
-    def test_bump_pins_both_forks_from_tags_to_commits(self):
+    def test_bump_pins_both_forks_to_new_commits(self):
         result = self.bump()
         self.assertEqual(
             result,
@@ -316,7 +313,7 @@ class GpuiBumpTests(unittest.TestCase):
             "C" * 40,
             "g" * 40,
             "c" * 39 + "\n",
-            OLD_GPUI,
+            "spaceterm-2026-09-26",
             "٣" * 40,
         ):
             with self.subTest(commit=commit):
@@ -358,8 +355,8 @@ class GpuiBumpTests(unittest.TestCase):
 
     def test_disagreeing_accesskit_patches_refuse_bump(self):
         contents = manifest().replace(
-            f'accesskit_unix = {{ git = "{ACCESSKIT_URL}", tag = "{OLD_ACCESSKIT}" }}',
-            f'accesskit_unix = {{ git = "{ACCESSKIT_URL}", tag = "{OLD_ACCESSKIT}.2" }}',
+            f'accesskit_unix = {{ git = "{ACCESSKIT_URL}", rev = "{OLD_ACCESSKIT}" }}',
+            f'accesskit_unix = {{ git = "{ACCESSKIT_URL}", rev = "{OTHER}" }}',
         )
         self.commit_fixture(contents, member_manifest(), lockfile())
         self.assert_failure_preserves_files(MODULE.Failure.REFERENCES_INCONSISTENT)
@@ -374,7 +371,7 @@ class GpuiBumpTests(unittest.TestCase):
         self.assertEqual(self.remote.queries, [])
 
     def test_lock_that_disagrees_with_manifests_refuses_bump(self):
-        self.commit_fixture(manifest(), member_manifest(), lockfile(accesskit=OLD_ACCESSKIT + ".2"))
+        self.commit_fixture(manifest(), member_manifest(), lockfile(accesskit=OTHER))
         self.assert_failure_preserves_files(MODULE.Failure.LOCK_INVALID)
         self.assertEqual(self.remote.queries, [])
 
@@ -406,7 +403,7 @@ class GpuiBumpTests(unittest.TestCase):
         self.assertEqual(self.remote.queries, [])
 
     def test_disagreeing_gpui_references_refuse_bump(self):
-        self.commit_fixture(manifest(), member_manifest(OLD_GPUI + ".1"), lockfile())
+        self.commit_fixture(manifest(), member_manifest(OTHER), lockfile())
         self.assert_failure_preserves_files(MODULE.Failure.REFERENCES_INCONSISTENT)
         self.assertEqual(self.remote.queries, [])
 

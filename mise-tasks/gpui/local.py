@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-# MISE description="Build against a local SpaceTerm GPUI checkout instead of the pinned tag"
+# MISE description="Build against a local SpaceTerm GPUI checkout instead of the pinned commit"
 # USAGE arg "[checkout]" help="Local SpaceTerm GPUI checkout, relative to the repository" default="../gpui"
-"""Build against a local SpaceTerm GPUI checkout instead of the pinned tag."""
+"""Build against a local SpaceTerm GPUI checkout instead of the pinned commit."""
 
 import argparse
 
