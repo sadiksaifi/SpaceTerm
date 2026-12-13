@@ -2,7 +2,8 @@
 //!
 //! GPUI creates a window after the request to open it returns. Code that must act on the new
 //! window acts once it exists, and code that keeps one window of a kind asks whether one is
-//! already opening before it opens another.
+//! already opening before it opens another. Code that decides from the client's windows alone,
+//! such as the last-window policy, waits until no regular window is opening.
 use std::marker::PhantomData;
 
 use gpui::{App, Entity, Global, Render, Window, WindowHandle, WindowOptions};
@@ -33,31 +34,79 @@ impl<V: 'static> Default for Opening<V> {
 
 impl<V: 'static> Global for Opening<V> {}
 
-/// Opens a window whose root view `build` returns, then runs `opened` once GPUI has created the
-/// window or failed to. Until then [`is_opening`] reports it and [`after_opening`] queues work for
-/// it, which runs after `opened`.
+type Settled = Box<dyn FnOnce(&mut App)>;
+
+/// The regular windows of every kind that are still opening, and the work waiting for none to be.
+#[derive(Default)]
+struct RegularOpening {
+    requests: usize,
+    waiting: Vec<Settled>,
+}
+
+impl Global for RegularOpening {}
+
+/// Whether a window keeps the client reachable while it is open.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Reach {
+    /// A window the client presents for its own sake, such as a Workspace Window or Settings.
+    Regular,
+    /// A window that exists only for a moment of another flow, such as a quit warning's host.
+    Temporary,
+}
+
+/// Opens a regular window whose root view `build` returns, then runs `opened` once GPUI has
+/// created the window or failed to. Until then [`is_opening`] reports it, [`after_opening`] queues
+/// work for it, which runs after `opened`, and [`after_regular_windows_open`] waits for it.
 pub(crate) fn open<V: Render>(
     cx: &mut App,
     options: WindowOptions,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
     opened: impl FnOnce(Result<WindowHandle<V>, WindowNotOpened>, &mut App) + 'static,
 ) {
+    open_with_reach(cx, Reach::Regular, options, build, opened);
+}
+
+/// Opens a window like [`open`] that exists only for a moment of another flow, such as a quit
+/// warning's host, so [`after_regular_windows_open`] does not wait for it.
+pub(crate) fn open_temporary<V: Render>(
+    cx: &mut App,
+    options: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    opened: impl FnOnce(Result<WindowHandle<V>, WindowNotOpened>, &mut App) + 'static,
+) {
+    open_with_reach(cx, Reach::Temporary, options, build, opened);
+}
+
+fn open_with_reach<V: Render>(
+    cx: &mut App,
+    reach: Reach,
+    options: WindowOptions,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V> + 'static,
+    opened: impl FnOnce(Result<WindowHandle<V>, WindowNotOpened>, &mut App) + 'static,
+) {
     let request = cx.open_window(options, build);
     cx.default_global::<Opening<V>>().requests += 1;
+    if reach == Reach::Regular {
+        cx.default_global::<RegularOpening>().requests += 1;
+    }
     cx.spawn(async move |cx| {
         let result = request.await.map_err(|_| WindowNotOpened);
-        cx.update(|cx| finish(result, opened, cx));
+        cx.update(|cx| finish(result, reach, opened, cx));
     })
     .detach();
 }
 
 /// Ends one request to open a window of `V`: runs its `opened`, then the work waiting for a
-/// window of `V`.
+/// window of `V`, then, once it was the last regular window opening, the work waiting for that.
 fn finish<V: 'static>(
     result: Result<WindowHandle<V>, WindowNotOpened>,
+    reach: Reach,
     opened: impl FnOnce(Result<WindowHandle<V>, WindowNotOpened>, &mut App),
     cx: &mut App,
 ) {
+    if reach == Reach::Regular {
+        cx.default_global::<RegularOpening>().requests -= 1;
+    }
     let opening = cx.default_global::<Opening<V>>();
     opening.requests -= 1;
     // Work waits for the next window of its kind that opens. It learns of a failure only when no
@@ -70,6 +119,13 @@ fn finish<V: 'static>(
     opened(result, cx);
     for then in waiting {
         then(result, cx);
+    }
+    // The work above may have started another regular window, which this work then waits for.
+    let regular = cx.default_global::<RegularOpening>();
+    if reach == Reach::Regular && regular.requests == 0 {
+        for then in std::mem::take(&mut regular.waiting) {
+            then(cx);
+        }
     }
 }
 
@@ -90,6 +146,23 @@ pub(crate) fn after_opening<V: 'static>(
         return false;
     }
     cx.global_mut::<Opening<V>>().waiting.push(Box::new(then));
+    true
+}
+
+/// Runs `then` once no regular window of any kind is opening, after the `opened` and waiting work
+/// of the last one, whether it opened or failed to. Returns false, and drops `then`, when none is
+/// opening.
+pub(crate) fn after_regular_windows_open(
+    cx: &mut App,
+    then: impl FnOnce(&mut App) + 'static,
+) -> bool {
+    if !cx
+        .try_global::<RegularOpening>()
+        .is_some_and(|regular| regular.requests > 0)
+    {
+        return false;
+    }
+    cx.global_mut::<RegularOpening>().waiting.push(Box::new(then));
     true
 }
 
@@ -172,16 +245,63 @@ mod tests {
         cx.update(|cx| {
             cx.default_global::<Opening<Root>>().requests = 2;
             wait(cx);
-            finish::<Root>(Err(WindowNotOpened), |_, _| {}, cx);
+            finish::<Root>(Err(WindowNotOpened), Reach::Temporary, |_, _| {}, cx);
             assert!(seen.borrow().is_empty(), "another request may still open one");
-            finish(Ok(window), |_, _| {}, cx);
+            finish(Ok(window), Reach::Temporary, |_, _| {}, cx);
             assert_eq!(*seen.borrow(), [Ok(window)]);
 
             cx.default_global::<Opening<Root>>().requests = 1;
             wait(cx);
-            finish::<Root>(Err(WindowNotOpened), |_, _| {}, cx);
+            finish::<Root>(Err(WindowNotOpened), Reach::Temporary, |_, _| {}, cx);
             assert_eq!(*seen.borrow(), [Ok(window), Err(WindowNotOpened)]);
             assert!(!is_opening::<Root>(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn work_waiting_for_regular_windows_runs_once_the_last_one_opens(cx: &mut TestAppContext) {
+        let events = Rc::new(RefCell::new(Vec::new()));
+        cx.update(|cx| {
+            assert!(!after_regular_windows_open(cx, |_| unreachable!()));
+            open_temporary(
+                cx,
+                WindowOptions::default(),
+                |_, cx| cx.new(|_| Root),
+                |_, _| {},
+            );
+            assert!(
+                !after_regular_windows_open(cx, |_| unreachable!()),
+                "a temporary window keeps nothing waiting"
+            );
+            open_root(cx, &events);
+            open_root(cx, &events);
+            let events = Rc::clone(&events);
+            assert!(after_regular_windows_open(cx, move |cx| {
+                events.borrow_mut().push("settled");
+                assert_eq!(cx.windows().len(), 3);
+            }));
+        });
+        cx.run_until_parked();
+
+        assert_eq!(*events.borrow(), ["opened", "opened", "settled"]);
+        cx.update(|cx| assert!(!after_regular_windows_open(cx, |_| unreachable!())));
+    }
+
+    #[gpui::test]
+    fn work_waiting_for_regular_windows_runs_once_every_one_failed(cx: &mut TestAppContext) {
+        let settled = Rc::new(RefCell::new(0));
+        cx.update(|cx| {
+            cx.default_global::<Opening<Root>>().requests = 2;
+            cx.default_global::<RegularOpening>().requests = 2;
+            let counted = Rc::clone(&settled);
+            assert!(after_regular_windows_open(cx, move |_| {
+                *counted.borrow_mut() += 1;
+            }));
+            finish::<Root>(Err(WindowNotOpened), Reach::Regular, |_, _| {}, cx);
+            assert_eq!(*settled.borrow(), 0, "another regular window may still open");
+            finish::<Root>(Err(WindowNotOpened), Reach::Regular, |_, _| {}, cx);
+            assert_eq!(*settled.borrow(), 1);
+            assert!(!after_regular_windows_open(cx, |_| unreachable!()));
         });
     }
 }

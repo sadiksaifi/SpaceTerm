@@ -261,20 +261,7 @@ pub(crate) fn init(
         if cx.windows().is_empty() && !pending.replace(true) {
             let adapter = adapter.clone();
             let pending = pending.clone();
-            cx.defer(move |cx| {
-                pending.set(false);
-                if !cx.windows().is_empty() {
-                    return;
-                }
-                if take_dismissal(cx) {
-                    crate::status_menu::show_in_dock(cx, false);
-                }
-                // A status item keeps a windowless client reachable. Without one, the client
-                // exits rather than run where nothing can reach it.
-                if quits && !crate::status_menu::available(cx) {
-                    adapter.request_quit(cx);
-                }
-            });
+            cx.defer(move |cx| follow_last_window_policy(quits, adapter, pending, cx));
         }
     })
     .detach();
@@ -323,6 +310,38 @@ pub(crate) fn init(
     application_menu.follow_chosen_commands(Rc::new(menu_command_chosen), cx);
     crate::keybindings::runtime::attach_application_menu(application_menu, cx);
     Ok(())
+}
+
+/// Follows the last-window policy once the client has no window and no regular window is opening.
+/// A window still opening may keep the client reachable, so the policy waits until every one has
+/// opened or failed to. `pending` stays set until the policy has run, so closes in between start
+/// no second check.
+fn follow_last_window_policy(
+    quits: bool,
+    adapter: Rc<dyn ApplicationQuitAdapter>,
+    pending: Rc<std::cell::Cell<bool>>,
+    cx: &mut App,
+) {
+    if cx.windows().is_empty() {
+        let (waiting_adapter, waiting_pending) = (adapter.clone(), pending.clone());
+        if crate::ui::window_opening::after_regular_windows_open(cx, move |cx| {
+            follow_last_window_policy(quits, waiting_adapter, waiting_pending, cx);
+        }) {
+            return;
+        }
+    }
+    pending.set(false);
+    if !cx.windows().is_empty() {
+        return;
+    }
+    if take_dismissal(cx) {
+        crate::status_menu::show_in_dock(cx, false);
+    }
+    // A status item keeps a windowless client reachable. Without one, the client exits rather
+    // than run where nothing can reach it.
+    if quits && !crate::status_menu::available(cx) {
+        adapter.request_quit(cx);
+    }
 }
 
 /// A menu-bar command that activated another window settles its originating Workspace Window's
@@ -953,7 +972,7 @@ fn open_quit_prompt_host(
         is_minimizable: false,
         ..WindowOptions::default()
     };
-    crate::ui::window_opening::open(
+    crate::ui::window_opening::open_temporary(
         cx,
         options,
         |window, cx| {
@@ -2942,6 +2961,69 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|cx| cx.windows().is_empty()));
         (quit, dock)
+    }
+
+    /// Starts a client that only its windows can reach, with one window open, and returns its
+    /// quit requests and that window.
+    fn client_without_status_item(
+        cx: &mut TestAppContext,
+    ) -> (Rc<CountingQuit>, gpui::WindowHandle<gpui::EmptyView>) {
+        let quit = Rc::new(CountingQuit {
+            policy: crate::platform::application_quit::LastWindowPolicy::Quit,
+            requests: std::cell::Cell::new(0),
+        });
+        cx.update(crate::ui::init).unwrap();
+        cx.update(|cx| {
+            init(cx, application_menu(), quit.clone()).unwrap();
+            crate::status_menu::set_available(cx, false);
+        });
+        (quit, cx.add_window(|_, _| gpui::EmptyView))
+    }
+
+    /// Opens a regular window, then runs `opened` with it once it exists.
+    fn open_regular_window(
+        cx: &mut App,
+        opened: impl FnOnce(gpui::WindowHandle<gpui::EmptyView>, &mut App) + 'static,
+    ) {
+        crate::ui::window_opening::open(
+            cx,
+            WindowOptions::default(),
+            |_, cx| cx.new(|_| gpui::EmptyView),
+            move |window, cx| opened(window.unwrap(), cx),
+        );
+    }
+
+    #[gpui::test]
+    fn closing_the_last_window_while_another_opens_keeps_the_client(cx: &mut TestAppContext) {
+        let (quit, window) = client_without_status_item(cx);
+        // Both inputs arrive before GPUI runs the open, as in one batch of native events.
+        cx.update(|cx| {
+            open_regular_window(cx, |_, _| {});
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(quit.requests.get(), 0);
+        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
+    }
+
+    #[gpui::test]
+    fn closing_the_last_window_quits_once_the_opening_window_leaves_none(
+        cx: &mut TestAppContext,
+    ) {
+        let (quit, window) = client_without_status_item(cx);
+        cx.update(|cx| {
+            open_regular_window(cx, |opened, cx| {
+                let _ = opened.update(cx, |_, window, _| window.remove_window());
+            });
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(quit.requests.get(), 1);
     }
 
     #[gpui::test]
