@@ -467,7 +467,7 @@ fn install_tree_elsewhere(scratch: &Scratch, account: &Account) -> PathBuf {
     foreign
 }
 
-/// A copy of `sleep` that runs until dropped.
+/// A fixture program that runs until dropped.
 struct Running(std::process::Child);
 
 impl Drop for Running {
@@ -477,19 +477,38 @@ impl Drop for Running {
     }
 }
 
-/// Runs a copy of `sleep` as `executable` and returns once the process list shows it.
-/// `spawn` can return before the child has executed the copy.
+/// Builds a program at `executable` that waits until it is killed, then runs it and returns once
+/// the process list shows it. A copy of a system program would not do: a multicall build such as
+/// Ubuntu's Rust coreutils dispatches on its file name and exits at once under another name.
+/// `spawn` can return before the child has executed the program.
 fn run_as(executable: &Path) -> Running {
+    use std::io::Write;
+
     std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
     let _ = std::fs::remove_file(executable);
-    std::fs::copy("/bin/sleep", executable).unwrap();
+    let mut compiler = std::process::Command::new("cc")
+        .args(["-x", "c", "-", "-o"])
+        .arg(executable)
+        .stdin(std::process::Stdio::piped())
+        .spawn()
+        .expect("the C compiler builds the waiting fixture");
+    compiler
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"#include <unistd.h>\nint main(void) { for (;;) pause(); }\n")
+        .unwrap();
+    assert!(
+        compiler.wait().unwrap().success(),
+        "the fixture did not build"
+    );
     let running = Running(spawn(executable));
     let executable = std::fs::canonicalize(executable).unwrap();
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
     while !super::running_executables().contains(&executable) {
         assert!(
             std::time::Instant::now() < deadline,
-            "the copy of sleep never ran"
+            "the fixture never ran"
         );
         std::thread::sleep(std::time::Duration::from_millis(5));
     }
@@ -497,16 +516,16 @@ fn run_as(executable: &Path) -> Running {
 }
 
 fn spawn(executable: &Path) -> std::process::Child {
-    // Another test's fork can briefly hold the fresh copy open for writing.
+    // Another test's fork can briefly hold the fresh program open for writing.
     for _ in 0..50 {
-        match std::process::Command::new(executable).arg("30").spawn() {
+        match std::process::Command::new(executable).spawn() {
             Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
                 std::thread::sleep(std::time::Duration::from_millis(20));
             }
             result => return result.unwrap(),
         }
     }
-    panic!("the copy of sleep stayed busy");
+    panic!("the fixture stayed busy");
 }
 
 #[cfg(target_os = "linux")]
