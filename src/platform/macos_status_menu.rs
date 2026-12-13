@@ -482,7 +482,7 @@ impl MenuTarget {
 pub(in crate::platform) mod tests {
     use super::super::macos_alert::testing::{
         Answering, RECORDED_ACTIVATION, answer_inside_modal_loop, expected_keys,
-        settle_pending_checks,
+        settle_pending_checks, under_keyboard_navigation,
     };
     use super::*;
 
@@ -665,6 +665,8 @@ pub(in crate::platform) mod tests {
         let mtm = MainThreadMarker::new().expect("native test must run on the main thread");
         for (confirm, keys, focused, answers) in ANSWER_CASES {
             for &(answering, expected) in answers {
+                let (focused, expected) =
+                    under_keyboard_navigation(mtm, focused, answering, expected);
                 let buttons = confirm.alert();
                 let responses = responses(&buttons);
                 let alert = native_alert(
@@ -697,7 +699,7 @@ pub(in crate::platform) mod tests {
                 assert!(!asking.active, "asking never activates the test process");
                 assert_eq!(
                     asking.laid_out,
-                    (expected_keys(keys), Some(focused)),
+                    (expected_keys(keys), focused),
                     "{confirm:?} binds its keys inside its modal loop"
                 );
                 assert_eq!(

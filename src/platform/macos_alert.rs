@@ -299,6 +299,39 @@ pub(super) mod testing {
         }
     }
 
+    /// What a fixture expects of an alert whose button `focused` takes focus when it can, answered
+    /// by `answering` with `expected`. AppKit gives a button focus, and Space presses it, only
+    /// while the system's Keyboard navigation setting is on, and macOS ships with it off. With
+    /// it off no button is focused and Space answers nothing. Returns the focused button and the
+    /// answer to expect under this Mac's setting.
+    pub(crate) fn under_keyboard_navigation<T>(
+        mtm: MainThreadMarker,
+        focused: usize,
+        answering: Answering,
+        expected: Option<T>,
+    ) -> (Option<usize>, Option<T>) {
+        if NSApplication::sharedApplication(mtm).isFullKeyboardAccessEnabled() {
+            (Some(focused), expected)
+        } else if matches!(answering, Answering::Key(" ", _)) {
+            (None, None)
+        } else {
+            (None, expected)
+        }
+    }
+
+    /// The index of the button `alert`'s window names as its initial first responder, which holds
+    /// under every Keyboard navigation setting.
+    pub(crate) fn initial_focus(alert: &NSAlert) -> Option<usize> {
+        let initial = alert.window().initialFirstResponder()?;
+        alert.buttons().iter().position(|button| {
+            let button: &NSView = &button;
+            std::ptr::eq(
+                Retained::as_ptr(&initial).cast::<()>(),
+                (button as *const NSView).cast::<()>(),
+            )
+        })
+    }
+
     /// The titles and key equivalents of `alert`'s buttons, and the index of the focused one.
     pub(crate) fn laid_out(alert: &NSAlert) -> (Vec<(String, String)>, Option<usize>) {
         let buttons = alert.buttons();
