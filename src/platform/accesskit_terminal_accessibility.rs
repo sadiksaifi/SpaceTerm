@@ -553,7 +553,7 @@ fn build_run(
 mod tests {
     use super::*;
     use crate::terminal::{AccessibilityCell, AccessibilityLine};
-    use gpui::accesskit::{Tree, TreeId, TreeUpdate};
+    use gpui::accesskit::{TreeId, TreeInfo, TreeUpdate};
     use std::hash::{Hash, Hasher};
 
     fn row_id(id: AccessibilityRowId) -> NodeId {
@@ -706,7 +706,7 @@ mod tests {
         nodes.extend(runs);
         TreeUpdate {
             nodes,
-            tree: Some(Tree::new(NodeId(0))),
+            tree: Some(TreeInfo::new(NodeId(0))),
             tree_id: TreeId::ROOT,
             focus: NodeId(1),
         }
@@ -715,20 +715,20 @@ mod tests {
     struct IgnoreChanges;
 
     impl accesskit_consumer::TreeChangeHandler for IgnoreChanges {
-        fn node_added(&mut self, _: &accesskit_consumer::Node<'_>) {}
+        fn node_added(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
         fn node_updated(
             &mut self,
-            _: &accesskit_consumer::Node<'_>,
-            _: &accesskit_consumer::Node<'_>,
+            _: &accesskit_consumer::NodeRef<'_>,
+            _: &accesskit_consumer::NodeRef<'_>,
         ) {
         }
         fn focus_moved(
             &mut self,
-            _: Option<&accesskit_consumer::Node<'_>>,
-            _: Option<&accesskit_consumer::Node<'_>>,
+            _: Option<&accesskit_consumer::NodeRef<'_>>,
+            _: Option<&accesskit_consumer::NodeRef<'_>>,
         ) {
         }
-        fn node_removed(&mut self, _: &accesskit_consumer::Node<'_>) {}
+        fn node_removed(&mut self, _: &accesskit_consumer::NodeRef<'_>) {}
     }
 
     struct RetainedFixture {

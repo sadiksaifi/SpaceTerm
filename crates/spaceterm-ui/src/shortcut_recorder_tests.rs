@@ -141,7 +141,7 @@ impl Harness<'_> {
     }
 
     /// Lets go of `source`'s key, as the platform reports it.
-    fn release(&mut self, source: &str) {
+    fn release(&mut self, source: &'static str) {
         self.cx.simulate_event(gpui::KeyUpEvent {
             keystroke: gpui::Keystroke::parse(source).unwrap(),
         });
@@ -152,7 +152,7 @@ impl Harness<'_> {
     }
 }
 
-fn recorded(source: &str) -> ShortcutRecorderEvent {
+fn recorded(source: &'static str) -> ShortcutRecorderEvent {
     ShortcutRecorderEvent::Recorded(gpui::Keystroke::parse(source).unwrap())
 }
 

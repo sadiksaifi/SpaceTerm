@@ -46,8 +46,8 @@ pub(crate) fn install(profile: KeymapProfile, cx: &mut App) {
             .position(|binding| binding.meta() == Some(CUSTOMIZABLE_BINDINGS))
             .unwrap_or_else(|| {
                 keymap.bindings().len()
-                    - profile.control_bindings().len()
-                    - profile.fixed_bindings().len()
+                    - profile.control_bindings(cx).len()
+                    - profile.fixed_bindings(cx).len()
             })
     };
     cx.set_global(InstalledKeymap(Rc::new(profile.resolve(&applied))));
@@ -107,8 +107,8 @@ fn replace(preferences: &KeybindingPreferences, layout_changed: bool, cx: &mut A
     let resolved = runtime.profile.resolve(preferences);
     let effective_changed = *InstalledKeymap::get(cx) != resolved;
     let menu = runtime.menu.clone();
-    let controls = runtime.profile.control_bindings().to_vec();
-    let fixed = runtime.profile.fixed_bindings().to_vec();
+    let controls = runtime.profile.control_bindings(cx);
+    let fixed = runtime.profile.fixed_bindings(cx);
     let mut bindings = cx
         .key_bindings()
         .borrow()

@@ -1,9 +1,7 @@
 //! Prepared semantic typography for application chrome.
 //! A caller chooses a role, never a point size.
 
-use std::sync::Arc;
-
-use gpui::{Font, FontFeatures, FontWeight, Pixels, Styled, TextRun, Window, px, rgba};
+use gpui::{Font, FontFeatureTag, FontFeatures, FontWeight, Pixels, Styled, TextRun, Window, px, rgba};
 
 use crate::appearance::{ChromeDensity, ResolvedChromeTypography, ResolvedFontDescriptor};
 
@@ -95,7 +93,7 @@ impl ChromeTextStyle {
     /// Adds tabular figures without dropping the role's other font features.
     pub(crate) fn tabular(&self) -> Self {
         let mut style = self.clone();
-        add_font_feature(&mut style.font, "tnum", 1);
+        add_font_feature(&mut style.font, TNUM, 1);
         style
     }
 }
@@ -168,7 +166,7 @@ impl ChromeTypography {
         let mut font = prepared_font(descriptor);
         font.weight = FontWeight(f32::from(weight));
         if specification.tabular {
-            add_font_feature(&mut font, "tnum", 1);
+            add_font_feature(&mut font, TNUM, 1);
         }
         ChromeTextStyle {
             font,
@@ -239,14 +237,16 @@ impl Default for ChromeTypography {
     }
 }
 
-fn add_font_feature(font: &mut Font, tag: &str, value: u32) {
+const TNUM: FontFeatureTag = FontFeatureTag::expect_valid(*b"tnum");
+
+fn add_font_feature(font: &mut Font, tag: FontFeatureTag, value: u32) {
     let mut features = font.features.tag_value_list().to_vec();
-    if let Some((_, existing)) = features.iter_mut().find(|(candidate, _)| candidate == tag) {
+    if let Some((_, existing)) = features.iter_mut().find(|(candidate, _)| *candidate == tag) {
         *existing = value;
     } else {
-        features.push((tag.to_owned(), value));
+        features.push((tag, value));
     }
-    font.features = FontFeatures(Arc::new(features));
+    font.features = FontFeatures::new(features);
 }
 
 pub(crate) trait ChromeTextStyleExt: Styled + Sized {
@@ -266,16 +266,16 @@ mod tests {
     #[test]
     fn tabular_readouts_preserve_features_and_override_disabled_tabular_figures() {
         let mut style = ChromeTypography::default().style(TextRole::Body).clone();
-        style.font.features = FontFeatures(Arc::new(vec![
-            ("calt".to_owned(), 0),
-            ("tnum".to_owned(), 0),
-        ]));
+        style.font.features = FontFeatures::new([
+            (FontFeatureTag::CALT, 0),
+            (TNUM, 0),
+        ]);
         let tabular = style.tabular();
         assert_eq!(tabular.size, style.size);
         assert_eq!(tabular.line_height, style.line_height);
         assert_eq!(
             tabular.font.features.tag_value_list(),
-            &[("calt".to_owned(), 0), ("tnum".to_owned(), 1)]
+            &[(FontFeatureTag::CALT, 0), (TNUM, 1)]
         );
         assert_eq!(tabular.tabular(), tabular);
     }
@@ -352,14 +352,14 @@ mod tests {
                 .font
                 .features
                 .tag_value_list()
-                .contains(&("ss01".to_owned(), 1))
+                .contains(&(FontFeatureTag::expect_valid(*b"ss01"), 1))
         );
         assert!(
             shortcut
                 .font
                 .features
                 .tag_value_list()
-                .contains(&("tnum".to_owned(), 1))
+                .contains(&(TNUM, 1))
         );
 
         let title = typography.style(TextRole::Title);

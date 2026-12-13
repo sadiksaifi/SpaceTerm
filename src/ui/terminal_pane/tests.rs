@@ -1962,11 +1962,12 @@ fn machine_pane_awaiting_interactive_input_discards_keys_ime_and_paste_chords(
     let position = pane.read_with(cx, |pane, _| pane.grid_bounds.unwrap().center());
     cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position,
         delta: ScrollDelta::Lines(point(0.0, -1.0)),
         modifiers: Modifiers::none(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.write_to_clipboard(ClipboardItem::new_string("must not run".into()));
     cx.simulate_keystrokes("a cmd-v");
@@ -2052,11 +2053,12 @@ fn core_pane_program_pointer_and_wheel_follow_screen_modes(cx: &mut TestAppConte
             modifiers,
         );
         cx.simulate_mouse_up(position, MouseButton::Left, modifiers);
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position,
             delta: ScrollDelta::Lines(point(0.0, -1.0)),
             modifiers,
             touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
         let calls = records.commands();
@@ -3365,11 +3367,12 @@ fn scrolling_the_repository_status_popover_should_not_scroll_the_terminal(cx: &m
     let popover = cx.debug_bounds("repository-status-popover").unwrap();
 
     cx.simulate_mouse_move(popover.center(), None, Modifiers::none());
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: popover.center(),
         delta: ScrollDelta::Lines(point(0.0, -3.0)),
         modifiers: Modifiers::none(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
 
@@ -5555,7 +5558,7 @@ fn kitty_event_reports_receive_only_releases_of_delivered_presses(cx: &mut TestA
     };
     let (pane, cx, records) = connected_terminal_pane(cx);
     let before = records.commands().len();
-    let key = |cx: &mut VisualTestContext, keystroke: &str, pressed: bool| {
+    let key = |cx: &mut VisualTestContext, keystroke: &'static str, pressed: bool| {
         let keystroke = Keystroke::parse(keystroke).unwrap();
         if pressed {
             cx.simulate_event(KeyDownEvent {
@@ -7121,11 +7124,12 @@ fn local_right_click_opens_the_packaged_menu_and_copy_revalidates_selection(
     cx.run_until_parked();
 
     cx.simulate_mouse_move(click, None, Modifiers::none());
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: click,
         delta: ScrollDelta::Lines(point(0.0, -1.0)),
         modifiers: Modifiers::none(),
         touch_phase: gpui::TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
 
@@ -8049,6 +8053,20 @@ impl gpui::PlatformAtlas for FailImageAtlas {
 
     fn remove(&self, key: &gpui::AtlasKey) {
         self.inner.remove(key);
+    }
+
+    fn remove_where(&self, predicate: &mut dyn FnMut(&gpui::AtlasKey) -> bool) {
+        self.inner.remove_where(predicate);
+    }
+
+    fn texture_bytes(&self, texture_id: gpui::AtlasTextureId) -> usize {
+        self.inner.texture_bytes(texture_id)
+    }
+
+    /// An armed glyph failure stands for glyph tiles the atlas dropped, so the window looks every
+    /// glyph up again instead of answering from its own glyph cache.
+    fn take_glyphs_invalidated(&self) -> bool {
+        self.inner.take_glyphs_invalidated() | self.fail_glyph.lock().unwrap().is_some()
     }
 
     fn contains(&self, key: &gpui::AtlasKey) -> bool {

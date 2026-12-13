@@ -421,8 +421,10 @@ mod tests {
         }
     }
 
-    #[test]
-    fn linux_settings_shortcut_stays_unshifted_after_us_to_german_layout_change() {
+    #[gpui::test]
+    fn linux_settings_shortcut_stays_unshifted_after_us_to_german_layout_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let layout = Rc::new(ChangingLayout(std::cell::RefCell::new(
             KeyboardLayout::us_english(),
         )));
@@ -435,8 +437,8 @@ mod tests {
                 .refresh_layout(&crate::platform::keyboard_layout::testing::UnknownLayout)
                 .unwrap()
         );
-        let settings = profile
-            .fixed_bindings()
+        let fixed = cx.read(|cx| profile.fixed_bindings(cx));
+        let settings = fixed
             .iter()
             .find(|binding| {
                 binding
@@ -573,10 +575,13 @@ mod tests {
                     "{command:?}"
                 );
                 assert_eq!(resolved.inactive_override(command), Some(reservation));
+                let os = gpui::OperatingSystem::Linux;
                 assert!(resolved.key_bindings().iter().any(|binding| {
                     binding.action().partial_eq(command.action().as_ref())
-                        && binding.keystrokes()[0].inner().unparse()
-                            == gpui::Keystroke::parse(default).unwrap().unparse()
+                        && binding.keystrokes()[0].inner().unparse(os)
+                            == gpui::Keystroke::parse_with_os(default, os)
+                                .unwrap()
+                                .unparse(os)
                 }));
             }
             assert_eq!(
@@ -618,12 +623,14 @@ mod tests {
         }
     }
 
-    #[test]
-    fn linux_shift_insert_pastes_the_primary_selection_in_the_terminal() {
+    #[gpui::test]
+    fn linux_shift_insert_pastes_the_primary_selection_in_the_terminal(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let profile = profile();
         let shift_insert = [gpui::Keystroke::parse("shift-insert").unwrap()];
-        let bindings = profile
-            .fixed_bindings()
+        let fixed = cx.read(|cx| profile.fixed_bindings(cx));
+        let bindings = fixed
             .iter()
             .filter(|binding| binding.match_keystrokes(&shift_insert) == Some(false))
             .collect::<Vec<_>>();
@@ -643,11 +650,13 @@ mod tests {
         );
     }
 
-    #[test]
-    fn linux_application_palette_chord_keeps_overrides_inactive_without_losing_them() {
+    #[gpui::test]
+    fn linux_application_palette_chord_keeps_overrides_inactive_without_losing_them(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let profile = profile();
         let shortcut = crate::keybindings::Shortcut::parse("ctrl-shift-p").unwrap();
-        assert!(profile.fixed_bindings().iter().any(|binding| {
+        assert!(cx.read(|cx| profile.fixed_bindings(cx)).iter().any(|binding| {
             binding
                 .match_keystrokes(&[gpui::Keystroke::parse("ctrl-shift-p").unwrap()])
                 .is_some()

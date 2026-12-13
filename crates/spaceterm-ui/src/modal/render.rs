@@ -5,7 +5,7 @@ use gpui::{
     GlobalElementId, Hitbox, HitboxBehavior, ImageSource, InspectorElementId,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, LayoutId,
     MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, RenderOnce, Rgba, ScrollHandle, ScrollWheelEvent, SharedString,
+    Pixels, RenderOnce, Rgba, ScrollEvent, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit, actions, canvas,
     div, img, prelude::FluentBuilder as _, px, relative, size,
 };
@@ -627,7 +627,7 @@ impl ModalPointerBlocker {
                 cx.stop_propagation();
             }
         });
-        window.on_mouse_event(move |event: &ScrollWheelEvent, phase, window, cx| {
+        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
             if phase.capture() && !surface_contains(geometry, event.position) {
                 press_owner.disarm(cx);
                 window.prevent_default();
@@ -1022,7 +1022,7 @@ fn render_body(
                 .overflow_x_hidden()
                 .overflow_y_scroll()
                 .track_scroll(&body_scroll)
-                .on_scroll_wheel(move |_, _, cx| {
+                .on_scroll(move |_, _, cx| {
                     let metrics = body_scroll_metrics(&revealed_scroll);
                     let _ = revealing.update(cx, |scrollbar, cx| scrollbar.reveal(metrics, cx));
                 })
@@ -1054,14 +1054,6 @@ fn body_scroll_metrics(scroll: &ScrollHandle) -> Option<ScrollMetrics<f32>> {
 struct ModalControlScopeElement {
     content: AnyElement,
     controls: ModalControlScope,
-}
-
-impl IntoElement for ModalControlScopeElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for ModalControlScopeElement {

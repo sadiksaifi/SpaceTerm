@@ -165,41 +165,42 @@ impl StatusHost for LinuxStatusItem {
         answered: Box<dyn FnOnce(bool) + Send>,
         cx: &mut App,
     ) {
-        crate::app::activate_default_window(cx, activation.as_deref());
-        let Some(handle) = crate::ui::updates::front_workspace_window(cx) else {
-            return answered(false);
-        };
-        // The alert's level, its buttons, and the index of the button that answers yes.
-        let (level, buttons, proceed) = match &alert.buttons {
-            AlertButtons::Destructive { proceed, cancel } => (
-                PromptLevel::Critical,
-                vec![
-                    PromptButton::cancel(cancel.clone()),
-                    PromptButton::ok(proceed.clone()),
-                ],
-                Some(1),
-            ),
-            AlertButtons::FollowUp(label) => (
-                PromptLevel::Info,
-                vec![
-                    PromptButton::ok(label.clone()),
-                    PromptButton::cancel("Cancel"),
-                ],
-                Some(0),
-            ),
-            AlertButtons::Ok => (PromptLevel::Info, vec![PromptButton::ok("OK")], None),
-        };
-        let answer = handle.update(cx, |_, window, cx| {
-            window.prompt(level, &alert.title, Some(&alert.message), &buttons, cx)
+        crate::app::activate_default_window(cx, activation.as_deref(), move |cx| {
+            let Some(handle) = crate::ui::updates::front_workspace_window(cx) else {
+                return answered(false);
+            };
+            // The alert's level, its buttons, and the index of the button that answers yes.
+            let (level, buttons, proceed) = match &alert.buttons {
+                AlertButtons::Destructive { proceed, cancel } => (
+                    PromptLevel::Critical,
+                    vec![
+                        PromptButton::cancel(cancel.clone()),
+                        PromptButton::ok(proceed.clone()),
+                    ],
+                    Some(1),
+                ),
+                AlertButtons::FollowUp(label) => (
+                    PromptLevel::Info,
+                    vec![
+                        PromptButton::ok(label.clone()),
+                        PromptButton::cancel("Cancel"),
+                    ],
+                    Some(0),
+                ),
+                AlertButtons::Ok => (PromptLevel::Info, vec![PromptButton::ok("OK")], None),
+            };
+            let answer = handle.update(cx, |_, window, cx| {
+                window.prompt(level, &alert.title, Some(&alert.message), &buttons, cx)
+            });
+            let Ok(answer) = answer else {
+                return answered(false);
+            };
+            cx.spawn(async move |_| {
+                let chosen = answer.await.ok();
+                answered(proceed.is_some() && chosen == proceed);
+            })
+            .detach();
         });
-        let Ok(answer) = answer else {
-            return answered(false);
-        };
-        cx.spawn(async move |_| {
-            let chosen = answer.await.ok();
-            answered(proceed.is_some() && chosen == proceed);
-        })
-        .detach();
     }
 }
 

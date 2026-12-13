@@ -357,14 +357,23 @@ mod tests {
         );
     }
 
-    fn menu_shortcuts(preferences: &str) -> Vec<(&'static str, Option<Shortcut>)> {
+    fn menu_shortcuts(
+        preferences: &str,
+        cx: &gpui::TestAppContext,
+    ) -> Vec<(&'static str, Option<Shortcut>)> {
         let profile = crate::desktop_profile::default_keymap::profile(
             crate::platform::keyboard_layout::testing::us(),
             Vec::new(),
         )
         .unwrap();
         let preferences: KeybindingPreferences = serde_json::from_str(preferences).unwrap();
-        let keymap = Keymap::new(profile.resolve(&preferences).key_bindings());
+        let resolved = profile.resolve(&preferences);
+        let (keymap, os) = cx.read(|cx| {
+            (
+                Keymap::new(resolved.key_bindings()),
+                cx.platform_info().os,
+            )
+        });
         let menus = menus("SpaceTerm");
         MENU_COMMANDS
             .into_iter()
@@ -374,6 +383,7 @@ mod tests {
                     crate::desktop_profile::installed_shortcut(
                         &keymap,
                         menu_action(&menus, menu, title),
+                        os,
                     ),
                 )
             })
@@ -389,10 +399,12 @@ mod tests {
             .collect()
     }
 
-    #[test]
-    fn tab_scroll_and_keyboard_shortcuts_items_show_their_default_shortcuts() {
+    #[gpui::test]
+    fn tab_scroll_and_keyboard_shortcuts_items_show_their_default_shortcuts(
+        cx: &mut gpui::TestAppContext,
+    ) {
         assert_eq!(
-            menu_shortcuts("{}"),
+            menu_shortcuts("{}", cx),
             shortcuts([
                 ("Keyboard Shortcuts…", None),
                 ("Scroll to Top", Some("cmd-home")),
@@ -409,13 +421,16 @@ mod tests {
         );
     }
 
-    #[test]
-    fn tab_scroll_and_keyboard_shortcuts_items_follow_rebound_and_unbound_shortcuts() {
+    #[gpui::test]
+    fn tab_scroll_and_keyboard_shortcuts_items_follow_rebound_and_unbound_shortcuts(
+        cx: &mut gpui::TestAppContext,
+    ) {
         assert_eq!(
             menu_shortcuts(
                 r#"{"keyboard_shortcuts":"cmd-alt-k","scroll_to_top":null,
                     "scroll_page_down":"cmd-alt-pagedown","previous_tab":null,
-                    "next_tab":"ctrl-tab","move_tab_right":"cmd-alt-shift-right"}"#
+                    "next_tab":"ctrl-tab","move_tab_right":"cmd-alt-shift-right"}"#,
+                cx,
             ),
             shortcuts([
                 ("Keyboard Shortcuts…", Some("cmd-alt-k")),

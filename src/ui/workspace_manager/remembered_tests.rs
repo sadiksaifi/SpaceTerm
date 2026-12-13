@@ -677,7 +677,7 @@ fn split_root_tab(revision: u64) -> Inventory {
 }
 
 /// Presses and releases `key`, as a button activates on release.
-fn press(cx: &mut VisualTestContext, key: &str) {
+fn press(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).expect("the key parses");
     cx.simulate_event(gpui::KeyDownEvent {
         keystroke: keystroke.clone(),

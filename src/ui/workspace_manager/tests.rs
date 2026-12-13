@@ -17,7 +17,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     DivInspectorState, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent,
-    MouseUpEvent, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase, VisualTestContext,
+    MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
     point,
 };
 use spaceterm_ui::{
@@ -2255,14 +2255,7 @@ fn workspace_switcher_uses_ghost_then_active_tab_surface(cx: &mut TestAppContext
     let (_, _, cx) = workspace_manager(cx);
     let surface = |selector: &'static str, cx: &mut VisualTestContext| {
         let bounds = cx.debug_bounds(selector).unwrap();
-        cx.update(|window, _| {
-            let bounds = bounds.scale(window.scale_factor());
-            window
-                .painted_quads()
-                .into_iter()
-                .find(|quad| quad.bounds.intersect(&quad.content_mask.bounds) == bounds)
-                .map(|quad| quad.background)
-        })
+        cx.update(|window, _| crate::ui::whole_fill(window, bounds.scale(window.scale_factor())))
     };
     let resting = surface("workspace-switcher", cx);
     let switcher = cx.debug_bounds("workspace-switcher").unwrap();
@@ -2882,6 +2875,29 @@ fn an_unzoom_while_the_sidebar_slides_should_not_clip_the_stretched_panes(cx: &m
     frame(cx);
     cx.simulate_keystrokes("cmd-shift-enter");
     frame(cx);
+    // The Pane the zoom hid fades back in, and GPUI keeps nothing a frame paints fully
+    // transparent, so the Panes are measured once both show.
+    let painted = |selector: &'static str, cx: &mut VisualTestContext| {
+        let surface = cx.debug_bounds(selector).unwrap();
+        cx.update(|window, _| {
+            let surface = surface.scale(window.scale_factor());
+            window
+                .painted_quads()
+                .iter()
+                .any(|quad| quad.bounds == surface)
+        })
+    };
+    for _ in 0..3 {
+        if painted("pane-surface-1", cx) && painted("pane-surface-2", cx) {
+            break;
+        }
+        frame(cx);
+    }
+    let sidebar = cx.debug_bounds("workspace-sidebar").unwrap();
+    assert!(
+        sidebar.left() > -sidebar.size.width && sidebar.left() < px(0.0),
+        "the sidebar must still be sliding: {sidebar:?}"
+    );
 
     for selector in ["pane-surface-1", "pane-surface-2"] {
         let surface = cx.debug_bounds(selector).unwrap();
@@ -3570,7 +3586,7 @@ fn the_sidebar_offers_application_commands_when_the_desktop_has_no_menu_bar(
     let (_, _, cx) = workspace_manager(cx);
     assert!(cx.debug_bounds("application-menu").is_none());
     cx.update(|window, cx| {
-        cx.set_global(testing_presentation().without_features(&[HostFeature::ApplicationMenuBar]));
+        cx.set_global(testing_presentation(cx).without_features(&[HostFeature::ApplicationMenuBar]));
         window.refresh();
     });
     cx.run_until_parked();
@@ -3588,7 +3604,7 @@ fn the_sidebar_offers_application_commands_when_the_desktop_has_no_menu_bar(
     }
     cx.simulate_keystrokes("escape");
     cx.update(|window, cx| {
-        cx.set_global::<DesktopPresentation>(testing_presentation());
+        cx.set_global::<DesktopPresentation>(testing_presentation(cx));
         window.refresh();
     });
     cx.run_until_parked();
@@ -4182,11 +4198,12 @@ fn workspace_scrollbar_should_reveal_when_the_list_scrolls(cx: &mut TestAppConte
     let list = cx
         .debug_bounds("workspace-list")
         .expect("the Workspace list was not rendered");
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: list.center(),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
 
@@ -5272,8 +5289,8 @@ pub(crate) fn assert_scroll_shortcuts_from_sidebar_focus(
             keymap
                 .key_bindings()
                 .into_iter()
-                .chain(profile.control_bindings().iter().cloned())
-                .chain(profile.fixed_bindings().iter().cloned()),
+                .chain(profile.control_bindings(cx))
+                .chain(profile.fixed_bindings(cx)),
         );
         crate::keybindings::runtime::install(profile, cx);
     });
@@ -5557,11 +5574,12 @@ fn inline_rename_frame_should_resolve_inside_the_sidebar_control_host(cx: &mut T
             );
             return;
         }
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: bounds.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(36.0))),
             modifiers: Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -5991,7 +6009,7 @@ fn collapsed_sidebar_toggle_shows_hover_tooltip(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("toggle-sidebar-tooltip").is_some());
     assert_eq!(
-        crate::desktop_profile::testing_presentation()
+        cx.update(|_, cx| crate::desktop_profile::testing_presentation(cx))
             .shortcut(&ToggleSidebar)
             .as_deref(),
         Some("Primary+B")
@@ -6537,9 +6555,11 @@ impl gpui::PlatformTextSystem for RecordingRenderedText {
         {
             let ratio = *width / layout.width;
             for run in &mut layout.runs {
-                for glyph in &mut run.glyphs {
+                let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                for glyph in &mut glyphs {
                     glyph.position.x *= ratio;
                 }
+                run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
             }
             layout.width = *width;
         }
@@ -11180,14 +11200,8 @@ fn the_empty_views_workspace_switcher_should_slide_with_the_sidebar_like_its_tog
     harness.detach(2, cx);
     let surface = |selector: &'static str, cx: &mut VisualTestContext| {
         let bounds = cx.debug_bounds(selector).unwrap();
-        let painted = cx.update(|window, _| {
-            let scaled = bounds.scale(window.scale_factor());
-            window
-                .painted_quads()
-                .into_iter()
-                .find(|quad| quad.bounds.intersect(&quad.content_mask.bounds) == scaled)
-                .map(|quad| quad.background)
-        });
+        let painted =
+            cx.update(|window, _| crate::ui::whole_fill(window, bounds.scale(window.scale_factor())));
         (bounds, painted)
     };
     // With no Workspace there is no label or Tab strip for a chip to match, so the switcher

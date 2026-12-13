@@ -10,9 +10,9 @@ use gpui::{
     App, Bounds, ClipboardItem, ContentMask, Context, CursorStyle, DispatchPhase, Element,
     ElementId, ElementInputHandler, Entity, EntityInputHandler, EventEmitter, FocusHandle,
     Focusable, Font, GlobalElementId, Hsla, InspectorElementId, IntoElement, KeyBinding, LayoutId,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render,
-    ScrollWheelEvent, ShapedLine, SharedString, Style, Subscription, Task, TextRun, UTF16Selection,
-    Window, accesskit, actions, div, fill, point, px, relative, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Point, Render, ScrollEvent,
+    ShapedLine, SharedString, Style, Subscription, Task, TextRun, UTF16Selection, Window,
+    accesskit, actions, div, fill, point, px, relative, size,
 };
 use zeroize::Zeroizing;
 
@@ -1110,12 +1110,7 @@ impl TextArea {
         self.autoscroll_task = None;
     }
 
-    fn on_scroll_wheel(
-        &mut self,
-        event: &ScrollWheelEvent,
-        _: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn on_scroll_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
         let Some(layout) = &self.layout else {
             return;
         };
@@ -1579,7 +1574,7 @@ impl Render for TextArea {
             .on_action(cx.listener(Self::focus_previous))
             .on_action(cx.listener(Self::show_character_palette))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
-            .on_scroll_wheel(cx.listener(Self::on_scroll_wheel))
+            .on_scroll(cx.listener(Self::on_scroll_wheel))
             .child(TextAreaElement {
                 area: entity.clone(),
             });
@@ -1645,13 +1640,6 @@ struct TextAreaPrepaint {
     placeholder: Option<ShapedLine>,
     paint: TextInputPaint,
     text_bounds: Bounds<Pixels>,
-}
-
-impl IntoElement for TextAreaElement {
-    type Element = Self;
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for TextAreaElement {

@@ -518,7 +518,7 @@ mod tests {
                     let keys = binding
                         .keystrokes()
                         .iter()
-                        .map(|key| key.unparse())
+                        .map(|key| key.unparse(gpui::OperatingSystem::Linux))
                         .collect::<Vec<_>>()
                         .join(" ");
                     format!(

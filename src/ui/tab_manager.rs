@@ -3196,14 +3196,6 @@ impl StageOffset {
     }
 }
 
-impl IntoElement for StageOffset {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for StageOffset {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -3269,14 +3261,6 @@ impl Element for StageOffset {
 struct PaintWhen {
     visible: Box<dyn Fn() -> bool>,
     child: AnyElement,
-}
-
-impl IntoElement for PaintWhen {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for PaintWhen {
@@ -4705,16 +4689,16 @@ mod tests {
     use std::sync::Arc;
 
     use gpui::{
-        Modifiers, MouseDownEvent, MouseExitEvent, MouseUpEvent, ScrollDelta, ScrollWheelEvent,
+        Modifiers, MouseDownEvent, MouseExitEvent, MouseUpEvent, ScrollDelta, ScrollEvent,
         TestAppContext, TouchPhase, VisualTestContext, point,
     };
 
     use super::*;
 
-    #[test]
-    fn create_tab_tooltip_should_use_the_host_neutral_profile_shortcut() {
+    #[gpui::test]
+    fn create_tab_tooltip_should_use_the_host_neutral_profile_shortcut(cx: &mut TestAppContext) {
         assert_eq!(
-            create_tab_shortcut(&crate::desktop_profile::testing_presentation()),
+            create_tab_shortcut(&cx.read(crate::desktop_profile::testing_presentation)),
             Some("Primary+T".into())
         );
     }
@@ -10940,11 +10924,12 @@ mod tests {
         };
         let wheel = |delta: f32, cx: &mut VisualTestContext| {
             let strip = cx.debug_bounds("tab-items").unwrap();
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position: strip.center(),
                 delta: ScrollDelta::Pixels(point(px(0.0), px(delta))),
                 modifiers: Modifiers::none(),
                 touch_phase: TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
             });
             cx.run_until_parked();
         };

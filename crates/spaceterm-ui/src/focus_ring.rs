@@ -226,14 +226,6 @@ impl RingedElement {
     }
 }
 
-impl IntoElement for RingedElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for RingedElement {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -631,17 +623,32 @@ mod tests {
             focus: cx.focus_handle(),
             border_width: px(1.0),
         });
+        // The scene lists quads in the order they paint, and GPUI may give quads that overlap
+        // one draw order, so a quad's place in the list says what it paints over.
         let border = |cx: &mut gpui::VisualTestContext| {
             cx.update(|window, _| {
                 window
                     .painted_quads()
                     .into_iter()
-                    .filter(|quad| {
+                    .enumerate()
+                    .filter(|(_, quad)| {
                         let color = Rgba::from(quad.border_color);
                         (color.r - BORDER.r).abs() < 0.01 && (color.b - BORDER.b).abs() < 0.01
                     })
-                    .map(|quad| (quad.order, quad.border_color.a))
+                    .map(|(place, quad)| (place, quad.border_color.a))
                     .collect::<Vec<_>>()
+            })
+        };
+        let band_place = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|window, _| {
+                window
+                    .painted_quads()
+                    .into_iter()
+                    .position(|quad| {
+                        let color = Rgba::from(quad.border_color);
+                        (color.b - RING.b).abs() < 0.01 && (color.r - RING.r).abs() < 0.01
+                    })
+                    .expect("the band paints")
             })
         };
         cx.update(|window, cx| root.read(cx).focus.clone().focus(window, cx));
@@ -651,14 +658,14 @@ mod tests {
         cx.run_until_parked();
 
         let entering = border(cx);
-        let band = ring_quads(cx)[0].order;
+        let band = band_place(cx);
         assert!(!entering.is_empty(), "the border is still fading out");
-        for (order, alpha) in entering {
+        for (place, alpha) in entering {
             assert!(
                 alpha > 0.0 && alpha < 1.0,
                 "the border fades, alpha {alpha}"
             );
-            assert!(band > order, "the band paints over the border");
+            assert!(band > place, "the band paints over the border");
         }
 
         settle(cx);

@@ -69,14 +69,6 @@ impl DialogFocusTarget {
     }
 }
 
-impl IntoElement for DialogFocusTarget {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for DialogFocusTarget {
     type RequestLayoutState = ();
     type PrepaintState = ();

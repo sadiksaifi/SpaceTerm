@@ -274,8 +274,8 @@ fn profile_rejects_invalid_duplicate_and_system_reserved_defaults() {
     );
 }
 
-#[test]
-fn resolve_defaults_preserves_primary_alias_order_and_separates_fixed_controls() {
+#[gpui::test]
+fn resolve_defaults_preserves_primary_alias_order_and_separates_fixed_controls(cx: &mut gpui::TestAppContext) {
     let profile = profile();
     let resolved = profile.resolve(&KeybindingPreferences::default());
     assert_eq!(
@@ -300,18 +300,19 @@ fn resolve_defaults_preserves_primary_alias_order_and_separates_fixed_controls()
         Some(Command::IncreaseTerminalFontSize)
     );
     assert_eq!(resolved.owner(&shortcut("cmd-q")), None);
-    assert_eq!(profile.fixed_bindings().len(), 1);
-    assert_eq!(
-        profile.fixed_bindings()[0].keystrokes()[0].unparse(),
-        spelling("cmd-q")
-    );
-    assert_eq!(profile.control_bindings().len(), 1);
-    assert_eq!(
-        profile.control_bindings()[0].keystrokes()[0].unparse(),
-        "escape"
-    );
-    assert_eq!(profile.fixed_bindings()[0].meta(), Some(FIXED_BINDINGS));
-    assert_eq!(profile.control_bindings()[0].meta(), Some(CONTROL_BINDINGS));
+    let (fixed, control, os) = cx.read(|cx| {
+        (
+            profile.fixed_bindings(cx),
+            profile.control_bindings(cx),
+            cx.platform_info().os,
+        )
+    });
+    assert_eq!(fixed.len(), 1);
+    assert_eq!(fixed[0].keystrokes()[0].unparse(os), spelling("cmd-q", os));
+    assert_eq!(control.len(), 1);
+    assert_eq!(control[0].keystrokes()[0].unparse(os), "escape");
+    assert_eq!(fixed[0].meta(), Some(FIXED_BINDINGS));
+    assert_eq!(control[0].meta(), Some(CONTROL_BINDINGS));
 }
 
 #[test]
@@ -616,20 +617,20 @@ fn a_displacement_that_restores_a_default_retains_no_override() {
     assert_eq!(prefs.get(Command::KillWorkspace), None);
 }
 
-#[test]
-fn bindings_follow_command_order_and_mirror_each_find_shortcut_immediately() {
+#[gpui::test]
+fn bindings_follow_command_order_and_mirror_each_find_shortcut_immediately(cx: &mut gpui::TestAppContext) {
     let resolved = profile().resolve(&preferences(
         r#"{"find_next":"cmd-y","find_previous":null}"#,
     ));
-    let actual: Vec<_> = resolved
-        .key_bindings()
+    let (bindings, os) = cx.read(|cx| (resolved.key_bindings(), cx.platform_info().os));
+    let actual: Vec<_> = bindings
         .into_iter()
         .map(|binding| {
             assert_eq!(binding.meta(), Some(CUSTOMIZABLE_BINDINGS));
             assert_eq!(binding.keystrokes().len(), 1);
             (
                 binding.action().name(),
-                binding.keystrokes()[0].unparse(),
+                binding.keystrokes()[0].unparse(os),
                 binding.predicate().map(|predicate| predicate.to_string()),
             )
         })
@@ -687,7 +688,7 @@ fn bindings_follow_command_order_and_mirror_each_find_shortcut_immediately() {
     .map(|(command, keys, context)| {
         (
             command.action().name(),
-            spelling(keys),
+            spelling(keys, os),
             context.map(str::to_owned),
         )
     });
@@ -1041,6 +1042,8 @@ fn an_inactive_override_keeps_its_reason_when_another_override_owns_its_default(
 }
 
 /// GPUI spells the platform modifier per host, so expectations use its own spelling.
-fn spelling(source: &str) -> String {
-    gpui::Keystroke::parse(source).unwrap().unparse()
+fn spelling(source: &str, os: gpui::OperatingSystem) -> String {
+    gpui::Keystroke::parse_with_os(source, os)
+        .unwrap()
+        .unparse(os)
 }

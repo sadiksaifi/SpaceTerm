@@ -4,10 +4,7 @@ use crate::platform::keyboard_layout::{
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::rc::Rc;
 
-use gpui::{
-    KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, KeybindingKeystroke, Keystroke,
-    PlatformKeyboardMapper,
-};
+use gpui::{App, KeyBinding, KeyBindingContextPredicate, KeyBindingMetaIndex, KeybindingKeystroke};
 use thiserror::Error;
 
 use super::{
@@ -144,8 +141,6 @@ pub struct KeymapProfile {
     defaults: BTreeMap<Command, Vec<Shortcut>>,
     system_reserved_sources: HashMap<Shortcut, SystemReservation>,
     system_reserved: HashMap<Shortcut, SystemReservation>,
-    fixed_bindings: Vec<KeyBinding>,
-    control_bindings: Vec<KeyBinding>,
     fixed_sources: Vec<KeyBinding>,
     control_sources: Vec<KeyBinding>,
 }
@@ -205,8 +200,6 @@ impl KeymapProfile {
             defaults: parsed_defaults,
             system_reserved_sources: reservations,
             system_reserved,
-            fixed_bindings: resolve_bindings(&fixed_bindings, &layout, FIXED_BINDINGS),
-            control_bindings: resolve_bindings(&control_bindings, &layout, CONTROL_BINDINGS),
             fixed_sources: fixed_bindings,
             control_sources: control_bindings,
         };
@@ -246,8 +239,6 @@ impl KeymapProfile {
             .iter()
             .map(|(shortcut, &reason)| (shortcut.resolve(&layout), reason))
             .collect();
-        self.fixed_bindings = resolve_bindings(&self.fixed_sources, &layout, FIXED_BINDINGS);
-        self.control_bindings = resolve_bindings(&self.control_sources, &layout, CONTROL_BINDINGS);
         self.layout = layout;
         Ok(true)
     }
@@ -449,11 +440,14 @@ impl KeymapProfile {
             .collect()
     }
 
-    pub fn fixed_bindings(&self) -> &[KeyBinding] {
-        &self.fixed_bindings
+    /// The host-fixed bindings, spelled for the active keyboard layout.
+    pub fn fixed_bindings(&self, cx: &App) -> Vec<KeyBinding> {
+        resolve_bindings(&self.fixed_sources, &self.layout, FIXED_BINDINGS, cx)
     }
-    pub fn control_bindings(&self) -> &[KeyBinding] {
-        &self.control_bindings
+
+    /// The control bindings, spelled for the active keyboard layout.
+    pub fn control_bindings(&self, cx: &App) -> Vec<KeyBinding> {
+        resolve_bindings(&self.control_sources, &self.layout, CONTROL_BINDINGS, cx)
     }
 }
 
@@ -461,6 +455,7 @@ fn resolve_bindings(
     sources: &[KeyBinding],
     layout: &KeyboardLayout,
     tag: KeyBindingMetaIndex,
+    cx: &App,
 ) -> Vec<KeyBinding> {
     sources
         .iter()
@@ -472,14 +467,17 @@ fn resolve_bindings(
             let Ok(shortcut) = Shortcut::from_keystroke(keystroke.inner()) else {
                 return binding.clone().with_meta(tag);
             };
-            let shortcut = shortcut.resolve(layout);
+            let resolved = shortcut.resolve(layout);
+            if resolved == shortcut {
+                return binding.clone().with_meta(tag);
+            }
             KeyBinding::load(
-                &shortcut.to_string(),
+                &resolved.to_string(),
                 binding.action().boxed_clone(),
                 binding.predicate(),
                 false,
                 binding.action_input(),
-                &ResolvedShortcutMapper(&shortcut),
+                cx,
             )
             .expect("resolved host binding has a valid spelling")
             .with_meta(tag)
@@ -545,34 +543,19 @@ impl ResolvedKeymap {
     }
 }
 
+// GPUI parses uppercase ASCII as Shift + lowercase. A native layout can instead produce uppercase
+// ASCII with Shift consumed, so the binding carries the resolved keystroke rather than a spelling.
 fn binding(command: Command, shortcut: &Shortcut, context: Option<&str>) -> KeyBinding {
     let predicate = context.map(|context| {
         KeyBindingContextPredicate::parse(context)
             .expect("static command key context")
             .into()
     });
-    KeyBinding::load(
-        &shortcut.to_string(),
+    KeyBinding::from_keystrokes(
+        [KeybindingKeystroke::from_keystroke(shortcut.to_keystroke())],
         command.action(),
         predicate,
-        false,
         None,
-        &ResolvedShortcutMapper(shortcut),
     )
-    .expect("Shortcut guarantees GPUI-parseable spelling")
     .with_meta(CUSTOMIZABLE_BINDINGS)
-}
-
-// GPUI parses uppercase ASCII as Shift + lowercase. A native layout can instead produce
-// uppercase ASCII with Shift consumed, so restore the resolved identity at its mapping seam.
-struct ResolvedShortcutMapper<'a>(&'a Shortcut);
-
-impl PlatformKeyboardMapper for ResolvedShortcutMapper<'_> {
-    fn map_key_equivalent(&self, _: Keystroke, _: bool) -> KeybindingKeystroke {
-        KeybindingKeystroke::from_keystroke(self.0.to_keystroke())
-    }
-
-    fn get_key_equivalents(&self) -> Option<&rustc_hash::FxHashMap<char, char>> {
-        None
-    }
 }

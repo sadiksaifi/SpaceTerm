@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-# MISE description="Bump the pinned GPUI fork tag and matching Rust toolchain"
-# USAGE arg "<tag>" help="Published SpaceTerm Zed fork tag, for example spaceterm-2026-10-05"
-"""Bump the pinned GPUI fork tag and matching Rust toolchain."""
+# MISE description="Pin the GPUI and AccessKit fork commits and the matching Rust toolchain"
+# USAGE arg "[commit]" help="Full 40-character GPUI fork commit; defaults to the head of the fork's spaceterm branch"
+"""Pin the GPUI and AccessKit fork commits and the matching Rust toolchain."""
 
 import sys
 

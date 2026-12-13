@@ -19,7 +19,7 @@ impl ClipboardAuthority {
         self.connected.store(false, Ordering::Release);
         let _ = self
             .epoch
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 Some((old.wrapping_add(2) & !1) | u64::from(focused == Some(true)))
             });
         self.connected.store(focused.is_some(), Ordering::Release);
@@ -40,7 +40,7 @@ impl ClipboardAuthority {
         // Increment on every transition, including a loss followed by regained focus.
         let _ = self
             .epoch
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |old| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |old| {
                 (old & 1 != u64::from(focused))
                     .then_some((old.wrapping_add(2) & !1) | u64::from(focused))
             });

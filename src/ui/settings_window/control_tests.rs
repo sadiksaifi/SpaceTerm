@@ -45,7 +45,7 @@ fn stepper_field_resolves_inside_its_rendered_card_host(cx: &mut TestAppContext)
     use crate::ui::appearance::settings::SettingsAppearance;
     use gpui::{
         Context, DivInspectorState, IntoElement as _, ParentElement as _, Render, ScrollDelta,
-        ScrollWheelEvent, Styled as _, TouchPhase, Window, div, point, px,
+        ScrollEvent, Styled as _, TouchPhase, Window, div, point, px,
     };
     use std::cell::RefCell;
 
@@ -131,11 +131,12 @@ fn stepper_field_resolves_inside_its_rendered_card_host(cx: &mut TestAppContext)
             );
             return;
         }
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: buttons.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(36.0))),
             modifiers: Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }

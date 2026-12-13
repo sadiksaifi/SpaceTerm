@@ -3131,7 +3131,7 @@ fn render_overlay<I: Clone + Eq + 'static, C: Clone + Eq + 'static>(
         .child(outside)
         .child(panel)
         .child(crate::menu::combo_box_owned_overlay())
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_action(move |_: &MoveUp, _, cx| {
             let _ = up.update(cx, |state, cx| state.move_by(-1, cx));
             cx.stop_propagation();

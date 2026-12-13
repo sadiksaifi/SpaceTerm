@@ -1,8 +1,8 @@
 use super::*;
 use gpui::PlatformTextSystem as _;
 
-fn linux_native_text() -> Arc<gpui_wgpu::CosmicTextSystem> {
-    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(
+fn linux_native_text() -> Arc<gpui_renderer_wgpu::CosmicTextSystem> {
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts(
         crate::bundled_font::FAMILY,
     ));
     text.add_fonts(

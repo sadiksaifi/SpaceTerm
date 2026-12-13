@@ -395,7 +395,7 @@ impl ApplicationMenuAdapter for MacosApplicationMenuAdapter {
     fn install(&self, cx: &mut App) -> Result<(), ApplicationMenuError> {
         let application_name = self.identity.display_name();
         let menus = menus(application_name);
-        let native_shortcuts = native_menu_shortcuts(&menus, &cx.key_bindings().borrow());
+        let native_shortcuts = native_menu_shortcuts(&menus, &cx.key_bindings().borrow(), cx.platform_info().os);
         cx.set_menus(menus);
         native::decorate(application_name, &native_shortcuts, &self.symbol_images)
     }
@@ -403,7 +403,7 @@ impl ApplicationMenuAdapter for MacosApplicationMenuAdapter {
     fn install_launch(&self, cx: &mut App) -> Result<(), ApplicationMenuError> {
         let application_name = self.identity.display_name();
         let menus = super::application_menu_model::launch_menus(application_name);
-        let native_shortcuts = native_menu_shortcuts(&menus, &cx.key_bindings().borrow());
+        let native_shortcuts = native_menu_shortcuts(&menus, &cx.key_bindings().borrow(), cx.platform_info().os);
         cx.set_menus(menus);
         native::decorate(application_name, &native_shortcuts, &self.symbol_images)
     }
@@ -564,23 +564,28 @@ fn native_menu_key(key: &str) -> Option<&'static str> {
     }
 }
 
-fn native_menu_shortcuts(menus: &[Menu], keymap: &Keymap) -> Vec<NativeMenuShortcut> {
+fn native_menu_shortcuts(
+    menus: &[Menu],
+    keymap: &Keymap,
+    os: gpui::OperatingSystem,
+) -> Vec<NativeMenuShortcut> {
     fn collect(
         menu: &Menu,
         path: &mut Vec<SharedString>,
         keymap: &Keymap,
+        os: gpui::OperatingSystem,
         keys: &mut Vec<NativeMenuShortcut>,
     ) {
         path.push(menu.name.clone());
         for item in &menu.items {
             match item {
-                MenuItem::Submenu(submenu) => collect(submenu, path, keymap, keys),
+                MenuItem::Submenu(submenu) => collect(submenu, path, keymap, os, keys),
                 MenuItem::Action { name, action, .. } => {
                     if crate::keybindings::Command::ALL
                         .into_iter()
                         .any(|command| command.action().partial_eq(action.as_ref()))
                         && let Some(shortcut) =
-                            crate::desktop_profile::installed_shortcut(keymap, action.as_ref())
+                            crate::desktop_profile::installed_shortcut(keymap, action.as_ref(), os)
                         && let Some(key) = native_menu_key(shortcut.key())
                     {
                         let mut item_path = path.clone();
@@ -600,7 +605,7 @@ fn native_menu_shortcuts(menus: &[Menu], keymap: &Keymap) -> Vec<NativeMenuShort
     let mut keys = Vec::new();
     let mut path = Vec::new();
     for menu in menus {
-        collect(menu, &mut path, keymap, &mut keys);
+        collect(menu, &mut path, keymap, os, &mut keys);
     }
     keys
 }
@@ -1135,7 +1140,7 @@ mod tests {
                 })
                 .collect::<Vec<_>>();
             assert_eq!(
-                native_menu_shortcuts(&menus("SpaceTerm"), &keymap),
+                native_menu_shortcuts(&menus("SpaceTerm"), &keymap, gpui::OperatingSystem::Mac),
                 expected
             );
         }

@@ -430,8 +430,8 @@ fn layout_changes_replace_fixed_and_control_bindings_without_changing_their_posi
         .unwrap();
         cx.clear_key_bindings();
         cx.bind_keys([KeyBinding::new("ctrl-shift-a", NewTab, None)]);
-        cx.bind_keys(profile.control_bindings().iter().cloned());
-        cx.bind_keys(profile.fixed_bindings().iter().cloned());
+        cx.bind_keys(profile.control_bindings(cx));
+        cx.bind_keys(profile.fixed_bindings(cx));
         cx.bind_keys([KeyBinding::new("ctrl-shift-b", NewTab, None)]);
         install(profile, cx);
         attach_application_menu(menu.clone(), cx);

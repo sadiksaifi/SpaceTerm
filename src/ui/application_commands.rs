@@ -240,7 +240,7 @@ impl<'a> Availability<'a> {
 
     fn of(&self, action: &dyn Action, window: &Window, cx: &App) -> bool {
         let at_focus = match self.focus {
-            Some(focus) => window.is_action_available_in(action, focus),
+            Some(focus) => window.is_action_available_in(action, focus, cx),
             None => window.is_action_available(action, cx),
         };
         at_focus || self.handled.contains(&action.as_any().type_id())

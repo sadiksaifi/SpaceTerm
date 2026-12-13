@@ -215,22 +215,13 @@ pub(crate) fn refresh(cx: &mut App) -> Result<(), SettingsError> {
         let (prepared, inactive) = ChromeAppearance::prepare_variants(&resolved.chrome);
         let (settings_prepared, settings_inactive) =
             settings::prepare_variants(&resolved.chrome, prepared.clone(), inactive.clone());
-        let controls = Box::new(
-            super::control_theme::catalog(&prepared, control_motion)
-                .generation(spaceterm_ui::ControlThemeGeneration::new(generation.get())),
-        );
-        let inactive_controls = Box::new(
-            super::control_theme::catalog(&inactive, control_motion)
-                .generation(spaceterm_ui::ControlThemeGeneration::new(generation.get())),
-        );
-        let settings_controls = Box::new(
-            super::control_theme::catalog(&settings_prepared.chrome, control_motion)
-                .generation(spaceterm_ui::ControlThemeGeneration::new(generation.get())),
-        );
-        let settings_inactive_controls = Box::new(
-            super::control_theme::catalog(&settings_inactive.chrome, control_motion)
-                .generation(spaceterm_ui::ControlThemeGeneration::new(generation.get())),
-        );
+        let generation = spaceterm_ui::ControlThemeGeneration::new(generation.get());
+        let controls = boxed_control_catalog(&prepared, control_motion, generation);
+        let inactive_controls = boxed_control_catalog(&inactive, control_motion, generation);
+        let settings_controls =
+            boxed_control_catalog(&settings_prepared.chrome, control_motion, generation);
+        let settings_inactive_controls =
+            boxed_control_catalog(&settings_inactive.chrome, control_motion, generation);
         if cx.has_global::<InstalledAppearance>() {
             spaceterm_ui::replace_control_theme_catalogs(
                 cx,
@@ -259,6 +250,18 @@ pub(crate) fn refresh(cx: &mut App) -> Result<(), SettingsError> {
     cx.global_mut::<AppearanceRuntime>().control_motion = control_motion;
     cx.set_global(InstalledAppearance(Arc::new(resolved)));
     Ok(())
+}
+
+/// Compiles one Control Theme Catalog onto the heap. A catalog is large, and an unoptimized build
+/// keeps every temporary of a function for its whole call, so compiling the catalogs here keeps
+/// their temporaries out of [`refresh`]'s frame.
+#[inline(never)]
+fn boxed_control_catalog(
+    appearance: &ChromeAppearance,
+    motion: spaceterm_ui::ControlMotion,
+    generation: spaceterm_ui::ControlThemeGeneration,
+) -> Box<spaceterm_ui::ControlThemeCatalog> {
+    Box::new(super::control_theme::catalog(appearance, motion).generation(generation))
 }
 
 fn resolved_control_motion(reduced: bool) -> spaceterm_ui::ControlMotion {

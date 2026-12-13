@@ -1,8 +1,8 @@
 //! Hides ordinary content from assistive technology while a modal transient is presented.
 
 use gpui::{
-    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, IntoElement,
-    LayoutId, Pixels, Window, accesskit,
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, Window, accesskit,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -36,13 +36,6 @@ pub(crate) fn present_modal_transient() {
 pub(super) struct TransientScope {
     pub(super) content: AnyElement,
     pub(super) presented: Rc<Cell<bool>>,
-}
-
-impl IntoElement for TransientScope {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for TransientScope {
@@ -96,13 +89,6 @@ impl Element for TransientScope {
 pub(super) struct UnderlayContent {
     pub(super) content: AnyElement,
     pub(super) transient_presented: Rc<Cell<bool>>,
-}
-
-impl IntoElement for UnderlayContent {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for UnderlayContent {

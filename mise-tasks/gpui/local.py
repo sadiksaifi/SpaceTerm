@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-# MISE description="Build against a local SpaceTerm Zed checkout instead of the pinned tag"
-# USAGE arg "[checkout]" help="Local SpaceTerm Zed checkout, relative to the repository" default="../zed"
-"""Build against a local SpaceTerm Zed checkout instead of the pinned tag."""
+# MISE description="Build against a local SpaceTerm GPUI checkout instead of the pinned tag"
+# USAGE arg "[checkout]" help="Local SpaceTerm GPUI checkout, relative to the repository" default="../gpui"
+"""Build against a local SpaceTerm GPUI checkout instead of the pinned tag."""
 
 import argparse
 
@@ -16,6 +16,6 @@ def run(checkout):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("checkout", nargs="?", default="../zed")
+    parser.add_argument("checkout", nargs="?", default="../gpui")
     args = parser.parse_args()
     main(lambda: run(args.checkout))

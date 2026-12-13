@@ -1179,9 +1179,9 @@ mod tests {
 
     use super::*;
 
-    #[test]
-    fn privacy_description_promises_only_host_features() {
-        let desktop = crate::desktop_profile::testing_presentation();
+    #[gpui::test]
+    fn privacy_description_promises_only_host_features(cx: &mut gpui::TestAppContext) {
+        let desktop = cx.read(crate::desktop_profile::testing_presentation);
         assert_eq!(
             SettingsSectionId::Privacy.description(&desktop),
             "System permissions, notifications, and clipboard access."

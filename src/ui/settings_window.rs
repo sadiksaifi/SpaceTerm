@@ -77,6 +77,7 @@ use crate::platform::window_movement::{OperatingSystemWindowDragPlatform, Window
 use crate::settings::SettingsDocument;
 use crate::theme_registry::ZedThemeRegistry;
 use crate::ui::appearance::ChromeAppearance;
+use crate::ui::window_opening;
 use crate::ui::appearance::settings::{SettingsAppearance, SettingsSurfaceRole};
 use crate::ui::chrome_geometry::{HAIRLINE, RadiusRole};
 use crate::ui::chrome_icons::IconRole;
@@ -212,6 +213,18 @@ pub(crate) fn open_or_activate_with(
     token: Option<String>,
     cx: &mut App,
 ) {
+    show(section, token, |_, _, _| {}, cx);
+}
+
+/// Opens or activates Settings on `section`, when one is given, then runs `then` on it. An open
+/// Settings Window runs it once the current update finishes, because the request usually comes
+/// from inside a window. A window still opening runs it once it opens.
+fn show(
+    section: Option<SettingsSectionId>,
+    token: Option<String>,
+    then: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
+    cx: &mut App,
+) {
     if !cx.has_global::<crate::ui::appearance_runtime::AppearanceRuntime>() {
         // Settings edits the retained document through the appearance runtime. Without it there is
         // nothing to present, so declining is the honest outcome rather than an empty window.
@@ -219,16 +232,14 @@ pub(crate) fn open_or_activate_with(
         return;
     }
     if let Some(existing) = open_settings_window(cx) {
-        cx.defer(move |cx| {
-            let _ = existing.update(cx, |settings, window, cx| {
-                if let Some(section) = section {
-                    settings.select_section(section, cx);
-                }
-                match &token {
-                    Some(token) => window.activate_window_with_token(token),
-                    None => window.activate_window(),
-                }
-            });
+        cx.defer(move |cx| activate(existing, section, token, then, cx));
+        return;
+    }
+    if window_opening::is_opening::<SettingsWindow>(cx) {
+        window_opening::after_opening(cx, move |settings, cx| {
+            if let Ok(settings) = settings {
+                activate(settings, section, token, then, cx);
+            }
         });
         return;
     }
@@ -246,43 +257,68 @@ pub(crate) fn open_or_activate_with(
     let section = section.or(remembered.as_ref().map(|remembered| remembered.section));
     let mut options = window_options(cx);
     let placement = remembered.map(|remembered| remembered.placement.apply(&mut options, cx));
-    let opened = cx.open_window(options, |window, cx| {
-        if let Some(placement) = placement {
-            placement.finish(window);
-        }
-        let settings = cx.new(|cx| {
-            let mut settings = SettingsWindow::new_with_capabilities(
-                Rc::clone(&window_drag),
-                permissions.clone(),
-                theme_registry.clone(),
-                local_core.clone(),
-                window,
-                cx,
-            );
-            if let Some(section) = section {
-                settings.select_section(section, cx);
+    window_opening::open(
+        cx,
+        options,
+        move |window, cx| {
+            if let Some(placement) = placement {
+                placement.finish(window);
             }
-            settings
-        });
-        let closing = settings.downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
-            let _ = closing.update(cx, |settings, cx| {
-                settings.request_close(CloseIntent::Window(window.window_handle()), cx);
+            let settings = cx.new(|cx| {
+                let mut settings = SettingsWindow::new_with_capabilities(
+                    Rc::clone(&window_drag),
+                    permissions.clone(),
+                    theme_registry.clone(),
+                    local_core.clone(),
+                    window,
+                    cx,
+                );
+                if let Some(section) = section {
+                    settings.select_section(section, cx);
+                }
+                settings
             });
-            false
-        });
-        settings
-    });
-    match opened {
-        Ok(handle) => {
-            cx.set_global(OpenSettingsWindow(handle));
-            if let Some(token) = token {
-                let _ = handle.update(cx, |_, window, _| window.activate_window_with_token(&token));
+            let closing = settings.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                let _ = closing.update(cx, |settings, cx| {
+                    settings.request_close(CloseIntent::Window(window.window_handle()), cx);
+                });
+                false
+            });
+            settings
+        },
+        move |opened, cx| match opened {
+            Ok(handle) => {
+                cx.set_global(OpenSettingsWindow(handle));
+                if let Some(token) = token {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window_with_token(&token));
+                }
+                cx.activate(true);
+                let _ = handle.update(cx, |settings, window, cx| then(settings, window, cx));
             }
-            cx.activate(true);
+            Err(_) => eprintln!("failed to open the SpaceTerm Settings window"),
+        },
+    );
+}
+
+/// Activates the open Settings Window on `section`, when one is given, then runs `then` on it.
+fn activate(
+    settings: WindowHandle<SettingsWindow>,
+    section: Option<SettingsSectionId>,
+    token: Option<String>,
+    then: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>),
+    cx: &mut App,
+) {
+    let _ = settings.update(cx, |settings, window, cx| {
+        if let Some(section) = section {
+            settings.select_section(section, cx);
         }
-        Err(_) => eprintln!("failed to open the SpaceTerm Settings window"),
-    }
+        match &token {
+            Some(token) => window.activate_window_with_token(token),
+            None => window.activate_window(),
+        }
+        then(settings, window, cx);
+    });
 }
 
 /// Scrolls `scroll` the least distance that shows all of `bounds`, or its top when it is taller
@@ -308,23 +344,16 @@ fn reveal(scroll: &ScrollHandle, bounds: Bounds<Pixels>) -> bool {
 /// Opens Settings on Servers with `target`'s server selected. Selecting reads nothing from that
 /// server.
 pub(crate) fn open_machine_settings(target: crate::ui::MachineTarget, cx: &mut App) {
-    open_or_activate(Some(SettingsSectionId::Machines), cx);
-    // An existing window selects the section in a deferred update, so the selection follows it.
-    cx.defer(move |cx| {
-        if let Some(settings) = open_settings_window(cx) {
-            let _ = settings.update(cx, |settings, _, cx| {
-                settings.select_machine(
-                    match target {
-                        crate::ui::MachineTarget::Local => machine_list::MachineChoice::Local,
-                        crate::ui::MachineTarget::Direct(route) => {
-                            machine_list::MachineChoice::Direct(route)
-                        }
-                    },
-                    cx,
-                );
-            });
-        }
-    });
+    let choice = match target {
+        crate::ui::MachineTarget::Local => machine_list::MachineChoice::Local,
+        crate::ui::MachineTarget::Direct(route) => machine_list::MachineChoice::Direct(route),
+    };
+    show(
+        Some(SettingsSectionId::Machines),
+        None,
+        move |settings, _, cx| settings.select_machine(choice, cx),
+        cx,
+    );
 }
 
 /// Opens Settings on Servers and starts adding a server there. `invitation` fills in an invitation
@@ -332,19 +361,16 @@ pub(crate) fn open_machine_settings(target: crate::ui::MachineTarget, cx: &mut A
 /// sets up nor joins: the person reviews the value and confirms first. An invitation wins when
 /// both are given, because the person followed that link most recently.
 pub(crate) fn open_add_machine(invitation: Option<String>, host: Option<String>, cx: &mut App) {
-    open_or_activate(Some(SettingsSectionId::Machines), cx);
-    // An existing window selects the section in a deferred update, so the request follows it.
-    cx.defer(move |cx| {
-        if let Some(settings) = open_settings_window(cx) {
-            let _ = settings.update(cx, |settings, window, cx| {
-                let request = match (invitation, host) {
-                    (Some(link), _) => AddMachineRequest::Invitation(Some(link.into())),
-                    (None, host) => AddMachineRequest::Ssh(host),
-                };
-                settings.begin_add_machine(request, window, cx);
-            });
-        }
-    });
+    let request = match (invitation, host) {
+        (Some(link), _) => AddMachineRequest::Invitation(Some(link.into())),
+        (None, host) => AddMachineRequest::Ssh(host),
+    };
+    show(
+        Some(SettingsSectionId::Machines),
+        None,
+        move |settings, window, cx| settings.begin_add_machine(request, window, cx),
+        cx,
+    );
 }
 
 /// Where Add Server starts, and the value it fills in.
@@ -1527,7 +1553,7 @@ impl SettingsWindow {
                             .px(card_gutter(appearance))
                             .pt(scroll_top)
                             .pb(appearance.spacing(18.0))
-                            .on_scroll_wheel(move |_, _, cx| {
+                            .on_scroll(move |_, _, cx| {
                                 let _ = revealing.update(cx, |settings, cx| {
                                     settings.reveal_scrollbar(cx);
                                 });

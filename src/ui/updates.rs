@@ -560,16 +560,20 @@ fn present_relaunch_failure(cx: &mut App) {
             error: UpdateError::SettingsUnsaved
         }
     );
+    let explain = move |cx: &mut App| {
+        let explanation = dialogs::relaunch_failure(version.as_deref(), unsaved);
+        commands::perform(
+            Command::Explain(explanation),
+            commands::Presenter::Front,
+            cx,
+        );
+    };
     if front_workspace_window(cx).is_none() {
-        crate::app::activate_default_window(cx, None);
+        crate::app::activate_default_window(cx, None, explain);
         cx.activate(true);
+    } else {
+        explain(cx);
     }
-    let explanation = dialogs::relaunch_failure(version.as_deref(), unsaved);
-    commands::perform(
-        Command::Explain(explanation),
-        commands::Presenter::Front,
-        cx,
-    );
 }
 
 fn install_alert(version: &str) -> Alert<PromptAction> {

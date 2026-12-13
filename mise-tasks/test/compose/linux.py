@@ -224,7 +224,7 @@ def main():
             "WAYLAND_DISPLAY",
             "WAYLAND_SOCKET",
             "DBUS_SESSION_BUS_ADDRESS",
-            "ZED_HEADLESS",
+            "GPUI_HEADLESS",
         ):
             environment.pop(name, None)
         environment["CARGO_HOME"] = os.environ.get("CARGO_HOME", str(Path.home() / ".cargo"))

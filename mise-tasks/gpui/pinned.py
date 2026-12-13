@@ -1,6 +1,6 @@
 #!/usr/bin/env python
-# MISE description="Restore the pinned Zed Git dependencies"
-"""Restore the pinned Zed Git dependencies."""
+# MISE description="Restore the pinned GPUI Git dependencies"
+"""Restore the pinned GPUI Git dependencies."""
 
 import argparse
 

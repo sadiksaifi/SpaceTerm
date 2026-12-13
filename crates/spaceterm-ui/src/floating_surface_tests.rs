@@ -210,14 +210,6 @@ impl ActivityProbe {
     }
 }
 
-impl IntoElement for ActivityProbe {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ActivityProbe {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -350,14 +342,6 @@ impl PhaseField {
         self.observations
             .borrow_mut()
             .push((phase, field.style().background.clone()));
-    }
-}
-
-impl IntoElement for PhaseField {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

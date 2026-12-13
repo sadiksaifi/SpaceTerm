@@ -1,4 +1,4 @@
-"""Exercise GPUI fork bumps in an isolated Git repository without network access."""
+"""Exercise GPUI and AccessKit fork bumps in an isolated Git repository without network access."""
 
 import io
 import json
@@ -8,61 +8,112 @@ import subprocess
 import sys
 import tempfile
 import unittest
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from spaceterm_tasks import gpui_bump as MODULE
 
-OLD_TAG = "spaceterm-2026-09-26"
-NEW_TAG = "spaceterm-2026-10-26"
-FORK_URL = "https://github.com/sadiksaifi/zed"
-MANIFEST = f'''[package]
+GPUI_URL = "https://github.com/sadiksaifi/gpui"
+ACCESSKIT_URL = "https://github.com/sadiksaifi/accesskit"
+OLD_GPUI = "spaceterm-2026-09-26"
+OLD_ACCESSKIT = "spaceterm-2026-09-20.1"
+HEAD_GPUI = "b" * 40
+NEW_GPUI = "c" * 40
+NEW_ACCESSKIT = "d" * 40
+ACCESSKIT_PACKAGES = (
+    "accesskit",
+    "accesskit_atspi_common",
+    "accesskit_consumer",
+    "accesskit_macos",
+    "accesskit_unix",
+)
+
+
+def field(reference):
+    """The manifest field that requests a reference: a rev for a full commit, else a tag."""
+    kind = "rev" if MODULE.COMMIT_PATTERN.fullmatch(reference) else "tag"
+    return f'{kind} = "{reference}"'
+
+
+def manifest(gpui=OLD_GPUI, accesskit=OLD_ACCESSKIT):
+    patches = "".join(
+        f'{name} = {{ git = "{ACCESSKIT_URL}", {field(accesskit)} }}\n'
+        for name in ACCESSKIT_PACKAGES
+    )
+    return f'''[package]
 name = "fixture"
 version = "0.1.0"
 
+[patch.crates-io]
+block = {{ path = "third_party/block" }}
+{patches}
 [dependencies]
-gpui = {{ git = "{FORK_URL}", tag = "{OLD_TAG}" }}
-gpui_platform = {{ git = "{FORK_URL}", tag = "{OLD_TAG}", features = ["font-kit"] }}
+gpui = {{ git = "{GPUI_URL}", {field(gpui)} }}
+gpui_platform = {{ git = "{GPUI_URL}", {field(gpui)}, features = ["font-kit"] }}
 serde = "1.0"
-other = {{ git = "https://example.com/other", tag = "{OLD_TAG}" }}
+other = {{ git = "https://example.com/other", tag = "{OLD_GPUI}" }}
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform = {{ git = "{FORK_URL}", tag = "{OLD_TAG}", features = ["wayland", "x11"] }}
+gpui_platform = {{ git = "{GPUI_URL}", {field(gpui)}, features = ["wayland", "x11"] }}
 
-[target.'cfg(target_os = "linux")'.dependencies.gpui_wgpu]
-git = "{FORK_URL}"
-tag = "{OLD_TAG}"
+[target.'cfg(target_os = "linux")'.dependencies.gpui_renderer_wgpu]
+git = "{GPUI_URL}"
+{field(gpui)}
 
-[target.'cfg(target_os = "macos")'.dependencies.gpui_macos]
-git = "{FORK_URL}"
-tag = "{OLD_TAG}"
+[target.'cfg(target_os = "macos")'.dependencies.gpui_platform_macos]
+git = "{GPUI_URL}"
+{field(gpui)}
 '''
-TOOLCHAIN = '[toolchain]\nchannel = "1.98.1"\nprofile = "minimal"\ncomponents = ["rustfmt"]\n'
-MEMBER = "crates/fixture-ui/Cargo.toml"
-OTHER_MEMBER = "crates/fixture-core/Cargo.toml"
-MEMBER_MANIFEST = f'''[package]
+
+
+def member_manifest(gpui=OLD_GPUI):
+    return f'''[package]
 name = "fixture-ui"
 version = "0.1.0"
 
 [dependencies]
-gpui = {{ git = "{FORK_URL}", tag = "{OLD_TAG}" }}
+gpui = {{ git = "{GPUI_URL}", {field(gpui)} }}
 
 [dev-dependencies]
-gpui = {{ git = "{FORK_URL}", tag = "{OLD_TAG}", features = ["test-support"] }}
+gpui = {{ git = "{GPUI_URL}", {field(gpui)}, features = ["test-support"] }}
 '''
-LOCK_NAMES = ("gpui", "gpui_apple", "gpui_macos", "gpui_platform", "gpui_wgpu")
+
+
+def fork_manifest(revision=NEW_ACCESSKIT, packages=ACCESSKIT_PACKAGES):
+    patches = "".join(
+        f'{name} = {{ git = "{ACCESSKIT_URL}", rev = "{revision}" }}\n' for name in packages
+    )
+    return f'[workspace]\nmembers = ["crates/gpui"]\n\n[patch.crates-io]\n{patches}'
+
+
+TOOLCHAIN = '[toolchain]\nchannel = "1.98.1"\nprofile = "minimal"\ncomponents = ["rustfmt"]\n'
+FORK_TOOLCHAIN = '[toolchain]\nchannel = "1.99.0"\n'
+MEMBER = "crates/fixture-ui/Cargo.toml"
+OTHER_MEMBER = "crates/fixture-core/Cargo.toml"
+GPUI_PACKAGES = (
+    "gpui",
+    "gpui_platform",
+    "gpui_platform_apple",
+    "gpui_platform_macos",
+    "gpui_renderer_wgpu",
+)
 FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", OTHER_MEMBER, MEMBER)
 
 
-def lockfile(tag):
+def lockfile(gpui=OLD_GPUI, accesskit=OLD_ACCESSKIT):
+    def source(url, reference):
+        if MODULE.COMMIT_PATTERN.fullmatch(reference):
+            return f"git+{url}?rev={reference}#{reference}"
+        return f"git+{url}?tag={reference}#1234"
+
     packages = [
-        f'''[[package]]
-name = "{name}"
-version = "0.2.0"
-source = "git+{FORK_URL}?tag={tag}#1234"
-'''
-        for name in LOCK_NAMES
+        f'[[package]]\nname = "{name}"\nversion = "0.2.0"\nsource = "{source(url, reference)}"\n'
+        for url, reference, names in (
+            (GPUI_URL, gpui, GPUI_PACKAGES),
+            (ACCESSKIT_URL, accesskit, ACCESSKIT_PACKAGES),
+        )
+        for name in names
     ]
     packages.append("""[[package]]
 name = "serde"
@@ -73,18 +124,32 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 
 
 class StubRemote:
-    def __init__(self, exists=True, toolchain='[toolchain]\nchannel = "1.99.0"\n'):
-        self.exists = exists
-        self.contents = toolchain
+    """Serves the GPUI fork at any commit and records every request, marker tags included."""
+
+    def __init__(self, observe_pin=None):
+        self.head = HEAD_GPUI
+        self.files = {"rust-toolchain.toml": FORK_TOOLCHAIN, "Cargo.toml": fork_manifest()}
+        self.pin_failure = None
+        self.observe_pin = observe_pin
         self.queries = []
 
-    def has_tag(self, tag):
-        self.queries.append(("tag", tag))
-        return self.exists
+    def branch_head(self, fork):
+        self.queries.append(("head", fork.url))
+        return self.head
 
-    def toolchain(self, tag):
-        self.queries.append(("toolchain", tag))
-        return self.contents
+    def file(self, fork, commit, path):
+        self.queries.append(("file", fork.url, commit, path))
+        return self.files[path]
+
+    def keep_reachable(self, fork, commit):
+        self.queries.append(("pin", fork.url, commit))
+        if self.observe_pin:
+            self.observe_pin()
+        if self.pin_failure:
+            raise MODULE.BumpError(self.pin_failure)
+
+    def pins(self):
+        return [query for query in self.queries if query[0] == "pin"]
 
 
 class GpuiBumpTests(unittest.TestCase):
@@ -93,15 +158,25 @@ class GpuiBumpTests(unittest.TestCase):
         self.addCleanup(self.temporary.cleanup)
         self.root = Path(self.temporary.name)
         subprocess.run(["git", "init", "-q"], cwd=self.root, check=True)
-        (self.root / "Cargo.toml").write_text(MANIFEST)
-        (self.root / "Cargo.lock").write_text(lockfile(OLD_TAG))
-        (self.root / "rust-toolchain.toml").write_text(TOOLCHAIN)
         (self.root / MEMBER).parent.mkdir(parents=True)
-        (self.root / MEMBER).write_text(MEMBER_MANIFEST)
         (self.root / OTHER_MEMBER).parent.mkdir(parents=True)
         (self.root / OTHER_MEMBER).write_text(
             '[package]\nname = "fixture-core"\nversion = "0.1.0"\n'
         )
+        self.commit_fixture(manifest(), member_manifest(), lockfile())
+        self.remote = StubRemote()
+        self.updates = []
+        self.update = self.record_update
+        self.target = None
+
+    def commit_fixture(self, root_manifest, member, lock, toolchain=TOOLCHAIN):
+        (self.root / "Cargo.toml").write_text(root_manifest)
+        (self.root / MEMBER).write_text(member)
+        (self.root / "Cargo.lock").write_text(lock)
+        (self.root / "rust-toolchain.toml").write_text(toolchain)
+        self.commit_all()
+
+    def commit_all(self):
         subprocess.run(["git", "add", *FILES], cwd=self.root, check=True)
         subprocess.run(
             [
@@ -117,15 +192,13 @@ class GpuiBumpTests(unittest.TestCase):
             cwd=self.root,
             check=True,
         )
-        self.remote = StubRemote()
-        self.updates = []
-        self.update = self.record_update
 
     def record_update(self, root, packages):
         self.updates.append((root, packages))
-        (root / "Cargo.lock").write_text(lockfile(NEW_TAG))
+        (root / "Cargo.lock").write_text(lockfile(self.target, NEW_ACCESSKIT))
 
-    def bump(self, tag=NEW_TAG):
+    def bump(self, commit=NEW_GPUI):
+        self.target = commit if commit is not None else self.remote.head
         original_run = subprocess.run
 
         def run(command, **kwargs):
@@ -147,90 +220,171 @@ class GpuiBumpTests(unittest.TestCase):
             return original_run(command, **kwargs)
 
         with patch.object(MODULE.subprocess, "run", run):
-            return MODULE.bump(self.root, tag, self.remote, self.update)
+            return MODULE.bump(self.root, commit, self.remote, self.update)
 
     def snapshot(self):
         return tuple((self.root / name).read_bytes() for name in FILES)
 
-    def assert_failure_preserves_files(self, kind):
+    def assert_failure_preserves_files(self, kind, commit=NEW_GPUI):
         before = self.snapshot()
         with self.assertRaises(MODULE.BumpError) as raised:
-            self.bump()
+            self.bump(commit)
         self.assertEqual(raised.exception.kind, kind)
         self.assertEqual(self.snapshot(), before)
         self.assertEqual(self.updates, [])
 
-    def test_bump_updates_only_fork_fields_and_packages(self):
-        result = self.bump()
-        self.assertEqual(result, MODULE.BumpResult(OLD_TAG, NEW_TAG, "1.98.1", "1.99.0"))
-        expected = MANIFEST.replace(
-            f'git = "{FORK_URL}", tag = "{OLD_TAG}"',
-            f'git = "{FORK_URL}", tag = "{NEW_TAG}"',
-        ).replace(f'tag = "{OLD_TAG}"\n', f'tag = "{NEW_TAG}"\n')
-        self.assertEqual((self.root / "Cargo.toml").read_text(), expected)
+    def assert_pinned(self, gpui, accesskit=NEW_ACCESSKIT, channel="1.99.0"):
+        self.assertEqual((self.root / "Cargo.toml").read_text(), manifest(gpui, accesskit))
+        self.assertEqual((self.root / MEMBER).read_text(), member_manifest(gpui))
+        self.assertEqual((self.root / "Cargo.lock").read_text(), lockfile(gpui, accesskit))
         self.assertEqual(
-            (self.root / MEMBER).read_text(), MEMBER_MANIFEST.replace(OLD_TAG, NEW_TAG)
+            (self.root / "rust-toolchain.toml").read_text(), TOOLCHAIN.replace("1.98.1", channel)
         )
-        self.assertEqual((self.root / "Cargo.lock").read_text(), lockfile(NEW_TAG))
-        self.assertEqual(
-            (self.root / "rust-toolchain.toml").read_text(), TOOLCHAIN.replace("1.98.1", "1.99.0")
-        )
-        self.assertEqual(self.updates, [(self.root, list(LOCK_NAMES))])
-        self.assertEqual(self.remote.queries, [("tag", NEW_TAG), ("toolchain", NEW_TAG)])
 
-    def test_bump_replaces_a_reviewed_revision_with_the_next_snapshot_tag(self):
-        revision = "a" * 40
-        for name in ("Cargo.toml", MEMBER):
-            path = self.root / name
-            path.write_text(
-                path.read_text()
-                .replace(
-                    f'git = "{FORK_URL}", tag = "{OLD_TAG}"',
-                    f'git = "{FORK_URL}", rev = "{revision}"',
-                )
-                .replace(f'tag = "{OLD_TAG}"\n', f'rev = "{revision}"\n')
-            )
-        (self.root / "Cargo.lock").write_text(lockfile(revision).replace("?tag=", "?rev="))
-        subprocess.run(
-            ["git", "add", "Cargo.toml", MEMBER, "Cargo.lock"], cwd=self.root, check=True
+    def test_bump_pins_both_forks_from_tags_to_commits(self):
+        result = self.bump()
+        self.assertEqual(
+            result,
+            MODULE.BumpResult(
+                MODULE.Change(OLD_GPUI, NEW_GPUI),
+                MODULE.Change(OLD_ACCESSKIT, NEW_ACCESSKIT),
+                MODULE.Change("1.98.1", "1.99.0"),
+            ),
         )
-        subprocess.run(
+        self.assert_pinned(NEW_GPUI)
+        root_manifest = (self.root / "Cargo.toml").read_text()
+        self.assertEqual(root_manifest.count(f'rev = "{NEW_ACCESSKIT}"'), len(ACCESSKIT_PACKAGES))
+        self.assertEqual(root_manifest.count(f'rev = "{NEW_GPUI}"'), 5)
+        self.assertEqual(self.updates, [(self.root, sorted((*GPUI_PACKAGES, *ACCESSKIT_PACKAGES)))])
+        self.assertEqual(
+            self.remote.queries,
             [
-                "git",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "revision",
+                ("file", GPUI_URL, NEW_GPUI, "rust-toolchain.toml"),
+                ("file", GPUI_URL, NEW_GPUI, "Cargo.toml"),
+                ("pin", GPUI_URL, NEW_GPUI),
+                ("pin", ACCESSKIT_URL, NEW_ACCESSKIT),
             ],
-            cwd=self.root,
-            check=True,
         )
 
+    def test_bump_defaults_to_the_branch_head(self):
+        result = self.bump(None)
+        self.assertEqual(result.gpui, MODULE.Change(OLD_GPUI, HEAD_GPUI))
+        self.assert_pinned(HEAD_GPUI)
+        self.assertEqual(self.remote.queries[0], ("head", GPUI_URL))
+        self.assertEqual(
+            self.remote.pins(),
+            [("pin", GPUI_URL, HEAD_GPUI), ("pin", ACCESSKIT_URL, NEW_ACCESSKIT)],
+        )
+
+    def test_bump_replaces_pinned_revisions(self):
+        old_gpui, old_accesskit = "1" * 40, "2" * 40
+        self.commit_fixture(
+            manifest(old_gpui, old_accesskit),
+            member_manifest(old_gpui),
+            lockfile(old_gpui, old_accesskit),
+        )
         result = self.bump()
+        self.assertEqual(result.gpui, MODULE.Change(old_gpui, NEW_GPUI))
+        self.assertEqual(result.accesskit, MODULE.Change(old_accesskit, NEW_ACCESSKIT))
+        self.assert_pinned(NEW_GPUI)
 
-        self.assertEqual(result.old_ref, revision)
+    def test_marker_tags_are_requested_for_both_forks_before_any_write(self):
+        original = self.snapshot()
+        observed = []
+        self.remote.observe_pin = lambda: observed.append(self.snapshot())
+        self.bump()
+        self.assertEqual(observed, [original, original])
         self.assertEqual(
-            (self.root / "Cargo.toml").read_text(),
-            MANIFEST.replace(
-                f'git = "{FORK_URL}", tag = "{OLD_TAG}"',
-                f'git = "{FORK_URL}", tag = "{NEW_TAG}"',
-            ).replace(f'tag = "{OLD_TAG}"\n', f'tag = "{NEW_TAG}"\n'),
+            self.remote.pins(), [("pin", GPUI_URL, NEW_GPUI), ("pin", ACCESSKIT_URL, NEW_ACCESSKIT)]
         )
-        self.assertEqual(
-            (self.root / MEMBER).read_text(), MEMBER_MANIFEST.replace(OLD_TAG, NEW_TAG)
+
+    def test_marker_tag_failures_preserve_files(self):
+        for kind in (MODULE.Failure.PIN_FAILED, MODULE.Failure.PIN_CONFLICT):
+            with self.subTest(kind=kind):
+                self.remote = StubRemote()
+                self.remote.pin_failure = kind
+                self.assert_failure_preserves_files(kind)
+                self.assertEqual(self.remote.pins(), [("pin", GPUI_URL, NEW_GPUI)])
+
+    def test_invalid_commits_are_rejected(self):
+        original = self.snapshot()
+        for commit in (
+            "",
+            "c" * 7,
+            "c" * 39,
+            "c" * 41,
+            "C" * 40,
+            "g" * 40,
+            "c" * 39 + "\n",
+            OLD_GPUI,
+            "٣" * 40,
+        ):
+            with self.subTest(commit=commit):
+                with self.assertRaises(MODULE.BumpError) as raised:
+                    self.bump(commit)
+                self.assertEqual(raised.exception.kind, MODULE.Failure.INVALID_COMMIT)
+                self.assertEqual(self.snapshot(), original)
+        self.assertEqual(self.remote.queries, [])
+
+    def test_fork_accesskit_revision_must_be_one_full_commit(self):
+        mixed = fork_manifest() + f'extra = {{ git = "{ACCESSKIT_URL}", rev = "{"e" * 40}" }}\n'
+        for contents in (
+            "[workspace\n",
+            "[workspace]\n",
+            fork_manifest().replace(f'rev = "{NEW_ACCESSKIT}"', f'tag = "{OLD_ACCESSKIT}"'),
+            fork_manifest("d" * 12),
+            fork_manifest().replace(
+                f'accesskit = {{ git = "{ACCESSKIT_URL}", rev = "{NEW_ACCESSKIT}" }}',
+                f'accesskit = {{ git = "{ACCESSKIT_URL}", rev = "{"e" * 40}" }}',
+            ),
+            fork_manifest().replace(
+                f'git = "{ACCESSKIT_URL}", rev = "{NEW_ACCESSKIT}"', 'path = "../accesskit"'
+            ),
+            mixed,
+        ):
+            with self.subTest(contents=contents):
+                self.remote = StubRemote()
+                self.remote.files["Cargo.toml"] = contents
+                self.assert_failure_preserves_files(MODULE.Failure.FORK_MANIFEST_INVALID)
+                self.assertEqual(self.remote.pins(), [])
+
+    def test_fork_accesskit_packages_must_match_spaceterm_patches(self):
+        for packages in (ACCESSKIT_PACKAGES[1:], (*ACCESSKIT_PACKAGES, "accesskit_windows")):
+            with self.subTest(packages=packages):
+                self.remote = StubRemote()
+                self.remote.files["Cargo.toml"] = fork_manifest(packages=packages)
+                self.assert_failure_preserves_files(MODULE.Failure.ACCESSKIT_PACKAGES_MISMATCH)
+                self.assertEqual(self.remote.pins(), [])
+
+    def test_disagreeing_accesskit_patches_refuse_bump(self):
+        contents = manifest().replace(
+            f'accesskit_unix = {{ git = "{ACCESSKIT_URL}", tag = "{OLD_ACCESSKIT}" }}',
+            f'accesskit_unix = {{ git = "{ACCESSKIT_URL}", tag = "{OLD_ACCESSKIT}.2" }}',
         )
-        self.assertEqual((self.root / "Cargo.lock").read_text(), lockfile(NEW_TAG))
+        self.commit_fixture(contents, member_manifest(), lockfile())
+        self.assert_failure_preserves_files(MODULE.Failure.REFERENCES_INCONSISTENT)
+        self.assertEqual(self.remote.queries, [])
+
+    def test_missing_accesskit_patches_refuse_bump(self):
+        contents = "".join(
+            line for line in manifest().splitlines(keepends=True) if ACCESSKIT_URL not in line
+        )
+        self.commit_fixture(contents, member_manifest(), lockfile())
+        self.assert_failure_preserves_files(MODULE.Failure.DEPENDENCIES_UNEXPECTED)
+        self.assertEqual(self.remote.queries, [])
+
+    def test_lock_that_disagrees_with_manifests_refuses_bump(self):
+        self.commit_fixture(manifest(), member_manifest(), lockfile(accesskit=OLD_ACCESSKIT + ".2"))
+        self.assert_failure_preserves_files(MODULE.Failure.LOCK_INVALID)
+        self.assertEqual(self.remote.queries, [])
 
     def test_unstaged_change_refuses_bump(self):
-        (self.root / "Cargo.toml").write_text(MANIFEST + "\n# local change\n")
+        (self.root / "Cargo.toml").write_text(manifest() + "\n# local change\n")
         self.assert_failure_preserves_files(MODULE.Failure.DIRTY_INPUTS)
         self.assertEqual(self.remote.queries, [])
 
     def test_staged_change_refuses_bump(self):
-        (self.root / "Cargo.lock").write_text(lockfile(OLD_TAG) + "\n# staged change\n")
+        (self.root / "Cargo.lock").write_text(lockfile() + "\n# staged change\n")
         subprocess.run(["git", "add", "Cargo.lock"], cwd=self.root, check=True)
         self.assert_failure_preserves_files(MODULE.Failure.DIRTY_INPUTS)
         self.assertEqual(self.remote.queries, [])
@@ -247,136 +401,68 @@ class GpuiBumpTests(unittest.TestCase):
         self.assertEqual(self.remote.queries, [])
 
     def test_member_manifest_change_refuses_bump(self):
-        (self.root / MEMBER).write_text(MEMBER_MANIFEST + "\n# local change\n")
+        (self.root / MEMBER).write_text(member_manifest() + "\n# local change\n")
         self.assert_failure_preserves_files(MODULE.Failure.DIRTY_INPUTS)
         self.assertEqual(self.remote.queries, [])
 
-    def test_disagreeing_manifest_tags_refuse_bump(self):
-        (self.root / MEMBER).write_text(MEMBER_MANIFEST.replace(OLD_TAG, OLD_TAG + ".1"))
-        subprocess.run(["git", "add", MEMBER], cwd=self.root, check=True)
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "different member tag",
-            ],
-            cwd=self.root,
-            check=True,
-        )
-        self.assert_failure_preserves_files(MODULE.Failure.TAGS_INCONSISTENT)
+    def test_disagreeing_gpui_references_refuse_bump(self):
+        self.commit_fixture(manifest(), member_manifest(OLD_GPUI + ".1"), lockfile())
+        self.assert_failure_preserves_files(MODULE.Failure.REFERENCES_INCONSISTENT)
         self.assertEqual(self.remote.queries, [])
 
-    def test_missing_tag_preserves_files(self):
-        self.remote.exists = False
-        self.assert_failure_preserves_files(MODULE.Failure.TAG_MISSING)
-        self.assertEqual(self.remote.queries, [("tag", NEW_TAG)])
-
-    def test_local_override_preserves_files(self):
+    def test_local_overrides_preserve_files(self):
         config = self.root / ".cargo" / "config.toml"
         config.parent.mkdir()
-        config.write_text(f'[patch."{FORK_URL}"]\ngpui = {{ path = "/tmp/zed/gpui" }}\n')
-        self.assert_failure_preserves_files(MODULE.Failure.OVERRIDE_ACTIVE)
-        self.assertEqual(self.remote.queries, [])
+        for contents in (
+            f'[patch."{GPUI_URL}"]\ngpui = {{ path = "/tmp/gpui/crates/gpui" }}\n',
+            '[patch.crates-io]\naccesskit = { path = "/tmp/accesskit/accesskit" }\n',
+            "\n# BEGIN SpaceTerm local AccessKit patches (added newline)\n"
+            "# END SpaceTerm local AccessKit patches\n",
+        ):
+            with self.subTest(contents=contents):
+                config.write_text(contents)
+                self.assert_failure_preserves_files(MODULE.Failure.OVERRIDE_ACTIVE)
+                self.assertEqual(self.remote.queries, [])
 
     def test_unexpected_dependency_set_preserves_files(self):
-        (self.root / "Cargo.toml").write_text(MANIFEST.replace("gpui_platform =", "different ="))
-        subprocess.run(["git", "add", "Cargo.toml"], cwd=self.root, check=True)
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture change",
-            ],
-            cwd=self.root,
-            check=True,
+        self.commit_fixture(
+            manifest().replace("gpui_platform =", "different ="), member_manifest(), lockfile()
         )
         self.assert_failure_preserves_files(MODULE.Failure.DEPENDENCIES_UNEXPECTED)
         self.assertEqual(self.remote.queries, [])
 
     def test_remote_toolchain_without_channel_preserves_files(self):
-        self.remote.contents = '[toolchain]\nprofile = "minimal"\n'
+        self.remote.files["rust-toolchain.toml"] = '[toolchain]\nprofile = "minimal"\n'
         self.assert_failure_preserves_files(MODULE.Failure.TOOLCHAIN_INVALID)
-
-    def test_positive_numeric_suffixes_are_accepted(self):
-        for tag in (f"{OLD_TAG}.1", f"{OLD_TAG}.12"):
-            with self.subTest(tag=tag):
-
-                def update(root, packages):
-                    (root / "Cargo.lock").write_text(lockfile(tag))
-
-                self.update = update
-                result = self.bump(tag)
-                self.assertEqual(result.new_tag, tag)
-                self.assertEqual((self.root / "Cargo.lock").read_text(), lockfile(tag))
-                subprocess.run(["git", "add", *FILES], cwd=self.root, check=True)
-                subprocess.run(
-                    [
-                        "git",
-                        "-c",
-                        "user.name=Test",
-                        "-c",
-                        "user.email=test@example.com",
-                        "commit",
-                        "-qm",
-                        "fixture bump",
-                    ],
-                    cwd=self.root,
-                    check=True,
-                )
-
-    def test_invalid_tags_are_rejected(self):
-        original = self.snapshot()
-        for tag in (
-            f"{OLD_TAG}.0",
-            f"{OLD_TAG}.01",
-            f"{OLD_TAG}.001",
-            f"{OLD_TAG}.-1",
-            f"{OLD_TAG}.+1",
-            f"{OLD_TAG}.1.2",
-            f"{OLD_TAG}.",
-            f"{OLD_TAG}.1a",
-            f"{OLD_TAG}.١",
-            "spaceterm-2026-9-26.1",
-        ):
-            with self.subTest(tag=tag):
-                with self.assertRaises(MODULE.BumpError) as raised:
-                    self.bump(tag)
-                self.assertEqual(raised.exception.kind, MODULE.Failure.INVALID_TAG)
-                self.assertEqual(self.snapshot(), original)
-        self.assertEqual(self.remote.queries, [])
+        self.assertEqual(self.remote.pins(), [])
 
     def test_repeated_bump_is_idempotent(self):
         self.bump()
-        subprocess.run(["git", "add", *FILES], cwd=self.root, check=True)
-        subprocess.run(
-            [
-                "git",
-                "-c",
-                "user.name=Test",
-                "-c",
-                "user.email=test@example.com",
-                "commit",
-                "-qm",
-                "fixture bump",
-            ],
-            cwd=self.root,
-            check=True,
-        )
+        self.commit_all()
         after_first = self.snapshot()
         result = self.bump()
-        self.assertEqual(result, MODULE.BumpResult(NEW_TAG, NEW_TAG, "1.99.0", "1.99.0"))
+        self.assertEqual(
+            result,
+            MODULE.BumpResult(
+                MODULE.Change(NEW_GPUI, NEW_GPUI),
+                MODULE.Change(NEW_ACCESSKIT, NEW_ACCESSKIT),
+                MODULE.Change("1.99.0", "1.99.0"),
+            ),
+        )
         self.assertEqual(self.snapshot(), after_first)
         self.assertEqual(len(self.updates), 1)
+
+    def test_lock_left_at_another_revision_rolls_back(self):
+        original = self.snapshot()
+
+        def stale_update(root, packages):
+            (root / "Cargo.lock").write_text(lockfile(NEW_GPUI, "e" * 40))
+
+        self.update = stale_update
+        with self.assertRaises(MODULE.BumpError) as raised:
+            self.bump()
+        self.assertEqual(raised.exception.kind, MODULE.Failure.UPDATE_FAILED)
+        self.assertEqual(self.snapshot(), original)
 
     def test_failed_update_rolls_back_and_retry_succeeds(self):
         original = self.snapshot()
@@ -392,7 +478,8 @@ class GpuiBumpTests(unittest.TestCase):
         self.assertEqual(raised.exception.kind, MODULE.Failure.UPDATE_FAILED)
         self.assertEqual(self.snapshot(), original)
         self.update = successful_update
-        self.assertEqual(self.bump().new_tag, NEW_TAG)
+        self.assertEqual(self.bump().gpui.new, NEW_GPUI)
+        self.assert_pinned(NEW_GPUI)
 
     def test_toolchain_write_failure_rolls_back(self):
         original = self.snapshot()
@@ -474,7 +561,7 @@ class GpuiBumpTests(unittest.TestCase):
         self.assertNotEqual(self.snapshot(), original)
 
         output = io.StringIO()
-        with patch.object(sys, "argv", ["gpui:bump", NEW_TAG]):
+        with patch.object(sys, "argv", ["gpui:bump", NEW_GPUI]):
             with patch.object(MODULE, "bump", side_effect=raised.exception):
                 with redirect_stderr(output), self.assertRaises(SystemExit) as exit_result:
                     MODULE.main()
@@ -484,13 +571,35 @@ class GpuiBumpTests(unittest.TestCase):
         subprocess.run(recovery_command.split(), cwd=self.root, check=True)
         self.assertEqual(self.snapshot(), original)
         self.update = successful_update
-        self.assertEqual(self.bump().new_tag, NEW_TAG)
+        self.assertEqual(self.bump().gpui.new, NEW_GPUI)
+
+    def test_cli_reports_both_forks_and_the_toolchain(self):
+        for argv, commit in ((["gpui:bump"], None), (["gpui:bump", NEW_GPUI], NEW_GPUI)):
+            with self.subTest(argv=argv):
+                result = MODULE.BumpResult(
+                    MODULE.Change(OLD_GPUI, NEW_GPUI),
+                    MODULE.Change(OLD_ACCESSKIT, NEW_ACCESSKIT),
+                    MODULE.Change("1.98.1", "1.99.0"),
+                )
+                output = io.StringIO()
+                with patch.object(sys, "argv", argv):
+                    with patch.object(MODULE, "bump", return_value=result) as bump:
+                        with redirect_stdout(output):
+                            MODULE.main()
+                self.assertEqual(bump.call_args.args[1], commit)
+                self.assertEqual(
+                    output.getvalue(),
+                    f"GPUI fork: {OLD_GPUI} -> {NEW_GPUI}\n"
+                    f"AccessKit fork: {OLD_ACCESSKIT} -> {NEW_ACCESSKIT}\n"
+                    "Rust toolchain: 1.98.1 -> 1.99.0\n"
+                    "Next: mise run validate on macOS and Linux\n",
+                )
 
     def test_cli_reports_cancellation_without_traceback(self):
         for interruption in (KeyboardInterrupt, SystemExit(2), MODULE.BumpCancelled):
             with self.subTest(interruption=interruption):
                 output = io.StringIO()
-                with patch.object(sys, "argv", ["gpui:bump", NEW_TAG]):
+                with patch.object(sys, "argv", ["gpui:bump", NEW_GPUI]):
                     with patch.object(MODULE, "bump", side_effect=interruption):
                         with redirect_stderr(output), self.assertRaises(SystemExit) as raised:
                             MODULE.main()
@@ -500,9 +609,9 @@ class GpuiBumpTests(unittest.TestCase):
     def test_cargo_update_scopes_the_command_to_lockfile_packages(self):
         with patch.object(MODULE.subprocess, "Popen") as popen:
             popen.return_value.wait.return_value = 0
-            MODULE.cargo_update(self.root, list(LOCK_NAMES))
+            MODULE.cargo_update(self.root, list(GPUI_PACKAGES))
         command = ["cargo", "update"]
-        for name in LOCK_NAMES:
+        for name in GPUI_PACKAGES:
             command.extend(("--package", name))
         popen.assert_called_once_with(
             command,
@@ -526,7 +635,7 @@ class GpuiBumpTests(unittest.TestCase):
 
             with patch.object(os, "killpg", side_effect=killpg, create=True) as signals:
                 with self.assertRaises(KeyboardInterrupt):
-                    MODULE.cargo_update(self.root, list(LOCK_NAMES))
+                    MODULE.cargo_update(self.root, list(GPUI_PACKAGES))
         if os.name == "posix":
             self.assertEqual(signals.call_args_list[0].args, (12345, signal.SIGTERM))
             self.assertNotIn(
@@ -534,6 +643,92 @@ class GpuiBumpTests(unittest.TestCase):
             )
         else:
             process.terminate.assert_called_once_with()
+
+
+class ForkRemoteTests(unittest.TestCase):
+    """Check the GitHub adapter's commands and replies with Git and gh replaced."""
+
+    def run_remote(self, replies, action):
+        commands = []
+
+        def run(command, **kwargs):
+            commands.append(command)
+            returncode, stdout = replies.pop(0)
+            if kwargs.get("check") and returncode:
+                raise subprocess.CalledProcessError(returncode, command)
+            return subprocess.CompletedProcess(command, returncode, stdout=stdout, stderr="")
+
+        with patch.object(MODULE.subprocess, "run", run):
+            action(MODULE.ForkRemote())
+        return commands
+
+    def pin_commands(self, commit):
+        return [
+            [
+                "gh",
+                "api",
+                "repos/sadiksaifi/accesskit/git/refs",
+                "-f",
+                f"ref=refs/tags/pins/{commit}",
+                "-f",
+                f"sha={commit}",
+            ],
+            ["gh", "api", f"repos/sadiksaifi/accesskit/git/ref/tags/pins/{commit}"],
+        ]
+
+    def test_marker_tag_is_created(self):
+        commands = self.run_remote(
+            [(0, "{}")], lambda remote: remote.keep_reachable(MODULE.ACCESSKIT, NEW_ACCESSKIT)
+        )
+        self.assertEqual(commands, self.pin_commands(NEW_ACCESSKIT)[:1])
+
+    def test_existing_marker_tag_at_the_same_commit_succeeds(self):
+        existing = json.dumps({"object": {"sha": NEW_ACCESSKIT, "type": "commit"}})
+        commands = self.run_remote(
+            [(1, ""), (0, existing)],
+            lambda remote: remote.keep_reachable(MODULE.ACCESSKIT, NEW_ACCESSKIT),
+        )
+        self.assertEqual(commands, self.pin_commands(NEW_ACCESSKIT))
+
+    def test_existing_marker_tag_at_another_commit_conflicts(self):
+        existing = json.dumps({"object": {"sha": "e" * 40, "type": "commit"}})
+        with self.assertRaises(MODULE.BumpError) as raised:
+            self.run_remote(
+                [(1, ""), (0, existing)],
+                lambda remote: remote.keep_reachable(MODULE.ACCESSKIT, NEW_ACCESSKIT),
+            )
+        self.assertEqual(raised.exception.kind, MODULE.Failure.PIN_CONFLICT)
+        self.assertIn("AccessKit fork", str(raised.exception))
+
+    def test_marker_tag_that_cannot_be_created_or_read_fails(self):
+        for reply in ((1, ""), (0, "not json"), (0, "{}")):
+            with self.subTest(reply=reply):
+                with self.assertRaises(MODULE.BumpError) as raised:
+                    self.run_remote(
+                        [(1, ""), reply],
+                        lambda remote: remote.keep_reachable(MODULE.ACCESSKIT, NEW_ACCESSKIT),
+                    )
+                self.assertEqual(raised.exception.kind, MODULE.Failure.PIN_FAILED)
+
+    def test_branch_head_reads_the_spaceterm_branch(self):
+        heads = []
+        commands = self.run_remote(
+            [(0, f"{HEAD_GPUI}\trefs/heads/spaceterm\n")],
+            lambda remote: heads.append(remote.branch_head(MODULE.GPUI)),
+        )
+        self.assertEqual(commands, [["git", "ls-remote", GPUI_URL, "refs/heads/spaceterm"]])
+        self.assertEqual(heads, [HEAD_GPUI])
+
+    def test_branch_head_failures(self):
+        for reply, kind in (
+            ((0, ""), MODULE.Failure.BRANCH_MISSING),
+            ((0, "abc\trefs/heads/spaceterm\n"), MODULE.Failure.REMOTE_FAILED),
+            ((128, ""), MODULE.Failure.REMOTE_FAILED),
+        ):
+            with self.subTest(reply=reply):
+                with self.assertRaises(MODULE.BumpError) as raised:
+                    self.run_remote([reply], lambda remote: remote.branch_head(MODULE.GPUI))
+                self.assertEqual(raised.exception.kind, kind)
 
 
 if __name__ == "__main__":

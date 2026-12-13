@@ -247,9 +247,7 @@ fn listed(cx: &mut VisualTestContext) -> Vec<(String, bool)> {
 
 /// The name the test desktop's wording gives the local server.
 fn local_name() -> &'static str {
-    crate::desktop_profile::testing_presentation()
-        .wording()
-        .this_computer
+    crate::desktop_profile::testing_wording().this_computer
 }
 
 fn select(name: &str, cx: &mut VisualTestContext) {
@@ -1309,12 +1307,19 @@ fn hovered_corners(selector: &str, cx: &mut VisualTestContext) -> gpui::Corners<
         let hover =
             gpui::Background::from(crate::ui::appearance::gpui_color(card.row_hover_background));
         let scale = window.scale_factor();
-        let quad = window
+        let pieces = window
             .painted_quads()
             .into_iter()
-            .find(|quad| quad.bounds == item.scale(scale) && quad.background == hover)
-            .unwrap_or_else(|| panic!("{selector} should paint a hover fill"));
-        let corners = quad.corner_radii;
+            .filter(|quad| quad.bounds == item.scale(scale) && quad.background == hover)
+            .collect::<Vec<_>>();
+        assert!(!pieces.is_empty(), "{selector} should paint a hover fill");
+        // GPUI paints a rounded fill as an interior rectangle and edge strips. The strips carry
+        // the corner radii.
+        let corners = pieces
+            .iter()
+            .map(|quad| quad.corner_radii)
+            .find(|radii| *radii != gpui::Corners::default())
+            .unwrap_or_default();
         gpui::Corners {
             top_left: gpui::px(corners.top_left.0 / scale),
             top_right: gpui::px(corners.top_right.0 / scale),

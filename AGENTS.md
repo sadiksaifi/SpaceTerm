@@ -37,7 +37,7 @@ A native desktop terminal multiplexer for macOS and Linux, coming soon for Windo
 | Local directory     | GitHub repository      | Primary branch |
 | ------------------- | ---------------------- | -------------- |
 | `spaceterm-desktop` | `sadiksaifi/spaceterm` | `main`         |
-| `zed`               | `sadiksaifi/zed`       | `spaceterm`    |
+| `gpui`              | `sadiksaifi/gpui`      | `spaceterm`    |
 | `accesskit`         | `sadiksaifi/accesskit` | `spaceterm`    |
 
 ## GitHub Project Board

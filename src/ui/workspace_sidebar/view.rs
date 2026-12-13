@@ -21,14 +21,6 @@ pub(super) const ROW_REVEAL: f32 = 0.85;
 /// Adds the selection semantics to the existing scroll element so the tree keeps its row children.
 struct WorkspaceTree(Stateful<Div>);
 
-impl IntoElement for WorkspaceTree {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for WorkspaceTree {
     type RequestLayoutState = <Stateful<Div> as Element>::RequestLayoutState;
     type PrepaintState = <Stateful<Div> as Element>::PrepaintState;
@@ -1481,7 +1473,7 @@ impl WorkspaceSidebar {
             .flex_col()
             .overflow_y_scroll()
             .track_scroll(&self.scroll_handle)
-            .on_scroll_wheel(move |_, _, cx| {
+            .on_scroll(move |_, _, cx| {
                 let _ = scroll_sidebar.update(cx, |sidebar, cx| {
                     sidebar.reveal_scrollbar(cx);
                 });

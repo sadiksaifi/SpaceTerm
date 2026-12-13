@@ -32,7 +32,7 @@ fn painted(
     let mut cx = gpui::TestAppContext::build_with_text_system(
         gpui::TestDispatcher::new(0),
         None,
-        std::sync::Arc::new(gpui_macos::MacTextSystem::new()),
+        std::sync::Arc::new(gpui_platform_macos::AppleTextSystem::new()),
     );
     let cx = cx.add_empty_window();
     cx.draw(

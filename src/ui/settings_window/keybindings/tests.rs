@@ -298,8 +298,8 @@ fn install_control_shift_profile(cx: &mut gpui::App) {
     )
     .expect("the Control-Shift profile is valid");
     cx.clear_key_bindings();
-    cx.bind_keys(profile.control_bindings().iter().cloned());
-    cx.bind_keys(profile.fixed_bindings().iter().cloned());
+    cx.bind_keys(profile.control_bindings(cx));
+    cx.bind_keys(profile.fixed_bindings(cx));
     crate::keybindings::runtime::install(profile, cx);
 }
 

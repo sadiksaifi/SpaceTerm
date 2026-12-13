@@ -273,7 +273,9 @@ fn repeated_settled_presentations_do_not_retain_caller_release_callbacks(cx: &mu
             queued.completion.status(),
         ),
         (
-            2,
+            // Both live requests close in the first release callback, which drops the other
+            // request's subscription before GPUI runs it.
+            1,
             vec![
                 ModalCloseReason::Replaced,
                 ModalCloseReason::Programmatic,

@@ -5101,10 +5101,12 @@ pub(crate) mod tests {
         assert_eq!(panel.size.height, px(103.0));
         cx.update(|window, _| {
             let first = first.scale(window.scale_factor());
+            // GPUI paints a rounded quad as an interior rectangle and edge strips. The strips
+            // carry the corner radii.
             let rows = window
                 .painted_quads()
                 .into_iter()
-                .filter(|quad| quad.bounds == first)
+                .filter(|quad| quad.bounds == first && quad.corner_radii != Default::default())
                 .collect::<Vec<_>>();
             assert!(!rows.is_empty(), "the highlighted row must reach the scene");
             let radius = px(6.0).scale(window.scale_factor());
@@ -6129,11 +6131,12 @@ pub(crate) mod tests {
         cx.run_until_parked();
         let panel = cx.debug_bounds("menu-panel-0").expect("constrained menu");
 
-        cx.simulate_event(gpui::ScrollWheelEvent {
+        cx.simulate_event(gpui::ScrollEvent {
             position: panel.center(),
             delta: gpui::ScrollDelta::Pixels(point(px(0.0), px(140.0))),
             modifiers: Modifiers::none(),
             touch_phase: gpui::TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
         cx.update(|window, _| window.refresh());

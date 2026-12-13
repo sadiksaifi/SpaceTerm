@@ -291,14 +291,6 @@ pub(super) struct PersonInputScope {
     manager: Option<gpui::WeakEntity<WorkspaceManager>>,
 }
 
-impl gpui::IntoElement for PersonInputScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for PersonInputScope {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -343,7 +335,7 @@ impl gpui::Element for PersonInputScope {
         window: &mut Window,
         cx: &mut App,
     ) {
-        use gpui::{DispatchPhase, KeyUpEvent, MouseDownEvent, ScrollWheelEvent};
+        use gpui::{DispatchPhase, KeyUpEvent, MouseDownEvent, ScrollEvent};
 
         if let Some(manager) = &self.manager {
             let tell = |manager: &gpui::WeakEntity<WorkspaceManager>| {
@@ -366,7 +358,7 @@ impl gpui::Element for PersonInputScope {
             let pressed = tell(manager);
             window.on_mouse_event(move |_: &MouseDownEvent, phase, _, cx| pressed(phase, cx));
             let scrolled = tell(manager);
-            window.on_mouse_event(move |_: &ScrollWheelEvent, phase, _, cx| scrolled(phase, cx));
+            window.on_mouse_event(move |_: &ScrollEvent, phase, _, cx| scrolled(phase, cx));
         }
         self.child.paint(window, cx);
     }

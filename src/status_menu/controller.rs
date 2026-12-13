@@ -350,8 +350,9 @@ fn desktop(action: DesktopAction, activation: Option<String>, cx: &mut App) {
             }
         }
         DesktopAction::WhatsNew => {
-            crate::app::activate_default_window(cx, activation.as_deref());
-            crate::ui::updates::whats_new::open_whats_new(cx);
+            crate::app::activate_default_window(cx, activation.as_deref(), |cx| {
+                crate::ui::updates::whats_new::open_whats_new(cx);
+            });
             cx.activate(true);
         }
         DesktopAction::Check => {
