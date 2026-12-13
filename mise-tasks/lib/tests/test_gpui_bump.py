@@ -461,6 +461,51 @@ class GpuiBumpTests(unittest.TestCase):
         self.assertEqual(raised.exception.kind, MODULE.Failure.UPDATE_FAILED)
         self.assertEqual(self.snapshot(), original)
 
+    def test_lock_that_takes_a_fork_package_from_elsewhere_rolls_back(self):
+        registry = 'source = "registry+https://github.com/rust-lang/crates.io-index"\n'
+
+        def replaced(name, source):
+            """The pinned lockfile with `name` taken from `source` instead of its fork."""
+            lock = lockfile(NEW_GPUI, NEW_ACCESSKIT)
+            start = lock.index(f'name = "{name}"\n')
+            end = lock.index("source = ", start)
+            end = lock.index("\n", end) + 1
+            return lock[:start] + lock[start:end].split("source = ", 1)[0] + source + lock[end:]
+
+        def added(name, source):
+            """The pinned lockfile with another copy of `name` taken from `source`."""
+            copy = f'\n[[package]]\nname = "{name}"\nversion = "0.3.0"\n{source}'
+            return lockfile(NEW_GPUI, NEW_ACCESSKIT) + copy
+
+        def removed(name):
+            """The pinned lockfile without `name`."""
+            lock = lockfile(NEW_GPUI, NEW_ACCESSKIT)
+            start = lock.index(f'[[package]]\nname = "{name}"\n')
+            end = lock.index("\n\n", start) + 2
+            return lock[:start] + lock[end:]
+
+        cases = {
+            "AccessKit adapter from crates.io": replaced("accesskit_unix", registry),
+            "AccessKit adapter from a path": replaced("accesskit_unix", ""),
+            "AccessKit copy from crates.io": added("accesskit_macos", registry),
+            "AccessKit package missing": removed("accesskit_consumer"),
+            "GPUI package from crates.io": replaced("gpui_renderer_wgpu", registry),
+            "GPUI copy from a path": added("gpui_platform", ""),
+            "GPUI package missing": removed("gpui_platform_macos"),
+        }
+        for case, lock in cases.items():
+            with self.subTest(case=case):
+                original = self.snapshot()
+
+                def bypassing_update(root, packages, lock=lock):
+                    (root / "Cargo.lock").write_text(lock)
+
+                self.update = bypassing_update
+                with self.assertRaises(MODULE.BumpError) as raised:
+                    self.bump()
+                self.assertEqual(raised.exception.kind, MODULE.Failure.FORK_BYPASSED)
+                self.assertEqual(self.snapshot(), original)
+
     def test_failed_update_rolls_back_and_retry_succeeds(self):
         original = self.snapshot()
         successful_update = self.update

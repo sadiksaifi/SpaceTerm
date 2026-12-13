@@ -80,6 +80,7 @@ class Failure(Enum):
     PIN_FAILED = "could not create the marker tag that keeps a pinned commit reachable"
     PIN_CONFLICT = "the marker tag for a pinned commit points at a different commit"
     UPDATE_FAILED = "cargo update failed for the fork packages"
+    FORK_BYPASSED = "Cargo.lock lacks a fork package or also takes it from crates.io or a path"
     FILE_READ_FAILED = "could not read a GPUI bump input file"
     FILE_WRITE_FAILED = "could not write a GPUI bump file"
     RESTORE_FAILED = "rollback failed"
@@ -426,14 +427,20 @@ def set_channel(contents: str, new_channel: str) -> tuple[str, str]:
     return old_channel, updated
 
 
-def lock_sources(contents: str, fork: Fork) -> dict[str, set[str]]:
-    """The sources of every Cargo.lock package taken from the fork, by package name."""
+def lock_packages(contents: str) -> list[dict]:
+    """Every package entry in a Cargo.lock."""
     try:
         packages = tomllib.loads(contents)["package"]
     except (tomllib.TOMLDecodeError, KeyError, TypeError) as error:
         raise BumpError(Failure.LOCK_INVALID) from error
     if not isinstance(packages, list) or any(not isinstance(package, dict) for package in packages):
         raise BumpError(Failure.LOCK_INVALID)
+    return packages
+
+
+def lock_sources(contents: str, fork: Fork) -> dict[str, set[str]]:
+    """The sources of every Cargo.lock package taken from the fork, by package name."""
+    packages = lock_packages(contents)
     entries = [
         package
         for package in packages
@@ -458,6 +465,25 @@ def locked_reference(source: str, fork: Fork) -> str:
 
 def pinned_source(fork: Fork, commit: str) -> str:
     return f"git+{fork.url}?rev={commit}#{commit}"
+
+
+def bypasses_forks(contents: str, required: dict[Fork, set[str]]) -> bool:
+    """Whether a Cargo.lock lacks a package SpaceTerm takes from a fork or takes it elsewhere too.
+
+    A crates.io or path copy of such a package has another source, or none, and builds without
+    the fork. `lock_sources` checks the commit of the copies that come from the fork.
+    """
+    owners = {name: fork for fork, names in required.items() for name in names}
+    found: set[str] = set()
+    for package in lock_packages(contents):
+        fork = owners.get(package.get("name"))
+        if fork is None:
+            continue
+        source = package.get("source")
+        if not isinstance(source, str) or not source.startswith(f"git+{fork.url}?"):
+            return True
+        found.add(package["name"])
+    return found != set(owners)
 
 
 def cargo_update(root: Path, packages: list[str]) -> None:
@@ -515,12 +541,12 @@ def bump(root: Path, commit: str | None, remote: Remote, update=cargo_update) ->
         requested = {locked_reference(source, fork) for each in sources.values() for source in each}
         if requested != {old_refs[fork]}:
             raise BumpError(Failure.LOCK_INVALID)
-    accesskit_packages = {name for _, name in references["Cargo.toml"][ACCESSKIT]}
+    packages = {fork: {name for _, name in references["Cargo.toml"][fork]} for fork in locked}
 
     commits = {GPUI: commit if commit is not None else remote.branch_head(GPUI)}
     new_channel = channel(remote.file(GPUI, commits[GPUI], "rust-toolchain.toml"))
     commits[ACCESSKIT] = accesskit_commit(
-        remote.file(GPUI, commits[GPUI], "Cargo.toml"), accesskit_packages
+        remote.file(GPUI, commits[GPUI], "Cargo.toml"), packages[ACCESSKIT]
     )
     _, new_toolchain = set_channel(toolchain_contents, new_channel)
     pinned_manifests = {
@@ -534,7 +560,7 @@ def bump(root: Path, commit: str | None, remote: Remote, update=cargo_update) ->
         remote.keep_reachable(fork, commits[fork])
 
     def lock_is_pinned(contents):
-        return all(
+        return not bypasses_forks(contents, packages) and all(
             sources == {pinned_source(fork, commits[fork])}
             for fork in (GPUI, ACCESSKIT)
             for sources in lock_sources(contents, fork).values()
@@ -550,10 +576,14 @@ def bump(root: Path, commit: str | None, remote: Remote, update=cargo_update) ->
             if not lock_is_pinned(lock_contents):
                 try:
                     update(root, sorted({name for sources in locked.values() for name in sources}))
-                    if not lock_is_pinned(read_file(lock_path)):
+                    updated = read_file(lock_path)
+                    bypassed = bypasses_forks(updated, packages)
+                    if not bypassed and not lock_is_pinned(updated):
                         raise BumpError(Failure.UPDATE_FAILED)
                 except Exception as error:
                     raise BumpError(Failure.UPDATE_FAILED) from error
+                if bypassed:
+                    raise BumpError(Failure.FORK_BYPASSED)
         except BaseException as error:
             restore_from_head(root, files)
             if isinstance(error, (BumpError, KeyboardInterrupt, SystemExit, BumpCancelled)):
