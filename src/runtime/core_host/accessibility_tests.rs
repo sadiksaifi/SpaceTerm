@@ -1182,11 +1182,13 @@ fn demand_that_reaches_the_session_before_its_subscription_still_delivers_a_docu
         }
     };
     next(&mut host, "subscribed-marker");
+    // With echo off the output would follow the prompt on its row. The macOS login shell's
+    // prompt holds the host name, and a long one wraps the marker across rows, so start a row.
     command(
         &mut host,
         1,
         lease,
-        "printf 'after-subscription-marker\\r\\n'",
+        "printf '\\r\\nafter-subscription-marker\\r\\n'",
     );
     next(&mut host, "after-subscription-marker");
     host.shutdown().unwrap();
