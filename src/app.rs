@@ -1547,8 +1547,21 @@ fn close_all_windows(cx: &mut App) {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
-    // With nothing to close, the client is menu-only at once.
-    if cx.windows().is_empty() && take_dismissal(cx) {
+    // With nothing to close, the client is menu-only once no regular window is opening.
+    if cx.windows().is_empty() {
+        settle_dismissal(cx);
+    }
+}
+
+/// Makes a client that Close All Windows left windowless menu-only. A regular window still
+/// opening decides first: one that opens keeps the client windowed and ends the dismissal.
+fn settle_dismissal(cx: &mut App) {
+    if crate::ui::window_opening::after_regular_windows_open(cx, settle_dismissal) {
+        return;
+    }
+    if !cx.windows().is_empty() {
+        dismissal_cancelled(cx);
+    } else if take_dismissal(cx) {
         crate::status_menu::show_in_dock(cx, false);
     }
 }
@@ -3072,6 +3085,56 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.update(|cx| cx.windows().is_empty()));
         assert_eq!(quit.requests.get(), 1);
+    }
+
+    #[gpui::test]
+    fn close_all_windows_while_a_window_opens_keeps_the_client_windowed(
+        cx: &mut TestAppContext,
+    ) {
+        let (quit, dock) = client_with_dock(
+            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
+            true,
+            cx,
+        );
+        let opened = Rc::new(RefCell::new(None));
+        cx.update(|cx| {
+            let opened = Rc::clone(&opened);
+            open_regular_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
+            cx.dispatch_action(&CloseAllWindows);
+        });
+        cx.run_until_parked();
+        assert_eq!(*dock.borrow(), [] as [bool; 0], "the window that opened keeps the Dock");
+
+        // Closing that window later is an ordinary close, not the earlier Close All Windows.
+        let window = opened.borrow_mut().take().unwrap();
+        cx.update(|cx| {
+            window
+                .update(cx, |_, window, _| window.remove_window())
+                .unwrap();
+        });
+        cx.run_until_parked();
+        assert_eq!(*dock.borrow(), [] as [bool; 0]);
+        assert_eq!(quit.requests.get(), 0);
+    }
+
+    #[gpui::test]
+    fn close_all_windows_leaves_the_dock_once_the_opening_window_leaves_none(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, dock) = client_with_dock(
+            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
+            true,
+            cx,
+        );
+        cx.update(|cx| {
+            open_regular_window(cx, |opened, cx| {
+                let _ = opened.update(cx, |_, window, _| window.remove_window());
+            });
+            cx.dispatch_action(&CloseAllWindows);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(*dock.borrow(), [false]);
     }
 
     #[gpui::test]
