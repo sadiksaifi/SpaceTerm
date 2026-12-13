@@ -17,8 +17,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use gpui::{
     DivInspectorState, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, MouseDownEvent,
-    MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext,
-    point,
+    MouseUpEvent, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase, VisualTestContext, point,
 };
 use spaceterm_ui::{
     Alert, Dialog, DialogCloseDecision, DialogInitialFocus, ModalAction, ModalActionRole, ModalId,
@@ -3586,7 +3585,9 @@ fn the_sidebar_offers_application_commands_when_the_desktop_has_no_menu_bar(
     let (_, _, cx) = workspace_manager(cx);
     assert!(cx.debug_bounds("application-menu").is_none());
     cx.update(|window, cx| {
-        cx.set_global(testing_presentation(cx).without_features(&[HostFeature::ApplicationMenuBar]));
+        cx.set_global(
+            testing_presentation(cx).without_features(&[HostFeature::ApplicationMenuBar]),
+        );
         window.refresh();
     });
     cx.run_until_parked();
@@ -11200,8 +11201,8 @@ fn the_empty_views_workspace_switcher_should_slide_with_the_sidebar_like_its_tog
     harness.detach(2, cx);
     let surface = |selector: &'static str, cx: &mut VisualTestContext| {
         let bounds = cx.debug_bounds(selector).unwrap();
-        let painted =
-            cx.update(|window, _| crate::ui::whole_fill(window, bounds.scale(window.scale_factor())));
+        let painted = cx
+            .update(|window, _| crate::ui::whole_fill(window, bounds.scale(window.scale_factor())));
         (bounds, painted)
     };
     // With no Workspace there is no label or Tab strip for a chip to match, so the switcher

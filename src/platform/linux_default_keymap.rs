@@ -656,11 +656,15 @@ mod tests {
     ) {
         let profile = profile();
         let shortcut = crate::keybindings::Shortcut::parse("ctrl-shift-p").unwrap();
-        assert!(cx.read(|cx| profile.fixed_bindings(cx)).iter().any(|binding| {
-            binding
-                .match_keystrokes(&[gpui::Keystroke::parse("ctrl-shift-p").unwrap()])
-                .is_some()
-        }));
+        assert!(
+            cx.read(|cx| profile.fixed_bindings(cx))
+                .iter()
+                .any(|binding| {
+                    binding
+                        .match_keystrokes(&[gpui::Keystroke::parse("ctrl-shift-p").unwrap()])
+                        .is_some()
+                })
+        );
         let preferences: KeybindingPreferences =
             serde_json::from_str(r#"{"new_tab":"ctrl-shift-p"}"#).unwrap();
         assert_eq!(

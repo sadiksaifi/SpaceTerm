@@ -275,7 +275,9 @@ fn profile_rejects_invalid_duplicate_and_system_reserved_defaults() {
 }
 
 #[gpui::test]
-fn resolve_defaults_preserves_primary_alias_order_and_separates_fixed_controls(cx: &mut gpui::TestAppContext) {
+fn resolve_defaults_preserves_primary_alias_order_and_separates_fixed_controls(
+    cx: &mut gpui::TestAppContext,
+) {
     let profile = profile();
     let resolved = profile.resolve(&KeybindingPreferences::default());
     assert_eq!(
@@ -618,7 +620,9 @@ fn a_displacement_that_restores_a_default_retains_no_override() {
 }
 
 #[gpui::test]
-fn bindings_follow_command_order_and_mirror_each_find_shortcut_immediately(cx: &mut gpui::TestAppContext) {
+fn bindings_follow_command_order_and_mirror_each_find_shortcut_immediately(
+    cx: &mut gpui::TestAppContext,
+) {
     let resolved = profile().resolve(&preferences(
         r#"{"find_next":"cmd-y","find_previous":null}"#,
     ));

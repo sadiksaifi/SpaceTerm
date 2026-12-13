@@ -4,9 +4,9 @@ use std::{rc::Rc, sync::Arc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Edges, FocusHandle, FontWeight, Global, IndentAdjustment, LineFragment, Pixels,
-    SharedString, Size, Text, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind,
-    WindowOptions, actions, div, img, px, size,
+    AnyElement, App, Bounds, Edges, FocusHandle, FontWeight, Global, IndentAdjustment,
+    LineFragment, Pixels, SharedString, Size, Text, TitlebarOptions, Window, WindowBounds,
+    WindowHandle, WindowKind, WindowOptions, actions, div, img, px, size,
 };
 use spaceterm_ui::{ClientWindowControls, WindowControlSide};
 
@@ -177,7 +177,11 @@ fn window_size(about: About, cx: &App) -> Size<Pixels> {
         let wrapped_lines = 1 + cx
             .text_system()
             .line_wrapper(style.font.clone(), style.size)
-            .wrap_line(&[LineFragment::text(text)], text_width, IndentAdjustment::SameIndent)
+            .wrap_line(
+                &[LineFragment::text(text)],
+                text_width,
+                IndentAdjustment::SameIndent,
+            )
             .count();
         style.line_height * wrapped_lines as f32
     })
