@@ -62,6 +62,23 @@ impl Home {
         std::fs::create_dir(&path).unwrap();
         Self(path)
     }
+
+    /// A home whose startup files give zsh, bash and fish a short prompt. The system's default
+    /// prompts hold the user and host names, and a long host name, as on CI runners, wraps typed
+    /// input across rows.
+    fn with_short_prompts() -> Self {
+        let home = Self::new();
+        std::fs::write(home.0.join(".zshrc"), "PROMPT='%# '\nRPROMPT=''\n").unwrap();
+        std::fs::write(home.0.join(".bash_profile"), "PS1='\\$ '\n").unwrap();
+        let fish = home.0.join(".config/fish");
+        std::fs::create_dir_all(&fish).unwrap();
+        std::fs::write(
+            fish.join("config.fish"),
+            "function fish_prompt\n    printf '> '\nend\n",
+        )
+        .unwrap();
+        home
+    }
 }
 
 impl Drop for Home {
@@ -130,7 +147,7 @@ struct Bench {
 
 impl Bench {
     fn new(shell: &std::path::Path) -> Self {
-        Self::with_home(shell, Home::new())
+        Self::with_home(shell, Home::with_short_prompts())
     }
 
     fn with_home(shell: &std::path::Path, home: Home) -> Self {
