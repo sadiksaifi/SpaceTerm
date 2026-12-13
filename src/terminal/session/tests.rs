@@ -1502,6 +1502,7 @@ fn a_short_burst_after_idle_reaches_the_first_frame_after_a_busy_worker() {
         events: reader_events,
         pty_stop: Default::default(),
     };
+    let (burst_read, burst_was_read) = mpsc::channel();
     let producer = thread::spawn(move || {
         for _ in 0..TRICKLE_READS {
             assert!(output.publish(NativePtyOutput::Bytes(b"y\r\n".to_vec())));
@@ -1512,6 +1513,7 @@ fn a_short_burst_after_idle_reaches_the_first_frame_after_a_busy_worker() {
         let _ = output.publish(NativePtyOutput::Bytes(b"first".to_vec()));
         thread::sleep(Duration::from_millis(1));
         let _ = output.publish(NativePtyOutput::Bytes(b" second".to_vec()));
+        let _ = burst_read.send(());
     });
     for _ in 0..TRICKLE_READS {
         assert!(matches!(commands.recv().unwrap(), Command::ReaderReady(_)));
@@ -1520,8 +1522,11 @@ fn a_short_burst_after_idle_reaches_the_first_frame_after_a_busy_worker() {
             Ok(NativePtyOutput::Bytes(_))
         ));
     }
-    // The worker is busy while the prompt becomes available in the PTY.
-    thread::sleep(Duration::from_millis(100));
+    // The worker stays busy until the reader has read the whole prompt. A reader that waits for
+    // the worker after a short read never gets there.
+    burst_was_read
+        .recv_timeout(Duration::from_secs(10))
+        .expect("the reader reads the whole prompt ahead while the worker is busy");
     assert!(matches!(commands.recv().unwrap(), Command::ReaderReady(_)));
 
     let records = ScriptedPtyRecords::default();
