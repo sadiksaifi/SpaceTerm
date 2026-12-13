@@ -160,7 +160,7 @@ impl TerminalGridCache {
                         .line
                         .runs
                         .iter()
-                        .map(|run| run.glyphs.len() * size_of::<gpui::ShapedGlyph>())
+                        .map(|run| run.glyphs.capacity() * size_of::<gpui::ShapedGlyph>())
                         .sum::<usize>();
             }
         }
