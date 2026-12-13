@@ -169,7 +169,8 @@ struct SetupRun {
 }
 
 struct GuideWindow {
-    handle: gpui::WindowHandle<SetupGuide>,
+    /// The guide's window, or None while GPUI opens it.
+    handle: Option<gpui::WindowHandle<SetupGuide>>,
     display: DisplayId,
     bounds: Bounds<Pixels>,
 }
@@ -178,9 +179,11 @@ impl GuideWindow {
     /// Whether the window is still open. GPUI refuses an update while the window handles an
     /// event, so a refused update alone does not mean the window closed.
     fn is_open(&self, cx: &App) -> bool {
-        cx.windows()
-            .iter()
-            .any(|window| window.window_id() == self.handle.window_id())
+        self.handle.is_some_and(|handle| {
+            cx.windows()
+                .iter()
+                .any(|window| window.window_id() == handle.window_id())
+        })
     }
 }
 
@@ -611,10 +614,10 @@ impl PermissionSetup {
         let Some(run) = &mut self.run else {
             return;
         };
-        if let Some(guide) = &run.guide {
-            let presented = guide
-                .handle
-                .update(cx, |guide, _, cx| guide.present(presentation, cx));
+        if let Some(guide) = &run.guide
+            && let Some(handle) = guide.handle
+        {
+            let presented = handle.update(cx, |guide, _, cx| guide.present(presentation, cx));
             // A window busy with an event keeps its guide; the next tick presents again.
             if presented.is_err() && !guide.is_open(cx) {
                 run.guide = None;
@@ -662,8 +665,12 @@ impl PermissionSetup {
         let height = guide::height(presentation, bundle.is_some());
         let bounds = placement::place_guide(content, visible, height);
         if let Some(guide) = &mut run.guide {
+            // The guide still opening shows what the next interval presents.
+            let Some(handle) = guide.handle else {
+                return;
+            };
             let moved = guide.display != display || guide.bounds != bounds;
-            let presented = guide.handle.update(cx, |view, window, cx| {
+            let presented = handle.update(cx, |view, window, cx| {
                 if moved {
                     window.set_bounds(bounds, Some(display));
                 }
@@ -683,7 +690,13 @@ impl PermissionSetup {
         }
         let setup = cx.weak_entity();
         let host = Arc::clone(&self.host);
-        run.guide = guide::open(
+        run.guide = Some(GuideWindow {
+            handle: None,
+            display,
+            bounds,
+        });
+        let opening = setup.clone();
+        guide::open(
             display,
             bounds,
             presentation,
@@ -692,12 +705,53 @@ impl PermissionSetup {
             host,
             setup,
             cx,
-        )
-        .map(|handle| GuideWindow {
-            handle,
-            display,
-            bounds,
-        });
+            move |opened, cx| {
+                let opened = opened.map(|handle| GuideWindow {
+                    handle: Some(handle),
+                    display,
+                    bounds,
+                });
+                let handle = opened.as_ref().and_then(|guide| guide.handle);
+                let adopted = opening.update(cx, |setup, cx| setup.adopt_guide(opened, cx));
+                // A guide that opens after its setup ended or let it go closes at once.
+                if let (Some(handle), Ok(false) | Err(_)) = (handle, adopted) {
+                    let _ = handle.update(cx, |_, window, _| window.remove_window());
+                }
+            },
+        );
+    }
+
+    /// Takes the guide that finished opening as the running setup's guide. Returns false when no
+    /// setup waits for it, because the setup ended or dismissed the guide while it opened.
+    fn adopt_guide(&mut self, opened: Option<GuideWindow>, cx: &mut Context<Self>) -> bool {
+        let Some(run) = &mut self.run else {
+            return false;
+        };
+        let Some(guide) = run.guide.as_mut().filter(|guide| guide.handle.is_none()) else {
+            return false;
+        };
+        match opened {
+            Some(opened) => {
+                // The setup may have moved the guide while it opened.
+                let (display, bounds) = (guide.display, guide.bounds);
+                *guide = opened;
+                if let Some(handle) = guide.handle
+                    && (guide.display != display || guide.bounds != bounds)
+                    && handle
+                        .update(cx, |_, window, _| window.set_bounds(bounds, Some(display)))
+                        .is_ok()
+                {
+                    guide.display = display;
+                    guide.bounds = bounds;
+                }
+                self.present(cx);
+                true
+            }
+            None => {
+                run.guide = None;
+                false
+            }
+        }
     }
 
     /// Closes the guide. A guide busy with an event closes once the event ends, so no guide
@@ -706,7 +760,10 @@ impl PermissionSetup {
         let Some(guide) = self.run.as_mut().and_then(|run| run.guide.take()) else {
             return;
         };
-        let handle = guide.handle;
+        // A guide still opening closes once it opens, because no setup adopts it.
+        let Some(handle) = guide.handle else {
+            return;
+        };
         let removed = handle.update(cx, |_, window, _| window.remove_window());
         if removed.is_err() && guide.is_open(cx) {
             cx.defer(move |cx| {

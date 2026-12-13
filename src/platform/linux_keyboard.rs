@@ -801,7 +801,7 @@ mod tests {
 
     fn press(
         adapter: &mut dyn TerminalKeyInputAdapter,
-        keystroke: &str,
+        keystroke: &'static str,
         text: Option<&str>,
     ) -> KeyTranslation {
         let mut keystroke = Keystroke::parse(keystroke).unwrap();
@@ -982,8 +982,9 @@ mod native_compose_tests {
                     window.activate_window();
                     pane.update(cx, |pane, cx| pane.focus(window, cx));
                     pane
-                }).unwrap();
+                });
                 cx.spawn(async move |cx| {
+                    let primary = primary.await.unwrap();
                     cx.background_executor().timer(Duration::from_secs(2)).await;
                     ready.send(()).await.unwrap();
                     while let Ok(request) = receiver.recv().await {
@@ -997,7 +998,7 @@ mod native_compose_tests {
                                     window.set_window_title("SpaceTerm Compose Secondary");
                                     window.activate_window();
                                     cx.new(|_| gpui::EmptyView)
-                                }).unwrap());
+                                })).await.unwrap();
                                 cx.background_executor().timer(Duration::from_millis(200)).await;
                                 if backend == "x11" {
                                     focus_x11_window("^SpaceTerm Compose Secondary$");

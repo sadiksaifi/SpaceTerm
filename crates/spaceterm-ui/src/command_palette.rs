@@ -4,9 +4,9 @@ use gpui::{
     Anchor, AnyElement, App, AppContext as _, BorrowAppContext as _, Entity, EventEmitter, Global,
     HitboxBehavior, InteractiveElement as _, IntoElement, KeyBinding, ListAlignment, ListState,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Render,
-    Rgba, ScrollWheelEvent, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, WeakFocusHandle, Window, WindowId, accesskit, actions,
-    anchored, canvas, div, list, prelude::FluentBuilder as _, px,
+    Rgba, ScrollEvent, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Task, WeakEntity, WeakFocusHandle, Window, WindowId, accesskit, actions, anchored, canvas, div,
+    list, prelude::FluentBuilder as _, px,
 };
 
 use crate::{
@@ -3157,7 +3157,7 @@ impl<I: Clone + Eq + 'static> Render for CommandPalette<I> {
                     .when(!panel_visible, |panel| panel.opacity(0.0))
                     .child(panel),
             )
-            .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+            .on_scroll(|_, _, cx| cx.stop_propagation())
             .on_action(cx.listener(|palette, _: &MoveUp, window, cx| {
                 palette.move_selection(-1, window, cx);
                 cx.stop_propagation();
@@ -3319,7 +3319,7 @@ impl<I: Clone + Eq + 'static> CommandPalette<I> {
                     }
                 });
                 let scroll_palette = palette.clone();
-                window.on_mouse_event(move |event: &ScrollWheelEvent, phase, _, cx| {
+                window.on_mouse_event(move |event: &ScrollEvent, phase, _, cx| {
                     if phase.capture() {
                         let _ = scroll_palette.update(cx, |palette, cx| {
                             palette.suppress_hover_for_scroll(event.position, cx);

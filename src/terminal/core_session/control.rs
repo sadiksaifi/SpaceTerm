@@ -129,7 +129,7 @@ impl PaneControl {
     pub(super) fn reserve(self: &Arc<Self>) -> Reservation {
         let id = self
             .reserved
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |last| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |last| {
                 last.checked_add(1).filter(|&next| next <= LAST)
             })
             .map_or(NONE, |last| last + 1);

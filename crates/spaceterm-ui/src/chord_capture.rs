@@ -132,7 +132,7 @@ fn classify(keystroke: &Keystroke, focused: bool) -> Option<CapturedKey> {
 mod tests {
     use super::*;
 
-    fn key(source: &str) -> Keystroke {
+    fn key(source: &'static str) -> Keystroke {
         Keystroke::parse(source).expect("keystroke")
     }
 

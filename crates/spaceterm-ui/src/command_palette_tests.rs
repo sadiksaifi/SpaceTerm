@@ -5,7 +5,7 @@ use std::{
 };
 
 use gpui::{
-    Context, Entity, FocusHandle, Modifiers, Render, ScrollDelta, ScrollWheelEvent, TestAppContext,
+    Context, Entity, FocusHandle, Modifiers, Render, ScrollDelta, ScrollEvent, TestAppContext,
     TouchPhase, VisualTestContext, Window, point, rgba,
 };
 
@@ -390,7 +390,7 @@ impl Render for TestRoot {
             .on_mouse_down(MouseButton::Left, move |_, _, _| {
                 *underlay_press.borrow_mut() += 1;
             })
-            .on_scroll_wheel(move |_, _, _| {
+            .on_scroll(move |_, _, _| {
                 *underlay_scroll.borrow_mut() += 1;
             })
             .child(
@@ -603,7 +603,7 @@ fn open_palette_font_change_should_remeasure_offscreen_rows_without_losing_posit
     cx.run_until_parked();
     let initial_theme = cx.update(|_, cx| command_palette_theme(cx));
     let initial_panel = cx.debug_bounds("command-palette-panel").unwrap();
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: initial_panel.center(),
         delta: ScrollDelta::Pixels(point(
             px(0.0),
@@ -611,6 +611,7 @@ fn open_palette_font_change_should_remeasure_offscreen_rows_without_losing_posit
         )),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     let selected = selected(&palette, cx);
@@ -692,11 +693,12 @@ fn wheel_scrolling_the_results_should_not_reenter_the_list_state(cx: &mut TestAp
         .debug_bounds("command-palette-panel")
         .expect("the palette panel was not rendered");
     let selected_before_scroll = selected(&palette, cx);
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: panel.center(),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-240.0))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
 
@@ -768,11 +770,12 @@ fn non_geometry_updates_should_not_clone_offscreen_items(cx: &mut TestAppContext
     let panel = cx
         .debug_bounds("command-palette-panel")
         .expect("the palette panel was not rendered");
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: panel.center(),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-24.0))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
 
@@ -2964,11 +2967,12 @@ fn palette_wheel_events_should_not_reach_the_underlay(cx: &mut TestAppContext) {
     let panel = cx.debug_bounds("command-palette-panel").unwrap_or_default();
     let outside = point(panel.left() - px(8.0), panel.bottom() + px(8.0));
 
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: outside,
         delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     assert_eq!(*underlay.borrow(), 0);
@@ -2977,11 +2981,12 @@ fn palette_wheel_events_should_not_reach_the_underlay(cx: &mut TestAppContext) {
     let status = cx
         .debug_bounds("command-palette-loading")
         .unwrap_or_default();
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: status.center(),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
 

@@ -467,14 +467,6 @@ impl StepClock {
     }
 }
 
-impl IntoElement for Stepped {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for Stepped {
     type RequestLayoutState = AnyElement;
     type PrepaintState = ();

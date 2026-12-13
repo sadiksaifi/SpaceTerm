@@ -28,6 +28,7 @@ use crate::ui::appearance::{ChromeAppearance, gpui_color};
 use crate::ui::chrome_geometry::RadiusRole;
 use crate::ui::chrome_icons::IconRole;
 use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
+use crate::ui::window_opening;
 
 /// The guide's height while it offers a bundle to drag: the instruction line, the bundle's row,
 /// and the caption line with its alternative to dragging. Its width follows System Settings'
@@ -66,9 +67,9 @@ pub(super) fn height(presentation: GuidePresentation, dragging: bool) -> Pixels 
     }
 }
 
-/// Opens the guide at `bounds` on `display` without activating SpaceTerm. `holder` names the
-/// entry System Settings lists the grant under, and `bundle` is that entry's bundle to drag, when
-/// the guide can offer it.
+/// Opens the guide at `bounds` on `display` without activating SpaceTerm, then runs `opened` with
+/// its window, or None when it did not open. `holder` names the entry System Settings lists the
+/// grant under, and `bundle` is that entry's bundle to drag, when the guide can offer it.
 #[allow(
     clippy::too_many_arguments,
     reason = "each argument is one independent fact the new window needs"
@@ -82,8 +83,10 @@ pub(super) fn open(
     host: Arc<dyn SetupGuideHost>,
     setup: WeakEntity<PermissionSetup>,
     cx: &mut App,
-) -> Option<WindowHandle<SetupGuide>> {
-    let opened = cx.open_window(
+    opened: impl FnOnce(Option<WindowHandle<SetupGuide>>, &mut App) + 'static,
+) {
+    window_opening::open(
+        cx,
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             display_id: Some(display),
@@ -98,7 +101,7 @@ pub(super) fn open(
             tabbing_identifier: None,
             ..WindowOptions::default()
         },
-        |window, cx| {
+        move |window, cx| {
             window.set_window_title("Setup Guide");
             let glass = host.configure_window(window, RadiusRole::SurfaceLarge.pixels());
             cx.new(|cx| {
@@ -117,14 +120,13 @@ pub(super) fn open(
                 }
             })
         },
+        |result, cx| {
+            if result.is_err() {
+                eprintln!("failed to open the SpaceTerm Setup Guide");
+            }
+            opened(result.ok(), cx);
+        },
     );
-    match opened {
-        Ok(handle) => Some(handle),
-        Err(_) => {
-            eprintln!("failed to open the SpaceTerm Setup Guide");
-            None
-        }
-    }
 }
 
 pub(crate) struct SetupGuide {

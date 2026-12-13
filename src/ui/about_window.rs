@@ -4,7 +4,7 @@ use std::{rc::Rc, sync::Arc};
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, App, Bounds, Edges, FocusHandle, FontWeight, Global, LineFragment, Pixels,
+    AnyElement, App, Bounds, Edges, FocusHandle, FontWeight, Global, IndentAdjustment, LineFragment, Pixels,
     SharedString, Size, Text, TitlebarOptions, Window, WindowBounds, WindowHandle, WindowKind,
     WindowOptions, actions, div, img, px, size,
 };
@@ -16,6 +16,7 @@ use crate::ui::appearance::gpui_color;
 use crate::ui::appearance::settings::SettingsSurfaceRole;
 use crate::ui::chrome_typography::{ChromeTextStyle, ChromeTextStyleExt as _, TextRole};
 use crate::ui::sidebar_window::WindowMovement;
+use crate::ui::window_opening;
 
 actions!(spaceterm, [CloseAboutWindow]);
 
@@ -67,12 +68,20 @@ fn open_about_window(cx: &App) -> Option<WindowHandle<AboutWindow>> {
         .then_some(handle)
 }
 
-/// Opens the About window, or activates it when it is already open.
+/// Opens the About window, or activates it when it is already open or opening.
 pub(crate) fn open_or_activate(cx: &mut App) {
+    let activate = |about: WindowHandle<AboutWindow>, cx: &mut App| {
+        let _ = about.update(cx, |_, window, _| window.activate_window());
+    };
     if let Some(existing) = open_about_window(cx) {
-        cx.defer(move |cx| {
-            let _ = existing.update(cx, |_, window, _| window.activate_window());
-        });
+        cx.defer(move |cx| activate(existing, cx));
+        return;
+    }
+    if window_opening::after_opening(cx, move |about, cx| {
+        if let Ok(about) = about {
+            activate(about, cx);
+        }
+    }) {
         return;
     }
     if !cx.has_global::<crate::ui::appearance_runtime::AppearanceRuntime>() {
@@ -86,16 +95,18 @@ pub(crate) fn open_or_activate(cx: &mut App) {
     let window_drag = composition.window_movement.create();
     let about = About::current();
     let title = SharedString::from(format!("About {}", about.name()));
-    let opened = cx.open_window(window_options(title.clone(), about, cx), |window, cx| {
-        cx.new(|cx| AboutWindow::new(about, title, window_drag, window, cx))
-    });
-    match opened {
-        Ok(handle) => {
-            cx.set_global(OpenAboutWindow(handle));
-            cx.activate(true);
-        }
-        Err(_) => eprintln!("failed to open the SpaceTerm About window"),
-    }
+    window_opening::open(
+        cx,
+        window_options(title.clone(), about, cx),
+        move |window, cx| cx.new(|cx| AboutWindow::new(about, title, window_drag, window, cx)),
+        |opened, cx| match opened {
+            Ok(handle) => {
+                cx.set_global(OpenAboutWindow(handle));
+                cx.activate(true);
+            }
+            Err(_) => eprintln!("failed to open the SpaceTerm About window"),
+        },
+    );
 }
 
 fn window_options(title: SharedString, about: About, cx: &App) -> WindowOptions {
@@ -166,7 +177,7 @@ fn window_size(about: About, cx: &App) -> Size<Pixels> {
         let wrapped_lines = 1 + cx
             .text_system()
             .line_wrapper(style.font.clone(), style.size)
-            .wrap_line(&[LineFragment::text(text)], text_width)
+            .wrap_line(&[LineFragment::text(text)], text_width, IndentAdjustment::SameIndent)
             .count();
         style.line_height * wrapped_lines as f32
     })

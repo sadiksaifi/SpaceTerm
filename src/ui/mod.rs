@@ -51,6 +51,7 @@ mod terminal_readiness;
 mod terminal_status;
 mod terminal_symbols;
 pub(crate) mod updates;
+pub(crate) mod window_opening;
 mod window_shell;
 mod workspace_chrome;
 mod workspace_creation;
@@ -87,6 +88,28 @@ pub(crate) fn settle_hover(cx: &mut gpui::VisualTestContext) {
         .advance_clock(std::time::Duration::from_millis(220));
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
+}
+
+/// The fill of the first quad the last frame painted whole over exactly `bounds`. GPUI may paint
+/// one quad in pieces, each masked to part of its bounds, so the pieces of one quad together must
+/// show `bounds`.
+#[cfg(test)]
+pub(crate) fn whole_fill(
+    window: &gpui::Window,
+    bounds: gpui::Bounds<gpui::ScaledPixels>,
+) -> Option<gpui::Background> {
+    let quads = window.painted_quads();
+    quads
+        .iter()
+        .find(|quad| {
+            quads
+                .iter()
+                .filter(|piece| piece.bounds == quad.bounds && piece.background == quad.background)
+                .map(|piece| piece.bounds.intersect(&piece.content_mask.bounds))
+                .reduce(|shown, piece| shown.union(&piece))
+                == Some(bounds)
+        })
+        .map(|quad| quad.background)
 }
 
 actions!(

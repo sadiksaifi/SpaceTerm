@@ -276,7 +276,7 @@ fn the_keyboard_reaches_check_now_between_spaceterms_preferences(cx: &mut TestAp
 /// Now stays in reach at the end of the list and still checks every connected Machine.
 #[gpui::test]
 fn spaceterms_card_stays_in_view_while_40_machines_scroll(cx: &mut TestAppContext) {
-    use gpui::{ScrollDelta, ScrollWheelEvent, TouchPhase, point, px};
+    use gpui::{ScrollDelta, ScrollEvent, TouchPhase, point, px};
     let names: Vec<&'static str> = (0..40)
         .map(|index| &*Box::leak(format!("machine-{index:02}").into_boxed_str()))
         .collect();
@@ -302,11 +302,12 @@ fn spaceterms_card_stays_in_view_while_40_machines_scroll(cx: &mut TestAppContex
                 .bottom()
     );
     for _ in 0..80 {
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: detail.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-120.0))),
             modifiers: Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -653,7 +654,9 @@ fn notes_open_on_the_window_that_asked_and_dismiss_by_keyboard(cx: &mut TestAppC
     use gpui::AppContext as _;
     let (_, cx) = open_updates(cx);
     let asked = cx.update(|window, _| window.window_handle());
-    let workspace = cx.update(|_, cx| {
+    let workspace = cx.foreground_executor()
+        .clone()
+        .block_test(cx.update(|_, cx| {
         cx.open_window(Default::default(), |window, cx| {
             cx.new(|cx| {
                 crate::ui::WorkspaceManager::new_with_adapters(
@@ -665,8 +668,8 @@ fn notes_open_on_the_window_that_asked_and_dismiss_by_keyboard(cx: &mut TestAppC
                 )
             })
         })
-        .expect("a Workspace Window opens")
-    });
+        }))
+        .expect("a Workspace Window opens");
     let _ = cx.update(|_, cx| workspace.update(cx, |_, window, _| window.activate_window()));
     cx.run_until_parked();
 
@@ -706,7 +709,9 @@ fn notes_open_on_the_window_that_asked_and_dismiss_by_keyboard(cx: &mut TestAppC
 /// Opens a Workspace Window beside Settings and makes it the active window.
 fn open_workspace(cx: &mut VisualTestContext) -> gpui::WindowHandle<crate::ui::WorkspaceManager> {
     use gpui::AppContext as _;
-    let workspace = cx.update(|_, cx| {
+    let workspace = cx.foreground_executor()
+        .clone()
+        .block_test(cx.update(|_, cx| {
         cx.open_window(Default::default(), |window, cx| {
             cx.new(|cx| {
                 crate::ui::WorkspaceManager::new_with_adapters(
@@ -718,8 +723,8 @@ fn open_workspace(cx: &mut VisualTestContext) -> gpui::WindowHandle<crate::ui::W
                 )
             })
         })
-        .expect("a Workspace Window opens")
-    });
+        }))
+        .expect("a Workspace Window opens");
     let _ = cx.update(|_, cx| workspace.update(cx, |_, window, _| window.activate_window()));
     cx.run_until_parked();
     workspace

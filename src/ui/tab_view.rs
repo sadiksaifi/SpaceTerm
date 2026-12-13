@@ -4955,13 +4955,6 @@ fn whole(edge: Option<Pixels>, part: impl gpui::IntoElement) -> WholePart {
     }
 }
 
-impl gpui::IntoElement for WholePart {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl gpui::Element for WholePart {
     type RequestLayoutState = ();
     /// Whether the part shows.
@@ -5818,7 +5811,7 @@ mod tests {
     use std::sync::Arc;
 
     use gpui::{
-        Modifiers, MouseButton, ScrollDelta, ScrollWheelEvent, TestAppContext, TouchPhase,
+        Modifiers, MouseButton, ScrollDelta, ScrollEvent, TestAppContext, TouchPhase,
         VisualTestContext, bounds, point, px, size,
     };
 
@@ -6770,11 +6763,12 @@ mod tests {
         });
         cx.run_until_parked();
         let before = records.commands().len();
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: pointer,
             delta: ScrollDelta::Lines(point(0.0, -3.0)),
             touch_phase: TouchPhase::Moved,
             modifiers: Modifiers::none(),
+            source: gpui::ScrollSource::Pointer,
         });
 
         let scrolled = records.commands()[before..]
@@ -9299,11 +9293,12 @@ mod tests {
                 .copied()
                 .expect("the first Pane bounds were not measured")
         });
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: first_pane.center(),
             delta: ScrollDelta::Lines(point(0.0, -1.0)),
             modifiers: Modifiers::none(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
         let scrollbar = cx

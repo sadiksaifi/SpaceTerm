@@ -3,7 +3,7 @@ use super::*;
 #[test]
 fn bundled_terminal_fonts_resolve_all_styles_and_nerd_glyphs() {
     use gpui::PlatformTextSystem as _;
-    let native = Arc::new(gpui_macos::MacTextSystem::new());
+    let native = Arc::new(gpui_platform_macos::AppleTextSystem::new());
     assert!(native.font_id(&gpui::font("SpaceTerm Default")).is_err());
     let mut cx = gpui::TestAppContext::build_with_text_system(
         gpui::TestDispatcher::new(0),

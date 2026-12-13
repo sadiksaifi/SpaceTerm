@@ -21,7 +21,7 @@ fn density_preview_should_reposition_open_workspace_and_settings_traffic_lights(
         Arc::new(crate::settings::storage::testing::MemoryStorage::default()),
         Rc::new(crate::platform::appearance::testing::RecordingAppearancePlatform::default()),
     );
-    let workspace = cx.update(|cx| start_application(cx, &host).unwrap());
+    let workspace = start_application(cx, &host);
     cx.run_until_parked();
     cx.update(|cx| cx.dispatch_action(&crate::ui::settings_window::OpenSettings));
     cx.run_until_parked();

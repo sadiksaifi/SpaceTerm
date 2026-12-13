@@ -178,12 +178,17 @@ impl<'de> Deserialize<'de> for Shortcut {
 mod tests {
     use super::*;
 
+    /// Shortcut spellings name no `secondary-` modifier, the one GPUI resolves for a host, so
+    /// any host parses them alike.
+    const PARSING_HOST: gpui::OperatingSystem = gpui::OperatingSystem::Mac;
+
     #[test]
     fn canonical_shortcuts_round_trip_without_character_metadata() {
         let shortcut = Shortcut::parse("CMD-Shift-ALT-CTRL-K").unwrap();
         assert_eq!(shortcut.to_string(), "ctrl-alt-shift-cmd-k");
         assert_eq!(
-            Keystroke::parse(&shortcut.to_string()).unwrap(),
+            Keystroke::parse_with_os(&shortcut.to_string(), PARSING_HOST)
+                .unwrap(),
             shortcut.to_keystroke()
         );
         let mut keystroke = shortcut.to_keystroke();
@@ -194,8 +199,10 @@ mod tests {
             shortcut
         );
     }
-    #[test]
-    fn shifted_punctuation_has_one_identity_and_matches_native_dispatch() {
+    #[gpui::test]
+    fn shifted_punctuation_has_one_identity_and_matches_native_dispatch(
+        cx: &mut gpui::TestAppContext,
+    ) {
         for (base, symbol) in [
             ("`", "~"),
             ("1", "!"),
@@ -224,11 +231,24 @@ mod tests {
                 .snapshot(&crate::platform::keyboard_layout::testing::UnknownLayout)
                 .unwrap();
             let shortcut = retained.resolve(&layout);
-            let native = Keystroke::parse(&format!("cmd-{symbol}")).unwrap();
+            let native = Keystroke::parse_with_os(
+                &format!("cmd-{symbol}"),
+                PARSING_HOST,
+            )
+            .unwrap();
             assert_eq!(shortcut, Shortcut::from_keystroke(&native).unwrap());
             assert_eq!(shortcut.to_string(), format!("cmd-{symbol}"));
-            let binding =
-                gpui::KeyBinding::new(&shortcut.to_string(), crate::ui::NewScratchWorkspace, None);
+            let binding = cx.update(|cx| {
+                gpui::KeyBinding::load(
+                    &shortcut.to_string(),
+                    Box::new(crate::ui::NewScratchWorkspace),
+                    None,
+                    false,
+                    None,
+                    cx,
+                )
+                .unwrap()
+            });
             assert!(native.should_match(&binding.keystrokes()[0]));
             assert_eq!(
                 serde_json::from_str::<Shortcut>(
@@ -313,7 +333,10 @@ mod tests {
             let source = format!("cmd-{key}");
             let shortcut = Shortcut::parse(&source).unwrap();
             assert_eq!(shortcut.to_string(), source);
-            assert_eq!(shortcut.to_keystroke(), Keystroke::parse(&source).unwrap());
+            assert_eq!(
+                shortcut.to_keystroke(),
+                Keystroke::parse_with_os(&source, PARSING_HOST).unwrap()
+            );
             assert_eq!(
                 Shortcut::from_keystroke(&shortcut.to_keystroke()).unwrap(),
                 shortcut

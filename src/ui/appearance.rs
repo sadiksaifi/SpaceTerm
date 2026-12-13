@@ -37,19 +37,15 @@ pub(crate) fn prepared_font(descriptor: &ResolvedFontDescriptor) -> Font {
     result.fallbacks = Some(gpui::FontFallbacks::from_fonts(
         descriptor.fallback_families.clone(),
     ));
-    result.features = gpui::FontFeatures(Arc::new(
-        descriptor
-            .features
-            .iter()
-            .map(|feature| {
-                if let Some(tag) = feature.strip_prefix('-') {
-                    (tag.to_owned(), 0)
-                } else {
-                    (feature.trim_start_matches('+').to_owned(), 1)
-                }
-            })
-            .collect(),
-    ));
+    result.features = gpui::FontFeatures::new(descriptor.features.iter().filter_map(|feature| {
+        let (tag, value) = match feature.strip_prefix('-') {
+            Some(tag) => (tag, 0),
+            None => (feature.trim_start_matches('+'), 1),
+        };
+        tag.parse::<gpui::FontFeatureTag>()
+            .ok()
+            .map(|tag| (tag, value))
+    }));
     result
 }
 

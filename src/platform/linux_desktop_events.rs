@@ -41,7 +41,7 @@ impl DesktopEffects for GpuiEffects<'_> {
         });
     }
     fn activate(&mut self, token: Option<String>) {
-        crate::app::activate_default_window(self.0, token.as_deref());
+        crate::app::activate_default_window(self.0, token.as_deref(), |_| {});
     }
     fn open_invitation(&mut self, link: String) {
         crate::ui::settings_window::open_add_machine(Some(link), None, self.0);

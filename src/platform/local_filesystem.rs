@@ -89,7 +89,7 @@ struct IdentityBudget(AtomicUsize);
 impl IdentityBudget {
     fn reserve(self: &Arc<Self>, limit: usize) -> Result<IdentityPermit, LocalFilesystemError> {
         self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 (used < limit).then_some(used + 1)
             })
             .map(|_| IdentityPermit(Arc::clone(self)))

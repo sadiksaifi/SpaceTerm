@@ -258,7 +258,7 @@ fn control_catalog_preserves_exact_semantic_font_metadata() {
     );
     assert_eq!(
         shortcut.features.tag_value_list(),
-        &[("ss01".to_owned(), 1), ("tnum".to_owned(), 1)]
+        &[(gpui::FontFeatureTag::expect_valid(*b"ss01"), 1), (gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)]
     );
 
     let caption = controls.caption();
@@ -274,7 +274,7 @@ fn control_catalog_preserves_exact_semantic_font_metadata() {
             .as_ref(),
         &["Caption Fallback".to_owned()]
     );
-    assert_eq!(caption.features.tag_value_list(), &[("ss02".to_owned(), 1)]);
+    assert_eq!(caption.features.tag_value_list(), &[(gpui::FontFeatureTag::expect_valid(*b"ss02"), 1)]);
 
     let badge = controls.badge();
     assert_eq!(badge.family.as_ref(), "Caption Family");
@@ -291,7 +291,7 @@ fn control_catalog_preserves_exact_semantic_font_metadata() {
     );
     assert_eq!(
         badge.features.tag_value_list(),
-        &[("ss02".to_owned(), 1), ("tnum".to_owned(), 1)]
+        &[(gpui::FontFeatureTag::expect_valid(*b"ss02"), 1), (gpui::FontFeatureTag::expect_valid(*b"tnum"), 1)]
     );
 }
 

@@ -224,7 +224,7 @@ impl SshProcessAdapter for ProcessAdapter {
         {
             discovery_busy = self
                 .busy_discoveries
-                .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
+                .try_update(Ordering::SeqCst, Ordering::SeqCst, |count| {
                     count.checked_sub(1)
                 })
                 .is_ok();

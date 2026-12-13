@@ -111,10 +111,12 @@ impl TerminalContextMenuCommand {
 mod tests {
     use super::*;
 
-    #[test]
-    fn terminal_context_presentation_should_resolve_host_neutral_profile_values() {
+    #[gpui::test]
+    fn terminal_context_presentation_should_resolve_host_neutral_profile_values(
+        cx: &mut gpui::TestAppContext,
+    ) {
         assert_eq!(
-            terminal_context_presentation(&crate::desktop_profile::testing_presentation()),
+            terminal_context_presentation(&cx.read(crate::desktop_profile::testing_presentation)),
             TerminalContextPresentation {
                 copy_shortcut: Some("Primary+C".into()),
                 file_preview_label: "Preview File",

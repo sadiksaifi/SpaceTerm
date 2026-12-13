@@ -6,7 +6,7 @@ use gpui::TestAppContext;
 fn a_long_repository_branch_with_bundled_linux_fonts_should_keep_its_segment_before_controls(
     cx: &mut TestAppContext,
 ) {
-    let text_system = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(
+    let text_system = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts(
         "SpaceTerm UI",
     ));
     let mut cx = TestAppContext::build_with_text_system(

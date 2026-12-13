@@ -8,9 +8,8 @@ use gpui::{
     AnyElement, App, BorrowAppContext as _, Bounds, Display, Element, ElementId, Global,
     GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement as _,
     IntoElement, KeyDownEvent, LayoutId, MouseDownEvent, MouseExitEvent, MouseMoveEvent,
-    ParentElement as _, Pixels, Point, RenderOnce, Rgba, ScrollWheelEvent, SharedString, Size,
-    Style, Styled as _, Task, WeakEntity, Window, WindowId, div, point,
-    prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Point, RenderOnce, Rgba, ScrollEvent, SharedString, Size, Style,
+    Styled as _, Task, WeakEntity, Window, WindowId, div, point, prelude::FluentBuilder as _, px,
 };
 
 use crate::{FloatingRole, FloatingShell};
@@ -40,14 +39,6 @@ impl Drop for ModalTooltipParentGuard {
 pub(crate) struct ModalTooltipScope {
     content: AnyElement,
     parent: crate::modal::ModalParentToken,
-}
-
-impl IntoElement for ModalTooltipScope {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl ModalTooltipScope {
@@ -560,14 +551,6 @@ struct TooltipLayerElement {
     content: AnyElement,
 }
 
-impl IntoElement for TooltipLayerElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for TooltipLayerElement {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -634,14 +617,6 @@ struct TooltipTargetLayout {
 
 struct TooltipTargetPrepaint {
     hitbox: Option<Hitbox>,
-}
-
-impl IntoElement for TooltipTargetElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for TooltipTargetElement {
@@ -749,7 +724,7 @@ fn register_target_handlers(
     });
 
     let scroll_state = state.clone();
-    window.on_mouse_event(move |_: &ScrollWheelEvent, phase, window, cx| {
+    window.on_mouse_event(move |_: &ScrollEvent, phase, window, cx| {
         if phase.capture() {
             dismiss_target(&scroll_state, window, cx);
         }
@@ -1240,14 +1215,6 @@ impl TooltipOverlay {
             child,
             metrics,
         }
-    }
-}
-
-impl IntoElement for TooltipOverlay {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -1972,31 +1939,34 @@ pub(crate) mod tests {
         theme.metrics = TooltipMetrics::new(px(480.0));
         cx.set_global(theme);
         cx.update(init);
-        let window = cx.update(|cx| {
-            cx.open_window(
-                WindowOptions {
-                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                        point(px(0.0), px(0.0)),
-                        size(px(480.0), px(260.0)),
-                    ))),
-                    ..WindowOptions::default()
-                },
-                |_, cx| {
-                    cx.new(|cx| TestRoot {
-                        show_target: true,
-                        disabled: false,
-                        target_visibility: TooltipTargetVisibility::Visible,
-                        target_left: px(80.0),
-                        scroll: ScrollHandle::new(),
-                        second_target: false,
-                        long_detail: true,
-                        focus_handle: cx.focus_handle(),
-                        keys: std::rc::Rc::default(),
-                    })
-                },
-            )
-            .unwrap_or_else(|error| panic!("tooltip test window failed: {error}"))
-        });
+        let window = cx
+            .foreground_executor()
+            .clone()
+            .block_test(cx.update(|cx| {
+                cx.open_window(
+                    WindowOptions {
+                        window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                            point(px(0.0), px(0.0)),
+                            size(px(480.0), px(260.0)),
+                        ))),
+                        ..WindowOptions::default()
+                    },
+                    |_, cx| {
+                        cx.new(|cx| TestRoot {
+                            show_target: true,
+                            disabled: false,
+                            target_visibility: TooltipTargetVisibility::Visible,
+                            target_left: px(80.0),
+                            scroll: ScrollHandle::new(),
+                            second_target: false,
+                            long_detail: true,
+                            focus_handle: cx.focus_handle(),
+                            keys: std::rc::Rc::default(),
+                        })
+                    },
+                )
+            }))
+            .unwrap_or_else(|error| panic!("tooltip test window failed: {error}"));
         let mut cx = VisualTestContext::from_window(window.into(), cx);
         cx.simulate_decorations(gpui::Decorations::Client {
             tiling: gpui::Tiling::default(),

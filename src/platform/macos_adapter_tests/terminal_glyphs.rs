@@ -2,7 +2,7 @@ use super::*;
 
 fn macos_text_system() -> gpui::WindowTextSystem {
     gpui::WindowTextSystem::new(Arc::new(gpui::TextSystem::new(Arc::new(
-        gpui_macos::MacTextSystem::new(),
+        gpui_platform_macos::AppleTextSystem::new(),
     ))))
 }
 
@@ -10,7 +10,7 @@ fn macos_painted_cluster(cluster: &'static str, wide: bool) -> Vec<PaintedGlyph>
     let mut cx = gpui::TestAppContext::build_with_text_system(
         gpui::TestDispatcher::new(0),
         None,
-        Arc::new(gpui_macos::MacTextSystem::new()),
+        Arc::new(gpui_platform_macos::AppleTextSystem::new()),
     );
     let cx = cx.add_empty_window();
     let capture = PaintCapture::default();

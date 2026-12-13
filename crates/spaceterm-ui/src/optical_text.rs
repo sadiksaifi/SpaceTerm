@@ -1,7 +1,7 @@
 //! Single-line text laid out by its ink rather than its advance.
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, IntoElement,
-    LayoutId, Pixels, ShapedLine, SharedString, Style, TextAlign, Window, point, px,
+    App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels,
+    ShapedLine, SharedString, Style, TextAlign, Window, point, px,
 };
 
 /// Shows one line of text in the inherited text style.
@@ -28,14 +28,6 @@ impl OpticalText {
     /// caret stays raised.
     pub(crate) fn centering_fallback_glyphs(mut self) -> Self {
         self.centers_fallback_glyphs = true;
-        self
-    }
-}
-
-impl IntoElement for OpticalText {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
         self
     }
 }

@@ -8,7 +8,7 @@ pub(crate) use presentation::TerminalGridPresentation;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, Element, ElementId, ElementInputHandler,
     Entity, FocusHandle, Font, GlobalElementId, GlyphPaintRegion, Hsla, InspectorElementId,
-    IntoElement, LayoutId, PaintQuad, Pixels, ShapedLine, SharedString, Style, TextRun,
+    LayoutId, PaintQuad, Pixels, ShapedLine, SharedString, Style, TextRun,
     UnderlineStyle, Window, fill, outline, point, px, relative, rgba, size,
 };
 use spaceterm_core::diagnostics::TerminalCounters;
@@ -745,6 +745,9 @@ impl TerminalGridElement {
 #[derive(Clone)]
 struct PreparedText {
     line: Arc<ShapedLine>,
+    /// Where the shaped line starts. Tests paint the line from it as the reference for the glyph
+    /// origins.
+    #[cfg(test)]
     origin: gpui::Point<Pixels>,
     // Cached absolute origins in shaped-glyph order, shared by preflight and paint.
     glyph_origins: Arc<[gpui::Point<Pixels>]>,
@@ -795,6 +798,8 @@ struct PreparedRowText {
 
 struct PreparedShapedText {
     line: Arc<ShapedLine>,
+    /// The column the text starts at, which places [`PreparedText::origin`].
+    #[cfg(test)]
     start: usize,
     blinking: bool,
 }
@@ -1024,7 +1029,7 @@ impl TerminalPaintBatch {
                 self.graphics
                     .paint_layer(GraphicsLayer::BelowBackground, window)
                     .map_err(|_| PaintBatchFailure::RendererResources)?;
-                window.paint_layer(grid_bounds, |window| {
+                window.paint_layer(|window| {
                     for row in &self.rows {
                         for (_, background) in row.backgrounds_in_paint_order() {
                             record_quad_paint(
@@ -1038,7 +1043,7 @@ impl TerminalPaintBatch {
                 self.graphics
                     .paint_layer(GraphicsLayer::BelowText, window)
                     .map_err(|_| PaintBatchFailure::RendererResources)?;
-                window.paint_layer(grid_bounds, |window| {
+                window.paint_layer(|window| {
                     for row in &self.rows {
                         paint_prepared_decorations(
                             &row.stable.under_text_decorations,
@@ -1058,7 +1063,7 @@ impl TerminalPaintBatch {
                 });
                 // Symbols are quads and text is sprites, so the symbols of every row paint
                 // before any glyph, as they do within a row.
-                window.paint_layer(grid_bounds, |window| {
+                window.paint_layer(|window| {
                     for (row_index, row) in self.rows.iter().enumerate() {
                         let cursor_paint = cursor_text_paint(self.cursor_text_overlay, row_index);
                         match cursor_paint {
@@ -1105,7 +1110,7 @@ impl TerminalPaintBatch {
                     }
                     Ok(())
                 })?;
-                window.paint_layer(grid_bounds, |window| {
+                window.paint_layer(|window| {
                     for row in &self.rows {
                         paint_prepared_decorations(
                             &row.stable.over_text_decorations,
@@ -1237,17 +1242,13 @@ fn paint_preedit_text(
     window: &mut Window,
 ) -> gpui::Result<()> {
     let text = &preedit.text;
-    let layout = &*text.line;
-    window.paint_layer(
-        Bounds::new(text.origin, size(layout.width, line_height)),
-        |window| {
-            paint_terminal_text(text, line_height, CursorTextPaint::Unchanged, window)?;
-            if let Some(underline) = &preedit.underline {
-                window.paint_underline(underline.origin, underline.width, &underline.style);
-            }
-            Ok(())
-        },
-    )
+    window.paint_layer(|window| {
+        paint_terminal_text(text, line_height, CursorTextPaint::Unchanged, window)?;
+        if let Some(underline) = &preedit.underline {
+            window.paint_underline(underline.origin, underline.width, &underline.style);
+        }
+        Ok(())
+    })
 }
 
 #[derive(Clone, Default)]
@@ -1605,6 +1606,7 @@ impl TerminalGridCache {
                 text.push(PreparedPreeditText {
                     text: PreparedText {
                         line,
+                        #[cfg(test)]
                         origin,
                         glyph_origins,
                         blinking: false,
@@ -1650,6 +1652,7 @@ fn prepare_row_text(
                 &fragment.runs,
                 None,
             )),
+            #[cfg(test)]
             start: fragment.start,
             blinking: fragment.blinking,
         })
@@ -1723,6 +1726,7 @@ fn prepare_stable_row(
                 key.row_top,
                 key.cell_width,
             ),
+            #[cfg(test)]
             origin: point(
                 key.grid_left + key.cell_width * text.start as f32,
                 key.row_top,
@@ -1863,14 +1867,6 @@ fn record_quad_paint(#[cfg(test)] counter: Option<&std::cell::Cell<usize>>) {
     #[cfg(test)]
     if let Some(counter) = counter {
         counter.set(counter.get() + 1);
-    }
-}
-
-impl IntoElement for TerminalGridElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 
@@ -3257,8 +3253,12 @@ mod tests {
             if matches!(text, "\u{200b}" | "\u{200d}") {
                 layout.width = px(0.0);
             }
-            for glyph in layout.runs.iter_mut().flat_map(|run| &mut run.glyphs) {
-                glyph.id = gpui::GlyphId(text[glyph.index..].chars().next().unwrap() as u32);
+            for run in &mut layout.runs {
+                let mut glyphs = std::mem::take(&mut run.glyphs).into_vec();
+                for glyph in &mut glyphs {
+                    glyph.id = gpui::GlyphId(text[glyph.index..].chars().next().unwrap() as u32);
+                }
+                run.glyphs = gpui::ShapedGlyphs::from_vec(glyphs);
             }
             layout
         }
@@ -3303,6 +3303,23 @@ mod tests {
     struct GlyphKeyAtlas {
         inner: gpui::HeadlessAtlas,
         requested: Mutex<Vec<gpui::AtlasKey>>,
+        /// The key of every tile this atlas handed out, so a painted sprite names its glyph.
+        tiles: Mutex<Vec<(gpui::AtlasTextureId, gpui::TileId, gpui::AtlasKey)>>,
+    }
+
+    impl GlyphKeyAtlas {
+        /// The glyph a painted sprite's tile holds.
+        fn glyph(&self, tile: &gpui::AtlasTile) -> gpui::RenderGlyphParams {
+            let tiles = self.tiles.lock().unwrap();
+            let (_, _, key) = tiles
+                .iter()
+                .find(|(texture, id, _)| *texture == tile.texture_id && *id == tile.tile_id)
+                .expect("every painted tile came from this atlas");
+            match key {
+                gpui::AtlasKey::Glyph(params) => params.clone(),
+                _ => panic!("a terminal batch paints only glyphs"),
+            }
+        }
     }
 
     impl gpui::PlatformAtlas for GlyphKeyAtlas {
@@ -3314,11 +3331,33 @@ mod tests {
             >,
         ) -> anyhow::Result<Option<gpui::AtlasTile>> {
             self.requested.lock().unwrap().push(key.clone());
-            self.inner.get_or_insert_with(key, build)
+            let tile = self.inner.get_or_insert_with(key.clone(), build)?;
+            if let Some(tile) = &tile {
+                self.tiles
+                    .lock()
+                    .unwrap()
+                    .push((tile.texture_id, tile.tile_id, key));
+            }
+            Ok(tile)
         }
 
         fn remove(&self, key: &gpui::AtlasKey) {
             self.inner.remove(key);
+        }
+
+        fn remove_where(&self, predicate: &mut dyn FnMut(&gpui::AtlasKey) -> bool) {
+            self.inner.remove_where(predicate);
+        }
+
+        fn texture_bytes(&self, texture_id: gpui::AtlasTextureId) -> usize {
+            self.inner.texture_bytes(texture_id)
+        }
+
+        /// Reports invalid glyphs before every frame, as after an eviction, so each frame
+        /// resolves its glyphs from this atlas rather than the window's glyph cache.
+        fn take_glyphs_invalidated(&self) -> bool {
+            self.inner.take_glyphs_invalidated();
+            true
         }
     }
 
@@ -3350,6 +3389,8 @@ mod tests {
         atlas: Arc<GlyphKeyAtlas>,
         comparisons: Arc<AtomicUsize>,
         matching_dilation: bool,
+        /// Every glyph a preflight resolved in the frame before submission.
+        preflight_glyphs: Arc<Mutex<Vec<gpui::RenderGlyphParams>>>,
     }
 
     impl gpui::Render for GlyphKeyPaint {
@@ -3361,6 +3402,7 @@ mod tests {
             let atlas = Arc::clone(&self.atlas);
             let comparisons = Arc::clone(&self.comparisons);
             let matching_dilation = self.matching_dilation;
+            let preflight_glyphs = Arc::clone(&self.preflight_glyphs);
             gpui::canvas(
                 move |_, window, _| {
                     let mut batch = cursor_render_batches(window, false).remove(0);
@@ -3395,23 +3437,37 @@ mod tests {
                             })
                             .collect::<Vec<_>>()
                     };
+                    // GPUI keeps every glyph a window resolved in a cache of its own, so the
+                    // atlas sees each glyph key once per frame.
                     let prepared = glyph_keys(prepared);
                     let submitted = glyph_keys(submitted);
-                    assert!(
-                        prepared
-                            .iter()
-                            .any(|key| !key.is_emoji && key.dilation == 0)
-                    );
+                    let mut resolved = prepared.clone();
                     if let Some(baseline) = baseline {
-                        assert_eq!(prepared, glyph_keys(baseline));
+                        let baseline = glyph_keys(baseline);
+                        assert!(
+                            baseline
+                                .iter()
+                                .any(|key| !key.is_emoji && key.dilation == 0)
+                        );
+                        // A cursor color with the text's dilation needs no other glyph.
+                        assert_eq!(prepared, []);
+                        resolved.extend(baseline);
                     } else {
+                        assert!(
+                            prepared
+                                .iter()
+                                .any(|key| !key.is_emoji && key.dilation == 0)
+                        );
                         assert!(
                             prepared
                                 .iter()
                                 .any(|key| !key.is_emoji && key.dilation == 4)
                         );
                     }
-                    assert_eq!(prepared, submitted);
+                    // Submission finds every glyph it paints in the window's glyph cache, which
+                    // the preflight filled. The painted sprites show which glyphs those were.
+                    assert_eq!(submitted, []);
+                    *preflight_glyphs.lock().unwrap() = resolved;
                     comparisons.fetch_add(1, Ordering::Relaxed);
                 },
             )
@@ -3428,14 +3484,6 @@ mod tests {
 
     struct PaintBatches {
         batches: Vec<TerminalPaintBatch>,
-    }
-
-    impl IntoElement for PaintBatches {
-        type Element = Self;
-
-        fn into_element(self) -> Self::Element {
-            self
-        }
     }
 
     impl Element for PaintBatches {
@@ -3676,22 +3724,49 @@ mod tests {
                 move || Ok(Some(Box::new(GlyphKeyRenderer(Arc::clone(&atlas)))))
             },
         );
+        let preflight_glyphs = Arc::new(Mutex::new(Vec::new()));
         let handle = cx
             .open_window(size(px(80.0), px(28.0)), {
                 let atlas = Arc::clone(&atlas);
                 let comparisons = Arc::clone(&comparisons);
+                let preflight_glyphs = Arc::clone(&preflight_glyphs);
                 move |_, cx| {
                     cx.new(|_| GlyphKeyPaint {
                         atlas,
                         comparisons,
                         matching_dilation,
+                        preflight_glyphs,
                     })
                 }
             })
             .unwrap();
-        cx.update_window(handle.into(), |_, window, cx| window.draw(cx).clear(cx))
+        let painted = cx
+            .update_window(handle.into(), |_, window, cx| {
+                window.draw(cx).clear(cx);
+                let mut tiles = Vec::new();
+                tiles.extend(window.painted_monochrome_sprites().iter().map(|sprite| sprite.tile));
+                tiles.extend(window.painted_subpixel_sprites().iter().map(|sprite| sprite.tile));
+                tiles.extend(window.painted_polychrome_sprites().iter().map(|sprite| sprite.tile));
+                tiles
+            })
             .unwrap();
         assert!(comparisons.load(Ordering::Relaxed) > 0);
+        // Preflight and submission use the same glyphs: submission paints every glyph the
+        // preflight resolved, and no other.
+        let painted = painted
+            .iter()
+            .map(|tile| atlas.glyph(tile))
+            .collect::<Vec<_>>();
+        let prepared = preflight_glyphs.lock().unwrap();
+        assert!(!prepared.is_empty());
+        assert!(
+            painted.iter().all(|glyph| prepared.contains(glyph)),
+            "submission painted a glyph the preflight did not resolve: painted={painted:#?}; prepared={prepared:#?}"
+        );
+        assert!(
+            prepared.iter().all(|glyph| painted.contains(glyph)),
+            "submission skipped a glyph the preflight resolved: painted={painted:#?}; prepared={prepared:#?}"
+        );
     }
 
     #[test]
@@ -4856,17 +4931,19 @@ mod tests {
             .map(|quad| quad.order)
             .max()
             .unwrap_or_else(|| panic!("the retained cursor layer must cover the cursor rectangle: quads={quads:#?}; cursor={cursor:?}; neighbor_order={neighbor_order:?}"));
+        // Within one draw order GPUI draws quads before sprites, so a glyph that shares the
+        // cover's order still paints over it.
         assert!(glyphs.iter().any(|glyph| {
             matches!(
                 glyph.kind,
                 PaintedGlyphKind::Monochrome { color } if color == white
             ) && glyph.visible_bounds.intersects(&cursor)
-                && glyph.order > cover_order
+                && glyph.order >= cover_order
         }));
         assert!(glyphs.iter().any(|glyph| {
             matches!(glyph.kind, PaintedGlyphKind::Emoji)
                 && glyph.visible_bounds.intersects(&cursor)
-                && glyph.order > cover_order
+                && glyph.order >= cover_order
         }));
     }
 
@@ -5105,11 +5182,11 @@ mod tests {
                 len: 8,
                 font: Font {
                     family: "JetBrains Mono".into(),
-                    features: gpui::FontFeatures(Arc::new(vec![
-                        ("liga".to_owned(), 0),
-                        ("clig".to_owned(), 0),
-                        ("calt".to_owned(), 0),
-                    ])),
+                    features: gpui::FontFeatures::new([
+                        (gpui::FontFeatureTag::expect_valid(*b"liga"), 0),
+                        (gpui::FontFeatureTag::expect_valid(*b"clig"), 0),
+                        (gpui::FontFeatureTag::CALT, 0),
+                    ]),
                     fallbacks: Some(gpui::FontFallbacks::from_fonts(vec![
                         "fixture-emoji".to_owned(),
                         "fixture-monospace".to_owned(),

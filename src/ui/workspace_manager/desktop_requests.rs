@@ -50,7 +50,7 @@ impl DesktopRequests {
     /// A validation slot, held until the worker finishes, or `None` when every slot is held.
     fn validation(&self) -> Option<ValidationSlot> {
         self.validations
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |running| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |running| {
                 (running < MAX_VALIDATIONS).then_some(running + 1)
             })
             .ok()?;

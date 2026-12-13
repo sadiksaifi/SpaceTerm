@@ -255,7 +255,7 @@ fn render_popover(
         .text_color(gpui_color(text))
         .block_mouse_except_scroll()
         // The popover scrolls its own body; the terminal or a Pane beneath it never scrolls too.
-        .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+        .on_scroll(|_, _, cx| cx.stop_propagation())
         .on_key_down(cx.listener(|pane, event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" && !event.keystroke.modifiers.modified() {
                 pane.close_repository_status(window, cx);

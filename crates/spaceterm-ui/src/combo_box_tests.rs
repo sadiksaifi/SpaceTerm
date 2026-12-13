@@ -7,8 +7,8 @@ use std::{
 use gpui::{
     AppContext as _, Context, DivInspectorState, Entity, FocusHandle, InteractiveElement as _,
     IntoElement as _, Keystroke, Modifiers, MouseButton, ParentElement as _, Render, ScrollDelta,
-    ScrollWheelEvent, Styled as _, TestAppContext, TouchPhase, VisualTestContext, Window, div,
-    point, prelude::FluentBuilder as _, px, rgba,
+    ScrollEvent, Styled as _, TestAppContext, TouchPhase, VisualTestContext, Window, div, point,
+    prelude::FluentBuilder as _, px, rgba,
 };
 
 use crate::{
@@ -305,11 +305,15 @@ fn dialog_owned_combo_box_should_accept_and_retire_without_enabling_underlay(
     );
     assert!(
         cx.update(|window, _| {
+            // GPUI may paint one quad in several pieces, each masked to part of its bounds.
             let expected = panel_before_menu.scale(window.scale_factor());
             window
                 .painted_quads()
                 .iter()
-                .any(|quad| quad.bounds.intersect(&quad.content_mask.bounds) == expected)
+                .filter(|quad| quad.bounds == expected)
+                .map(|quad| quad.bounds.intersect(&quad.content_mask.bounds))
+                .reduce(|painted, piece| painted.union(&piece))
+                == Some(expected)
         }),
         "Dialog popup should paint its complete bounds before opening the editor menu"
     );
@@ -329,26 +333,34 @@ fn dialog_owned_combo_box_should_accept_and_retire_without_enabling_underlay(
         .debug_bounds("menu-panel-0")
         .expect("nested editor menu should render above the ComboBox panel");
     assert_eq!(panel_during_menu, panel_before_menu);
-    let (combo_order, menu_order) = cx.update(|window, _| {
-        let combo = panel_during_menu.scale(window.scale_factor());
-        let menu = menu_during_combo.scale(window.scale_factor());
+    // The scene lists quads in the order they paint. GPUI may paint one quad in pieces, each
+    // masked to part of its bounds, so a surface paints whole when its pieces cover it.
+    let (combo_places, menu_places) = cx.update(|window, _| {
         let quads = window.painted_quads();
-        (
-            quads
+        let painted = |bounds: gpui::Bounds<gpui::Pixels>| {
+            let bounds = bounds.scale(window.scale_factor());
+            let pieces = quads
                 .iter()
-                .filter(|quad| quad.bounds.intersect(&quad.content_mask.bounds) == combo)
-                .map(|quad| quad.order)
-                .max(),
-            quads
+                .enumerate()
+                .filter(|(_, quad)| quad.bounds == bounds)
+                .collect::<Vec<_>>();
+            let whole = pieces
                 .iter()
-                .filter(|quad| quad.bounds.intersect(&quad.content_mask.bounds) == menu)
-                .map(|quad| quad.order)
-                .max(),
-        )
+                .map(|(_, quad)| quad.bounds.intersect(&quad.content_mask.bounds))
+                .reduce(|painted, piece| painted.union(&piece))
+                == Some(bounds);
+            whole.then(|| {
+                let places = pieces.iter().map(|(place, _)| *place);
+                (places.clone().min().unwrap(), places.max().unwrap())
+            })
+        };
+        (painted(panel_during_menu), painted(menu_during_combo))
     });
     assert!(
-        combo_order.is_some() && menu_order > combo_order,
-        "Dialog popup and nested menu must paint complete bounds in root order: combo={combo_order:?}, menu={menu_order:?}"
+        combo_places
+            .zip(menu_places)
+            .is_some_and(|((_, combo_last), (menu_first, _))| menu_first > combo_last),
+        "Dialog popup and nested menu must paint complete bounds in root order: combo={combo_places:?}, menu={menu_places:?}"
     );
     let select_all = cx
         .debug_bounds("Select All")
@@ -534,7 +546,7 @@ impl Render for WheelContainmentRoot {
         let accepted = Rc::clone(&self.accepted);
         div()
             .size_full()
-            .on_scroll_wheel(move |_, _, _| {
+            .on_scroll(move |_, _, _| {
                 underlay_scrolls.set(underlay_scrolls.get() + 1);
             })
             .child(div().h(px(80.0)))
@@ -2492,11 +2504,12 @@ fn wheel_should_scroll_long_results_without_reaching_the_underlay(cx: &mut TestA
     assert!(cx.debug_bounds("combo-row-1").is_some());
     assert!(cx.debug_bounds("combo-row-20").is_none());
 
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: panel.center(),
         delta: ScrollDelta::Pixels(point(px(0.0), px(-640.0))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
@@ -2944,11 +2957,12 @@ fn repeated_end_should_reveal_the_active_last_result_after_manual_scrolling(
     assert!(cx.debug_bounds("combo-row-64").is_some());
     assert!(cx.debug_bounds("combo-row-40").is_none());
 
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: panel.center(),
         delta: ScrollDelta::Pixels(point(px(0.0), px(640.0))),
         modifiers: Modifiers::none(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.run_until_parked();
     cx.update(|window, _| window.refresh());
@@ -3328,11 +3342,12 @@ fn custom_trigger_should_own_its_fill_while_the_wrapper_keeps_interaction(cx: &m
             {
                 return Some(background);
             }
-            cx.simulate_event(ScrollWheelEvent {
+            cx.simulate_event(ScrollEvent {
                 position: trigger.center(),
                 delta: ScrollDelta::Pixels(point(px(0.0), px(36.0))),
                 modifiers: Modifiers::none(),
                 touch_phase: TouchPhase::Moved,
+                source: gpui::ScrollSource::Pointer,
             });
             cx.run_until_parked();
         }

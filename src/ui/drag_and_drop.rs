@@ -339,14 +339,6 @@ pub(crate) fn prepaint_selection_last(count: usize) -> smallvec::SmallVec<[usize
     (1..count).chain([0]).collect()
 }
 
-impl IntoElement for SelectionOverlay {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for SelectionOverlay {
     type RequestLayoutState = ();
     type PrepaintState = (Vec<AnyElement>, ContentMask<Pixels>);
@@ -2702,7 +2694,8 @@ pub(crate) fn finish_slides(cx: &mut gpui::VisualTestContext) {
 
 /// What the window painted in the last frame for the element whose debug bounds `selector`
 /// names: the bounds of the quad drawn there, the content mask that clips it, and how opaque
-/// its fill is, in window points.
+/// its fill is, in window points. GPUI may paint one quad in pieces, each masked to part of its
+/// bounds, so the mask is the union of the pieces' masks.
 #[cfg(test)]
 pub(crate) fn painted_quad(
     selector: &'static str,
@@ -2720,24 +2713,25 @@ pub(crate) fn painted_quad(
                 ),
             )
         };
-        window
-            .painted_quads()
-            .into_iter()
-            .filter(|quad| {
-                let bounds = points(quad.bounds);
-                (bounds.origin.x - element.origin.x).abs() < px(1.0)
-                    && (bounds.origin.y - element.origin.y).abs() < px(1.0)
-                    && (bounds.size.width - element.size.width).abs() < px(1.0)
-                    && (bounds.size.height - element.size.height).abs() < px(1.0)
-            })
-            .find_map(|quad| {
-                let fill = quad.background.as_solid()?;
-                Some((
-                    points(quad.bounds),
-                    points(quad.content_mask.bounds),
-                    fill.a,
-                ))
-            })
+        let quads = window.painted_quads();
+        let painted = quads.iter().find(|quad| {
+            let bounds = points(quad.bounds);
+            (bounds.origin.x - element.origin.x).abs() < px(1.0)
+                && (bounds.origin.y - element.origin.y).abs() < px(1.0)
+                && (bounds.size.width - element.size.width).abs() < px(1.0)
+                && (bounds.size.height - element.size.height).abs() < px(1.0)
+                && quad.background.as_solid().is_some()
+        })?;
+        let mask = quads
+            .iter()
+            .filter(|quad| quad.bounds == painted.bounds && quad.background == painted.background)
+            .map(|quad| quad.content_mask.bounds)
+            .reduce(|mask, piece| mask.union(&piece))?;
+        Some((
+            points(painted.bounds),
+            points(mask),
+            painted.background.as_solid()?.a,
+        ))
     })
 }
 

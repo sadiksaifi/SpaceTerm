@@ -2487,19 +2487,20 @@ mod tests {
             .expect("the icon target renders");
         assert_eq!(bounds.size, gpui::size(px(28.0), px(28.0)));
         let scale = cx.update(|window, _| window.scale_factor());
+        // GPUI paints a rounded background as an interior rectangle and edge strips. The strips
+        // carry the corner radii.
         let painted = cx.update(|window, _| {
             window
                 .painted_quads()
                 .into_iter()
-                .find(|quad| {
+                .filter(|quad| {
                     quad.bounds == bounds.scale(scale) && !quad.background.is_transparent()
                 })
+                .map(|quad| quad.corner_radii)
+                .find(|radii| *radii != gpui::Corners::default())
                 .expect("the icon target background paints")
         });
-        assert_eq!(
-            painted.corner_radii,
-            gpui::Corners::all(px(3.0).scale(scale))
-        );
+        assert_eq!(painted, gpui::Corners::all(px(3.0).scale(scale)));
     }
 
     #[test]

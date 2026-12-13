@@ -309,8 +309,10 @@ fn open_framed_workbench(
     cx.update(|cx| {
         configure_window_chrome(Rc::new(RecordingMovement(movement)), cx);
         open_or_activate(None, cx);
-        cx.global::<OpenWorkbench>().0
-    })
+    });
+    // GPUI opens the window once the request returns.
+    cx.run_until_parked();
+    cx.update(|cx| cx.global::<OpenWorkbench>().0)
 }
 
 #[gpui::test]
@@ -724,10 +726,11 @@ fn inactive_window_simulation_selects_inactive_control_states_without_editing_pr
             .expect("the hover button must render");
         cx.update(|window, _| {
             let bounds = bounds.scale(window.scale_factor());
+            // GPUI may paint the fill in pieces, each masked to part of the button.
             window
                 .painted_quads()
                 .iter()
-                .find(|quad| quad.bounds.intersect(&quad.content_mask.bounds) == bounds)
+                .find(|quad| quad.bounds == bounds && !quad.background.is_transparent())
                 .map(|quad| quad.background)
                 .expect("the hover button must paint a fill")
         })

@@ -23,7 +23,7 @@ struct GpuReservation(usize);
 impl GpuReservation {
     fn acquire(bytes: usize) -> Option<Self> {
         GPU_CACHE_BYTES
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |used| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |used| {
                 used.checked_add(bytes)
                     .filter(|next| *next <= GPU_CACHE_LIMIT)
             })
@@ -693,6 +693,18 @@ mod tests {
 
         fn remove(&self, key: &gpui::AtlasKey) {
             self.inner.remove(key);
+        }
+
+        fn remove_where(&self, predicate: &mut dyn FnMut(&gpui::AtlasKey) -> bool) {
+            self.inner.remove_where(predicate);
+        }
+
+        fn texture_bytes(&self, texture_id: gpui::AtlasTextureId) -> usize {
+            self.inner.texture_bytes(texture_id)
+        }
+
+        fn take_glyphs_invalidated(&self) -> bool {
+            self.inner.take_glyphs_invalidated()
         }
 
         fn contains(&self, key: &gpui::AtlasKey) -> bool {

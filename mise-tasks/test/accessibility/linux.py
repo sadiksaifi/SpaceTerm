@@ -1789,11 +1789,11 @@ def private_session(args):
         # Desktop and reader startup can update these properties themselves.
         properties.Set("org.a11y.Status", "IsEnabled", dbus.Boolean(True))
         frame_output = FrameOutput(output, probe)
-        os.environ["ZED_MEASUREMENTS"] = "1"
+        os.environ["GPUI_MEASUREMENTS"] = "1"
         drivers = sorted(Path("/usr/share/vulkan/icd.d").glob("lvp_icd*.json"))
         require(drivers, "lavapipe_driver_missing")
         os.environ["VK_DRIVER_FILES"] = str(drivers[0])
-        expected_backend = {"headless_override_absent": "ZED_HEADLESS" not in os.environ}
+        expected_backend = {"headless_override_absent": "GPUI_HEADLESS" not in os.environ}
         if args.private_session == "wayland":
             expected_backend.update(
                 DISPLAY_absent="DISPLAY" not in os.environ,
@@ -1823,7 +1823,7 @@ def private_session(args):
         app_entries = Path(f"/proc/{application.pid}/environ").read_bytes().split(bytes([0]))
         app_environment = dict(entry.split(b"=", 1) for entry in app_entries if b"=" in entry)
         actual_backend = {
-            "headless_override_absent": b"ZED_HEADLESS" not in app_environment,
+            "headless_override_absent": b"GPUI_HEADLESS" not in app_environment,
             "named_machine_client": app_environment.get(b"SPACETERM_DEVELOPMENT_CLIENT")
             == os.environ["SPACETERM_DEVELOPMENT_CLIENT"].encode(),
         }
@@ -2292,7 +2292,7 @@ def main():
             "ZDOTDIR",
             "BASH_ENV",
             "ENV",
-            "ZED_HEADLESS",
+            "GPUI_HEADLESS",
             "PYTHONPATH",
             "PYTHONHOME",
             "ATSPI_USE_LEGACY_DEVICE",
@@ -2311,7 +2311,7 @@ def main():
                     "PULSE_SERVER",
                     "PIPEWIRE_REMOTE",
                     "ALSA_CONFIG_PATH",
-                    "ZED_MEASUREMENTS",
+                    "GPUI_MEASUREMENTS",
                     "VK_DRIVER_FILES",
                     "VK_ICD_FILENAMES",
                 )

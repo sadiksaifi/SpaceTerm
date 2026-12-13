@@ -1,7 +1,7 @@
 #!/usr/bin/env python
-# MISE description="Build against a local SpaceTerm AccessKit checkout instead of the pinned tag"
+# MISE description="Build against a local SpaceTerm AccessKit checkout instead of the pinned commit"
 # USAGE arg "<checkout>" help="Local SpaceTerm AccessKit checkout, relative to the repository"
-"""Build against a local SpaceTerm AccessKit checkout instead of the pinned tag."""
+"""Build against a local SpaceTerm AccessKit checkout instead of the pinned commit."""
 
 import argparse
 

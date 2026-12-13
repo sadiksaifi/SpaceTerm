@@ -807,7 +807,7 @@ impl Render for AlertFixture {
                     up_leaks.set(up_leaks.get() + 1)
                 })
                 .on_mouse_move(move |_, _, _| move_leaks.set(move_leaks.get() + 1))
-                .on_scroll_wheel(move |_, _, _| wheel_leaks.set(wheel_leaks.get() + 1))
+                .on_scroll(move |_, _, _| wheel_leaks.set(wheel_leaks.get() + 1))
                 .on_key_down(move |_, _, _| key_leaks.set(key_leaks.get() + 1))
                 .child(
                     Button::new("modal-underlay-button", "Underlay")
@@ -1099,24 +1099,26 @@ fn open_action_geometry_window(
     cx.set_global(ModalDesktopPolicy::mac_os().with_text_direction(direction));
     cx.set_global(test_button_theme_scaled(button_scale));
     cx.set_global(test_modal_theme(metrics));
-    cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    viewport,
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| {
-                cx.new(|_| ActionGeometryFixture {
-                    actions,
-                    presentation: None,
-                })
-            },
-        )
+    cx.foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        viewport,
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    cx.new(|_| ActionGeometryFixture {
+                        actions,
+                        presentation: None,
+                    })
+                },
+            )
+        }))
         .unwrap_or_else(|error| panic!("action geometry window failed: {error}"))
-    })
 }
 
 struct AlertIntentFixture {
@@ -1220,25 +1222,27 @@ fn open_alert_intent_window_with(
     destructive: bool,
 ) -> WindowHandle<AlertIntentFixture> {
     install_test_catalogs(cx);
-    cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(600.0), px(500.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| {
-                cx.new(|_| AlertIntentFixture {
-                    intent,
-                    destructive,
-                    presentation: None,
-                })
-            },
-        )
+    cx.foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(600.0), px(500.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                move |_, cx| {
+                    cx.new(|_| AlertIntentFixture {
+                        intent,
+                        destructive,
+                        presentation: None,
+                    })
+                },
+            )
+        }))
         .unwrap_or_else(|error| panic!("intent Alert window failed: {error}"))
-    })
 }
 
 fn bounds_contains(outer: Bounds<gpui::Pixels>, inner: Bounds<gpui::Pixels>) -> bool {
@@ -1442,19 +1446,22 @@ fn compact_warning_keeps_content_and_safe_actions_visible_together(cx: &mut Test
         px(480.0),
         px(640.0),
     )));
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(800.0), px(700.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| cx.new(|_| CompactWarningFixture { presentation: None }),
-        )
-        .unwrap_or_else(|error| panic!("compact warning window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(700.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|_| CompactWarningFixture { presentation: None }),
+            )
+        }))
+        .unwrap_or_else(|error| panic!("compact warning window failed: {error}"));
     let root = window.root(cx).expect("compact warning root should exist");
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, cx| root.update(cx, |root, cx| root.present(window, cx)));
@@ -1498,12 +1505,15 @@ fn alert_title_sits_eight_points_above_its_message(cx: &mut TestAppContext) {
         px(480.0),
         px(640.0),
     )));
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), |_, cx| {
-            cx.new(|_| CompactWarningFixture { presentation: None })
-        })
-        .unwrap_or_else(|error| panic!("compact warning window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| CompactWarningFixture { presentation: None })
+            })
+        }))
+        .unwrap_or_else(|error| panic!("compact warning window failed: {error}"));
     let root = window.root(cx).expect("compact warning root should exist");
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, cx| root.update(cx, |root, cx| root.present(window, cx)));
@@ -1525,12 +1535,15 @@ fn alert_detail_is_published_as_text_after_the_message(cx: &mut TestAppContext) 
     use crate::a11y_testing::A11yTree;
 
     install_test_catalogs(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(WindowOptions::default(), |_, cx| {
-            cx.new(|_| CompactWarningFixture { presentation: None })
-        })
-        .unwrap_or_else(|error| panic!("compact warning window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| CompactWarningFixture { presentation: None })
+            })
+        }))
+        .unwrap_or_else(|error| panic!("compact warning window failed: {error}"));
     let root = window.root(cx).expect("compact warning root should exist");
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, cx| root.update(cx, |root, cx| root.present(window, cx)));
@@ -1959,43 +1972,46 @@ fn short_compact_dialog_follows_content_below_its_height_cap(cx: &mut TestAppCon
     install_test_catalogs(cx);
     let metrics = ModalMetrics::new(px(360.0), px(480.0), px(640.0));
     cx.set_global(test_modal_theme(metrics));
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(800.0), px(700.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| {
-                let body = cx.new(|_| DialogGeometryBody { tall: false });
-                cx.new(|_| DialogGeometryFixture {
-                    body,
-                    title: "Compact Dialog".into(),
-                    description: "A short scoped task.".into(),
-                    actions: vec![
-                        ModalAction::new(
-                            "save",
-                            "Save",
-                            ModalActionRole::Affirmative,
-                            "short-dialog-save",
-                        )
-                        .default_action(true),
-                        ModalAction::new(
-                            "cancel",
-                            "Cancel",
-                            ModalActionRole::Cancel,
-                            "short-dialog-cancel",
-                        ),
-                    ],
-                    size: DialogSize::Compact,
-                    presentation: None,
-                })
-            },
-        )
-        .unwrap_or_else(|error| panic!("short Dialog window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(700.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    let body = cx.new(|_| DialogGeometryBody { tall: false });
+                    cx.new(|_| DialogGeometryFixture {
+                        body,
+                        title: "Compact Dialog".into(),
+                        description: "A short scoped task.".into(),
+                        actions: vec![
+                            ModalAction::new(
+                                "save",
+                                "Save",
+                                ModalActionRole::Affirmative,
+                                "short-dialog-save",
+                            )
+                            .default_action(true),
+                            ModalAction::new(
+                                "cancel",
+                                "Cancel",
+                                ModalActionRole::Cancel,
+                                "short-dialog-cancel",
+                            ),
+                        ],
+                        size: DialogSize::Compact,
+                        presentation: None,
+                    })
+                },
+            )
+        }))
+        .unwrap_or_else(|error| panic!("short Dialog window failed: {error}"));
     let root = window.root(cx).expect("short Dialog root should exist");
     let mut cx = VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, cx| root.update(cx, |root, cx| root.present(window, cx)));
@@ -2030,19 +2046,22 @@ fn short_progress_dialog_follows_content_below_its_height_cap(cx: &mut TestAppCo
     install_test_catalogs(cx);
     let metrics = ModalMetrics::new(px(360.0), px(480.0), px(640.0));
     cx.set_global(test_modal_theme(metrics));
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(800.0), px(700.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| cx.new(|_| ProgressGeometryFixture { handle: None }),
-        )
-        .unwrap_or_else(|error| panic!("short ProgressDialog window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(800.0), px(700.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|_| ProgressGeometryFixture { handle: None }),
+            )
+        }))
+        .unwrap_or_else(|error| panic!("short ProgressDialog window failed: {error}"));
     let root = window
         .root(cx)
         .expect("short ProgressDialog root should exist");
@@ -2090,34 +2109,37 @@ fn an_overflowing_dialog_body_shows_its_scrollbar_before_scrolling(cx: &mut Test
         px(480.0),
         px(640.0),
     )));
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(480.0), px(320.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| {
-                let body = cx.new(|_| DialogGeometryBody { tall: true });
-                cx.new(|_| DialogGeometryFixture {
-                    body,
-                    title: "Review".into(),
-                    description: "Everything below needs a look.".into(),
-                    actions: vec![ModalAction::new(
-                        "cancel",
-                        "Done",
-                        ModalActionRole::Cancel,
-                        "overflowing-dialog-done",
-                    )],
-                    size: DialogSize::Compact,
-                    presentation: None,
-                })
-            },
-        )
-        .unwrap_or_else(|error| panic!("overflowing Dialog window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(480.0), px(320.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    let body = cx.new(|_| DialogGeometryBody { tall: true });
+                    cx.new(|_| DialogGeometryFixture {
+                        body,
+                        title: "Review".into(),
+                        description: "Everything below needs a look.".into(),
+                        actions: vec![ModalAction::new(
+                            "cancel",
+                            "Done",
+                            ModalActionRole::Cancel,
+                            "overflowing-dialog-done",
+                        )],
+                        size: DialogSize::Compact,
+                        presentation: None,
+                    })
+                },
+            )
+        }))
+        .unwrap_or_else(|error| panic!("overflowing Dialog window failed: {error}"));
     let root = window
         .root(cx)
         .expect("overflowing Dialog root should exist");
@@ -2146,51 +2168,54 @@ fn constrained_scaled_dialog_reaches_long_header_body_and_every_action_verticall
     let metrics = ModalMetrics::new(px(360.0), px(480.0), px(640.0)).scaled(1.5);
     cx.set_global(test_button_theme_scaled(1.5));
     cx.set_global(test_modal_theme(metrics));
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(320.0), px(240.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| {
-                let body = cx.new(|_| DialogGeometryBody { tall: true });
-                cx.new(|_| DialogGeometryFixture {
-                    body,
-                    title: "保存する前にすべての設定内容を確認してください".into(),
-                    description:
-                        "入力した値を保持したまま、必要な項目と選択肢を最後まで確認できます。"
-                            .into(),
-                    actions: vec![
-                        ModalAction::new(
-                            "save",
-                            "すべての変更内容を安全に保存して続ける",
-                            ModalActionRole::Affirmative,
-                            "constrained-dialog-save",
-                        )
-                        .default_action(true),
-                        ModalAction::new(
-                            "review",
-                            "既存の設定をもう一度詳しく確認する",
-                            ModalActionRole::Auxiliary,
-                            "constrained-dialog-review",
-                        ),
-                        ModalAction::new(
-                            "cancel",
-                            "入力内容を失わずにこの操作を取り消す",
-                            ModalActionRole::Cancel,
-                            "constrained-dialog-cancel",
-                        ),
-                    ],
-                    size: DialogSize::Compact,
-                    presentation: None,
-                })
-            },
-        )
-        .unwrap_or_else(|error| panic!("constrained Dialog window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(320.0), px(240.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| {
+                    let body = cx.new(|_| DialogGeometryBody { tall: true });
+                    cx.new(|_| DialogGeometryFixture {
+                        body,
+                        title: "保存する前にすべての設定内容を確認してください".into(),
+                        description:
+                            "入力した値を保持したまま、必要な項目と選択肢を最後まで確認できます。"
+                                .into(),
+                        actions: vec![
+                            ModalAction::new(
+                                "save",
+                                "すべての変更内容を安全に保存して続ける",
+                                ModalActionRole::Affirmative,
+                                "constrained-dialog-save",
+                            )
+                            .default_action(true),
+                            ModalAction::new(
+                                "review",
+                                "既存の設定をもう一度詳しく確認する",
+                                ModalActionRole::Auxiliary,
+                                "constrained-dialog-review",
+                            ),
+                            ModalAction::new(
+                                "cancel",
+                                "入力内容を失わずにこの操作を取り消す",
+                                ModalActionRole::Cancel,
+                                "constrained-dialog-cancel",
+                            ),
+                        ],
+                        size: DialogSize::Compact,
+                        presentation: None,
+                    })
+                },
+            )
+        }))
+        .unwrap_or_else(|error| panic!("constrained Dialog window failed: {error}"));
     let root = window
         .root(cx)
         .expect("constrained Dialog root should exist");
@@ -2238,11 +2263,12 @@ fn constrained_scaled_dialog_reaches_long_header_body_and_every_action_verticall
             *bottom_reached |=
                 content.bottom() > header.top() && content.bottom() <= header.bottom();
         }
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: header.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-12.0))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -2265,11 +2291,12 @@ fn constrained_scaled_dialog_reaches_long_header_body_and_every_action_verticall
             *top_reached |= content.top() >= body.top() && content.top() < body.bottom();
             *bottom_reached |= content.bottom() > body.top() && content.bottom() <= body.bottom();
         }
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: body.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-12.0))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -2303,11 +2330,12 @@ fn constrained_scaled_dialog_reaches_long_header_body_and_every_action_verticall
             *reached |= bounds_contains(footer, action);
         }
         let direction = if step < 12 { 64.0 } else { -64.0 };
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: footer.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(direction))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -2330,7 +2358,9 @@ fn constrained_scaled_alert_reaches_long_title_message_and_actions_vertically(
     let metrics = ModalMetrics::new(px(360.0), px(480.0), px(640.0)).scaled(1.5);
     cx.set_global(test_button_theme_scaled(1.5));
     cx.set_global(test_modal_theme(metrics));
-    let window = cx.update(|cx| {
+    let window = cx.foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -2348,8 +2378,8 @@ fn constrained_scaled_alert_reaches_long_title_message_and_actions_vertically(
                     })
                 },
             )
-            .unwrap_or_else(|error| panic!("constrained Alert window failed: {error}"))
-        });
+        }))
+        .unwrap_or_else(|error| panic!("constrained Alert window failed: {error}"));
     let root = window
         .root(cx)
         .expect("constrained Alert root should exist");
@@ -2385,11 +2415,12 @@ fn constrained_scaled_alert_reaches_long_title_message_and_actions_vertically(
         assert!(bounds_horizontally_contain(header, title));
         title_top_reached |= title.top() >= header.top() && title.top() < header.bottom();
         title_bottom_reached |= title.bottom() > header.top() && title.bottom() <= header.bottom();
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: header.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-12.0))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -2407,11 +2438,12 @@ fn constrained_scaled_alert_reaches_long_title_message_and_actions_vertically(
         message_top_reached |= message.top() >= body.top() && message.top() < body.bottom();
         message_bottom_reached |=
             message.bottom() > body.top() && message.bottom() <= body.bottom();
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: body.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-12.0))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -2429,11 +2461,12 @@ fn constrained_scaled_alert_reaches_long_title_message_and_actions_vertically(
             assert!(bounds_horizontally_contain(footer, action));
             *reached |= bounds_contains(footer, action);
         }
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: footer.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-64.0))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -2602,11 +2635,12 @@ fn short_height_footer_scroll_reaches_every_action_without_horizontal_escape(
             );
             *reached |= bounds_contains(footer, action);
         }
-        cx.simulate_event(ScrollWheelEvent {
+        cx.simulate_event(ScrollEvent {
             position: footer.center(),
             delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
             modifiers: Modifiers::default(),
             touch_phase: TouchPhase::Moved,
+            source: gpui::ScrollSource::Pointer,
         });
         cx.run_until_parked();
     }
@@ -2622,19 +2656,22 @@ fn determinate_fraction_and_indeterminate_activity_preserve_modal_geometry(
     cx: &mut TestAppContext,
 ) {
     install_test_catalogs(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(600.0), px(500.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| cx.new(|_| ProgressGeometryFixture { handle: None }),
-        )
-        .unwrap_or_else(|error| panic!("progress geometry window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(600.0), px(500.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|_| ProgressGeometryFixture { handle: None }),
+            )
+        }))
+        .unwrap_or_else(|error| panic!("progress geometry window failed: {error}"));
     let root = window
         .root(cx)
         .expect("progress geometry root should exist");
@@ -2714,19 +2751,22 @@ fn determinate_fraction_and_indeterminate_activity_preserve_modal_geometry(
 #[gpui::test]
 fn maximum_status_update_preserves_surface_track_and_cancel_bounds(cx: &mut TestAppContext) {
     install_test_catalogs(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(600.0), px(500.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| cx.new(|_| ProgressGeometryFixture { handle: None }),
-        )
-        .unwrap_or_else(|error| panic!("progress geometry window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(600.0), px(500.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|_| ProgressGeometryFixture { handle: None }),
+            )
+        }))
+        .unwrap_or_else(|error| panic!("progress geometry window failed: {error}"));
     let root = window
         .root(cx)
         .expect("progress geometry root should exist");
@@ -6167,11 +6207,12 @@ fn modal_scrim_blocks_underlay_move_wheel_and_keyboard_input(cx: &mut TestAppCon
         pressed_button: None,
         modifiers: Modifiers::default(),
     });
-    cx.simulate_event(ScrollWheelEvent {
+    cx.simulate_event(ScrollEvent {
         position: outside,
         delta: ScrollDelta::Pixels(point(px(0.0), px(-20.0))),
         modifiers: Modifiers::default(),
         touch_phase: TouchPhase::Moved,
+        source: gpui::ScrollSource::Pointer,
     });
     cx.simulate_keystrokes("a");
     cx.run_until_parked();
@@ -6436,12 +6477,15 @@ fn dialog_programmatic_completion_rejects_another_operating_system_window(cx: &m
     let completion = root
         .read_with(cx, |root, _| root.completion.clone())
         .expect("completion should be retained");
-    let other_window = cx.update(|_, cx| {
-        cx.open_window(WindowOptions::default(), |_, cx| {
-            cx.new(|_| OtherOperatingSystemWindowRoot)
-        })
-        .expect("second Operating-System Window should open")
-    });
+    let other_window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|_, cx| {
+            cx.open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| OtherOperatingSystemWindowRoot)
+            })
+        }))
+        .expect("second Operating-System Window should open");
 
     let result = cx.update(|_, cx| {
         cx.update_window(other_window.into(), |_, window, cx| {
@@ -6594,44 +6638,46 @@ fn open_dialog_reveal_window(
     deny_with_invalid: bool,
 ) -> WindowHandle<DialogRevealFixture> {
     install_test_catalogs(cx);
-    cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(320.0), px(240.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            move |window, cx| {
-                let first = cx.new(|cx| {
-                    TextInput::new("reveal-first", "Reveal first", "", window, cx)
-                        .debug_selector("dialog-reveal-first")
-                        .return_behavior(TextInputReturnBehavior::Propagate)
-                });
-                let second = cx.new(|cx| {
-                    TextInput::new("reveal-second", "Reveal second", "", window, cx)
-                        .debug_selector("dialog-reveal-second")
-                        .return_behavior(TextInputReturnBehavior::Propagate)
-                });
-                let first_focus = first.read(cx).focus_handle();
-                let second_focus = second.read(cx).focus_handle();
-                let initial = if initial_is_second {
-                    second_focus.clone()
-                } else {
-                    first_focus
-                };
-                cx.new(|cx| DialogRevealFixture {
-                    body: cx.new(|_| DialogRevealBody { first, second }),
-                    initial,
-                    invalid: second_focus,
-                    deny_with_invalid,
-                    presentation: None,
-                })
-            },
-        )
+    cx.foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(320.0), px(240.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                move |window, cx| {
+                    let first = cx.new(|cx| {
+                        TextInput::new("reveal-first", "Reveal first", "", window, cx)
+                            .debug_selector("dialog-reveal-first")
+                            .return_behavior(TextInputReturnBehavior::Propagate)
+                    });
+                    let second = cx.new(|cx| {
+                        TextInput::new("reveal-second", "Reveal second", "", window, cx)
+                            .debug_selector("dialog-reveal-second")
+                            .return_behavior(TextInputReturnBehavior::Propagate)
+                    });
+                    let first_focus = first.read(cx).focus_handle();
+                    let second_focus = second.read(cx).focus_handle();
+                    let initial = if initial_is_second {
+                        second_focus.clone()
+                    } else {
+                        first_focus
+                    };
+                    cx.new(|cx| DialogRevealFixture {
+                        body: cx.new(|_| DialogRevealBody { first, second }),
+                        initial,
+                        invalid: second_focus,
+                        deny_with_invalid,
+                        presentation: None,
+                    })
+                },
+            )
+        }))
         .unwrap_or_else(|error| panic!("focus-reveal Dialog window failed: {error}"))
-    })
 }
 
 #[gpui::test]
@@ -6780,37 +6826,39 @@ fn open_dialog_custom_reveal_window(
     deny_with_invalid: bool,
 ) -> WindowHandle<DialogCustomRevealFixture> {
     install_test_catalogs(cx);
-    cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(320.0), px(240.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            move |_, cx| {
-                let first = cx.focus_handle().tab_stop(true);
-                let second = cx.focus_handle().tab_stop(true);
-                let initial = if initial_is_second {
-                    second.clone()
-                } else {
-                    first.clone()
-                };
-                cx.new(|cx| DialogCustomRevealFixture {
-                    body: cx.new(|_| DialogCustomRevealBody {
-                        first: first.clone(),
-                        second: second.clone(),
-                    }),
-                    initial,
-                    invalid: second,
-                    deny_with_invalid,
-                    presentation: None,
-                })
-            },
-        )
+    cx.foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(320.0), px(240.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                move |_, cx| {
+                    let first = cx.focus_handle().tab_stop(true);
+                    let second = cx.focus_handle().tab_stop(true);
+                    let initial = if initial_is_second {
+                        second.clone()
+                    } else {
+                        first.clone()
+                    };
+                    cx.new(|cx| DialogCustomRevealFixture {
+                        body: cx.new(|_| DialogCustomRevealBody {
+                            first: first.clone(),
+                            second: second.clone(),
+                        }),
+                        initial,
+                        invalid: second,
+                        deny_with_invalid,
+                        presentation: None,
+                    })
+                },
+            )
+        }))
         .unwrap_or_else(|error| panic!("custom focus-reveal Dialog window failed: {error}"))
-    })
 }
 
 #[gpui::test]
@@ -6937,19 +6985,22 @@ fn vertical_dialog_footer_traversal_reveals_each_focused_action_in_both_directio
     cx: &mut TestAppContext,
 ) {
     install_test_catalogs(cx);
-    let window = cx.update(|cx| {
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
-                    point(px(0.0), px(0.0)),
-                    size(px(300.0), px(180.0)),
-                ))),
-                ..WindowOptions::default()
-            },
-            |_, cx| cx.new(|_| DialogFooterRevealFixture { presentation: None }),
-        )
-        .unwrap_or_else(|error| panic!("footer focus-reveal window failed: {error}"))
-    });
+    let window = cx
+        .foreground_executor()
+        .clone()
+        .block_test(cx.update(|cx| {
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                        point(px(0.0), px(0.0)),
+                        size(px(300.0), px(180.0)),
+                    ))),
+                    ..WindowOptions::default()
+                },
+                |_, cx| cx.new(|_| DialogFooterRevealFixture { presentation: None }),
+            )
+        }))
+        .unwrap_or_else(|error| panic!("footer focus-reveal window failed: {error}"));
     let root = window
         .root(cx)
         .expect("footer focus-reveal root should exist");

@@ -600,14 +600,6 @@ pub struct ControlThemeScopeElement {
     scope: ControlThemeScope,
 }
 
-impl IntoElement for ControlThemeScopeElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ControlThemeScopeElement {
     type RequestLayoutState = (ControlWindowActivity, ControlThemeScope);
     type PrepaintState = ();
@@ -676,14 +668,6 @@ pub struct ControlWindowActivityElement {
     activity: ControlWindowActivity,
 }
 
-impl IntoElement for ControlWindowActivityElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for ControlWindowActivityElement {
     type RequestLayoutState = ();
     type PrepaintState = ();
@@ -745,14 +729,6 @@ impl Element for ControlWindowActivityElement {
 pub struct ControlHostElement {
     content: AnyElement,
     host: ControlHost,
-}
-
-impl IntoElement for ControlHostElement {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
 }
 
 impl Element for ControlHostElement {

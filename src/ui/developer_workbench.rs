@@ -33,6 +33,7 @@ use crate::ui::appearance::{ChromeAppearance, gpui_color};
 use crate::ui::appearance_runtime::{self, AccessibilityPreviewFact, AppearanceRuntime};
 use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
 use crate::ui::sidebar_window::form::{action_button, section_heading};
+use crate::ui::window_opening;
 use crate::ui::sidebar_window::{
     DetailHeading, NavigationEntry, Sidebar, SidebarNavigation, SidebarOwner, WindowMovement,
     card_gutter, group_spacing,
@@ -237,18 +238,29 @@ fn open_workbench(cx: &App) -> Option<WindowHandle<DeveloperWorkbench>> {
 /// Opens the Workbench, or activates it when it is already open. A section, when given, becomes
 /// the active one.
 pub(crate) fn open_or_activate(section: Option<WorkbenchSection>, cx: &mut App) {
+    show(section, |_, _| {}, cx);
+}
+
+/// Opens or activates the Workbench as [`open_or_activate`] does, then runs `then` on it. An
+/// open Workbench runs it once the current update finishes, and one still opening once it opens.
+fn show(
+    section: Option<WorkbenchSection>,
+    then: impl FnOnce(&mut DeveloperWorkbench, &mut Context<DeveloperWorkbench>) + 'static,
+    cx: &mut App,
+) {
     if !cx.has_global::<AppearanceRuntime>() {
         eprintln!("The Developer Workbench is unavailable because appearance is not installed");
         return;
     }
     if let Some(existing) = open_workbench(cx) {
-        cx.defer(move |cx| {
-            let _ = existing.update(cx, |workbench, window, cx| {
-                if let Some(section) = section {
-                    workbench.select_section(section, cx);
-                }
-                window.activate_window();
-            });
+        cx.defer(move |cx| activate(existing, section, then, cx));
+        return;
+    }
+    if window_opening::is_opening::<DeveloperWorkbench>(cx) {
+        window_opening::after_opening(cx, move |workbench, cx| {
+            if let Ok(workbench) = workbench {
+                activate(workbench, section, then, cx);
+            }
         });
         return;
     }
@@ -257,13 +269,14 @@ pub(crate) fn open_or_activate(section: Option<WorkbenchSection>, cx: &mut App) 
         return;
     };
     let window_drag = composition.window_movement.create();
-    let opened = cx.open_window(
+    window_opening::open(
+        cx,
         super::sidebar_window::window_options(
             WINDOW_TITLE,
             size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)),
             cx,
         ),
-        |window, cx| {
+        move |window, cx| {
             cx.new(|cx| {
                 let mut workbench =
                     DeveloperWorkbench::new_with_platform(Rc::clone(&window_drag), window, cx);
@@ -273,28 +286,51 @@ pub(crate) fn open_or_activate(section: Option<WorkbenchSection>, cx: &mut App) 
                 workbench
             })
         },
+        |opened, cx| match opened {
+            Ok(handle) => {
+                cx.set_global(OpenWorkbench(handle));
+                cx.activate(true);
+                let _ = handle.update(cx, |workbench, _, cx| then(workbench, cx));
+            }
+            Err(_) => eprintln!("failed to open the Developer Workbench window"),
+        },
     );
-    match opened {
-        Ok(handle) => {
-            cx.set_global(OpenWorkbench(handle));
-            cx.activate(true);
+}
+
+/// Activates the open Workbench on `section`, when one is given, then runs `then` on it.
+fn activate(
+    workbench: WindowHandle<DeveloperWorkbench>,
+    section: Option<WorkbenchSection>,
+    then: impl FnOnce(&mut DeveloperWorkbench, &mut Context<DeveloperWorkbench>),
+    cx: &mut App,
+) {
+    let _ = workbench.update(cx, |workbench, window, cx| {
+        if let Some(section) = section {
+            workbench.select_section(section, cx);
         }
-        Err(_) => eprintln!("failed to open the Developer Workbench window"),
-    }
+        window.activate_window();
+        then(workbench, cx);
+    });
 }
 
 /// Toggles the previewed Appearance Mode without activating the Workbench, so the change can be
 /// watched in the window that has focus. Opens the Workbench first when it is closed.
 fn toggle_appearance_preview(cx: &mut App) {
-    if open_workbench(cx).is_none() {
-        open_or_activate(None, cx);
-    }
-    let Some(workbench) = open_workbench(cx) else {
-        return;
-    };
-    cx.defer(move |cx| {
+    let toggle = |workbench: WindowHandle<DeveloperWorkbench>, cx: &mut App| {
         let _ = workbench.update(cx, |workbench, _, cx| workbench.toggle_mode(cx));
-    });
+    };
+    if let Some(workbench) = open_workbench(cx) {
+        cx.defer(move |cx| toggle(workbench, cx));
+        return;
+    }
+    if window_opening::after_opening(cx, move |workbench, cx| {
+        if let Ok(workbench) = workbench {
+            toggle(workbench, cx);
+        }
+    }) {
+        return;
+    }
+    show(None, |workbench, cx| workbench.toggle_mode(cx), cx);
 }
 
 pub(crate) struct DeveloperWorkbench {
@@ -919,7 +955,7 @@ impl DeveloperWorkbench {
                             .pt(appearance.spacing(8.0))
                             .pb(appearance.spacing(18.0))
                             .gap(group_spacing(appearance))
-                            .on_scroll_wheel(move |_, _, cx| {
+                            .on_scroll(move |_, _, cx| {
                                 let _ = revealing.update(cx, |workbench, cx| {
                                     workbench.reveal_scrollbar(cx);
                                 });

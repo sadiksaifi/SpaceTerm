@@ -13,13 +13,14 @@ from pathlib import Path
 
 from spaceterm_tasks import ROOT, TaskError
 
-ZED_FORK = "https://github.com/sadiksaifi/zed"
+GPUI_FORK = "https://github.com/sadiksaifi/gpui"
+ACCESSKIT_FORK = "https://github.com/sadiksaifi/accesskit"
 ACCESSKIT_CRATES = {
-    "accesskit": "common",
-    "accesskit_consumer": "consumer",
-    "accesskit_atspi_common": "platforms/atspi-common",
-    "accesskit_macos": "platforms/macos",
-    "accesskit_unix": "platforms/unix",
+    "accesskit": "accesskit",
+    "accesskit_consumer": "accesskit_consumer",
+    "accesskit_atspi_common": "adapters/atspi-common",
+    "accesskit_macos": "adapters/macos",
+    "accesskit_unix": "adapters/unix",
 }
 
 
@@ -44,8 +45,8 @@ class Override:
         return f"# END SpaceTerm local {self.name} patches\n"
 
 
-def zed_crates(root, checkout):
-    """Every crate the committed lockfile takes from the Zed fork, found in the checkout."""
+def fork_crates(root, checkout):
+    """Every crate the committed lockfile takes from the GPUI fork, found in the checkout."""
     committed = subprocess.run(
         ["git", "show", "HEAD:Cargo.lock"], cwd=root, capture_output=True, text=True
     )
@@ -54,10 +55,10 @@ def zed_crates(root, checkout):
     names = sorted(
         package["name"]
         for package in tomllib.loads(committed.stdout)["package"]
-        if package.get("source", "").startswith(f"git+{ZED_FORK}")
+        if package.get("source", "").startswith(f"git+{GPUI_FORK}")
     )
     available = {}
-    for directory in ("crates", "tooling"):
+    for directory in ("crates",):
         manifests = sorted(
             (checkout / directory).glob("**/Cargo.toml"), key=lambda path: len(path.parts)
         )
@@ -84,7 +85,7 @@ def accesskit_crates(_root, checkout):
     return crates
 
 
-GPUI = Override("GPUI", ZED_FORK, zed_crates)
+GPUI = Override("GPUI", GPUI_FORK, fork_crates)
 ACCESSKIT = Override("AccessKit", "crates-io", accesskit_crates)
 
 

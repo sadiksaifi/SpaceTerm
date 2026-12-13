@@ -5,7 +5,7 @@ use std::rc::Rc;
 
 use crate::keybindings::{KeybindingPreferences, KeymapProfile, Shortcut};
 use crate::platform::keyboard_layout::KeyboardLayout;
-use gpui::{Action, App, KeyContext, Keymap, Modifiers, SharedString};
+use gpui::{Action, App, KeyContext, Keymap, Modifiers, OperatingSystem, SharedString};
 use spaceterm_ui::{
     ComboBoxKeybindingProfile, CommandPaletteKeybindingProfile, MenuKeybindingProfile,
     ModalDesktopPolicy, ModalKeybindingProfile, TextInputKeybindingProfile,
@@ -194,10 +194,10 @@ impl DesktopPresentation {
                 .layout()
                 .clone();
         }
-        self.refresh_keymap(&cx.key_bindings().borrow());
+        self.refresh_keymap(&cx.key_bindings().borrow(), cx.platform_info().os);
     }
 
-    fn refresh_keymap(&mut self, keymap: &Keymap) {
+    fn refresh_keymap(&mut self, keymap: &Keymap, os: OperatingSystem) {
         self.shortcuts.clear();
         for binding in keymap.bindings() {
             let action = binding.action();
@@ -209,9 +209,9 @@ impl DesktopPresentation {
                 continue;
             }
             let shortcut = match self.selection {
-                ShortcutSelection::NativeMenu => installed_shortcut(keymap, action),
+                ShortcutSelection::NativeMenu => installed_shortcut(keymap, action, os),
                 ShortcutSelection::TerminalSurface => {
-                    selected_shortcut(keymap, action, Some(crate::ui::TERMINAL_KEY_CONTEXT))
+                    selected_shortcut(keymap, action, Some(crate::ui::TERMINAL_KEY_CONTEXT), os)
                 }
             };
             if let Some(shortcut) = shortcut {
@@ -226,9 +226,14 @@ impl DesktopPresentation {
 
 /// Match GPUI's native menu selection among presentable bindings: first default-context
 /// match, or first binding. Terminal chords are presented only when the host explicitly
-/// installed a fixed application binding, such as F11 for full screen.
-pub(crate) fn installed_shortcut(keymap: &Keymap, action: &dyn Action) -> Option<Shortcut> {
-    selected_shortcut(keymap, action, None)
+/// installed a fixed application binding, such as F11 for full screen. `os` is the host whose
+/// default contexts GPUI matches bindings in.
+pub(crate) fn installed_shortcut(
+    keymap: &Keymap,
+    action: &dyn Action,
+    os: OperatingSystem,
+) -> Option<Shortcut> {
+    selected_shortcut(keymap, action, None, os)
 }
 
 /// The native menu selection with `surface` joining GPUI's default contexts.
@@ -236,8 +241,9 @@ fn selected_shortcut(
     keymap: &Keymap,
     action: &dyn Action,
     surface: Option<&str>,
+    os: OperatingSystem,
 ) -> Option<Shortcut> {
-    let mut context = KeyContext::new_with_defaults();
+    let mut context = KeyContext::new_with_defaults(os);
     for name in ["Workspace", "Pane", "Editor"].into_iter().chain(surface) {
         context.add(name);
     }
@@ -369,8 +375,8 @@ impl DesktopProfile {
                 .resolve(&KeybindingPreferences::default())
                 .key_bindings(),
         );
-        cx.bind_keys(keymap.control_bindings().iter().cloned());
-        cx.bind_keys(keymap.fixed_bindings().iter().cloned());
+        cx.bind_keys(keymap.control_bindings(cx));
+        cx.bind_keys(keymap.fixed_bindings(cx));
         keymap
     }
 }
@@ -419,22 +425,35 @@ fn testing_reserved_shortcuts() -> Vec<crate::keybindings::SystemReserved> {
     }]
 }
 
+/// The test desktop's wording.
 #[cfg(test)]
-pub(crate) fn testing_presentation() -> DesktopPresentation {
-    let mut presentation = DesktopPresentation::new(
-        DesktopWording {
-            file_preview: "Preview File",
-            this_computer: "This Computer",
-            this_computer_phrase: "this computer",
-            system_directory_selection: "Choose Directory…",
-            uninstall_description: "Removes SpaceTerm and SpaceTerm Core from this computer.",
-            uninstall_app_remedy: "remove SpaceTerm the way you installed it",
-        },
+pub(crate) fn testing_wording() -> DesktopWording {
+    DesktopWording {
+        file_preview: "Preview File",
+        this_computer: "This Computer",
+        this_computer_phrase: "this computer",
+        system_directory_selection: "Choose Directory…",
+        uninstall_description: "Removes SpaceTerm and SpaceTerm Core from this computer.",
+        uninstall_app_remedy: "remove SpaceTerm the way you installed it",
+    }
+}
+
+/// The test desktop's presentation before it reads any installed binding, as a host composes it.
+#[cfg(test)]
+fn unrefreshed_testing_presentation() -> DesktopPresentation {
+    DesktopPresentation::new(
+        testing_wording(),
         Rc::new(TestingShortcutFormatter),
         ShortcutSelection::NativeMenu,
         &[],
         |_| None,
-    );
+    )
+}
+
+/// The test desktop's presentation of its default bindings.
+#[cfg(test)]
+pub(crate) fn testing_presentation(cx: &App) -> DesktopPresentation {
+    let mut presentation = unrefreshed_testing_presentation();
     let profile = default_keymap::profile(
         crate::platform::keyboard_layout::testing::us(),
         testing_reserved_shortcuts(),
@@ -445,11 +464,11 @@ pub(crate) fn testing_presentation() -> DesktopPresentation {
             .resolve(&KeybindingPreferences::default())
             .key_bindings()
             .into_iter()
-            .chain(profile.control_bindings().iter().cloned())
-            .chain(profile.fixed_bindings().iter().cloned())
+            .chain(profile.control_bindings(cx))
+            .chain(profile.fixed_bindings(cx))
             .collect(),
     );
-    presentation.refresh_keymap(&keymap);
+    presentation.refresh_keymap(&keymap, cx.platform_info().os);
     presentation
 }
 
@@ -469,7 +488,7 @@ pub(crate) fn testing_profile(direction: spaceterm_ui::TextDirection) -> Desktop
             testing_reserved_shortcuts(),
         )
         .unwrap(),
-        testing_presentation(),
+        unrefreshed_testing_presentation(),
         std::rc::Rc::new(crate::platform::locale::FixedLocaleDirection(direction)),
     )
 }
@@ -507,6 +526,7 @@ mod tests {
 
     #[gpui::test]
     fn complete_profile_installs_the_expected_bindings(cx: &mut gpui::TestAppContext) {
+        let os = cx.read(|cx| cx.platform_info().os);
         let actual = cx.update(|cx| {
             crate::ui::init(cx).unwrap();
             let menu = std::rc::Rc::new(crate::platform::application_menu::testing::RecordingApplicationMenuAdapter::default());
@@ -536,7 +556,7 @@ mod tests {
                     let keys = binding
                         .keystrokes()
                         .iter()
-                        .map(|key| key.unparse())
+                        .map(|key| key.unparse(os))
                         .collect::<Vec<_>>()
                         .join(" ");
                     format!(
@@ -555,7 +575,11 @@ mod tests {
                 let (keys, rest) = line.split_once('\t').unwrap();
                 let keys = keys
                     .split(' ')
-                    .map(|key| gpui::Keystroke::parse(key).unwrap().unparse())
+                    .map(|key| {
+                        gpui::Keystroke::parse_with_os(key, os)
+                            .unwrap()
+                            .unparse(os)
+                    })
                     .collect::<Vec<_>>()
                     .join(" ");
                 format!("{keys}\t{rest}")
@@ -568,17 +592,17 @@ mod tests {
             expected.extend([
                 format!(
                     "{}\tNone\t{}",
-                    gpui::Keystroke::parse("alt-cmd-a").unwrap().unparse(),
+                    gpui::Keystroke::parse("alt-cmd-a").unwrap().unparse(os),
                     crate::ui::developer_workbench::OpenDeveloperWorkbench.name()
                 ),
                 format!(
                     "{}\tNone\t{}",
-                    gpui::Keystroke::parse("alt-cmd-c").unwrap().unparse(),
+                    gpui::Keystroke::parse("alt-cmd-c").unwrap().unparse(os),
                     crate::ui::developer_workbench::ToggleAppearancePreview.name()
                 ),
                 format!(
                     "{}\tSome(Identifier(\"DeveloperWorkbench\"))\t{}",
-                    gpui::Keystroke::parse("cmd-w").unwrap().unparse(),
+                    gpui::Keystroke::parse("cmd-w").unwrap().unparse(os),
                     crate::ui::developer_workbench::CloseDeveloperWorkbench.name()
                 ),
             ]);
@@ -644,7 +668,7 @@ mod tests {
                     Some(crate::ui::TERMINAL_KEY_CONTEXT),
                 ),
             ]);
-            let mut native = testing_presentation();
+            let mut native = testing_presentation(cx);
             native.refresh(cx);
             assert_eq!(
                 native.shortcut(&NewScratchWorkspace).as_deref(),
@@ -670,7 +694,7 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
-            let mut presentation = testing_presentation();
+            let mut presentation = testing_presentation(cx);
             assert_eq!(
                 presentation
                     .format_modifiers(gpui::Modifiers {

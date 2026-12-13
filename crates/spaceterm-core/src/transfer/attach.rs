@@ -127,7 +127,7 @@ impl TransferSlots {
     /// A place for one more data connection, or `None` at [`MAX_TRANSFER_CONNECTIONS`].
     pub(crate) fn acquire(&self) -> Option<TransferSlot> {
         self.0
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |held| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |held| {
                 (held < MAX_TRANSFER_CONNECTIONS).then_some(held + 1)
             })
             .ok()

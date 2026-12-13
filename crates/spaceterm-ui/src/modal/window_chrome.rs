@@ -2,7 +2,7 @@
 
 use gpui::{
     AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior,
-    InspectorElementId, IntoElement, LayoutId, MouseButton, Pixels, Point, Window, point,
+    InspectorElementId, LayoutId, MouseButton, Pixels, Point, Window, point,
 };
 use std::{
     cell::{Cell, RefCell},
@@ -31,13 +31,6 @@ impl Drop for FrameGuard {
 pub(super) struct ChromeScope {
     pub(super) content: AnyElement,
     pub(super) frame: ChromeFrame,
-}
-
-impl IntoElement for ChromeScope {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 
 impl Element for ChromeScope {
@@ -93,12 +86,6 @@ impl Element for ChromeScope {
 pub(super) struct ChromeRegion {
     pub(super) content: AnyElement,
     pub(super) protect_from_resize: bool,
-}
-impl IntoElement for ChromeRegion {
-    type Element = Self;
-    fn into_element(self) -> Self {
-        self
-    }
 }
 impl Element for ChromeRegion {
     type RequestLayoutState = ();

@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 #[test]
 fn linux_startup_registers_private_ui_and_terminal_faces_without_installed_fonts() {
-    let text = Arc::new(gpui_wgpu::CosmicTextSystem::new_without_system_fonts(
+    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts(
         "SpaceTerm UI",
     ));
     let cx = gpui::TestAppContext::build_with_text_system(
@@ -62,7 +62,7 @@ fn linux_startup_registers_private_ui_and_terminal_faces_without_installed_fonts
 fn linux_fontconfig_fallback_is_a_real_resolvable_monospace_family() {
     let facts = crate::platform::linux_fonts::capture();
     assert_ne!(facts.system_monospace_family, "monospace");
-    let text = gpui_wgpu::CosmicTextSystem::new("SpaceTerm UI");
+    let text = gpui_renderer_wgpu::CosmicTextSystem::new("SpaceTerm UI");
     text.add_fonts(
         crate::bundled_font::FACES
             .iter()

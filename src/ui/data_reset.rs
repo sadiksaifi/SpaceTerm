@@ -323,7 +323,7 @@ mod tests {
     fn answer<A: Clone + Eq + 'static>(
         cx: &mut TestAppContext,
         alert: Alert<A>,
-        keys: &str,
+        keys: &'static str,
     ) -> Option<A> {
         cx.update(crate::ui::init).unwrap();
         let (root, cx) = cx.add_window_view(|window, _| {

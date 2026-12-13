@@ -426,7 +426,7 @@ pub(in crate::platform) mod tests {
 
         let mtm = MainThreadMarker::new().expect("native fixture runs on the main thread");
         let mut cx = VisualTestAppContext::new(gpui_platform::current_platform(false));
-        let guide = cx.update(|cx| {
+        let opening = cx.update(|cx| {
             cx.open_window(
                 WindowOptions {
                     window_bounds: Some(WindowBounds::Windowed(Bounds::new(
@@ -444,8 +444,9 @@ pub(in crate::platform) mod tests {
                     cx.new(|_| gpui::EmptyView)
                 },
             )
-            .expect("native guide opens")
         });
+        cx.run_until_parked();
+        let guide = futures_lite::future::block_on(opening).expect("native guide opens");
         let panel = guide
             .update(&mut cx, |_, window, _| {
                 let handle = window.window_handle().expect("native window handle");
