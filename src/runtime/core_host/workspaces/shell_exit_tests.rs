@@ -556,7 +556,9 @@ fn a_preview_waiting_to_be_written_when_its_shell_exits_says_why_instead() {
     host.prepare_initial_organization().unwrap();
     let pane = workspace_inventory(&mut host).workspaces[0].tabs[0].root_pane;
     let lease = start(&mut host, 1, pane);
-    command(&mut host, 1, lease, "printf 'PREVIEW-BEFORE-EXIT\\n'");
+    // The command can arrive before the shell's first prompt. dash then prints `$ ` after the
+    // echoed line and the output follows it on the same row, so start the output on its own row.
+    command(&mut host, 1, lease, "printf '\\nPREVIEW-BEFORE-EXIT\\n'");
     await_text(&mut host, lease, "PREVIEW-BEFORE-EXIT");
     let queued = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
     let probe = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
