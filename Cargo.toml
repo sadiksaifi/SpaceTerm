@@ -19,11 +19,11 @@ default-members = [".", "crates/spaceterm-directories", "crates/spaceterm-core",
 resolver = "2"
 
 [patch.crates-io]
-accesskit = { git = "https://github.com/sadiksaifi/accesskit", rev = "c4161c75ca4c56084a5c45c43eac9768ed63b4c0" }
-accesskit_consumer = { git = "https://github.com/sadiksaifi/accesskit", rev = "c4161c75ca4c56084a5c45c43eac9768ed63b4c0" }
-accesskit_atspi_common = { git = "https://github.com/sadiksaifi/accesskit", rev = "c4161c75ca4c56084a5c45c43eac9768ed63b4c0" }
-accesskit_macos = { git = "https://github.com/sadiksaifi/accesskit", rev = "c4161c75ca4c56084a5c45c43eac9768ed63b4c0" }
-accesskit_unix = { git = "https://github.com/sadiksaifi/accesskit", rev = "c4161c75ca4c56084a5c45c43eac9768ed63b4c0" }
+accesskit = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
+accesskit_consumer = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
+accesskit_atspi_common = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
+accesskit_macos = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
+accesskit_unix = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
 
 [features]
 # Every build outside the packaging script is SpaceTerm Development and carries its developer tools.
@@ -105,8 +105,8 @@ anyhow = "1.0.100"
 async-channel = "2.5.0"
 futures-lite = { version = "=2.6.1", optional = true }
 getrandom = "=0.4.3"
-gpui = { git = "https://github.com/sadiksaifi/gpui", rev = "163574e5417c0131a464b5b648e3a818b6380612", optional = true }
-gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "163574e5417c0131a464b5b648e3a818b6380612", features = ["font-kit"], optional = true }
+gpui = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", optional = true }
+gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", features = ["font-kit"], optional = true }
 image = { version = "=0.25.10", default-features = false, optional = true }
 libghostty-vt = { path = "third_party/libghostty-vt", default-features = false, features = ["kitty-graphics", "png"] }
 libc = "=0.2.189"
@@ -145,7 +145,7 @@ notify = { version = "=8.2.0", default-features = false }
 fontconfig_sys = { package = "yeslogic-fontconfig-sys", version = "=6.0.1", optional = true }
 zbus = { version = "=5.19.0", features = ["blocking-api"], optional = true }
 roxmltree = { version = "=0.21.1", optional = true }
-gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "163574e5417c0131a464b5b648e3a818b6380612", features = ["wayland", "x11"], optional = true }
+gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", features = ["wayland", "x11"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = { version = "=0.10.1", optional = true }
@@ -160,13 +160,13 @@ raw-window-handle = { version = "=0.6.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies.gpui_platform_macos]
 git = "https://github.com/sadiksaifi/gpui"
-rev = "163574e5417c0131a464b5b648e3a818b6380612"
+rev = "eacf4c793ad3be8b1e378f85be47617fbccab400"
 features = ["font-kit"]
 optional = true
 
 [target.'cfg(target_os = "linux")'.dependencies.gpui_renderer_wgpu]
 git = "https://github.com/sadiksaifi/gpui"
-rev = "163574e5417c0131a464b5b648e3a818b6380612"
+rev = "eacf4c793ad3be8b1e378f85be47617fbccab400"
 optional = true
 
 # Keep local feature-matrix builds compact. SpaceTerm retains line tables for its
