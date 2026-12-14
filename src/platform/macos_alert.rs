@@ -65,7 +65,8 @@ impl AlertActivation {
 /// buttons were given. The window also takes its initial first responder from the main queue,
 /// which serves nothing else while the caller is itself a main-queue block. So once the loop has
 /// started, a block served in the loop's own run loop mode focuses the initial first responder
-/// and calls `bind_keys`.
+/// and calls `bind_keys`. AppKit focuses a button only while the system's Keyboard navigation
+/// setting is on, as it does for a sheet, so the block focuses one only then too.
 pub(super) fn run_modal_alert(
     alert: &NSAlert,
     activation: AlertActivation,
@@ -78,7 +79,9 @@ pub(super) fn run_modal_alert(
         };
         let alert = running.get(mtm);
         let window = alert.window();
-        if let Some(focused) = window.initialFirstResponder() {
+        if NSApplication::sharedApplication(mtm).isFullKeyboardAccessEnabled()
+            && let Some(focused) = window.initialFirstResponder()
+        {
             window.makeFirstResponder(Some(&focused));
         }
         bind_keys(alert);
