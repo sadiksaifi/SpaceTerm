@@ -2672,7 +2672,10 @@ mod tests {
         let deadline = Instant::now() + Duration::from_secs(3);
         let refusal = loop {
             while process.stopped().unwrap() {
-                assert!(Instant::now() < deadline, "a refused freeze left the shell stopped");
+                assert!(
+                    Instant::now() < deadline,
+                    "a refused freeze left the shell stopped"
+                );
                 thread::sleep(Duration::from_millis(1));
             }
             await_native_checkpoint(pty.probe.as_ref());
