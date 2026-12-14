@@ -2036,6 +2036,25 @@ mod tests {
             thread::sleep(Duration::from_millis(2));
         }
     }
+    /// Bash 3.2 runs a trap at once only while `read` waits. A signal that lands after its last
+    /// trap check but before that wait stays pending until a line arrives, so signal a fixture
+    /// shell only once it blocks in its terminal read. Linux confirms a read of the terminal;
+    /// macOS reports only that every thread waits, which here means the read, because the
+    /// fixture loop runs only builtins and `read` is its one wait.
+    fn await_terminal_read(pty: &SpawnedPty) {
+        let slave = pty.probe.slave.as_deref().unwrap();
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !test_host()
+            .prompt_waiting(pty.probe.session.leader, slave, false)
+            .unwrap()
+        {
+            assert!(
+                Instant::now() < deadline,
+                "the real shell never blocked in its terminal read"
+            );
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
     fn await_native_checkpoint(probe: &dyn SessionProbe) {
         let deadline = Instant::now() + Duration::from_secs(3);
         loop {
@@ -2637,6 +2656,7 @@ mod tests {
         .unwrap();
         let mut reader = pty.take_reader().unwrap();
         read_output_marker(&mut reader, b"READY");
+        await_terminal_read(&pty);
         let process = test_host().pin_process(pty.probe.session.leader).unwrap();
         process.signal(libc::SIGUSR1).unwrap();
         let mut ready = libc::pollfd {
@@ -2646,7 +2666,32 @@ mod tests {
         };
         // SAFETY: the master is live; the reader is intentionally paused before its Core read.
         assert_eq!(unsafe { libc::poll(&mut ready, 1, 3000) }, 1);
-        assert!(pty.probe.freeze().is_err(), "kernel-pending output is work");
+        // The trap has returned to its read. With a fresh idle checkpoint, freeze reaches its
+        // final checks, where only the pending output can refuse it. A loaded host can instead
+        // time out the capture or see the trap's last CPU, so those refusals take another try.
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let refusal = loop {
+            while process.stopped().unwrap() {
+                assert!(
+                    Instant::now() < deadline,
+                    "a refused freeze left the shell stopped"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            await_native_checkpoint(pty.probe.as_ref());
+            let Err(refusal) = pty.probe.freeze() else {
+                panic!("kernel-pending output is work");
+            };
+            let load = refusal.kind() == io::ErrorKind::TimedOut
+                || refusal.to_string().contains("used CPU after the idle scan");
+            if !load || Instant::now() >= deadline {
+                break refusal;
+            }
+        };
+        assert!(
+            refusal.to_string().contains("pending output"),
+            "freeze refused for another reason: {refusal}"
+        );
         let until = Instant::now() + Duration::from_secs(3);
         while process.stopped().unwrap() {
             assert!(Instant::now() < until);
@@ -2958,6 +3003,7 @@ mod tests {
         let mut reader = pty.take_reader().unwrap();
         read_output_marker(&mut reader, b"READY");
         assert!(!pty.probe.others().unwrap());
+        await_terminal_read(&pty);
         // SAFETY: this is the test's unreaped child. No terminal input or output delivers this signal.
         assert_eq!(
             unsafe { libc::kill(pty.probe.session.leader.process, libc::SIGUSR1) },
