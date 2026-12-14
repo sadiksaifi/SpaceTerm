@@ -33,11 +33,11 @@ use crate::ui::appearance::{ChromeAppearance, gpui_color};
 use crate::ui::appearance_runtime::{self, AccessibilityPreviewFact, AppearanceRuntime};
 use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
 use crate::ui::sidebar_window::form::{action_button, section_heading};
-use crate::ui::window_opening;
 use crate::ui::sidebar_window::{
     DetailHeading, NavigationEntry, Sidebar, SidebarNavigation, SidebarOwner, WindowMovement,
     card_gutter, group_spacing,
 };
+use crate::ui::window_opening;
 
 use controls::ControlStates;
 use document::DocumentEditor;

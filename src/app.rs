@@ -1020,7 +1020,13 @@ fn present_quit_prompt(
     cx: &mut App,
 ) -> gpui::Task<QuitPromptOutcome> {
     if let Some(window) = open_active_window(cx).or_else(|| cx.windows().into_iter().next()) {
-        return ask_quit_prompt(adapter.as_ref(), &prompt, window, QuitPromptPlace::Window, cx);
+        return ask_quit_prompt(
+            adapter.as_ref(),
+            &prompt,
+            window,
+            QuitPromptPlace::Window,
+            cx,
+        );
     }
     if let Some(answer) = adapter.present_windowless_confirmation(&prompt, cx) {
         return cx.spawn(async move |_| Some((answer.await, QuitPromptPlace::Alone)));
@@ -1372,8 +1378,7 @@ type WorkspaceWindowOpened =
 pub(crate) fn open(
     cx: &mut App,
     host: &HostComposition,
-    opened: impl FnOnce(Result<gpui::WindowHandle<WorkspaceManager>, RuntimeError>, &mut App)
-    + 'static,
+    opened: impl FnOnce(Result<gpui::WindowHandle<WorkspaceManager>, RuntimeError>, &mut App) + 'static,
 ) {
     open_launching(cx, host, crate::ui::LaunchIntent::Passive, Box::new(opened));
 }
@@ -2016,11 +2021,7 @@ pub(crate) fn run(host: HostComposition) -> Result<(), RuntimeError> {
                         while let Ok(link) = receiver.recv().await {
                             cx.update(|cx| {
                                 leave_menu_only(cx);
-                                crate::ui::settings_window::open_add_machine(
-                                    Some(link),
-                                    None,
-                                    cx,
-                                );
+                                crate::ui::settings_window::open_add_machine(Some(link), None, cx);
                             });
                         }
                     })
@@ -2308,8 +2309,7 @@ fn open_initial_workspace(
     cx: &mut App,
     host: &HostComposition,
     intent: crate::ui::LaunchIntent,
-    opened: impl FnOnce(Result<gpui::WindowHandle<WorkspaceManager>, RuntimeError>, &mut App)
-    + 'static,
+    opened: impl FnOnce(Result<gpui::WindowHandle<WorkspaceManager>, RuntimeError>, &mut App) + 'static,
 ) {
     open_launching(
         cx,
@@ -3039,9 +3039,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn closing_the_last_window_quits_once_the_opening_window_leaves_none(
-        cx: &mut TestAppContext,
-    ) {
+    fn closing_the_last_window_quits_once_the_opening_window_leaves_none(cx: &mut TestAppContext) {
         let (quit, window) = client_without_status_item(cx);
         cx.update(|cx| {
             open_regular_window(cx, |opened, cx| {
@@ -3074,9 +3072,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn losing_the_status_item_quits_once_the_opening_window_leaves_none(
-        cx: &mut TestAppContext,
-    ) {
+    fn losing_the_status_item_quits_once_the_opening_window_leaves_none(cx: &mut TestAppContext) {
         let (quit, _) = client_with_dock(
             crate::platform::application_quit::LastWindowPolicy::KeepRunning,
             true,
@@ -3094,9 +3090,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn close_all_windows_while_a_window_opens_keeps_the_client_windowed(
-        cx: &mut TestAppContext,
-    ) {
+    fn close_all_windows_while_a_window_opens_keeps_the_client_windowed(cx: &mut TestAppContext) {
         let (quit, dock) = client_with_dock(
             crate::platform::application_quit::LastWindowPolicy::KeepRunning,
             true,
@@ -3109,7 +3103,11 @@ mod tests {
             cx.dispatch_action(&CloseAllWindows);
         });
         cx.run_until_parked();
-        assert_eq!(*dock.borrow(), [] as [bool; 0], "the window that opened keeps the Dock");
+        assert_eq!(
+            *dock.borrow(),
+            [] as [bool; 0],
+            "the window that opened keeps the Dock"
+        );
 
         // Closing that window later is an ordinary close, not the earlier Close All Windows.
         let window = opened.borrow_mut().take().unwrap();
@@ -3146,7 +3144,11 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| cx.windows().len()), 1);
-        assert_eq!(*dock.borrow(), [] as [bool; 0], "the window that opened keeps the Dock");
+        assert_eq!(
+            *dock.borrow(),
+            [] as [bool; 0],
+            "the window that opened keeps the Dock"
+        );
 
         // Closing that window later is an ordinary close, not the earlier Close All Windows.
         let window = opened.borrow_mut().take().unwrap();
@@ -3963,9 +3965,14 @@ mod runtime_tests {
         );
 
         cx.update(|cx| {
-            open_initial_workspace(cx, &host, crate::ui::LaunchIntent::Foreground, |opened, _| {
-                opened.unwrap();
-            });
+            open_initial_workspace(
+                cx,
+                &host,
+                crate::ui::LaunchIntent::Foreground,
+                |opened, _| {
+                    opened.unwrap();
+                },
+            );
         });
         cx.run_until_parked();
         assert_eq!(cx.update(|cx| workspace_windows(cx).len()), 1);

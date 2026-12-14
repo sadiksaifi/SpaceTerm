@@ -255,12 +255,12 @@ run = "cargo check --package spaceterm --package spaceterm-directories --package
 [tasks.test]
 description = "Run tests with every feature for the current platform"
 usage = 'arg "[filter]" help="Run only tests whose names contain this filter"'
-run = "cargo test --all-targets --all-features --locked {{usage.filter | quote}}"
+run = "cargo test --all-targets --all-features --locked --no-fail-fast {{usage.filter | quote}}"
 
 [tasks."test:portable"]
 description = "Run shared tests without native features"
 usage = 'arg "[filter]" help="Run only tests whose names contain this filter"'
-run = "cargo test --package spaceterm --package spaceterm-directories --package spaceterm-core --package spaceterm-cli --all-targets --no-default-features --locked {{usage.filter | quote}}"
+run = "cargo test --package spaceterm --package spaceterm-directories --package spaceterm-core --package spaceterm-cli --all-targets --no-default-features --locked --no-fail-fast {{usage.filter | quote}}"
 
 [tasks."test:desktop"]
 description = "Run desktop library regressions without native integration harnesses"
@@ -274,13 +274,13 @@ run = "cargo test --package spaceterm-ui --lib --all-features --locked {{usage.f
 
 [tasks."test:migrations"]
 description = "Migrate every Data Generation fixture and parse it with the strict readers"
-# The fixture tests carry `migration` in their module paths. The release workflow runs this.
+# The fixture tests carry `migration` in their module paths. Both validation gates run them in test.
 run = "cargo test --all-targets --all-features --locked migration"
 
 [tasks."test:rustdoc"]
 description = "Compile and test Rust documentation examples"
 # Explicit --doc selects generated C-header prose even when the sys crate has doctest = false.
-run = "cargo test --workspace --exclude libghostty-vt-sys --doc --all-features --locked"
+run = "cargo test --workspace --exclude libghostty-vt-sys --doc --all-features --locked --no-fail-fast"
 
 [tasks."test:conformance"]
 description = "Run terminal protocol conformance tests"
@@ -293,14 +293,14 @@ run = [{ task = "test:native:{{ os() }}" }]
 [tasks."test:native:macos"]
 description = "Run native macOS and shared Unix Adapter tests"
 run = [
-  "cargo test --package spaceterm --all-targets --features native-tests --locked -- macos unix",
+  "cargo test --package spaceterm --all-targets --features native-tests --locked --no-fail-fast -- macos unix",
   "cargo test --package spaceterm-core --lib --features native-tests,client --locked -- native_client::credentials::macos native_client::credentials::native_tests",
   "cargo test --package spaceterm-core --lib --features native-tests,client --locked -- service::macos::tests::retiring_an_installation_unregisters_its_bundle_from_launch_services --ignored --exact",
 ]
 
 [tasks."test:native:linux"]
 description = "Run native Linux and shared Unix Adapter tests"
-run = "cargo test --package spaceterm --all-targets --features native-tests --locked -- linux unix"
+run = "cargo test --package spaceterm --all-targets --features native-tests --locked --no-fail-fast -- linux unix"
 
 [tasks."test:native:ssh"]
 description = "Run native Unix SSH process Adapter tests"
@@ -324,6 +324,7 @@ run = [
   { task = "lint:plist:macos" },
   { task = "check" },
   { task = "test" },
+  { task = "test:portable" },
   { task = "test:runtime" },
   { task = "test:rustdoc" },
   { task = "test:native:macos" },
@@ -344,6 +345,7 @@ run = [
   { task = "test:accessibility:linux", args = ["--backend", "both"] },
   { task = "test:accessibility:regressions:linux" },
   { task = "test" },
+  { task = "test:portable" },
   { task = "test:runtime" },
   { task = "test:rustdoc" },
   { task = "test:native:linux" },
@@ -386,11 +388,11 @@ run = "cargo update --package libghostty-vt-sys --offline"
 
 [tasks."engine:test"]
 description = "Test terminal-library patches with the application feature set"
-run = "cargo test --package libghostty-vt --package libghostty-vt-sys --lib --no-default-features --features libghostty-vt/kitty-graphics,libghostty-vt/png,libghostty-vt-sys/vendored --locked"
+run = "cargo test --package libghostty-vt --package libghostty-vt-sys --lib --no-default-features --features libghostty-vt/kitty-graphics,libghostty-vt/png,libghostty-vt-sys/vendored --locked --no-fail-fast"
 
 [tasks."engine:test:no-graphics"]
 description = "Test the owned Rust wrappers with graphics disabled"
-run = "cargo test --package libghostty-vt --package libghostty-vt-sys --lib --no-default-features --features libghostty-vt-sys/vendored --locked"
+run = "cargo test --package libghostty-vt --package libghostty-vt-sys --lib --no-default-features --features libghostty-vt-sys/vendored --locked --no-fail-fast"
 
 [tasks."engine:upstream:build"]
 description = "Build a prepared Ghostty source copy while updating native patches"
@@ -428,26 +430,6 @@ run = [
   "sudo apt-get install --no-install-recommends -y binutils ncurses-bin desktop-file-utils libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libxcb1 libx11-xcb1 libfontconfig1 libfreetype6 libvulkan1",
 ]
 
-[tasks."release:setup-linux-validation"]
-description = "Install the native packages that Linux release:check links and tests against"
-run = "sudo apt-get install --no-install-recommends -y libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev libxcb1-dev libx11-xcb-dev libfontconfig-dev libfreetype-dev libvulkan1 desktop-file-utils python3-gi gir1.2-glib-2.0"
-
-[tasks."release:check"]
-description = "Validate release policy and retained-data behavior alongside release compilation"
-env = { SPACETERM_RELEASE_PLAN = "" }
-run = [
-  { task = "test:tools" },
-  { task = "fmt:check" },
-  { task = "lint:python" },
-  { task = "lint:shell" },
-  "cargo test --release --package spaceterm-protocol --package spaceterm-core --package spaceterm-cli --package spaceterm-directories --package spaceterm-client --no-default-features --locked",
-  { task = "release:check-desktop-migrations" },
-]
-
-[tasks."release:check-desktop-migrations"]
-description = "Migrate and strictly read both desktop fixture roots with the desktop test code compiled"
-run = "cargo test --package spaceterm --lib --no-default-features --features desktop-tests --locked migration::tests::every_desktop_"
-
 [tasks."release:preview"]
 description = "Preview an annotated release tag without creating it"
 usage = 'arg "<version>" help="Stable SemVer to release"'
@@ -457,6 +439,23 @@ run = "tagsmith tag --target spaceterm --channel stable --version {{usage.versio
 description = "Validate an annotated release tag on origin"
 usage = 'arg "<tag>" help="Stable release tag, for example v1.2.3"'
 run = "tagsmith validate --tag {{usage.tag | quote}} --github-output"
+
+[tasks."libspaceterm:test"]
+description = "Test the three libspaceterm crates with every feature"
+run = "cargo test --package spaceterm-protocol --package spaceterm-client --package spaceterm-terminal-client --all-features --locked --no-fail-fast"
+
+[tasks."libspaceterm:preview"]
+description = "Check a libspaceterm version against the Tagsmith release policy without creating its tag"
+usage = 'arg "<version>" help="Stable SemVer to release"'
+run = "tagsmith tag --target libspaceterm --channel libspaceterm --version {{usage.version | quote}} --dry-run --json"
+
+[tasks."libspaceterm:tag"]
+description = "Create the annotated libspaceterm tag at HEAD, and push it only when asked"
+usage = '''
+arg "<version>" help="Stable SemVer to release"
+flag "--push" help="Push the tag to origin"
+'''
+run = "tagsmith tag --target libspaceterm --channel libspaceterm --version {{usage.version | quote}} {% if usage.push %}--push{% endif %} --json"
 
 [tasks."release:notes:preview"]
 description = "Preview release notes for changes since the last release"

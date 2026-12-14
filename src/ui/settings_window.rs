@@ -77,7 +77,6 @@ use crate::platform::window_movement::{OperatingSystemWindowDragPlatform, Window
 use crate::settings::SettingsDocument;
 use crate::theme_registry::ZedThemeRegistry;
 use crate::ui::appearance::ChromeAppearance;
-use crate::ui::window_opening;
 use crate::ui::appearance::settings::{SettingsAppearance, SettingsSurfaceRole};
 use crate::ui::chrome_geometry::{HAIRLINE, RadiusRole};
 use crate::ui::chrome_icons::IconRole;
@@ -86,6 +85,7 @@ use crate::ui::sidebar_window::{
     DetailHeading, NavigationEntry, Sidebar, SidebarNavigation, SidebarOwner, WindowMovement,
     card_gutter, group_spacing,
 };
+use crate::ui::window_opening;
 
 use crate::ui::sidebar_window::form::{
     CaptionTone, CardEnds, FormGroup, FormRow, FormRowLayout, Stepper, action_button, reset_button,
@@ -291,7 +291,8 @@ fn show(
             Ok(handle) => {
                 cx.set_global(OpenSettingsWindow(handle));
                 if let Some(token) = token {
-                    let _ = handle.update(cx, |_, window, _| window.activate_window_with_token(&token));
+                    let _ =
+                        handle.update(cx, |_, window, _| window.activate_window_with_token(&token));
                 }
                 cx.activate(true);
                 let _ = handle.update(cx, |settings, window, cx| then(settings, window, cx));

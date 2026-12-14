@@ -395,7 +395,8 @@ impl ApplicationMenuAdapter for MacosApplicationMenuAdapter {
     fn install(&self, cx: &mut App) -> Result<(), ApplicationMenuError> {
         let application_name = self.identity.display_name();
         let menus = menus(application_name);
-        let native_shortcuts = native_menu_shortcuts(&menus, &cx.key_bindings().borrow(), cx.platform_info().os);
+        let native_shortcuts =
+            native_menu_shortcuts(&menus, &cx.key_bindings().borrow(), cx.platform_info().os);
         cx.set_menus(menus);
         native::decorate(application_name, &native_shortcuts, &self.symbol_images)
     }
@@ -403,7 +404,8 @@ impl ApplicationMenuAdapter for MacosApplicationMenuAdapter {
     fn install_launch(&self, cx: &mut App) -> Result<(), ApplicationMenuError> {
         let application_name = self.identity.display_name();
         let menus = super::application_menu_model::launch_menus(application_name);
-        let native_shortcuts = native_menu_shortcuts(&menus, &cx.key_bindings().borrow(), cx.platform_info().os);
+        let native_shortcuts =
+            native_menu_shortcuts(&menus, &cx.key_bindings().borrow(), cx.platform_info().os);
         cx.set_menus(menus);
         native::decorate(application_name, &native_shortcuts, &self.symbol_images)
     }

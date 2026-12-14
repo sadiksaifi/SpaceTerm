@@ -8,8 +8,8 @@ pub(crate) use presentation::TerminalGridPresentation;
 use gpui::{
     App, BorderStyle, Bounds, ContentMask, Corners, Edges, Element, ElementId, ElementInputHandler,
     Entity, FocusHandle, Font, GlobalElementId, GlyphPaintRegion, Hsla, InspectorElementId,
-    LayoutId, PaintQuad, Pixels, ShapedLine, SharedString, Style, TextRun,
-    UnderlineStyle, Window, fill, outline, point, px, relative, rgba, size,
+    LayoutId, PaintQuad, Pixels, ShapedLine, SharedString, Style, TextRun, UnderlineStyle, Window,
+    fill, outline, point, px, relative, rgba, size,
 };
 use spaceterm_core::diagnostics::TerminalCounters;
 use spaceterm_terminal_client::render::{
@@ -3744,9 +3744,24 @@ mod tests {
             .update_window(handle.into(), |_, window, cx| {
                 window.draw(cx).clear(cx);
                 let mut tiles = Vec::new();
-                tiles.extend(window.painted_monochrome_sprites().iter().map(|sprite| sprite.tile));
-                tiles.extend(window.painted_subpixel_sprites().iter().map(|sprite| sprite.tile));
-                tiles.extend(window.painted_polychrome_sprites().iter().map(|sprite| sprite.tile));
+                tiles.extend(
+                    window
+                        .painted_monochrome_sprites()
+                        .iter()
+                        .map(|sprite| sprite.tile),
+                );
+                tiles.extend(
+                    window
+                        .painted_subpixel_sprites()
+                        .iter()
+                        .map(|sprite| sprite.tile),
+                );
+                tiles.extend(
+                    window
+                        .painted_polychrome_sprites()
+                        .iter()
+                        .map(|sprite| sprite.tile),
+                );
                 tiles
             })
             .unwrap();

@@ -753,7 +753,9 @@ fn a_commit_that_overtook_its_data_stream_waits_for_it() {
 
 #[test]
 fn a_commit_waits_for_a_data_stream_that_is_still_writing() {
-    let fixture = Fixture::new();
+    // The default wait: this commit must outlast a pause in the stream, which on a loaded
+    // machine can exceed the short wait other tests use to see a stalled stream fail.
+    let fixture = Fixture::with(Limits::default());
     let client = caller(1, 1);
     let bytes = content(13, 60_000);
     let (transfer, plans) = fixture

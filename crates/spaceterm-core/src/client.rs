@@ -1350,9 +1350,13 @@ mod tests {
 
         let deadline = Instant::now() + Duration::from_millis(400);
         assert_eq!(core.link_by(deadline).err(), Some(CoreError::ServiceBusy));
+        // A wait that ignored the deadline would hold until the operation ends or for
+        // OPERATION_LIMIT, three minutes. A loaded machine can deschedule the waiting thread for
+        // hundreds of milliseconds past the deadline (382 ms on a CI runner), so the bound sits
+        // far above that and far below the wrong wait.
         let late = Instant::now().saturating_duration_since(deadline);
         assert!(
-            late < Duration::from_millis(300),
+            late < Duration::from_secs(5),
             "the explicit deadline's wait outlived it by {late:?}"
         );
 

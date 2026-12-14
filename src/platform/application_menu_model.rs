@@ -368,12 +368,8 @@ mod tests {
         .unwrap();
         let preferences: KeybindingPreferences = serde_json::from_str(preferences).unwrap();
         let resolved = profile.resolve(&preferences);
-        let (keymap, os) = cx.read(|cx| {
-            (
-                Keymap::new(resolved.key_bindings()),
-                cx.platform_info().os,
-            )
-        });
+        let (keymap, os) =
+            cx.read(|cx| (Keymap::new(resolved.key_bindings()), cx.platform_info().os));
         let menus = menus("SpaceTerm");
         MENU_COMMANDS
             .into_iter()

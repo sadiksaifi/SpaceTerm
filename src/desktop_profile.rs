@@ -575,11 +575,7 @@ mod tests {
                 let (keys, rest) = line.split_once('\t').unwrap();
                 let keys = keys
                     .split(' ')
-                    .map(|key| {
-                        gpui::Keystroke::parse_with_os(key, os)
-                            .unwrap()
-                            .unparse(os)
-                    })
+                    .map(|key| gpui::Keystroke::parse_with_os(key, os).unwrap().unparse(os))
                     .collect::<Vec<_>>()
                     .join(" ");
                 format!("{keys}\t{rest}")

@@ -4027,9 +4027,37 @@ mod quic_connections {
                     }
                 }
                 if idle {
-                    std::thread::sleep(Duration::from_millis(1));
+                    let mut sockets = vec![front];
+                    sockets.extend(upstreams.iter().map(|(_, upstream)| upstream));
+                    await_datagram(&sockets, Duration::from_millis(50));
                 }
             }
+        }
+    }
+
+    /// Waits until one of `sockets` has a datagram to read, or `limit` passes. A datagram wakes
+    /// the relay at once. A relay that slept between reads added a timer delay to every packet,
+    /// and macOS stretches short timers for a process under load, which made a handshake through
+    /// the relay outlast the client's two seconds per address.
+    fn await_datagram(sockets: &[&UdpSocket], limit: Duration) {
+        use std::os::fd::AsRawFd;
+        let mut descriptors = sockets
+            .iter()
+            .map(|socket| libc::pollfd {
+                fd: socket.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect::<Vec<_>>();
+        let milliseconds = libc::c_int::try_from(limit.as_millis()).unwrap_or(libc::c_int::MAX);
+        // SAFETY: `descriptors` is a live array of that many pollfd entries, each naming a socket
+        // that outlives the call. A failed or interrupted poll only ends the wait early.
+        unsafe {
+            libc::poll(
+                descriptors.as_mut_ptr(),
+                descriptors.len() as libc::nfds_t,
+                milliseconds,
+            );
         }
     }
 

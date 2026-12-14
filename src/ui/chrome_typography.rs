@@ -1,7 +1,9 @@
 //! Prepared semantic typography for application chrome.
 //! A caller chooses a role, never a point size.
 
-use gpui::{Font, FontFeatureTag, FontFeatures, FontWeight, Pixels, Styled, TextRun, Window, px, rgba};
+use gpui::{
+    Font, FontFeatureTag, FontFeatures, FontWeight, Pixels, Styled, TextRun, Window, px, rgba,
+};
 
 use crate::appearance::{ChromeDensity, ResolvedChromeTypography, ResolvedFontDescriptor};
 
@@ -266,10 +268,7 @@ mod tests {
     #[test]
     fn tabular_readouts_preserve_features_and_override_disabled_tabular_figures() {
         let mut style = ChromeTypography::default().style(TextRole::Body).clone();
-        style.font.features = FontFeatures::new([
-            (FontFeatureTag::CALT, 0),
-            (TNUM, 0),
-        ]);
+        style.font.features = FontFeatures::new([(FontFeatureTag::CALT, 0), (TNUM, 0)]);
         let tabular = style.tabular();
         assert_eq!(tabular.size, style.size);
         assert_eq!(tabular.line_height, style.line_height);
@@ -354,13 +353,7 @@ mod tests {
                 .tag_value_list()
                 .contains(&(FontFeatureTag::expect_valid(*b"ss01"), 1))
         );
-        assert!(
-            shortcut
-                .font
-                .features
-                .tag_value_list()
-                .contains(&(TNUM, 1))
-        );
+        assert!(shortcut.font.features.tag_value_list().contains(&(TNUM, 1)));
 
         let title = typography.style(TextRole::Title);
         assert_eq!(title.font.family.as_ref(), "Heading Family");

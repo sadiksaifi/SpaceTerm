@@ -654,20 +654,21 @@ fn notes_open_on_the_window_that_asked_and_dismiss_by_keyboard(cx: &mut TestAppC
     use gpui::AppContext as _;
     let (_, cx) = open_updates(cx);
     let asked = cx.update(|window, _| window.window_handle());
-    let workspace = cx.foreground_executor()
+    let workspace = cx
+        .foreground_executor()
         .clone()
         .block_test(cx.update(|_, cx| {
-        cx.open_window(Default::default(), |window, cx| {
-            cx.new(|cx| {
-                crate::ui::WorkspaceManager::new_with_adapters(
-                    std::env::temp_dir(),
-                    crate::ui::workspace_manager::tests::workspace_adapters(),
-                    crate::settings::sidebar::SidebarState::Expanded,
-                    window,
-                    cx,
-                )
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    crate::ui::WorkspaceManager::new_with_adapters(
+                        std::env::temp_dir(),
+                        crate::ui::workspace_manager::tests::workspace_adapters(),
+                        crate::settings::sidebar::SidebarState::Expanded,
+                        window,
+                        cx,
+                    )
+                })
             })
-        })
         }))
         .expect("a Workspace Window opens");
     let _ = cx.update(|_, cx| workspace.update(cx, |_, window, _| window.activate_window()));
@@ -709,20 +710,21 @@ fn notes_open_on_the_window_that_asked_and_dismiss_by_keyboard(cx: &mut TestAppC
 /// Opens a Workspace Window beside Settings and makes it the active window.
 fn open_workspace(cx: &mut VisualTestContext) -> gpui::WindowHandle<crate::ui::WorkspaceManager> {
     use gpui::AppContext as _;
-    let workspace = cx.foreground_executor()
+    let workspace = cx
+        .foreground_executor()
         .clone()
         .block_test(cx.update(|_, cx| {
-        cx.open_window(Default::default(), |window, cx| {
-            cx.new(|cx| {
-                crate::ui::WorkspaceManager::new_with_adapters(
-                    std::env::temp_dir(),
-                    crate::ui::workspace_manager::tests::workspace_adapters(),
-                    crate::settings::sidebar::SidebarState::Expanded,
-                    window,
-                    cx,
-                )
+            cx.open_window(Default::default(), |window, cx| {
+                cx.new(|cx| {
+                    crate::ui::WorkspaceManager::new_with_adapters(
+                        std::env::temp_dir(),
+                        crate::ui::workspace_manager::tests::workspace_adapters(),
+                        crate::settings::sidebar::SidebarState::Expanded,
+                        window,
+                        cx,
+                    )
+                })
             })
-        })
         }))
         .expect("a Workspace Window opens");
     let _ = cx.update(|_, cx| workspace.update(cx, |_, window, _| window.activate_window()));

@@ -65,7 +65,8 @@ impl AlertActivation {
 /// buttons were given. The window also takes its initial first responder from the main queue,
 /// which serves nothing else while the caller is itself a main-queue block. So once the loop has
 /// started, a block served in the loop's own run loop mode focuses the initial first responder
-/// and calls `bind_keys`.
+/// and calls `bind_keys`. AppKit focuses a button only while the system's Keyboard navigation
+/// setting is on, as it does for a sheet, so the block focuses one only then too.
 pub(super) fn run_modal_alert(
     alert: &NSAlert,
     activation: AlertActivation,
@@ -78,7 +79,9 @@ pub(super) fn run_modal_alert(
         };
         let alert = running.get(mtm);
         let window = alert.window();
-        if let Some(focused) = window.initialFirstResponder() {
+        if NSApplication::sharedApplication(mtm).isFullKeyboardAccessEnabled()
+            && let Some(focused) = window.initialFirstResponder()
+        {
             window.makeFirstResponder(Some(&focused));
         }
         bind_keys(alert);
@@ -297,6 +300,39 @@ pub(super) mod testing {
         for event in key_events(window, characters, code) {
             application.postEvent_atStart(&event, false);
         }
+    }
+
+    /// What a fixture expects of an alert whose button `focused` takes focus when it can, answered
+    /// by `answering` with `expected`. AppKit gives a button focus, and Space presses it, only
+    /// while the system's Keyboard navigation setting is on, and macOS ships with it off. With
+    /// it off no button is focused and Space answers nothing. Returns the focused button and the
+    /// answer to expect under this Mac's setting.
+    pub(crate) fn under_keyboard_navigation<T>(
+        mtm: MainThreadMarker,
+        focused: usize,
+        answering: Answering,
+        expected: Option<T>,
+    ) -> (Option<usize>, Option<T>) {
+        if NSApplication::sharedApplication(mtm).isFullKeyboardAccessEnabled() {
+            (Some(focused), expected)
+        } else if matches!(answering, Answering::Key(" ", _)) {
+            (None, None)
+        } else {
+            (None, expected)
+        }
+    }
+
+    /// The index of the button `alert`'s window names as its initial first responder, which holds
+    /// under every Keyboard navigation setting.
+    pub(crate) fn initial_focus(alert: &NSAlert) -> Option<usize> {
+        let initial = alert.window().initialFirstResponder()?;
+        alert.buttons().iter().position(|button| {
+            let button: &NSView = &button;
+            std::ptr::eq(
+                Retained::as_ptr(&initial).cast::<()>(),
+                (button as *const NSView).cast::<()>(),
+            )
+        })
     }
 
     /// The titles and key equivalents of `alert`'s buttons, and the index of the focused one.

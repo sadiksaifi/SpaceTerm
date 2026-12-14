@@ -685,9 +685,9 @@ struct ObservedCredentials {
     fail_insert: bool,
 }
 impl ObservedCredentials {
-    fn new(fail_insert: bool) -> Arc<Self> {
+    fn new(fail_insert: bool, store: Arc<dyn CredentialStore>) -> Arc<Self> {
         Arc::new(Self {
-            store: spaceterm_core::native_client::credentials::native(identity()).unwrap(),
+            store,
             keys: Mutex::default(),
             inserts: AtomicUsize::new(0),
             reads: AtomicUsize::new(0),
@@ -736,6 +736,7 @@ impl NativeFixture {
             catalog,
             fail_credentials,
             std::ffi::OsStr::new("runtime"),
+            spaceterm_core::native_client::credentials::native(identity()).unwrap(),
         )
     }
     fn with_runtime_name(
@@ -743,6 +744,7 @@ impl NativeFixture {
         catalog: Option<PathBuf>,
         fail_credentials: bool,
         runtime_name: &std::ffi::OsStr,
+        store: Arc<dyn CredentialStore>,
     ) -> Self {
         use crate::platform::{
             app_directories::{AppDirectories, AppDirectoryEnvironment},
@@ -769,7 +771,7 @@ impl NativeFixture {
         let paths = Arc::new(
             AppPaths::from_directories(directories, 103, Arc::new(UnixSecureFilesystem)).unwrap(),
         );
-        let credentials = ObservedCredentials::new(fail_credentials);
+        let credentials = ObservedCredentials::new(fail_credentials, store);
         let direct = DirectConnections::with_credentials(
             identity(),
             Arc::new(spaceterm_client::records::PrivateRecords::new(Arc::new(
@@ -2023,7 +2025,15 @@ fn native_core_setup_refuses_unsafe_runtime_config_paths_before_spawning_ssh() {
         std::ffi::OsString::from("runtime;touch shell-witness"),
         std::ffi::OsString::from_vec(b"runtime-\xff".to_vec()),
     ] {
-        let fixture = NativeFixture::with_runtime_name("unsafe-config", None, true, &runtime);
+        // Setup refuses before any credential use, so the account's Secret Service or Keychain
+        // is not needed.
+        let fixture = NativeFixture::with_runtime_name(
+            "unsafe-config",
+            None,
+            true,
+            &runtime,
+            Arc::new(spaceterm_core::native_client::credentials::Unavailable),
+        );
         let backend = fixture.backend_with_home(
             Arc::new(crate::platform::unix_ssh_process::UnixSshProcessAdapter),
             fixture.root.clone(),

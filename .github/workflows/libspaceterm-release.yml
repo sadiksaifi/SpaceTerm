@@ -1,0 +1,140 @@
+name: Release libspaceterm
+
+# Dispatch on main. The run validates the candidate and, only with publish on, pushes the
+# annotated libspaceterm tag that mobile apps pin. Off, it validates and pushes nothing.
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Stable libspaceterm version without v
+        required: true
+        type: string
+      publish:
+        description: Push the annotated libspaceterm tag after every check passes. Off, the run only validates.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: libspaceterm-release
+  cancel-in-progress: false
+
+cache-mode: none
+
+env:
+  MISE_TASK_RUN_AUTO_INSTALL: 'false'
+  MISE_LOCKED: 'true'
+  LIBSPACETERM_VERSION: ${{ inputs.version }}
+  # Every job writes the candidate tag with the identity of the published one.
+  GIT_COMMITTER_NAME: SpaceTerm releases
+  GIT_COMMITTER_EMAIL: releases@spaceterm.peblon.com
+
+jobs:
+  policy:
+    name: Check the version against the release policy
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: python node npm:tagsmith
+          version: 2026.10.4
+          cache: false
+      - name: Check both release targets and the libspaceterm tag
+        run: |
+          mise run release:targets
+          mise run test:tools tests.test_release_plan.TagPolicyTests
+          mise run libspaceterm:preview "$LIBSPACETERM_VERSION"
+
+  test:
+    name: Test the libspaceterm crates
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: python rust zig
+          version: 2026.10.4
+          cache: false
+      - name: Test the three crates
+        run: mise run libspaceterm:test
+
+  external-consumer:
+    name: Build external consumer (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-26
+            target: aarch64-apple-ios
+          - runner: ubuntu-26.04
+            target: aarch64-linux-android
+    env:
+      RUST_TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: python rust node npm:tagsmith
+          version: 2026.10.4
+          cache: false
+      - name: Install Rust target
+        run: rustup target add "$RUST_TARGET"
+      - name: Locate iOS SDK
+        if: matrix.target == 'aarch64-apple-ios'
+        run: xcrun --sdk iphoneos --show-sdk-path
+      - name: Set up Android compiler
+        if: matrix.target == 'aarch64-linux-android'
+        run: |
+          ndk_bin="$ANDROID_HOME/ndk/30.0.16248370/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          clang="$ndk_bin/aarch64-linux-android21-clang"
+          "$clang" --version
+          {
+            printf 'CC_aarch64_linux_android=%s\n' "$clang"
+            printf 'AR_aarch64_linux_android=%s\n' "$ndk_bin/llvm-ar"
+            printf 'CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER=%s\n' "$clang"
+          } >> "$GITHUB_ENV"
+      # The candidate tag exists only in this checkout. Cargo resolves the crates from it as a
+      # mobile app resolves the published tag.
+      - name: Build the crates from the candidate tag
+        run: |
+          tag="libspaceterm@v$LIBSPACETERM_VERSION"
+          mise run libspaceterm:tag "$LIBSPACETERM_VERSION"
+          mise run check:mobile-consumer "$RUST_TARGET" "$tag"
+
+  tag:
+    name: Push the libspaceterm tag
+    needs: [policy, test, external-consumer]
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # This job runs only Tagsmith. Its checkout keeps the token so Tagsmith can push the tag.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: true
+      - uses: jdx/mise-action@v5
+        with:
+          install_args: python node npm:tagsmith
+          version: 2026.10.4
+          cache: false
+      - name: Create and push the annotated tag
+        run: mise run libspaceterm:tag "$LIBSPACETERM_VERSION" --push

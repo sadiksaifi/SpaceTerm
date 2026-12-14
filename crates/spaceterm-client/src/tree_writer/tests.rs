@@ -29,11 +29,30 @@ impl Scratch {
 impl Drop for Scratch {
     fn drop(&mut self) {
         // A test may leave a directory without write permission.
-        let _ = std::process::Command::new("chmod")
-            .args(["-R", "u+rwx"])
-            .arg(&self.0)
-            .status();
+        allow_owner(&self.0);
         let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Gives the owner every permission on `path` and on everything below it, without following
+/// links. It runs in this process: a spawned child holds a copy of every descriptor until it
+/// executes, and so for that moment the lock of another test's temporary file, which that test
+/// may be about to take again.
+fn allow_owner(path: &std::path::Path) {
+    let Ok(metadata) = path.symlink_metadata() else {
+        return;
+    };
+    if metadata.file_type().is_symlink() {
+        return;
+    }
+    let mode = metadata.permissions().mode() | 0o700;
+    let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode));
+    if metadata.is_dir()
+        && let Ok(entries) = std::fs::read_dir(path)
+    {
+        for entry in entries.flatten() {
+            allow_owner(&entry.path());
+        }
     }
 }
 

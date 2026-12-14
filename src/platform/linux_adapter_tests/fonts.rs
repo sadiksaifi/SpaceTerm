@@ -3,9 +3,8 @@ use std::sync::Arc;
 
 #[test]
 fn linux_startup_registers_private_ui_and_terminal_faces_without_installed_fonts() {
-    let text = Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts(
-        "SpaceTerm UI",
-    ));
+    let text =
+        Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new_without_system_fonts("SpaceTerm UI"));
     let cx = gpui::TestAppContext::build_with_text_system(
         gpui::TestDispatcher::new(0),
         None,

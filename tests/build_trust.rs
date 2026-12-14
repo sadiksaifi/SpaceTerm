@@ -21,7 +21,10 @@ fn inherited_environment_cannot_replace_tracked_core_or_desktop_trust() {
     for directory in ["build", "src", "packaging", "crates/spaceterm-protocol/src"] {
         fs::create_dir_all(fixture.0.join(directory)).unwrap();
     }
+    // The workspace's lock keeps the fixture on the versions the offline cache holds. Without it
+    // Cargo resolves afresh and refuses a locked version that was yanked since.
     for path in [
+        "Cargo.lock",
         "build.rs",
         "build/identity.rs",
         "build/release_notes.rs",

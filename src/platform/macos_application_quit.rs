@@ -447,8 +447,8 @@ pub(in crate::platform) mod tests {
     use objc2::ClassType;
 
     use super::super::macos_alert::testing::{
-        Answering, RECORDED_ACTIVATION, answer_inside_modal_loop, expected_keys, laid_out, press,
-        settle_pending_checks,
+        Answering, RECORDED_ACTIVATION, answer_inside_modal_loop, expected_keys, initial_focus,
+        laid_out, press, settle_pending_checks, under_keyboard_navigation,
     };
     use super::*;
 
@@ -536,6 +536,9 @@ pub(in crate::platform) mod tests {
                 unsafe { host.setReleasedWhenClosed(false) };
                 let prompt = quit_prompt_fixture(buttons);
                 let alert = quit_alert(&prompt, mtm);
+                assert_eq!(initial_focus(&alert), Some(focused));
+                let (focused, expected) =
+                    under_keyboard_navigation(mtm, focused, answering, expected);
                 assert_eq!(alert.informativeText().to_string(), prompt.detail);
                 host.orderFront(None);
                 host.makeKeyWindow();
@@ -549,7 +552,7 @@ pub(in crate::platform) mod tests {
                 );
                 // Space presses the focused button, and only in the key window.
                 assert!(sheet.isKeyWindow(), "the sheet takes the keyboard");
-                assert_eq!(laid_out(&alert), (expected_keys(keys), Some(focused)));
+                assert_eq!(laid_out(&alert), (expected_keys(keys), focused));
 
                 match answering {
                     // SAFETY: The button is live on the main thread, and a nil sender is allowed.
@@ -660,6 +663,9 @@ pub(in crate::platform) mod tests {
             let endings = answers.iter().copied().chain([(Answering::Stop, None)]);
             for (answering, expected) in endings {
                 let alert = quit_alert(&quit_prompt_fixture(buttons), mtm);
+                assert_eq!(initial_focus(&alert), Some(focused));
+                let (focused, expected) =
+                    under_keyboard_navigation(mtm, focused, answering, expected);
                 alert.window().setAlphaValue(0.0);
                 let mut answers = None;
                 let asking = answer_inside_modal_loop(&alert, answering, || {
@@ -682,7 +688,7 @@ pub(in crate::platform) mod tests {
                 assert_eq!(asking.policy, policy, "asking keeps the activation policy");
                 assert_eq!(
                     asking.laid_out,
-                    (expected_keys(keys), Some(focused)),
+                    (expected_keys(keys), focused),
                     "{buttons:?} binds its keys inside its modal loop"
                 );
                 assert_eq!(

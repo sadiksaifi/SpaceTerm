@@ -2,6 +2,6 @@
 self-hosted-runner:
   labels: [ubuntu-26.04]
 paths:
-  .github/workflows/release.yml:
+  .github/workflows/*.yml:
     ignore:
       - 'unexpected key "cache-mode" for "(workflow|job)" section'

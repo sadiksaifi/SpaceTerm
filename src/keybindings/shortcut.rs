@@ -187,8 +187,7 @@ mod tests {
         let shortcut = Shortcut::parse("CMD-Shift-ALT-CTRL-K").unwrap();
         assert_eq!(shortcut.to_string(), "ctrl-alt-shift-cmd-k");
         assert_eq!(
-            Keystroke::parse_with_os(&shortcut.to_string(), PARSING_HOST)
-                .unwrap(),
+            Keystroke::parse_with_os(&shortcut.to_string(), PARSING_HOST).unwrap(),
             shortcut.to_keystroke()
         );
         let mut keystroke = shortcut.to_keystroke();
@@ -231,11 +230,7 @@ mod tests {
                 .snapshot(&crate::platform::keyboard_layout::testing::UnknownLayout)
                 .unwrap();
             let shortcut = retained.resolve(&layout);
-            let native = Keystroke::parse_with_os(
-                &format!("cmd-{symbol}"),
-                PARSING_HOST,
-            )
-            .unwrap();
+            let native = Keystroke::parse_with_os(&format!("cmd-{symbol}"), PARSING_HOST).unwrap();
             assert_eq!(shortcut, Shortcut::from_keystroke(&native).unwrap());
             assert_eq!(shortcut.to_string(), format!("cmd-{symbol}"));
             let binding = cx.update(|cx| {

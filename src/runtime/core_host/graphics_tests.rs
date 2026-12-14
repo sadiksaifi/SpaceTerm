@@ -165,8 +165,12 @@ fn existing_visual_fixtures_keep_pixels_and_placements_through_the_core_adapter(
         let output = std::process::Command::new("python3")
             .args(["mise-tasks/smoke/kitty-graphics.py", scenario, "--dump"])
             .output()
-            .unwrap();
-        assert!(output.status.success());
+            .expect("python3 runs the Kitty graphics fixture script");
+        assert!(
+            output.status.success(),
+            "the {scenario} fixture script failed: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         let initial = PaneSize {
             columns: 80,
             rows: 24,

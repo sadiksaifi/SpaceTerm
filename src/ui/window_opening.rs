@@ -162,7 +162,9 @@ pub(crate) fn after_regular_windows_open(
     {
         return false;
     }
-    cx.global_mut::<RegularOpening>().waiting.push(Box::new(then));
+    cx.global_mut::<RegularOpening>()
+        .waiting
+        .push(Box::new(then));
     true
 }
 
@@ -178,7 +180,11 @@ mod tests {
     struct Root;
 
     impl Render for Root {
-        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+        fn render(
+            &mut self,
+            _: &mut Window,
+            _: &mut gpui::Context<Self>,
+        ) -> impl gpui::IntoElement {
             gpui::Empty
         }
     }
@@ -246,7 +252,10 @@ mod tests {
             cx.default_global::<Opening<Root>>().requests = 2;
             wait(cx);
             finish::<Root>(Err(WindowNotOpened), Reach::Temporary, |_, _| {}, cx);
-            assert!(seen.borrow().is_empty(), "another request may still open one");
+            assert!(
+                seen.borrow().is_empty(),
+                "another request may still open one"
+            );
             finish(Ok(window), Reach::Temporary, |_, _| {}, cx);
             assert_eq!(*seen.borrow(), [Ok(window)]);
 
@@ -298,7 +307,11 @@ mod tests {
                 *counted.borrow_mut() += 1;
             }));
             finish::<Root>(Err(WindowNotOpened), Reach::Regular, |_, _| {}, cx);
-            assert_eq!(*settled.borrow(), 0, "another regular window may still open");
+            assert_eq!(
+                *settled.borrow(),
+                0,
+                "another regular window may still open"
+            );
             finish::<Root>(Err(WindowNotOpened), Reach::Regular, |_, _| {}, cx);
             assert_eq!(*settled.borrow(), 1);
             assert!(!after_regular_windows_open(cx, |_| unreachable!()));
