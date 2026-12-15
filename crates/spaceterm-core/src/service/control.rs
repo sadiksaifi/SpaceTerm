@@ -262,6 +262,25 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_confirmation_says_each_pane_starts_a_new_shell() {
+        let restart = Wording::local(Action::Restart, true, ServiceStartup::AtLogin);
+        let computer = if cfg!(target_os = "macos") {
+            "This Mac"
+        } else {
+            "This Computer"
+        };
+        assert_eq!(
+            restart.message(),
+            format!("Restart SpaceTerm Core on {computer}?")
+        );
+        assert_eq!(
+            restart.detail(),
+            "All Terminal Sessions on it end for every client. Workspaces are kept, and each Pane \
+             starts a new shell when you use it."
+        );
+    }
+
+    #[test]
     fn an_uninstall_confirmation_says_what_is_kept_whether_or_not_the_core_runs() {
         let uninstall =
             |running, startup| Wording::local(Action::Uninstall, running, startup).detail();
