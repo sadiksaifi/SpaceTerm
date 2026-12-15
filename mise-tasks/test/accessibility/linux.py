@@ -53,6 +53,7 @@ from spaceterm_tasks.accessibility_linux import (
     require_private_runtime,
     retire_direct_child,
     source_session,
+    unexpected_failure,
     wait_until,
 )
 from spaceterm_tasks.cargo import build_executable
@@ -64,6 +65,9 @@ TASK_LIBRARY = Path(spaceterm_tasks.__file__).resolve().parents[1]
 DISPLAY_NUMBER = 94
 WAYLAND_SOCKET = "wayland-spaceterm-94"
 MARKER = "spaceterm-a11y"
+# The step the outer driver is in, so an unexpected error names where it struck. Each name is
+# fixed in this file or a backend name followed by one.
+STEP = ["start"]
 SCROLLBACK_LIMIT_ROWS = 10000
 
 
@@ -2270,11 +2274,13 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     # A fresh directory keeps stale workload signals from satisfying a later run.
     run_output = Path(tempfile.mkdtemp(prefix="run-", dir=output))
+    STEP[0] = "prepare_binary"
     binary = None if args.isolation_only else prepare_binary(args, run_output)
     core_binary = binary.parent / "spaceterm" if binary is not None else None
     backends = ("x11", "wayland") if args.backend == "both" else (args.backend,)
     status = 0
     for backend in backends:
+        STEP[0] = f"{backend}:prepare_session"
         backend_output = run_output / backend
         backend_output.mkdir()
         runtime = create_private_runtime(backend_output)
@@ -2377,6 +2383,7 @@ def main():
             command.append("--isolation-only")
         process = None
         timed_out = False
+        STEP[0] = f"{backend}:run_session"
         try:
             interruption["spawning"] = True
             try:
@@ -2396,6 +2403,10 @@ def main():
             status = 1
             timed_out = True
         finally:
+            # An error already unwinding keeps the step it struck in.
+            unwinding = sys.exception() is not None
+            if not unwinding:
+                STEP[0] = f"{backend}:clean_up_session"
             cleanup_failed = False
             try:
                 if process is not None:
@@ -2427,7 +2438,10 @@ def main():
                 report.update(passed=False, failure="private_process_cleanup_incomplete")
                 measurement.write_text(json.dumps(report, indent=2) + "\n")
             else:
+                if not unwinding:
+                    STEP[0] = f"{backend}:remove_runtime"
                 shutil.rmtree(runtime)
+        STEP[0] = f"{backend}:record_result"
         if timed_out:
             measurement = backend_output / "measurement.json"
             report = (
@@ -2484,5 +2498,5 @@ if __name__ == "__main__":
         print(f"accessibility smoke: {failure}", file=sys.stderr)
         raise SystemExit(1) from None
     except Exception as error:
-        print(f"accessibility smoke: {type(error).__name__}", file=sys.stderr)
+        print(f"accessibility smoke: {unexpected_failure(error, STEP[0])}", file=sys.stderr)
         raise SystemExit(1) from None

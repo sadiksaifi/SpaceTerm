@@ -1,5 +1,6 @@
 """Verify bounded prerequisite failures and observable accessibility readiness."""
 
+import errno
 import hashlib
 import importlib.util
 import json
@@ -24,7 +25,9 @@ from spaceterm_tasks.accessibility_linux import (
     fixture_line_offsets,
     fixture_lines,
     orca_registered,
+    private_mounts,
     require_prerequisites,
+    unexpected_failure,
 )
 
 
@@ -978,3 +981,41 @@ class Accessible(list):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnexpectedFailureTests(unittest.TestCase):
+    def test_names_the_error_code_and_step_without_its_message_or_path(self):
+        error = OSError(errno.ENOTEMPTY, "Directory not empty", "/tmp/spaceterm-a11y-private")
+
+        report = unexpected_failure(error, "wayland:remove_runtime")
+
+        self.assertEqual(report, "OSError ENOTEMPTY during wayland:remove_runtime")
+        self.assertNotIn("/tmp", report)
+        self.assertNotIn("not empty", report)
+
+    def test_names_only_the_type_of_an_error_without_a_code(self):
+        report = unexpected_failure(ValueError("terminal text"), "x11:record_result")
+
+        self.assertEqual(report, "ValueError during x11:record_result")
+
+
+class PrivateMountTests(unittest.TestCase):
+    MOUNTINFO = "\n".join(
+        [
+            "22 1 0:21 / / rw,relatime shared:1 - ext4 /dev/sda1 rw",
+            "61 30 0:52 / /run/user/110/doc rw,nosuid,nodev - fuse.portal portal rw",
+            "88 30 0:60 / /tmp/spaceterm-a11y-abc/doc rw,nosuid,nodev - fuse.portal portal rw",
+            "89 88 0:61 / /tmp/spaceterm-a11y-abc/doc/by\\040app rw - fuse.portal portal rw",
+            "90 30 0:62 / /tmp/spaceterm-a11y-abcd/doc rw - fuse.portal portal rw",
+        ]
+    )
+
+    def test_lists_only_mounts_inside_the_runtime_deepest_first(self):
+        runtime = Path("/tmp/spaceterm-a11y-abc")
+
+        mounts = private_mounts(runtime, self.MOUNTINFO)
+
+        self.assertEqual(mounts, [runtime / "doc/by app", runtime / "doc"])
+
+    def test_lists_nothing_when_the_runtime_holds_no_mount(self):
+        self.assertEqual(private_mounts(Path("/tmp/spaceterm-a11y-xyz"), self.MOUNTINFO), [])

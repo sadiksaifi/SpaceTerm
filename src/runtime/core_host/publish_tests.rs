@@ -523,6 +523,9 @@ mod wakes {
         rung_by_publication: Vec<usize>,
         /// The publication that delivered the message `await_message` last returned.
         found_in: usize,
+        /// Messages the connection wrote that no wait has looked at yet, oldest first. One
+        /// publication can carry what two waits look for, so a wait leaves the rest for the next.
+        unread: std::collections::VecDeque<CoreMessage>,
         workspace: [u8; 32],
         pane: [u8; 32],
     }
@@ -577,6 +580,7 @@ mod wakes {
                 publications: 0,
                 rung_by_publication: Vec::new(),
                 found_in: 0,
+                unread: std::collections::VecDeque::new(),
                 workspace,
                 pane,
             };
@@ -694,17 +698,15 @@ mod wakes {
         ) -> CoreMessage {
             let deadline = Instant::now() + Duration::from_secs(10);
             loop {
-                self.serve(serve, deadline);
-                let mut first = None;
-                for message in self.receive() {
-                    if first.is_none() && found(&message, &self.rows) {
-                        first = Some(message);
+                while let Some(message) = self.unread.pop_front() {
+                    if found(&message, &self.rows) {
+                        self.found_in = self.publications;
+                        return message;
                     }
                 }
-                if let Some(message) = first {
-                    self.found_in = self.publications;
-                    return message;
-                }
+                self.serve(serve, deadline);
+                let received = self.receive();
+                self.unread.extend(received);
             }
         }
 
