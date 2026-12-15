@@ -558,7 +558,7 @@ mod connection_loss_tests {
 }
 
 #[cfg(test)]
-mod setup_problem_tests {
+mod tests {
     use super::*;
     use crate::ssh::provisioning::SetupAddress;
 

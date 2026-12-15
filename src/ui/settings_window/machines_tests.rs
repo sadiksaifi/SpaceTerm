@@ -852,7 +852,11 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         let confirmation =
             ServiceConfirmation::for_action(action, true, login).expect("confirmation");
         let wording = Wording::local(control, true, login);
-        assert_eq!(confirmation.message.as_ref(), wording.message(), "{action:?}");
+        assert_eq!(
+            confirmation.message.as_ref(),
+            wording.message(),
+            "{action:?}"
+        );
         assert_eq!(confirmation.detail.as_ref(), wording.detail(), "{action:?}");
         // The menu entry ends in an ellipsis because it asks first; the confirmation does not.
         assert_eq!(
@@ -867,7 +871,11 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         ServiceConfirmation::for_action(ServiceAction::Uninstall, true, login).expect("live");
     for (confirmation, running) in [(idle, false), (live, true)] {
         let wording = Wording::local(Action::Uninstall, running, login);
-        assert_eq!(confirmation.message.as_ref(), wording.message(), "{running}");
+        assert_eq!(
+            confirmation.message.as_ref(),
+            wording.message(),
+            "{running}"
+        );
         assert_eq!(confirmation.detail.as_ref(), wording.detail(), "{running}");
     }
 }
