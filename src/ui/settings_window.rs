@@ -2498,11 +2498,6 @@ impl SettingsWindow {
         }
     }
 
-    fn reset_all_detail(&self) -> String {
-        "This can\u{2019}t be undone. Machine connections and system permissions are kept."
-            .to_owned()
-    }
-
     fn confirm_reset_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         let result = Alert::new(
@@ -2530,7 +2525,9 @@ impl SettingsWindow {
         .intent(AlertIntent::Critical)
         // Installed themes are the one thing here the reset cannot give back, so the alert says
         // so rather than leaving that to be discovered.
-        .detail(self.reset_all_detail())
+        .detail(
+            "This can\u{2019}t be undone. Machine connections and system permissions are kept.",
+        )
         .present(window, cx, move |outcome, cx| {
             if !matches!(
                 outcome,

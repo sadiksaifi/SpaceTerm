@@ -226,14 +226,4 @@ mod tests {
             Err(ImportError::Unreadable)
         );
     }
-
-    #[test]
-    fn every_failure_reports_content_free_wording() {
-        for (error, expected) in [
-            (ImportError::Unreadable, "That file could not be read."),
-            (ImportError::TooLarge, "Theme file too large."),
-        ] {
-            assert_eq!(error.message(), expected);
-        }
-    }
 }

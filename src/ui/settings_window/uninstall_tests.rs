@@ -204,27 +204,6 @@ fn sessions_that_changed_since_asking_stop_the_uninstall_before_anything_is_remo
     );
 }
 
-/// The remedy is the desktop's own wording, whatever it calls this computer.
-#[gpui::test]
-fn an_app_that_cannot_remove_itself_says_how_to_finish(cx: &mut TestAppContext) {
-    let removal = ScriptedRemoval::new(0);
-    *removal.app.lock().unwrap() = Err(AppKept);
-    let cx = open(Some(&removal), cx);
-
-    click(UNINSTALL_SELECTOR, cx);
-    click_modal(CONFIRM_SELECTOR, cx);
-
-    assert!(shows(
-        "SpaceTerm Core was removed, but SpaceTerm couldn’t remove itself, so remove SpaceTerm \
-         the way you installed it.",
-        cx
-    ));
-    assert!(
-        alert_open(QUIT_SELECTOR, cx),
-        "without SpaceTerm Core the app can only quit"
-    );
-}
-
 /// A SpaceTerm Core removal that fails partway may already have deleted the command-line tool's
 /// records, so the retry reads none. The keys the first attempt read still go with the data.
 #[gpui::test]

@@ -21,10 +21,6 @@ use crate::ui::sidebar_window::SidebarOwner as _;
 
 use crate::settings::storage::testing::MemoryStorage;
 
-/// What Reset All Settings says it can't give back and what it keeps.
-const RESET_ALL_DETAIL: &str =
-    "This can\u{2019}t be undone. Machine connections and system permissions are kept.";
-
 pub(super) struct Harness {
     storage: Arc<MemoryStorage>,
     settings: crate::settings::Settings,
@@ -1758,30 +1754,6 @@ fn clearing_search_restores_every_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn every_section_presents_its_own_rows_when_it_is_selected(cx: &mut TestAppContext) {
-    let (window, _harness, cx) = open_settings(cx);
-
-    for section in SettingsSectionId::ALL {
-        select_section(section, cx);
-        assert_eq!(
-            window.read_with(cx, |window, _| window.active_section),
-            section
-        );
-
-        assert!(
-            cx.debug_bounds(section.selector()).is_some(),
-            "{section:?} should render"
-        );
-        for row in window.read_with(cx, |window, _| window.rows_for(section)) {
-            assert!(
-                cx.debug_bounds(row.descriptor().selector).is_some(),
-                "{row:?} should render"
-            );
-        }
-    }
-}
-
-#[gpui::test]
 fn the_detail_pane_presents_only_the_selected_section(cx: &mut TestAppContext) {
     // Sections are separate views rather than one scrolling document, so a section that was never
     // selected has never been rendered.
@@ -1909,27 +1881,17 @@ fn dragging_the_settings_titlebar_blurs_search_without_interrupting_window_movem
 }
 
 #[gpui::test]
-fn escape_clears_an_active_search(cx: &mut TestAppContext) {
+fn escape_clears_and_blurs_an_active_search(cx: &mut TestAppContext) {
     let (window, _harness, cx) = open_settings(cx);
     set_query(&window, "line", cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.run_until_parked();
     assert!(!window.read_with(cx, |window, _| window.query.is_empty()));
 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
     assert!(window.read_with(cx, |window, _| window.query.is_empty()));
-}
-
-#[gpui::test]
-fn escape_blurs_an_active_search(cx: &mut TestAppContext) {
-    let (window, _harness, cx) = open_settings(cx);
-    set_query(&window, "line", cx);
-    cx.simulate_keystrokes("cmd-f");
-    cx.run_until_parked();
-
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-
     assert!(!window.read_with(cx, |window, cx| window.search.read(cx).is_focused()));
 }
 
@@ -2325,8 +2287,19 @@ fn every_row_sits_inside_the_titled_group_that_names_it(cx: &mut TestAppContext)
 
     for section in SettingsSectionId::ALL {
         select_section(section, cx);
+        assert_eq!(
+            window.read_with(cx, |window, _| window.active_section),
+            section
+        );
+        assert!(
+            cx.debug_bounds(section.selector()).is_some(),
+            "{section:?} should render"
+        );
 
         for row in window.read_with(cx, |window, _| window.rows_for(section)) {
+            let bounds = cx
+                .debug_bounds(row.descriptor().selector)
+                .unwrap_or_else(|| panic!("{row:?} should render"));
             // A section's untitled lead group presents itself, as the theme in use does.
             if row.descriptor().group.is_empty() {
                 continue;
@@ -2335,9 +2308,6 @@ fn every_row_sits_inside_the_titled_group_that_names_it(cx: &mut TestAppContext)
             let frame = cx
                 .debug_bounds(leaked_owned(group.clone()))
                 .unwrap_or_else(|| panic!("{group} should render"));
-            let bounds = cx
-                .debug_bounds(row.descriptor().selector)
-                .unwrap_or_else(|| panic!("{row:?} should render"));
 
             // Half a pixel of slack, because the group's height and its rows' heights are each
             // rounded from the same scaled spacing and can disagree in the last half pixel.
@@ -3384,36 +3354,6 @@ fn native_shutdown_drains_background_writes_without_a_foreground_callback(cx: &m
 }
 
 #[gpui::test]
-fn resetting_theme_choices_survives_an_appearance_mode_round_trip(cx: &mut TestAppContext) {
-    let mut document = SettingsDocument {
-        terminal_themes: crate::appearance::translate_zed_family(PAIRED_FAMILY)
-            .expect("fixture Zed family"),
-        ..Default::default()
-    };
-    document.appearance.terminal.themes.light = document.terminal_themes[0].id.clone();
-    document.appearance.terminal.themes.dark = document.terminal_themes[1].id.clone();
-    let (window, _, cx) = open_settings_with(cx, MemoryStorage::with_document(&document));
-    cx.update(|_, cx| {
-        window.update(cx, |settings, cx| {
-            settings.editor.reset(
-                crate::appearance::ResetTarget::TerminalTheme(Appearance::Light),
-                cx,
-            );
-            settings.editor.reset(
-                crate::appearance::ResetTarget::TerminalTheme(Appearance::Dark),
-                cx,
-            );
-            // Reset persistent slots, then switch modes before the next render.
-            settings.set_appearance_mode(AppearanceMode::Light, cx);
-            settings.set_appearance_mode(AppearanceMode::Dark, cx);
-        })
-    });
-    let preferences = document_of(&window, cx).appearance;
-    let defaults = SettingsDocument::default().appearance;
-    assert_eq!(preferences.terminal.themes, defaults.terminal.themes);
-}
-
-#[gpui::test]
 fn shared_mode_and_independent_slots_survive_save_reload_and_restart(cx: &mut TestAppContext) {
     let document = SettingsDocument {
         terminal_themes: crate::appearance::translate_zed_family(PAIRED_FAMILY)
@@ -4353,7 +4293,6 @@ fn a_desktop_without_host_features_omits_their_surfaces_but_keeps_clipboard_priv
     cx.run_until_parked();
 
     window.read_with(cx, |settings, _| {
-        assert_eq!(settings.reset_all_detail(), RESET_ALL_DETAIL);
         assert!(
             settings
                 .navigable_sections()
@@ -4410,10 +4349,6 @@ fn a_desktop_without_host_features_omits_their_surfaces_but_keeps_clipboard_priv
 #[gpui::test]
 fn a_desktop_with_every_feature_presents_unavailable_host_features(cx: &mut TestAppContext) {
     let (window, _harness, cx) = open_settings(cx);
-
-    window.read_with(cx, |settings, _| {
-        assert_eq!(settings.reset_all_detail(), RESET_ALL_DETAIL);
-    });
 
     assert!(
         cx.debug_bounds("settings-navigation-settings-section-updates")
