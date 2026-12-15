@@ -382,8 +382,10 @@ def signal_private_process(pid, started, home, runtime, kind):
 def private_mounts(runtime, mountinfo):
     """Mount points inside `runtime` that `mountinfo` lists, deepest first.
 
-    A Wayland session's document portal mounts FUSE at `$XDG_RUNTIME_DIR/doc`. Killed before it
-    unmounts, it leaves the mount behind, and removing the runtime then fails.
+    A Wayland session's document portal mounts FUSE at `$XDG_RUNTIME_DIR/doc`. When the portal
+    exits just before cleanup, the kernel is still tearing that mount down for a few
+    milliseconds, and removing the runtime meanwhile fails with EIO or ECONNABORTED. Most runs
+    find nothing left to unmount.
     """
     mounts = []
     for line in mountinfo.splitlines():
