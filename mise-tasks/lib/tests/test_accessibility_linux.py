@@ -1,5 +1,6 @@
 """Verify bounded prerequisite failures and observable accessibility readiness."""
 
+import errno
 import hashlib
 import importlib.util
 import json
@@ -25,6 +26,7 @@ from spaceterm_tasks.accessibility_linux import (
     fixture_lines,
     orca_registered,
     require_prerequisites,
+    unexpected_failure,
 )
 
 
@@ -978,3 +980,19 @@ class Accessible(list):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class UnexpectedFailureTests(unittest.TestCase):
+    def test_names_the_error_code_and_step_without_its_message_or_path(self):
+        error = OSError(errno.ENOTEMPTY, "Directory not empty", "/tmp/spaceterm-a11y-private")
+
+        report = unexpected_failure(error, "wayland:remove_runtime")
+
+        self.assertEqual(report, "OSError ENOTEMPTY during wayland:remove_runtime")
+        self.assertNotIn("/tmp", report)
+        self.assertNotIn("not empty", report)
+
+    def test_names_only_the_type_of_an_error_without_a_code(self):
+        report = unexpected_failure(ValueError("terminal text"), "x11:record_result")
+
+        self.assertEqual(report, "ValueError during x11:record_result")

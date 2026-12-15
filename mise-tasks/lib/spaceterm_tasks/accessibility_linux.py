@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -27,6 +28,17 @@ class SmokeFailure(Exception):
 def require(condition, classification):
     if not condition:
         raise SmokeFailure(classification)
+
+
+def unexpected_failure(error, step):
+    """Name an unexpected error by its type, its error code and the step it interrupted.
+
+    `step` is one of the task's fixed step names. The error's message and paths are left out.
+    """
+    name = type(error).__name__
+    if isinstance(error, OSError) and error.errno in errno.errorcode:
+        name += f" {errno.errorcode[error.errno]}"
+    return f"{name} during {step}"
 
 
 def fixture_document(text, marker):
