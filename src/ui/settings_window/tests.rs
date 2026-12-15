@@ -21,6 +21,22 @@ use crate::ui::sidebar_window::SidebarOwner as _;
 
 use crate::settings::storage::testing::MemoryStorage;
 
+/// Settings with recording platforms and no theme registry, for a test that installs its own
+/// appearance runtime first.
+pub(super) fn new_settings(
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<SettingsWindow>,
+) -> SettingsWindow {
+    SettingsWindow::new_with_capabilities(
+        Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
+        Default::default(),
+        crate::theme_registry::testing::offline(),
+        None,
+        window,
+        cx,
+    )
+}
+
 pub(super) struct Harness {
     storage: Arc<MemoryStorage>,
     settings: crate::settings::Settings,
@@ -4311,7 +4327,7 @@ fn a_desktop_without_host_features_omits_their_surfaces_but_keeps_clipboard_priv
             ]);
         cx.set_global(presentation);
     });
-    let (window, cx) = cx.add_window_view(SettingsWindow::new);
+    let (window, cx) = cx.add_window_view(new_settings);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
 

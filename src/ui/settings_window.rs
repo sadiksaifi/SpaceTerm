@@ -71,8 +71,6 @@ use crate::appearance::{
 use crate::desktop_profile::HostFeature;
 use crate::platform::capture_access::{CaptureAccess, CaptureDevice};
 use crate::platform::permission_access::{PermissionAccess, SystemPermission};
-#[cfg(test)]
-use crate::platform::window_movement::RecordingOperatingSystemWindowDragPlatform;
 use crate::platform::window_movement::{OperatingSystemWindowDragPlatform, WindowMovementFactory};
 use crate::settings::SettingsDocument;
 use crate::theme_registry::ZedThemeRegistry;
@@ -622,18 +620,6 @@ enum RowReset {
 }
 
 impl SettingsWindow {
-    #[cfg(test)]
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_capabilities(
-            Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            PermissionCapabilities::default(),
-            crate::theme_registry::testing::offline(),
-            None,
-            window,
-            cx,
-        )
-    }
-
     fn new_with_capabilities(
         operating_system_window_drag_platform: Rc<dyn OperatingSystemWindowDragPlatform>,
         permissions: PermissionCapabilities,
