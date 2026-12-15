@@ -8,7 +8,7 @@ use gpui::{AnyElement, App, Context, SharedString, Text};
 use spaceterm_ui::{Switch, ToggleSize};
 
 use super::{SettingsRowId, SettingsWindow};
-use crate::repository_status::{GitHubCliStatus, GitToolStatus, ToolVersion};
+use crate::repository_status::{GitHubCliStatus, GitToolStatus, MINIMUM_GIT_VERSION, ToolVersion};
 use crate::settings::git::GitPreferences;
 use crate::ui::appearance::{ChromeAppearance, gpui_color};
 use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
@@ -68,7 +68,7 @@ pub(super) fn git_presentation(status: GitToolStatus) -> ToolPresentation {
             Some(version),
             "Too old",
             "settings-git-tool-state-too-old",
-            "Requires Git 2.15 or later.",
+            too_old_explanation(),
         ),
         GitToolStatus::NotFound => (
             None,
@@ -83,6 +83,17 @@ pub(super) fn git_presentation(status: GitToolStatus) -> ToolPresentation {
         state_selector,
         explanation,
     }
+}
+
+/// Names the oldest Git that SpaceTerm runs, so the requirement follows the threshold it enforces.
+fn too_old_explanation() -> &'static str {
+    static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    TEXT.get_or_init(|| {
+        format!(
+            "Requires Git {}.{} or later.",
+            MINIMUM_GIT_VERSION.major, MINIMUM_GIT_VERSION.minor
+        )
+    })
 }
 
 /// The GitHub CLI on this computer, which holds the GitHub login Pull Requests use.
@@ -253,7 +264,6 @@ fn set(row: SettingsRowId, preferences: &mut GitPreferences, value: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::repository_status::MINIMUM_GIT_VERSION;
 
     #[test]
     fn the_machines_git_shows_its_version_beside_whether_it_is_usable() {
@@ -286,14 +296,6 @@ mod tests {
         assert_eq!(
             (presentation.state, presentation.explanation),
             ("Not signed in", "Run \u{201C}gh auth login\u{201D}.")
-        );
-    }
-
-    #[test]
-    fn the_minimum_git_version_matches_the_explanation() {
-        assert_eq!(
-            (MINIMUM_GIT_VERSION.major, MINIMUM_GIT_VERSION.minor),
-            (2, 15)
         );
     }
 }
