@@ -556,3 +556,123 @@ mod connection_loss_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod setup_problem_tests {
+    use super::*;
+    use crate::ssh::provisioning::SetupAddress;
+
+    /// Each machine SpaceTerm Core can't run on is refused in one sentence that names it. Only a
+    /// missing login session or a declined linger can change while the sheet is open, so only they
+    /// offer Try Again.
+    #[test]
+    fn each_refused_machine_reads_as_one_sentence() {
+        let cases = [
+            (
+                SetupRefusal::IntelMac,
+                "penguin is an Intel Mac, and SpaceTerm Core supports only Apple silicon.",
+                false,
+            ),
+            (
+                SetupRefusal::ArmLinux,
+                "penguin runs Linux on ARM, which SpaceTerm Core doesn\u{2019}t support.",
+                false,
+            ),
+            (
+                SetupRefusal::GlibcTooOld {
+                    found: Some((2, 31)),
+                },
+                "penguin has glibc 2.31, and SpaceTerm Core needs glibc 2.35 or later.",
+                false,
+            ),
+            (
+                SetupRefusal::GlibcTooOld { found: None },
+                "penguin has no glibc, and SpaceTerm Core needs glibc 2.35 or later.",
+                false,
+            ),
+            (
+                SetupRefusal::MacosTooOld {
+                    found: Some((15, 6)),
+                },
+                "penguin runs macOS 15.6, and SpaceTerm Core needs macOS 26 or later.",
+                false,
+            ),
+            (
+                SetupRefusal::MacosTooOld { found: None },
+                "SpaceTerm Core needs macOS 26 or later on penguin.",
+                false,
+            ),
+            (
+                SetupRefusal::OtherSystem,
+                "penguin runs an operating system that SpaceTerm Core doesn\u{2019}t support.",
+                false,
+            ),
+            (
+                SetupRefusal::RootAccount,
+                "SpaceTerm Core can\u{2019}t run as root, so sign in to penguin with a regular account.",
+                false,
+            ),
+            (
+                SetupRefusal::NoUserManager,
+                "penguin has no systemd user manager, which SpaceTerm Core needs.",
+                false,
+            ),
+            (
+                SetupRefusal::NobodyLoggedIn { filevault: false },
+                "penguin has nobody logged in, so turn on automatic login on penguin and try again.",
+                true,
+            ),
+            (
+                SetupRefusal::NobodyLoggedIn { filevault: true },
+                "penguin needs someone logged in before SpaceTerm Core can run there.",
+                true,
+            ),
+            (
+                SetupRefusal::LingerDeclined,
+                "Setup stopped because penguin must let SpaceTerm Core keep running after you log out.",
+                true,
+            ),
+        ];
+        for (refusal, sentence, retry) in cases {
+            let presented = problem(&SetupFailure::Unsupported(refusal), "penguin");
+            assert_eq!(presented.explanation.as_ref(), sentence, "{refusal:?}");
+            assert_eq!(presented.retry, retry, "{refusal:?}");
+        }
+    }
+
+    /// A firewall is named only with evidence that SSH reached the address and the port stayed
+    /// closed; otherwise the address itself is what to check.
+    #[test]
+    fn an_unreachable_machine_blames_a_firewall_only_with_evidence() {
+        let unreachable = |blocked_port| {
+            problem(
+                &SetupFailure::Unreachable {
+                    address: SetupAddress::parse("10.1.2.3", 9231).unwrap(),
+                    network: NetworkAfter::Restored(RestoredAccess::Off),
+                    blocked_port,
+                },
+                "penguin",
+            )
+        };
+
+        let blocked = unreachable(Some(9231));
+        assert_eq!(
+            blocked.explanation.as_ref(),
+            "SpaceTerm reached penguin at 10.1.2.3 over SSH but not on UDP port 9231, so allow that port in penguin\u{2019}s firewall and try again."
+        );
+        assert!(blocked.retry);
+
+        let unexplained = unreachable(None);
+        assert_eq!(
+            unexplained.explanation.as_ref(),
+            "SpaceTerm can\u{2019}t reach penguin at 10.1.2.3:9231, so check the address and try again."
+        );
+        assert!(!unexplained.explanation.contains("firewall"));
+        for presented in [blocked, unexplained] {
+            assert_eq!(
+                presented.footnote.as_deref(),
+                Some("Network Access on penguin is off again.")
+            );
+        }
+    }
+}
