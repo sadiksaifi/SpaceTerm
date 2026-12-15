@@ -379,6 +379,47 @@ def signal_private_process(pid, started, home, runtime, kind):
         os.close(descriptor)
 
 
+def private_mounts(runtime, mountinfo):
+    """Mount points inside `runtime` that `mountinfo` lists, deepest first.
+
+    A Wayland session's document portal mounts FUSE at `$XDG_RUNTIME_DIR/doc`. Killed before it
+    unmounts, it leaves the mount behind, and removing the runtime then fails.
+    """
+    mounts = []
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if len(fields) < 5:
+            continue
+        # The kernel escapes space, tab, newline and backslash in mount points as octal.
+        target = Path(re.sub(r"\\([0-7]{3})", lambda code: chr(int(code[1], 8)), fields[4]))
+        if target != runtime and target.is_relative_to(runtime):
+            mounts.append(target)
+    return sorted(mounts, key=lambda target: len(target.parts), reverse=True)
+
+
+def unmount_private_mounts(runtime):
+    """Detach every mount the private session left inside `runtime`, returning how many."""
+    mounts = private_mounts(runtime, Path("/proc/self/mountinfo").read_text())
+    for mount in mounts:
+        try:
+            # Lazily, so a mount whose FUSE daemon already died detaches as well.
+            subprocess.run(
+                ["fusermount3", "-u", "-z", str(mount)],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+                timeout=10,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    require(
+        not private_mounts(runtime, Path("/proc/self/mountinfo").read_text()),
+        "private_mount_cleanup_incomplete",
+    )
+    return len(mounts)
+
+
 def create_private_runtime(output):
     runtime = Path(tempfile.mkdtemp(prefix="spaceterm-a11y-")).resolve()
     try:
@@ -498,6 +539,8 @@ def cleanup_private_processes(runtime, home, output):
             not remaining and not registered_remaining and not observed_remaining,
             "private_process_cleanup_incomplete",
         )
+        # Only once its daemons are gone can no process mount inside the runtime again.
+        proof["unmounted_private_mounts"] = unmount_private_mounts(runtime)
         proof["passed"] = True
         return proof
     finally:
