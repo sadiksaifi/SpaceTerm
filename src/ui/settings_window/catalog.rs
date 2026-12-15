@@ -301,6 +301,7 @@ impl SettingsRowDescriptor {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct SettingsRowMatch {
     pub(super) id: SettingsRowId,
+    pub(super) score: i64,
     pub(super) matched_indices: Vec<usize>,
 }
 
@@ -333,6 +334,7 @@ pub(super) fn matching_row_matches(
             }
             Some(SettingsRowMatch {
                 id: rows[row_index].id,
+                score: matched.score(),
                 matched_indices: if is_label {
                     matched.field_highlight_indices(0)
                 } else {
@@ -1553,6 +1555,17 @@ mod tests {
 
         assert_eq!(matched[0].id, SettingsRowId::TerminalLineHeight);
         assert_eq!(matched[0].matched_indices, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn non_empty_matches_are_ranked_by_descending_score() {
+        let matched = matching_row_matches("font");
+
+        assert!(
+            matched
+                .windows(2)
+                .all(|pair| pair[0].score >= pair[1].score)
+        );
     }
 
     #[test]

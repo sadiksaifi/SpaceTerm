@@ -334,6 +334,10 @@ fn control_shift_recording_accepts_and_refuses_chords_by_its_conventions(cx: &mu
             "Ctrl+Shift+U is reserved for the input method.",
         ),
         ("ctrl-insert", "Ctrl+INSERT is reserved for Copy."),
+        (
+            "shift-insert",
+            "Shift+INSERT is reserved for Paste Selection.",
+        ),
         ("ctrl-,", "Ctrl+, is reserved for Settings."),
         ("cmd-t", "Primary+T is reserved for desktop shortcuts."),
     ] {

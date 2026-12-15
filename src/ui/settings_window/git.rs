@@ -89,10 +89,17 @@ pub(super) fn git_presentation(status: GitToolStatus) -> ToolPresentation {
 fn too_old_explanation() -> &'static str {
     static TEXT: std::sync::OnceLock<String> = std::sync::OnceLock::new();
     TEXT.get_or_init(|| {
-        format!(
-            "Requires Git {}.{} or later.",
-            MINIMUM_GIT_VERSION.major, MINIMUM_GIT_VERSION.minor
-        )
+        let ToolVersion {
+            major,
+            minor,
+            patch,
+        } = MINIMUM_GIT_VERSION;
+        let version = if patch == 0 {
+            format!("{major}.{minor}")
+        } else {
+            format!("{major}.{minor}.{patch}")
+        };
+        format!("Requires Git {version} or later.")
     })
 }
 

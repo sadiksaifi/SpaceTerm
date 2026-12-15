@@ -329,9 +329,7 @@ fn core_page_layout(
 /// nothing on the page moves, dims or gains a footnote.
 /// `a_check_says_checking_only_once_it_runs_longer_than_a_second` covers a check that outlasts
 /// the progress delay.
-// The first eight scheduler seeds already finish the connection and version checks in both
-// orders; the twelve seeds after them repeated those orders at the cost of a window each.
-#[gpui::test(iterations = 8)]
+#[gpui::test(iterations = 20)]
 fn returning_to_machines_moves_nothing_while_its_checks_finish_in_any_order(
     cx: &mut TestAppContext,
 ) {
@@ -846,10 +844,16 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         assert_eq!(ServiceConfirmation::for_action(action, true, login), None);
     }
     // The wording itself is owned and checked by spaceterm_core::service::control.
-    for action in [ServiceAction::Stop, ServiceAction::Restart] {
+    use crate::machine_connection::service::control::{Action, Wording};
+    for (action, control) in [
+        (ServiceAction::Stop, Action::Stop),
+        (ServiceAction::Restart, Action::Restart),
+    ] {
         let confirmation =
             ServiceConfirmation::for_action(action, true, login).expect("confirmation");
-        assert!(confirmation.detail.contains("Terminal Sessions"), "{action:?}");
+        let wording = Wording::local(control, true, login);
+        assert_eq!(confirmation.message.as_ref(), wording.message(), "{action:?}");
+        assert_eq!(confirmation.detail.as_ref(), wording.detail(), "{action:?}");
         // The menu entry ends in an ellipsis because it asks first; the confirmation does not.
         assert_eq!(
             confirmation.confirm,
@@ -861,8 +865,14 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         ServiceConfirmation::for_action(ServiceAction::Uninstall, false, login).expect("idle");
     let live =
         ServiceConfirmation::for_action(ServiceAction::Uninstall, true, login).expect("live");
-    assert!(!idle.detail.contains("Terminal Sessions"));
-    assert!(live.detail.contains("Terminal Sessions"));
+    assert_eq!(
+        idle.detail.as_ref(),
+        Wording::local(Action::Uninstall, false, login).detail()
+    );
+    assert_eq!(
+        live.detail.as_ref(),
+        Wording::local(Action::Uninstall, true, login).detail()
+    );
 }
 
 #[gpui::test]

@@ -1276,15 +1276,16 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
             | SettingsRowId::ResetAllSettings => return None,
         })
     };
-    // Appearance Mode goes last, so the theme row resets the slot the window opened in.
+    // The background image goes last: its reset may remove the stored image that the restored
+    // document names.
     let mut rows = super::catalog::rows()
         .map(|descriptor| descriptor.id)
         .filter(|row| expected_reset(*row).is_some())
         .collect::<Vec<_>>();
-    rows.sort_by_key(|row| *row == SettingsRowId::AppearanceMode);
+    rows.sort_by_key(|row| *row == SettingsRowId::BackgroundImage);
 
-    // Every row resets in one window per theme slot. Each reset must leave every other field
-    // as the earlier resets left it.
+    // Every row resets in one window per theme slot. Before each reset every field is set back to
+    // its distinct value, so a reset that touches any other field fails.
     for slot in [Appearance::Light, Appearance::Dark] {
         let store = Arc::new(crate::background_image::testing::store().0);
         let image = store
@@ -1303,7 +1304,7 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
         document.appearance.terminal.typography.bold_weight = 900;
         document.validate().unwrap();
         let themes = document.terminal_themes.clone();
-        let mut expected = document.appearance.clone();
+        let original = document.appearance.clone();
         let (window, harness, cx) = open_settings_with_capabilities(
             cx,
             MemoryStorage::with_document(&document),
@@ -1319,9 +1320,14 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
             .copied()
             .filter(|row| slot == Appearance::Light || *row == SettingsRowId::TerminalTheme);
         for row in slot_rows {
-            let before = expected.clone();
+            let restored = original.clone();
+            window.update(cx, |settings, cx| {
+                settings.edit(move |document| document.appearance = restored, cx)
+            });
+            settle(cx);
+            let mut expected = original.clone();
             expected_reset(row).unwrap()(&mut expected, slot);
-            assert_ne!(expected, before, "{row:?}/{slot:?} starts non-default");
+            assert_ne!(expected, original, "{row:?}/{slot:?} starts non-default");
             select_section(row.descriptor().section, cx);
             set_query(
                 &window,
@@ -1909,6 +1915,12 @@ fn dragging_the_settings_titlebar_blurs_search_without_interrupting_window_movem
 #[gpui::test]
 fn escape_clears_and_blurs_an_active_search(cx: &mut TestAppContext) {
     let (window, _harness, cx) = open_settings(cx);
+    // Escape clears a query while focus is elsewhere in the window.
+    set_query(&window, "line", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(window.read_with(cx, |window, _| window.query.is_empty()));
+
     set_query(&window, "line", cx);
     cx.simulate_keystrokes("cmd-f");
     cx.run_until_parked();
@@ -2251,11 +2263,12 @@ fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
             .alpha(crate::appearance::SurfaceRole::Base)
             > initial_alpha
     }));
-    // One step from each bound, a second step stays at the bound.
+    // One step reaches each bound, and a value between steps stops at the bound.
     set_opacity(&window, 0.05, cx);
-    for _ in 0..2 {
-        click("settings-opacity-decrease", cx);
-    }
+    click("settings-opacity-decrease", cx);
+    assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.0);
+    set_opacity(&window, 0.01, cx);
+    click("settings-opacity-decrease", cx);
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.0);
     assert!(
         window
@@ -2264,10 +2277,11 @@ fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
             .unwrap()
             .contains("0 is transparent; 1 is opaque")
     );
+    set_opacity(&window, 0.99, cx);
+    click("settings-opacity-increase", cx);
+    assert_eq!(document_of(&window, cx).appearance.window.opacity, 1.0);
     set_opacity(&window, 0.95, cx);
-    for _ in 0..2 {
-        click("settings-opacity-increase", cx);
-    }
+    click("settings-opacity-increase", cx);
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 1.0);
     assert_eq!(
         cx.update(|_, cx| appearance_runtime::current(cx).chrome.composition.effective),
@@ -3390,6 +3404,36 @@ fn native_shutdown_drains_background_writes_without_a_foreground_callback(cx: &m
         21.0
     );
     assert_eq!(harness.storage.writes(), 2);
+}
+
+#[gpui::test]
+fn resetting_theme_choices_survives_an_appearance_mode_round_trip(cx: &mut TestAppContext) {
+    let mut document = SettingsDocument {
+        terminal_themes: crate::appearance::translate_zed_family(PAIRED_FAMILY)
+            .expect("fixture Zed family"),
+        ..Default::default()
+    };
+    document.appearance.terminal.themes.light = document.terminal_themes[0].id.clone();
+    document.appearance.terminal.themes.dark = document.terminal_themes[1].id.clone();
+    let (window, _, cx) = open_settings_with(cx, MemoryStorage::with_document(&document));
+    cx.update(|_, cx| {
+        window.update(cx, |settings, cx| {
+            settings.editor.reset(
+                crate::appearance::ResetTarget::TerminalTheme(Appearance::Light),
+                cx,
+            );
+            settings.editor.reset(
+                crate::appearance::ResetTarget::TerminalTheme(Appearance::Dark),
+                cx,
+            );
+            // Reset persistent slots, then switch modes before the next render.
+            settings.set_appearance_mode(AppearanceMode::Light, cx);
+            settings.set_appearance_mode(AppearanceMode::Dark, cx);
+        })
+    });
+    let preferences = document_of(&window, cx).appearance;
+    let defaults = SettingsDocument::default().appearance;
+    assert_eq!(preferences.terminal.themes, defaults.terminal.themes);
 }
 
 #[gpui::test]
