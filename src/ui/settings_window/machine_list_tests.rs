@@ -980,14 +980,6 @@ fn reset_all_and_import_leave_machine_connections_and_machine_settings_alone(
     });
     let saved_before = machines.direct.routes();
     click("settings-navigation-settings-section-advanced", machines.cx);
-    let detail = machines
-        .window
-        .read_with(machines.cx, |settings, _| settings.reset_all_detail());
-    assert_eq!(
-        detail,
-        "This can\u{2019}t be undone. Machine connections and system permissions are kept."
-    );
-
     click("settings-reset-all", machines.cx);
     answer_alert("settings-reset-all-confirm", machines.cx);
     let mut exported = SettingsDocument::default();
@@ -1386,5 +1378,9 @@ fn a_core_running_no_terminal_session_adds_no_caption(cx: &mut TestAppContext) {
     let machines = present_local_sessions(local, cx);
     machines.cx.run_until_parked();
 
+    let tree = A11yTree::read(machines.cx);
+    // The count reads None only once the server has answered, unlike an unread "Unknown".
+    tree.node("Terminal Sessions: None");
+    assert_eq!(tree.node("End All\u{2026}")["aria"]["disabled"], true);
     assert_eq!(end_all_sessions_caption(&machines), "");
 }

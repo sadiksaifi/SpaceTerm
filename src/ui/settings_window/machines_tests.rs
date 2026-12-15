@@ -843,29 +843,21 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
     ] {
         assert_eq!(ServiceConfirmation::for_action(action, true, login), None);
     }
-    for action in [ServiceAction::Stop, ServiceAction::Restart] {
+    // The wording itself is owned and checked by spaceterm_core::service::control.
+    use crate::machine_connection::service::control::{Action, Wording};
+    for (action, control) in [
+        (ServiceAction::Stop, Action::Stop),
+        (ServiceAction::Restart, Action::Restart),
+    ] {
         let confirmation =
             ServiceConfirmation::for_action(action, true, login).expect("confirmation");
-        let core = crate::machine_connection::service::control::this_computer();
-        let question = match action {
-            ServiceAction::Stop => format!("Stop SpaceTerm Core on {core}?"),
-            ServiceAction::Restart => format!("Restart SpaceTerm Core on {core}?"),
-            _ => unreachable!(),
-        };
-        assert_eq!(confirmation.message.as_ref(), question);
-        let kept = match action {
-            ServiceAction::Stop => {
-                "Workspaces are kept, and SpaceTerm Core stays stopped until you start it again or open SpaceTerm."
-            }
-            ServiceAction::Restart => {
-                "Workspaces are kept, and each Pane starts a new shell when you use it."
-            }
-            _ => unreachable!(),
-        };
+        let wording = Wording::local(control, true, login);
         assert_eq!(
-            confirmation.detail.as_ref(),
-            format!("All Terminal Sessions on it end for every client. {kept}")
+            confirmation.message.as_ref(),
+            wording.message(),
+            "{action:?}"
         );
+        assert_eq!(confirmation.detail.as_ref(), wording.detail(), "{action:?}");
         // The menu entry ends in an ellipsis because it asks first; the confirmation does not.
         assert_eq!(
             confirmation.confirm,
@@ -877,17 +869,15 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         ServiceConfirmation::for_action(ServiceAction::Uninstall, false, login).expect("idle");
     let live =
         ServiceConfirmation::for_action(ServiceAction::Uninstall, true, login).expect("live");
-    assert!(!idle.message.contains("Terminal Sessions"));
-    assert_eq!(
-        idle.detail.as_ref(),
-        "It no longer starts when you log in. Workspaces are kept, so you can install it again \
-         later."
-    );
-    assert_eq!(
-        live.detail.as_ref(),
-        "All Terminal Sessions on it end for every client. Workspaces are kept, so you can \
-         install it again later."
-    );
+    for (confirmation, running) in [(idle, false), (live, true)] {
+        let wording = Wording::local(Action::Uninstall, running, login);
+        assert_eq!(
+            confirmation.message.as_ref(),
+            wording.message(),
+            "{running}"
+        );
+        assert_eq!(confirmation.detail.as_ref(), wording.detail(), "{running}");
+    }
 }
 
 #[gpui::test]

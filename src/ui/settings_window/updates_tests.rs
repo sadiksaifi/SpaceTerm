@@ -1008,14 +1008,17 @@ fn every_machine_is_listed_under_spaceterm_core_without_asking_any_core(cx: &mut
         ],
         cx,
     );
-    let (window, cx) = open_updates(cx);
-    let rows = window.read_with(cx, |settings, cx| settings.update_machine_rows(cx));
-    let view = cx.update(|_, cx| state::current(cx));
-    let expected: Vec<_> = [LOCAL, PENGUIN, OFFLINE]
+    let (_window, cx) = open_updates(cx);
+    let names = ["This Mac", "penguin", "build-box"];
+    let tree = A11yTree::read(cx);
+    let listed: Vec<_> = tree
+        .in_order()
         .into_iter()
-        .map(|id| view.machine_row(id).expect("every Machine has a row"))
+        .filter(|node| node["aria"]["role"] == "Label")
+        .filter_map(|node| node["aria"]["value"].as_str())
+        .filter(|value| names.contains(value))
         .collect();
-    assert_eq!(rows, expected);
+    assert_eq!(listed, names, "local first, then store order");
     for selector in [
         "settings-row-core-updates",
         "settings-row-core-update-1",

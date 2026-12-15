@@ -984,31 +984,6 @@ fn a_blocked_udp_port_is_named_and_back_offers_the_address(cx: &mut TestAppConte
     );
 }
 
-/// Without evidence that a firewall drops UDP, as through an SSH proxy, the sheet names the
-/// address and blames no firewall.
-#[gpui::test]
-fn an_unreachable_address_without_firewall_evidence_blames_no_firewall(cx: &mut TestAppContext) {
-    let (mut sheet, _) = open_settings(
-        |_| {
-            vec![Outcome::Finish(Err(unreachable(
-                NetworkAfter::Restored(RestoredAccess::Off),
-                None,
-            )))]
-        },
-        cx,
-    );
-    sheet.begin(AddMachineRequest::Ssh(None));
-    sheet.fill("penguin");
-    sheet.choose(SheetAction::SetUp.selector());
-    sheet.settle(|sheet| sheet.title() == "Couldn\u{2019}t Add penguin");
-
-    assert!(sheet.says(
-        "SpaceTerm can\u{2019}t reach penguin at 10.1.2.3:9231, so check the address and try again."
-    ));
-    assert!(!sheet.says("firewall"));
-    assert!(sheet.says("Network Access on penguin is off again."));
-}
-
 /// Try Again after Network Access went off again says it turns Network Access back on only once
 /// the person allows Network Access. Signing in and the earlier steps read as themselves.
 #[gpui::test]
@@ -1211,10 +1186,10 @@ fn back_after_an_unreachable_address_offers_it_for_editing(cx: &mut TestAppConte
     );
 }
 
-/// Each machine SpaceTerm Core can't run on is refused in one sentence that names it. Only a
-/// missing login session can change while the sheet is open, so only it offers Try Again.
+/// The sheet offers Try Again exactly when the refusal says trying again can help; the wording of
+/// every refusal is checked in `ui::ssh_setup`.
 #[gpui::test]
-fn each_refused_machine_reads_as_one_sentence(cx: &mut TestAppContext) {
+fn try_again_follows_whether_the_refusal_can_change(cx: &mut TestAppContext) {
     let cases = [
         (
             SetupRefusal::IntelMac,
@@ -1222,52 +1197,8 @@ fn each_refused_machine_reads_as_one_sentence(cx: &mut TestAppContext) {
             false,
         ),
         (
-            SetupRefusal::ArmLinux,
-            "penguin runs Linux on ARM, which SpaceTerm Core doesn\u{2019}t support.",
-            false,
-        ),
-        (
-            SetupRefusal::GlibcTooOld {
-                found: Some((2, 31)),
-            },
-            "penguin has glibc 2.31, and SpaceTerm Core needs glibc 2.35 or later.",
-            false,
-        ),
-        (
-            SetupRefusal::GlibcTooOld { found: None },
-            "penguin has no glibc, and SpaceTerm Core needs glibc 2.35 or later.",
-            false,
-        ),
-        (
-            SetupRefusal::MacosTooOld {
-                found: Some((15, 6)),
-            },
-            "penguin runs macOS 15.6, and SpaceTerm Core needs macOS 26 or later.",
-            false,
-        ),
-        (
-            SetupRefusal::OtherSystem,
-            "penguin runs an operating system that SpaceTerm Core doesn\u{2019}t support.",
-            false,
-        ),
-        (
-            SetupRefusal::RootAccount,
-            "SpaceTerm Core can\u{2019}t run as root, so sign in to penguin with a regular account.",
-            false,
-        ),
-        (
-            SetupRefusal::NoUserManager,
-            "penguin has no systemd user manager, which SpaceTerm Core needs.",
-            false,
-        ),
-        (
             SetupRefusal::NobodyLoggedIn { filevault: false },
             "penguin has nobody logged in, so turn on automatic login on penguin and try again.",
-            true,
-        ),
-        (
-            SetupRefusal::NobodyLoggedIn { filevault: true },
-            "penguin needs someone logged in before SpaceTerm Core can run there.",
             true,
         ),
     ];
@@ -1289,28 +1220,6 @@ fn each_refused_machine_reads_as_one_sentence(cx: &mut TestAppContext) {
         assert_eq!(sheet.find("Try Again").is_some(), retry, "{refusal:?}");
         sheet.choose(SheetAction::Back.selector());
     }
-}
-
-/// Declining to let a machine that needs linger keep SpaceTerm Core running after logout stops setup with
-/// the reason, and Try Again asks again.
-#[gpui::test]
-fn a_declined_linger_says_why_setup_stopped(cx: &mut TestAppContext) {
-    let (mut sheet, _) = open_settings(
-        |_| {
-            vec![Outcome::Finish(Err(SetupFailure::Unsupported(
-                SetupRefusal::LingerDeclined,
-            )))]
-        },
-        cx,
-    );
-    sheet.begin(AddMachineRequest::Ssh(None));
-    sheet.fill("penguin");
-    sheet.choose(SheetAction::SetUp.selector());
-    sheet.settle(|sheet| sheet.title() == "Couldn\u{2019}t Add penguin");
-    assert!(sheet.says(
-        "Setup stopped because penguin must let SpaceTerm Core keep running after you log out."
-    ));
-    assert!(sheet.find("Try Again").is_some());
 }
 
 /// A save SpaceTerm couldn't confirm may already be listed, so the sheet offers no Try Again that

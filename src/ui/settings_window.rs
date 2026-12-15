@@ -71,8 +71,6 @@ use crate::appearance::{
 use crate::desktop_profile::HostFeature;
 use crate::platform::capture_access::{CaptureAccess, CaptureDevice};
 use crate::platform::permission_access::{PermissionAccess, SystemPermission};
-#[cfg(test)]
-use crate::platform::window_movement::RecordingOperatingSystemWindowDragPlatform;
 use crate::platform::window_movement::{OperatingSystemWindowDragPlatform, WindowMovementFactory};
 use crate::settings::SettingsDocument;
 use crate::theme_registry::ZedThemeRegistry;
@@ -622,18 +620,6 @@ enum RowReset {
 }
 
 impl SettingsWindow {
-    #[cfg(test)]
-    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self::new_with_capabilities(
-            Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            PermissionCapabilities::default(),
-            crate::theme_registry::testing::offline(),
-            None,
-            window,
-            cx,
-        )
-    }
-
     fn new_with_capabilities(
         operating_system_window_drag_platform: Rc<dyn OperatingSystemWindowDragPlatform>,
         permissions: PermissionCapabilities,
@@ -2498,11 +2484,6 @@ impl SettingsWindow {
         }
     }
 
-    fn reset_all_detail(&self) -> String {
-        "This can\u{2019}t be undone. Machine connections and system permissions are kept."
-            .to_owned()
-    }
-
     fn confirm_reset_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let owner = cx.weak_entity();
         let result = Alert::new(
@@ -2530,7 +2511,9 @@ impl SettingsWindow {
         .intent(AlertIntent::Critical)
         // Installed themes are the one thing here the reset cannot give back, so the alert says
         // so rather than leaving that to be discovered.
-        .detail(self.reset_all_detail())
+        .detail(
+            "This can\u{2019}t be undone. Machine connections and system permissions are kept.",
+        )
         .present(window, cx, move |outcome, cx| {
             if !matches!(
                 outcome,

@@ -155,7 +155,7 @@ fn open_settings<'a>(
             .expect("appearance runtime should install");
         crate::ui::init(cx).expect("UI initialization should succeed");
     });
-    let (settings, cx) = cx.add_window_view(SettingsWindow::new);
+    let (settings, cx) = cx.add_window_view(super::tests::new_settings);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     (settings, cx)
@@ -500,7 +500,7 @@ fn a_missing_theme_selection_opens_on_the_builtin_theme(cx: &mut TestAppContext)
             .expect("appearance runtime should install");
         crate::ui::init(cx).expect("UI initialization should succeed");
     });
-    let (settings, cx) = cx.add_window_view(SettingsWindow::new);
+    let (settings, cx) = cx.add_window_view(super::tests::new_settings);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
 

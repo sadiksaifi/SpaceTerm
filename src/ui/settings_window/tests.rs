@@ -21,9 +21,21 @@ use crate::ui::sidebar_window::SidebarOwner as _;
 
 use crate::settings::storage::testing::MemoryStorage;
 
-/// What Reset All Settings says it can't give back and what it keeps.
-const RESET_ALL_DETAIL: &str =
-    "This can\u{2019}t be undone. Machine connections and system permissions are kept.";
+/// Settings with recording platforms and no theme registry, for a test that installs its own
+/// appearance runtime first.
+pub(super) fn new_settings(
+    window: &mut gpui::Window,
+    cx: &mut gpui::Context<SettingsWindow>,
+) -> SettingsWindow {
+    SettingsWindow::new_with_capabilities(
+        Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
+        Default::default(),
+        crate::theme_registry::testing::offline(),
+        None,
+        window,
+        cx,
+    )
+}
 
 pub(super) struct Harness {
     storage: Arc<MemoryStorage>,
@@ -1187,8 +1199,8 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
     use crate::appearance::{AppearancePreferences, TerminalFontFamily, ThemeId};
     type ExpectedReset = fn(&mut AppearancePreferences, Appearance);
 
-    for row in super::catalog::rows().map(|descriptor| descriptor.id) {
-        let expected_reset: ExpectedReset = match row {
+    let expected_reset = |row: SettingsRowId| -> Option<ExpectedReset> {
+        Some(match row {
             SettingsRowId::AppearanceMode => |value, _| value.mode = AppearanceMode::default(),
             SettingsRowId::Opacity => |value, _| value.window.opacity = 0.65,
             SettingsRowId::Blur => |value, _| value.window.blur = true,
@@ -1261,45 +1273,61 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
             | SettingsRowId::ExportSettings
             | SettingsRowId::ImportSettings
             | SettingsRowId::UninstallSpaceTerm
-            | SettingsRowId::ResetAllSettings => continue,
+            | SettingsRowId::ResetAllSettings => return None,
+        })
+    };
+    // The background image goes last: its reset may remove the stored image that the restored
+    // document names.
+    let mut rows = super::catalog::rows()
+        .map(|descriptor| descriptor.id)
+        .filter(|row| expected_reset(*row).is_some())
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|row| *row == SettingsRowId::BackgroundImage);
+
+    // Every row resets in one window per theme slot. Before each reset every field is set back to
+    // its distinct value, so a reset that touches any other field fails.
+    for slot in [Appearance::Light, Appearance::Dark] {
+        let store = Arc::new(crate::background_image::testing::store().0);
+        let image = store
+            .install(crate::background_image::testing::PNG)
+            .unwrap();
+        let mut document = distinct_appearance_document();
+        let dark = crate::appearance::translate_zed_family(br##"{"name":"Reset Dark","themes":[{"name":"Reset Dark","appearance":"dark","style":{"terminal.foreground":"#abcdef"}}]}"##).unwrap();
+        document.appearance.terminal.themes.dark = dark[0].id.clone();
+        document.terminal_themes.extend(dark);
+        document.appearance.mode = slot.into();
+        document.appearance.window.background_image = Some(image);
+        document.appearance.terminal.typography.family = TerminalFontFamily::Named {
+            family: "Reset Fixture Mono".into(),
         };
-        let slots = if row == SettingsRowId::TerminalTheme {
-            &[Appearance::Light, Appearance::Dark][..]
-        } else {
-            &[Appearance::Light][..]
-        };
-        for &slot in slots {
-            let store = Arc::new(crate::background_image::testing::store().0);
-            let image = store
-                .install(crate::background_image::testing::PNG)
-                .unwrap();
-            let mut document = distinct_appearance_document();
-            let dark = crate::appearance::translate_zed_family(br##"{"name":"Reset Dark","themes":[{"name":"Reset Dark","appearance":"dark","style":{"terminal.foreground":"#abcdef"}}]}"##).unwrap();
-            document.appearance.terminal.themes.dark = dark[0].id.clone();
-            document.terminal_themes.extend(dark);
-            document.appearance.mode = slot.into();
-            document.appearance.window.background_image = Some(image);
-            document.appearance.terminal.typography.family = TerminalFontFamily::Named {
-                family: "Reset Fixture Mono".into(),
-            };
-            document.appearance.terminal.typography.regular_weight = 800;
-            document.appearance.terminal.typography.bold_weight = 900;
-            document.validate().unwrap();
-            let mut expected = document.appearance.clone();
-            expected_reset(&mut expected, slot);
-            assert_ne!(
-                expected, document.appearance,
-                "{row:?}/{slot:?} starts non-default"
-            );
-            let themes = document.terminal_themes.clone();
-            let (window, harness, cx) = open_settings_with_capabilities(
-                cx,
-                MemoryStorage::with_document(&document),
-                Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-                crate::theme_registry::testing::offline(),
-                Some(store),
-            );
-            set_window_effects(&harness, true, true, cx);
+        document.appearance.terminal.typography.regular_weight = 800;
+        document.appearance.terminal.typography.bold_weight = 900;
+        document.validate().unwrap();
+        let themes = document.terminal_themes.clone();
+        let original = document.appearance.clone();
+        let (window, harness, cx) = open_settings_with_capabilities(
+            cx,
+            MemoryStorage::with_document(&document),
+            Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
+            crate::theme_registry::testing::offline(),
+            Some(store),
+        );
+        set_window_effects(&harness, true, true, cx);
+
+        // The Dark slot differs only for the theme row.
+        let slot_rows = rows
+            .iter()
+            .copied()
+            .filter(|row| slot == Appearance::Light || *row == SettingsRowId::TerminalTheme);
+        for row in slot_rows {
+            let restored = original.clone();
+            window.update(cx, |settings, cx| {
+                settings.edit(move |document| document.appearance = restored, cx)
+            });
+            settle(cx);
+            let mut expected = original.clone();
+            expected_reset(row).unwrap()(&mut expected, slot);
+            assert_ne!(expected, original, "{row:?}/{slot:?} starts non-default");
             select_section(row.descriptor().section, cx);
             set_query(
                 &window,
@@ -1352,9 +1380,9 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
                 "{row:?}/{slot:?} persists only its field reset"
             );
             assert_eq!(saved.terminal_themes, themes);
-            cx.update(|window, _| window.remove_window());
-            cx.run_until_parked();
         }
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 }
 
@@ -1758,30 +1786,6 @@ fn clearing_search_restores_every_row(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn every_section_presents_its_own_rows_when_it_is_selected(cx: &mut TestAppContext) {
-    let (window, _harness, cx) = open_settings(cx);
-
-    for section in SettingsSectionId::ALL {
-        select_section(section, cx);
-        assert_eq!(
-            window.read_with(cx, |window, _| window.active_section),
-            section
-        );
-
-        assert!(
-            cx.debug_bounds(section.selector()).is_some(),
-            "{section:?} should render"
-        );
-        for row in window.read_with(cx, |window, _| window.rows_for(section)) {
-            assert!(
-                cx.debug_bounds(row.descriptor().selector).is_some(),
-                "{row:?} should render"
-            );
-        }
-    }
-}
-
-#[gpui::test]
 fn the_detail_pane_presents_only_the_selected_section(cx: &mut TestAppContext) {
     // Sections are separate views rather than one scrolling document, so a section that was never
     // selected has never been rendered.
@@ -1909,27 +1913,23 @@ fn dragging_the_settings_titlebar_blurs_search_without_interrupting_window_movem
 }
 
 #[gpui::test]
-fn escape_clears_an_active_search(cx: &mut TestAppContext) {
+fn escape_clears_and_blurs_an_active_search(cx: &mut TestAppContext) {
     let (window, _harness, cx) = open_settings(cx);
+    // Escape clears a query while focus is elsewhere in the window.
     set_query(&window, "line", cx);
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(window.read_with(cx, |window, _| window.query.is_empty()));
+
+    set_query(&window, "line", cx);
+    cx.simulate_keystrokes("cmd-f");
+    cx.run_until_parked();
     assert!(!window.read_with(cx, |window, _| window.query.is_empty()));
 
     cx.simulate_keystrokes("escape");
     cx.run_until_parked();
 
     assert!(window.read_with(cx, |window, _| window.query.is_empty()));
-}
-
-#[gpui::test]
-fn escape_blurs_an_active_search(cx: &mut TestAppContext) {
-    let (window, _harness, cx) = open_settings(cx);
-    set_query(&window, "line", cx);
-    cx.simulate_keystrokes("cmd-f");
-    cx.run_until_parked();
-
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-
     assert!(!window.read_with(cx, |window, cx| window.search.read(cx).is_focused()));
 }
 
@@ -1991,6 +1991,14 @@ fn cancelling_the_reset_confirmation_changes_nothing(cx: &mut TestAppContext) {
 
     select_section(SettingsSectionId::Advanced, cx);
     click("settings-reset-all", cx);
+    assert!(
+        spaceterm_ui::a11y_testing::A11yTree::read(cx)
+            .find_text(
+                "This can\u{2019}t be undone. Machine connections and system permissions are kept."
+            )
+            .is_some(),
+        "the confirmation says what Reset All keeps"
+    );
     click("modal-action-settings-reset-all-cancel", cx);
     settle(cx);
 
@@ -2231,6 +2239,16 @@ fn backdrop_guidance_identifies_full_opacity_without_claiming_a_system_override(
     }
 }
 
+fn set_opacity(window: &Entity<SettingsWindow>, opacity: f32, cx: &mut VisualTestContext) {
+    window.update(cx, |settings, cx| {
+        settings.edit(
+            move |document| document.appearance.window.opacity = opacity,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
     let (window, harness, cx) = open_settings(cx);
@@ -2253,10 +2271,19 @@ fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
             .alpha(crate::appearance::SurfaceRole::Base)
             > initial_alpha
     }));
-    for _ in 0..15 {
-        click("settings-opacity-decrease", cx);
-    }
+    click("settings-opacity-decrease", cx);
+    assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.65);
+    // One step reaches each bound, and a value between steps stops at the bound.
+    set_opacity(&window, 0.05, cx);
+    click("settings-opacity-decrease", cx);
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.0);
+    set_opacity(&window, 0.01, cx);
+    click("settings-opacity-decrease", cx);
+    assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.0);
+    // At zero, Increase still steps up.
+    click("settings-opacity-increase", cx);
+    assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.05);
+    set_opacity(&window, 0.0, cx);
     assert!(
         window
             .read_with(cx, |settings, cx| settings
@@ -2264,9 +2291,11 @@ fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
             .unwrap()
             .contains("0 is transparent; 1 is opaque")
     );
-    for _ in 0..21 {
-        click("settings-opacity-increase", cx);
-    }
+    set_opacity(&window, 0.99, cx);
+    click("settings-opacity-increase", cx);
+    assert_eq!(document_of(&window, cx).appearance.window.opacity, 1.0);
+    set_opacity(&window, 0.95, cx);
+    click("settings-opacity-increase", cx);
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 1.0);
     assert_eq!(
         cx.update(|_, cx| appearance_runtime::current(cx).chrome.composition.effective),
@@ -2325,8 +2354,19 @@ fn every_row_sits_inside_the_titled_group_that_names_it(cx: &mut TestAppContext)
 
     for section in SettingsSectionId::ALL {
         select_section(section, cx);
+        assert_eq!(
+            window.read_with(cx, |window, _| window.active_section),
+            section
+        );
+        assert!(
+            cx.debug_bounds(section.selector()).is_some(),
+            "{section:?} should render"
+        );
 
         for row in window.read_with(cx, |window, _| window.rows_for(section)) {
+            let bounds = cx
+                .debug_bounds(row.descriptor().selector)
+                .unwrap_or_else(|| panic!("{row:?} should render"));
             // A section's untitled lead group presents itself, as the theme in use does.
             if row.descriptor().group.is_empty() {
                 continue;
@@ -2335,9 +2375,6 @@ fn every_row_sits_inside_the_titled_group_that_names_it(cx: &mut TestAppContext)
             let frame = cx
                 .debug_bounds(leaked_owned(group.clone()))
                 .unwrap_or_else(|| panic!("{group} should render"));
-            let bounds = cx
-                .debug_bounds(row.descriptor().selector)
-                .unwrap_or_else(|| panic!("{row:?} should render"));
 
             // Half a pixel of slack, because the group's height and its rows' heights are each
             // rounded from the same scaled spacing and can disagree in the last half pixel.
@@ -4348,12 +4385,11 @@ fn a_desktop_without_host_features_omits_their_surfaces_but_keeps_clipboard_priv
             ]);
         cx.set_global(presentation);
     });
-    let (window, cx) = cx.add_window_view(SettingsWindow::new);
+    let (window, cx) = cx.add_window_view(new_settings);
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
 
     window.read_with(cx, |settings, _| {
-        assert_eq!(settings.reset_all_detail(), RESET_ALL_DETAIL);
         assert!(
             settings
                 .navigable_sections()
@@ -4410,10 +4446,6 @@ fn a_desktop_without_host_features_omits_their_surfaces_but_keeps_clipboard_priv
 #[gpui::test]
 fn a_desktop_with_every_feature_presents_unavailable_host_features(cx: &mut TestAppContext) {
     let (window, _harness, cx) = open_settings(cx);
-
-    window.read_with(cx, |settings, _| {
-        assert_eq!(settings.reset_all_detail(), RESET_ALL_DETAIL);
-    });
 
     assert!(
         cx.debug_bounds("settings-navigation-settings-section-updates")

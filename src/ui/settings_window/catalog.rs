@@ -1370,15 +1370,13 @@ mod tests {
 
     #[test]
     fn a_label_query_matches_only_the_relevant_rows() {
-        assert_eq!(
-            matching_rows("line height"),
-            vec![SettingsRowId::TerminalLineHeight]
-        );
-    }
-
-    #[test]
-    fn chrome_search_matches_only_appearance_mode() {
-        assert_eq!(matching_rows("chrome"), vec![SettingsRowId::AppearanceMode]);
+        for (query, expected) in [
+            ("line height", SettingsRowId::TerminalLineHeight),
+            ("terminal theme", SettingsRowId::TerminalTheme),
+            ("blur", SettingsRowId::Blur),
+        ] {
+            assert_eq!(matching_rows(query), vec![expected], "{query}");
+        }
     }
 
     #[test]
@@ -1386,14 +1384,6 @@ mod tests {
         assert_eq!(
             matching_rows("theme").into_iter().collect::<HashSet<_>>(),
             HashSet::from([SettingsRowId::TerminalTheme, SettingsRowId::InstalledThemes,])
-        );
-    }
-
-    #[test]
-    fn terminal_theme_search_reaches_the_current_theme() {
-        assert_eq!(
-            matching_rows("terminal theme"),
-            vec![SettingsRowId::TerminalTheme]
         );
     }
 
@@ -1409,24 +1399,18 @@ mod tests {
     }
 
     #[test]
-    fn blur_search_matches_only_blur() {
-        assert_eq!(matching_rows("blur"), vec![SettingsRowId::Blur]);
-    }
-
-    #[test]
-    fn interface_search_matches_only_appearance_mode() {
-        assert_eq!(
-            matching_rows("interface"),
-            vec![SettingsRowId::AppearanceMode]
-        );
-    }
-
-    #[test]
     fn a_keyword_query_reaches_a_row_whose_label_omits_the_word() {
         assert!(matching_rows("leading").contains(&SettingsRowId::TerminalLineHeight));
         assert!(matching_rows("registry").contains(&SettingsRowId::InstalledThemes));
         assert!(matching_rows("import").contains(&SettingsRowId::InstalledThemes));
         assert!(matching_rows("automatic").contains(&SettingsRowId::AppearanceMode));
+        for query in ["chrome", "interface"] {
+            assert_eq!(
+                matching_rows(query),
+                vec![SettingsRowId::AppearanceMode],
+                "{query}"
+            );
+        }
         for (query, expected) in [
             ("accessibility", SettingsRowId::AccessibilityAccess),
             ("voice", SettingsRowId::MicrophoneAccess),

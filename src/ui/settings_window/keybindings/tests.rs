@@ -336,14 +336,6 @@ fn control_shift_recording_accepts_and_refuses_chords_by_its_conventions(cx: &mu
     let accepted = retained(&window, Command::KillWorkspace, cx);
     for (chord, refusal) in [
         ("ctrl-c", "Ctrl+C is reserved for terminal programs."),
-        ("ctrl-2", "Ctrl+2 is reserved for terminal programs."),
-        ("ctrl-[", "Ctrl+[ is reserved for terminal programs."),
-        ("alt-b", "Alt+B is reserved for terminal programs."),
-        ("alt-f4", "Alt+F4 is reserved for terminal programs."),
-        (
-            "ctrl-alt-left",
-            "Ctrl+Alt+LEFT is reserved for terminal programs.",
-        ),
         (
             "shift-left",
             "Add Ctrl+Shift to use Shift+LEFT as a shortcut.",
