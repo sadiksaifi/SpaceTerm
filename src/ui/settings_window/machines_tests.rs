@@ -865,14 +865,11 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         ServiceConfirmation::for_action(ServiceAction::Uninstall, false, login).expect("idle");
     let live =
         ServiceConfirmation::for_action(ServiceAction::Uninstall, true, login).expect("live");
-    assert_eq!(
-        idle.detail.as_ref(),
-        Wording::local(Action::Uninstall, false, login).detail()
-    );
-    assert_eq!(
-        live.detail.as_ref(),
-        Wording::local(Action::Uninstall, true, login).detail()
-    );
+    for (confirmation, running) in [(idle, false), (live, true)] {
+        let wording = Wording::local(Action::Uninstall, running, login);
+        assert_eq!(confirmation.message.as_ref(), wording.message(), "{running}");
+        assert_eq!(confirmation.detail.as_ref(), wording.detail(), "{running}");
+    }
 }
 
 #[gpui::test]

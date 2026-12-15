@@ -952,6 +952,38 @@ fn unreachable(network: NetworkAfter, blocked_port: Option<u16>) -> SetupFailure
     }
 }
 
+/// With evidence that a firewall drops UDP, the sheet names the port in one sentence and says
+/// Network Access is off again. Back offers the address setup tried for editing.
+#[gpui::test]
+fn a_blocked_udp_port_is_named_and_back_offers_the_address(cx: &mut TestAppContext) {
+    let (mut sheet, _) = open_settings(
+        |_| {
+            vec![Outcome::Finish(Err(unreachable(
+                NetworkAfter::Restored(RestoredAccess::Off),
+                Some(9231),
+            )))]
+        },
+        cx,
+    );
+    sheet.begin(AddMachineRequest::Ssh(None));
+    sheet.fill("penguin");
+    sheet.choose(SheetAction::SetUp.selector());
+    sheet.settle(|sheet| sheet.title() == "Couldn\u{2019}t Add penguin");
+
+    assert!(sheet.says(
+        "SpaceTerm reached penguin at 10.1.2.3 over SSH but not on UDP port 9231, so allow that port in penguin\u{2019}s firewall and try again."
+    ));
+    assert!(sheet.says("Network Access on penguin is off again."));
+
+    sheet.choose(SheetAction::Back.selector());
+    assert_eq!(sheet.title(), "Add Machine");
+    assert_eq!(
+        sheet.typed(),
+        ("penguin".to_owned(), "10.1.2.3:9231".to_owned()),
+        "the address setup tried comes back for editing"
+    );
+}
+
 /// Try Again after Network Access went off again says it turns Network Access back on only once
 /// the person allows Network Access. Signing in and the earlier steps read as themselves.
 #[gpui::test]

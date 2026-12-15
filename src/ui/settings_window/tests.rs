@@ -1991,6 +1991,14 @@ fn cancelling_the_reset_confirmation_changes_nothing(cx: &mut TestAppContext) {
 
     select_section(SettingsSectionId::Advanced, cx);
     click("settings-reset-all", cx);
+    assert!(
+        spaceterm_ui::a11y_testing::A11yTree::read(cx)
+            .find_text(
+                "This can\u{2019}t be undone. Machine connections and system permissions are kept."
+            )
+            .is_some(),
+        "the confirmation says what Reset All keeps"
+    );
     click("modal-action-settings-reset-all-cancel", cx);
     settle(cx);
 
@@ -2263,6 +2271,8 @@ fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
             .alpha(crate::appearance::SurfaceRole::Base)
             > initial_alpha
     }));
+    click("settings-opacity-decrease", cx);
+    assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.65);
     // One step reaches each bound, and a value between steps stops at the bound.
     set_opacity(&window, 0.05, cx);
     click("settings-opacity-decrease", cx);
@@ -2270,6 +2280,10 @@ fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
     set_opacity(&window, 0.01, cx);
     click("settings-opacity-decrease", cx);
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.0);
+    // At zero, Increase still steps up.
+    click("settings-opacity-increase", cx);
+    assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.05);
+    set_opacity(&window, 0.0, cx);
     assert!(
         window
             .read_with(cx, |settings, cx| settings

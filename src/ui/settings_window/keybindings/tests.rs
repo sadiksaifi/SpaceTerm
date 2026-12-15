@@ -311,9 +311,20 @@ fn control_shift_recording_accepts_and_refuses_chords_by_its_conventions(cx: &mu
         cx,
     );
     // The profile has no defaults, so each recording only replaces the previous one.
-    // Which chords each convention leaves free is checked in keybindings::terminal_conventions;
-    // this window checks that recording follows the installed profile.
-    for chord in ["ctrl-pageup", "ctrl-shift-y"] {
+    for chord in [
+        "alt-1",
+        "ctrl-alt-1",
+        "ctrl-pageup",
+        "ctrl-=",
+        "ctrl-0",
+        "ctrl--",
+        "ctrl-f5",
+        "shift-pageup",
+        "shift-home",
+        "f9",
+        "shift-f3",
+        "ctrl-shift-y",
+    ] {
         record(&window, Command::KillWorkspace, chord, cx);
         assert_eq!(
             retained(&window, Command::KillWorkspace, cx),

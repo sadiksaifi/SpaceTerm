@@ -282,6 +282,18 @@ mod tests {
 
     #[test]
     fn an_uninstall_confirmation_says_what_is_kept_whether_or_not_the_core_runs() {
+        let computer = if cfg!(target_os = "macos") {
+            "This Mac"
+        } else {
+            "This Computer"
+        };
+        // Uninstalling asks the same question whether or not Terminal Sessions would end.
+        for running in [false, true] {
+            assert_eq!(
+                Wording::local(Action::Uninstall, running, ServiceStartup::AtLogin).message(),
+                format!("Uninstall SpaceTerm Core on {computer}?")
+            );
+        }
         let uninstall =
             |running, startup| Wording::local(Action::Uninstall, running, startup).detail();
         assert_eq!(
