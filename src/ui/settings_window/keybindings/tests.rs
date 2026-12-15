@@ -311,20 +311,9 @@ fn control_shift_recording_accepts_and_refuses_chords_by_its_conventions(cx: &mu
         cx,
     );
     // The profile has no defaults, so each recording only replaces the previous one.
-    for chord in [
-        "alt-1",
-        "ctrl-alt-1",
-        "ctrl-pageup",
-        "ctrl-=",
-        "ctrl-0",
-        "ctrl--",
-        "ctrl-f5",
-        "shift-pageup",
-        "shift-home",
-        "f9",
-        "shift-f3",
-        "ctrl-shift-y",
-    ] {
+    // Which chords each convention leaves free is checked in keybindings::terminal_conventions;
+    // this window checks that recording follows the installed profile.
+    for chord in ["ctrl-pageup", "ctrl-shift-y"] {
         record(&window, Command::KillWorkspace, chord, cx);
         assert_eq!(
             retained(&window, Command::KillWorkspace, cx),
@@ -336,14 +325,6 @@ fn control_shift_recording_accepts_and_refuses_chords_by_its_conventions(cx: &mu
     let accepted = retained(&window, Command::KillWorkspace, cx);
     for (chord, refusal) in [
         ("ctrl-c", "Ctrl+C is reserved for terminal programs."),
-        ("ctrl-2", "Ctrl+2 is reserved for terminal programs."),
-        ("ctrl-[", "Ctrl+[ is reserved for terminal programs."),
-        ("alt-b", "Alt+B is reserved for terminal programs."),
-        ("alt-f4", "Alt+F4 is reserved for terminal programs."),
-        (
-            "ctrl-alt-left",
-            "Ctrl+Alt+LEFT is reserved for terminal programs.",
-        ),
         (
             "shift-left",
             "Add Ctrl+Shift to use Shift+LEFT as a shortcut.",
@@ -353,10 +334,6 @@ fn control_shift_recording_accepts_and_refuses_chords_by_its_conventions(cx: &mu
             "Ctrl+Shift+U is reserved for the input method.",
         ),
         ("ctrl-insert", "Ctrl+INSERT is reserved for Copy."),
-        (
-            "shift-insert",
-            "Shift+INSERT is reserved for Paste Selection.",
-        ),
         ("ctrl-,", "Ctrl+, is reserved for Settings."),
         ("cmd-t", "Primary+T is reserved for desktop shortcuts."),
     ] {
