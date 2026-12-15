@@ -302,16 +302,6 @@ impl SettingsWindow {
             .into_any_element()
     }
 
-    /// Each Machine's update row, local first, then store order.
-    #[cfg(test)]
-    pub(super) fn update_machine_rows(&self, cx: &App) -> Vec<state::RowView> {
-        let view = state::current(cx);
-        listed(cx)
-            .into_iter()
-            .filter_map(|update| view.machine_row(update.machine))
-            .collect()
-    }
-
     /// The rows under `SpaceTerm Core`: one per Machine, local first, then store order, each
     /// with one status line, its update action and its menu. Never empty, so the catalog row
     /// keeps a place: with no Machine known it says so.
