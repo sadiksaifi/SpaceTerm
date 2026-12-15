@@ -329,7 +329,9 @@ fn core_page_layout(
 /// nothing on the page moves, dims or gains a footnote.
 /// `a_check_says_checking_only_once_it_runs_longer_than_a_second` covers a check that outlasts
 /// the progress delay.
-#[gpui::test(iterations = 20)]
+// The first eight scheduler seeds already finish the connection and version checks in both
+// orders; the twelve seeds after them repeated those orders at the cost of a window each.
+#[gpui::test(iterations = 8)]
 fn returning_to_machines_moves_nothing_while_its_checks_finish_in_any_order(
     cx: &mut TestAppContext,
 ) {

@@ -1183,8 +1183,8 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
     use crate::appearance::{AppearancePreferences, TerminalFontFamily, ThemeId};
     type ExpectedReset = fn(&mut AppearancePreferences, Appearance);
 
-    for row in super::catalog::rows().map(|descriptor| descriptor.id) {
-        let expected_reset: ExpectedReset = match row {
+    let expected_reset = |row: SettingsRowId| -> Option<ExpectedReset> {
+        Some(match row {
             SettingsRowId::AppearanceMode => |value, _| value.mode = AppearanceMode::default(),
             SettingsRowId::Opacity => |value, _| value.window.opacity = 0.65,
             SettingsRowId::Blur => |value, _| value.window.blur = true,
@@ -1257,45 +1257,55 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
             | SettingsRowId::ExportSettings
             | SettingsRowId::ImportSettings
             | SettingsRowId::UninstallSpaceTerm
-            | SettingsRowId::ResetAllSettings => continue,
+            | SettingsRowId::ResetAllSettings => return None,
+        })
+    };
+    // Appearance Mode goes last, so the theme row resets the slot the window opened in.
+    let mut rows = super::catalog::rows()
+        .map(|descriptor| descriptor.id)
+        .filter(|row| expected_reset(*row).is_some())
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|row| *row == SettingsRowId::AppearanceMode);
+
+    // Every row resets in one window per theme slot. Each reset must leave every other field
+    // as the earlier resets left it.
+    for slot in [Appearance::Light, Appearance::Dark] {
+        let store = Arc::new(crate::background_image::testing::store().0);
+        let image = store
+            .install(crate::background_image::testing::PNG)
+            .unwrap();
+        let mut document = distinct_appearance_document();
+        let dark = crate::appearance::translate_zed_family(br##"{"name":"Reset Dark","themes":[{"name":"Reset Dark","appearance":"dark","style":{"terminal.foreground":"#abcdef"}}]}"##).unwrap();
+        document.appearance.terminal.themes.dark = dark[0].id.clone();
+        document.terminal_themes.extend(dark);
+        document.appearance.mode = slot.into();
+        document.appearance.window.background_image = Some(image);
+        document.appearance.terminal.typography.family = TerminalFontFamily::Named {
+            family: "Reset Fixture Mono".into(),
         };
-        let slots = if row == SettingsRowId::TerminalTheme {
-            &[Appearance::Light, Appearance::Dark][..]
-        } else {
-            &[Appearance::Light][..]
-        };
-        for &slot in slots {
-            let store = Arc::new(crate::background_image::testing::store().0);
-            let image = store
-                .install(crate::background_image::testing::PNG)
-                .unwrap();
-            let mut document = distinct_appearance_document();
-            let dark = crate::appearance::translate_zed_family(br##"{"name":"Reset Dark","themes":[{"name":"Reset Dark","appearance":"dark","style":{"terminal.foreground":"#abcdef"}}]}"##).unwrap();
-            document.appearance.terminal.themes.dark = dark[0].id.clone();
-            document.terminal_themes.extend(dark);
-            document.appearance.mode = slot.into();
-            document.appearance.window.background_image = Some(image);
-            document.appearance.terminal.typography.family = TerminalFontFamily::Named {
-                family: "Reset Fixture Mono".into(),
-            };
-            document.appearance.terminal.typography.regular_weight = 800;
-            document.appearance.terminal.typography.bold_weight = 900;
-            document.validate().unwrap();
-            let mut expected = document.appearance.clone();
-            expected_reset(&mut expected, slot);
-            assert_ne!(
-                expected, document.appearance,
-                "{row:?}/{slot:?} starts non-default"
-            );
-            let themes = document.terminal_themes.clone();
-            let (window, harness, cx) = open_settings_with_capabilities(
-                cx,
-                MemoryStorage::with_document(&document),
-                Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-                crate::theme_registry::testing::offline(),
-                Some(store),
-            );
-            set_window_effects(&harness, true, true, cx);
+        document.appearance.terminal.typography.regular_weight = 800;
+        document.appearance.terminal.typography.bold_weight = 900;
+        document.validate().unwrap();
+        let themes = document.terminal_themes.clone();
+        let mut expected = document.appearance.clone();
+        let (window, harness, cx) = open_settings_with_capabilities(
+            cx,
+            MemoryStorage::with_document(&document),
+            Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
+            crate::theme_registry::testing::offline(),
+            Some(store),
+        );
+        set_window_effects(&harness, true, true, cx);
+
+        // The Dark slot differs only for the theme row.
+        let slot_rows = rows
+            .iter()
+            .copied()
+            .filter(|row| slot == Appearance::Light || *row == SettingsRowId::TerminalTheme);
+        for row in slot_rows {
+            let before = expected.clone();
+            expected_reset(row).unwrap()(&mut expected, slot);
+            assert_ne!(expected, before, "{row:?}/{slot:?} starts non-default");
             select_section(row.descriptor().section, cx);
             set_query(
                 &window,
@@ -1348,9 +1358,9 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
                 "{row:?}/{slot:?} persists only its field reset"
             );
             assert_eq!(saved.terminal_themes, themes);
-            cx.update(|window, _| window.remove_window());
-            cx.run_until_parked();
         }
+        cx.update(|window, _| window.remove_window());
+        cx.run_until_parked();
     }
 }
 
@@ -2193,6 +2203,16 @@ fn backdrop_guidance_identifies_full_opacity_without_claiming_a_system_override(
     }
 }
 
+fn set_opacity(window: &Entity<SettingsWindow>, opacity: f32, cx: &mut VisualTestContext) {
+    window.update(cx, |settings, cx| {
+        settings.edit(
+            move |document| document.appearance.window.opacity = opacity,
+            cx,
+        )
+    });
+    cx.run_until_parked();
+}
+
 #[gpui::test]
 fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
     let (window, harness, cx) = open_settings(cx);
@@ -2215,7 +2235,9 @@ fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
             .alpha(crate::appearance::SurfaceRole::Base)
             > initial_alpha
     }));
-    for _ in 0..15 {
+    // One step from each bound, a second step stays at the bound.
+    set_opacity(&window, 0.05, cx);
+    for _ in 0..2 {
         click("settings-opacity-decrease", cx);
     }
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.0);
@@ -2226,7 +2248,8 @@ fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
             .unwrap()
             .contains("0 is transparent; 1 is opaque")
     );
-    for _ in 0..21 {
+    set_opacity(&window, 0.95, cx);
+    for _ in 0..2 {
         click("settings-opacity-increase", cx);
     }
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 1.0);
