@@ -63,7 +63,8 @@ pub enum WindowState {
         session: Option<Id>,
     },
     /// The session ended, and why, as `Restored::session_ended` says it. `cause` is `None` when
-    /// this SpaceTerm Core did not see why, such as for a shell whose exit closed its Pane. Its output is never sent (ADR 0053). Work 3.4 and later only.
+    /// this SpaceTerm Core did not see why, such as for a shell whose exit closed its Pane. Its
+    /// output is never sent (ADR 0053). Work 3.4 and later only.
     EndedWithCause {
         session: Option<Id>,
         cause: Option<SessionEnd>,

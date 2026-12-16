@@ -340,7 +340,7 @@ impl CorePaneHost {
                 Ok(()) => PaneEvent::Ended,
                 Err(_) => PaneEvent::Failed,
             };
-            // An exit that closes the Pane under ADR 0053. Each bound channel receives its final
+            // This exit closed the Pane under ADR 0053. Each bound channel receives its final
             // screen once, so the ended runtime stays until the last of them has observed it.
             match &mut self.pane {
                 Some(pane) if matches!(event, PaneEvent::Ended) => {
