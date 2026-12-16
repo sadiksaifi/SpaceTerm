@@ -47,7 +47,7 @@ pub struct ShellIntegrationPlan {
 #[derive(Clone)]
 pub struct ShellIntegrationPolicy {
     /// Whether `bash` is macOS's Bash 3.2, which runs no startup file through `ENV`. SpaceTerm's
-    /// file runs as its login profile instead, and only restores PATH.
+    /// file runs as its login profile instead, then runs SpaceTerm's Bash file.
     pub legacy_bash: bool,
     pub path_list_separator: char,
     pub fallback_xdg_data_dirs: OsString,
