@@ -155,12 +155,12 @@ fn account_shell() -> Option<PathBuf> {
 /// macOS ships Bash 3.2 as `/bin/bash`. It reads `ENV` in no mode a login shell runs in, so
 /// SpaceTerm's file runs as its login profile instead.
 #[cfg(target_os = "macos")]
-fn legacy_bash(shell: &Path) -> bool {
+pub(crate) fn legacy_bash(shell: &Path) -> bool {
     shell == Path::new("/bin/bash")
 }
 
 #[cfg(target_os = "linux")]
-fn legacy_bash(_shell: &Path) -> bool {
+pub(crate) fn legacy_bash(_shell: &Path) -> bool {
     false
 }
 

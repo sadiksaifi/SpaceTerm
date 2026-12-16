@@ -47,7 +47,7 @@ pub struct ShellIntegrationPlan {
 #[derive(Clone)]
 pub struct ShellIntegrationPolicy {
     /// Whether `bash` is macOS's Bash 3.2, which runs no startup file through `ENV`. SpaceTerm's
-    /// file runs as its login profile instead, and only restores PATH.
+    /// file runs as its login profile instead, then runs SpaceTerm's Bash file.
     pub legacy_bash: bool,
     pub path_list_separator: char,
     pub fallback_xdg_data_dirs: OsString,
@@ -125,7 +125,8 @@ pub fn plan_shell_integration(
     let startup = detect_startup(shell, policy);
     let applied = match startup {
         Some(Startup::Integrated(kind)) => Some(kind),
-        _ => None,
+        Some(Startup::BashProfile) => Some(ShellKind::Bash),
+        Some(Startup::Posix) | None => None,
     };
     let status = match (mode, applied) {
         (ShellIntegrationMode::Disabled, _) => ShellIntegrationStatus::Disabled,
@@ -172,7 +173,8 @@ enum Startup {
     /// A POSIX shell that reads `ENV` after its login profile. Its file only restores PATH.
     Posix,
     /// macOS's Bash 3.2, which reads SpaceTerm's file as its login profile from a replaced
-    /// HOME. The file restores HOME, runs the person's own login profile, then restores PATH.
+    /// HOME. The file restores HOME, runs the person's own login profile, then runs SpaceTerm's
+    /// Bash file, which restores PATH and, with integration on, marks prompts.
     BashProfile,
 }
 
@@ -183,6 +185,11 @@ fn startup_plan(
     policy: &ShellIntegrationPolicy,
 ) -> Result<ShellIntegrationPlan, ShellIntegrationStatus> {
     let integration_root = resource_root.join("shell-integration");
+    if matches!(startup, Startup::BashProfile)
+        && !integration_root.join("bash/spaceterm.bash").is_file()
+    {
+        return Err(ShellIntegrationStatus::MissingResources);
+    }
     let required = match startup {
         Startup::Posix => integration_root.join("sh/spaceterm.sh"),
         Startup::BashProfile => integration_root.join("bash-login/.bash_profile"),
@@ -370,8 +377,8 @@ mod tests {
             plan.environment
                 .contains(&("XDG_DATA_DIRS".into(), expected))
         );
-        // macOS's Bash 3.2 has no integration. Its login profile restores PATH in both modes,
-        // and needs a HOME to restore.
+        // macOS's Bash 3.2 runs SpaceTerm's Bash file from its login profile, which restores
+        // PATH in both modes and needs a HOME to restore. Only integration marks its prompts.
         policy.legacy_bash = true;
         let plan = plan_shell_integration(
             Path::new("/fixture/bash"),
@@ -386,14 +393,26 @@ mod tests {
             home: Some("/Users/person".into()),
             ..ShellEnvironment::default()
         };
-        for (mode, status) in [
+        let profile: [(OsString, OsString); 2] = [
+            (
+                "HOME".into(),
+                resources
+                    .path()
+                    .join("shell-integration/bash-login")
+                    .into_os_string(),
+            ),
+            ("SPACETERM_BASH_HOME".into(), "/Users/person".into()),
+        ];
+        for (mode, status, version) in [
             (
                 ShellIntegrationMode::Automatic,
-                ShellIntegrationStatus::Unsupported,
+                ShellIntegrationStatus::Applied(ShellKind::Bash),
+                true,
             ),
             (
                 ShellIntegrationMode::Disabled,
                 ShellIntegrationStatus::Disabled,
+                false,
             ),
         ] {
             let plan = plan_shell_integration(
@@ -405,19 +424,15 @@ mod tests {
             );
             assert_eq!(plan.status, status);
             assert!(plan.arguments.is_empty());
-            assert_eq!(
-                plan.environment,
-                [
-                    (
-                        "HOME".into(),
-                        resources
-                            .path()
-                            .join("shell-integration/bash-login")
-                            .into_os_string()
-                    ),
-                    ("SPACETERM_BASH_HOME".into(), "/Users/person".into()),
-                ]
-            );
+            let mut expected = Vec::new();
+            if version {
+                expected.push((
+                    OsString::from("SPACETERM_SHELL_INTEGRATION_VERSION"),
+                    OsString::from("1"),
+                ));
+            }
+            expected.extend(profile.iter().cloned());
+            assert_eq!(plan.environment, expected);
         }
     }
 

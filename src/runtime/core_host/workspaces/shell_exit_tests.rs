@@ -1,7 +1,7 @@
 //! A shell's exit closes or keeps its Pane under ADR 0053. A kept Pane presents Session Ended to
 //! every client until someone starts a fresh Session or closes it.
 use super::*;
-use crate::runtime::core_host::tests::{Home, installed, integrated_host};
+use crate::runtime::core_host::tests::{Home, installed_shells, integrated_host};
 use crate::runtime::core_host::tests::{
     await_text, command, host, screen, size, workspace_inventory,
 };
@@ -170,10 +170,7 @@ fn await_panes(host: &mut WorkspaceHost, expected: &[Id], what: &str) {
     ignore = "starts installed shells; run mise run cli:shells:native"
 )]
 fn quitting_an_integrated_shell_after_a_failed_command_closes_its_pane() {
-    for name in ["zsh", "bash", "fish"] {
-        let Some(shell) = installed(name) else {
-            continue;
-        };
+    for (name, shell) in installed_shells(&["zsh", "bash", "fish"]) {
         let home = Home::with_short_prompts();
         let mut host = WorkspaceHost::new(integrated_host(&shell, &home));
         let (_, _, root, second) = split(&mut host);
@@ -198,14 +195,12 @@ fn quitting_an_integrated_shell_after_a_failed_command_closes_its_pane() {
     ignore = "starts installed shells; run mise run cli:shells:native"
 )]
 fn an_integrated_shell_whose_startup_file_fails_keeps_its_pane() {
-    // fish only leaves a sourced file on `exit`, so its startup file replaces the shell instead.
-    for (name, startup, contents) in [
-        ("zsh", ".zshrc", "exit 3\n"),
-        ("bash", ".bash_profile", "exit 3\n"),
-        ("fish", ".config/fish/config.fish", "exec sh -c 'exit 3'\n"),
-    ] {
-        let Some(shell) = installed(name) else {
-            continue;
+    for (name, shell) in installed_shells(&["zsh", "bash", "fish"]) {
+        // fish only leaves a sourced file on `exit`, so its startup file replaces the shell.
+        let (startup, contents) = match name {
+            "zsh" => (".zshrc", "exit 3\n"),
+            "fish" => (".config/fish/config.fish", "exec sh -c 'exit 3'\n"),
+            _ => (".bash_profile", "exit 3\n"),
         };
         let home = Home::new();
         let startup = home.0.join(startup);

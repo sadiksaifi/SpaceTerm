@@ -1023,7 +1023,7 @@ pub(super) fn keyframe(screen: &ScreenSnapshot) -> spaceterm_core::protocol::scr
 }
 
 /// Starts every shell with an empty home, so only SpaceTerm's integration and the system's
-/// startup files run.
+/// startup files run. A launch that sets HOME itself, as for macOS's Bash 3.2, keeps it.
 struct EmptyHome {
     pty: Arc<dyn NativePtyAdapterFactory>,
     home: String,
@@ -1038,8 +1038,12 @@ impl NativePtyAdapterFactory for EmptyHome {
         crate::platform::native_pty::NativePtyAdapterParts,
         crate::platform::native_pty::NativePtyAdapterConstructionFailure,
     > {
-        self.pty
-            .create(launch.with_environment_value("HOME", &self.home), size)
+        let launch = if launch.environment().iter().any(|(name, _)| name == "HOME") {
+            launch
+        } else {
+            launch.with_environment_value("HOME", &self.home)
+        };
+        self.pty.create(launch, size)
     }
 }
 
@@ -1098,6 +1102,20 @@ pub(super) fn installed(shell: &str) -> Option<std::path::PathBuf> {
     found
 }
 
+/// The installed shells, by name, that the shell exit checks start, with macOS's Bash 3.2 too.
+pub(super) fn installed_shells(names: &[&'static str]) -> Vec<(&'static str, std::path::PathBuf)> {
+    let legacy = std::path::Path::new("/bin/bash");
+    names
+        .iter()
+        .filter_map(|name| Some((*name, installed(name)?)))
+        .chain(
+            (crate::platform::launch_host::legacy_bash(legacy) && legacy.is_file())
+                .then(|| ("bash 3.2", legacy.to_path_buf())),
+        )
+        .collect()
+}
+
+/// A host whose shell runs SpaceTerm's integration as the app would, in `home`.
 pub(super) fn integrated_host(shell: &std::path::Path, home: &Home) -> CorePaneHost {
     let filesystem = local_filesystem();
     let directory = filesystem.validate_directory(&home.0).unwrap();
@@ -1110,9 +1128,12 @@ pub(super) fn integrated_host(shell: &std::path::Path, home: &Home) -> CorePaneH
             shell.into(),
             crate::platform::launch_host::resource_root(),
             ShellIntegrationMode::Automatic,
-            ShellEnvironment::default(),
+            ShellEnvironment {
+                home: Some(home.0.clone().into_os_string()),
+                ..ShellEnvironment::default()
+            },
             ShellIntegrationPolicy {
-                legacy_bash: false,
+                legacy_bash: crate::platform::launch_host::legacy_bash(shell),
                 path_list_separator: ':',
                 fallback_xdg_data_dirs: "/usr/local/share:/usr/share".into(),
             },

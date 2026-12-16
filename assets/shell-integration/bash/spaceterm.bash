@@ -32,7 +32,7 @@ if [[ -n "${SPACETERM_CLI:-}" && -n "${PATH+set}" ]]; then
     unset _spaceterm_cli_dir _spaceterm_path _spaceterm_rest _spaceterm_entry
 fi
 
-if [[ $- == *i* && "$SPACETERM_SHELL_INTEGRATION_VERSION" == 1 && -z "${_SPACETERM_INTEGRATION_LOADED:-}" ]]; then
+if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPACETERM_INTEGRATION_LOADED:-}" ]]; then
     _SPACETERM_INTEGRATION_LOADED=1
     _spaceterm_command_active=0
     # The session's Prompt Owner marks this shell's own prompt markers; only hex is accepted.
@@ -67,15 +67,31 @@ if [[ $- == *i* && "$SPACETERM_SHELL_INTEGRATION_VERSION" == 1 && -z "${_SPACETE
             }
         '
     )
+    # Bash before 4.4 has a line editor without bracketed paste. A mode a program left on, as a
+    # dropped `ssh` session can, would let a pasted command reach its prompt garbled.
+    _spaceterm_paste_off=0
+    if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+        _spaceterm_paste_off=1
+    fi
     _spaceterm_prompt() {
-        local status=$?
+        local _spaceterm_status=$?
         if (( _spaceterm_command_active )); then
-            printf '\e]133;D;%d%s\a' "$status" "$_spaceterm_owner"
+            printf '\e]133;D;%d%s\a' "$_spaceterm_status" "$_spaceterm_owner"
+        fi
+        # Before the prompt's marker, so no run is admitted while the mode is still on. ble.sh
+        # reads bracketed pastes itself and turns the mode on for the person's own pastes.
+        if (( _spaceterm_paste_off )) && [[ -z ${BLE_ATTACHED-} ]]; then
+            printf '\e[?2004l'
         fi
         printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$(_spaceterm_encode "$PWD")" "$_spaceterm_owner"
         _spaceterm_command_active=1
+        return "$_spaceterm_status"
     }
-    PROMPT_COMMAND="_spaceterm_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+    # The hook hands the command's status on to the person's own PROMPT_COMMAND. As the first
+    # command of an `&&` list, its failing status fires no ERR trap and ends no `set -e` shell.
+    PROMPT_COMMAND="_spaceterm_prompt && :${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+    # The hook's function exists only in this shell, so a nested Bash must not inherit it.
+    export -n PROMPT_COMMAND
     PS0='\[\e]133;C'"$_spaceterm_owner"'\a\]'
     PS1="${PS1}\[\e]133;B\a\]"
 fi

@@ -2,7 +2,9 @@
 //! shell with SpaceTerm shell integration; shells that are not installed are skipped.
 use super::dispatch::Served;
 use super::pane_host::decode_key;
-use super::tests::{Home, create_workspace, installed, integrated_host, size, workspace_inventory};
+use super::tests::{
+    Home, create_workspace, installed, installed_shells, integrated_host, size, workspace_inventory,
+};
 use super::*;
 use spaceterm_core::attachments::Attachment;
 use spaceterm_core::connection::outbox::Outbox;
@@ -264,15 +266,44 @@ impl Drop for Bench {
 }
 
 /// Whether this Bash enables bracketed paste by default: 5.1 or later.
-fn bash_has_bracketed_paste(shell: &std::path::Path) -> bool {
+/// The Bash at `shell` as major * 100 + minor, such as 503 for Bash 5.3.
+fn bash_version(shell: &std::path::Path) -> u32 {
     let output = std::process::Command::new(shell)
         .args(["-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))"])
         .output()
         .unwrap();
     String::from_utf8_lossy(&output.stdout)
         .trim()
-        .parse::<u32>()
-        .is_ok_and(|version| version >= 501)
+        .parse()
+        .unwrap()
+}
+
+fn bash_has_bracketed_paste(shell: &std::path::Path) -> bool {
+    bash_version(shell) >= 501
+}
+
+/// A Bash before 4.4, whose line editor has no bracketed paste, refuses a run even when a
+/// program left the terminal's bracketed paste mode on, as a dropped `ssh` session can. Its line
+/// editor would garble the pasted command.
+#[test]
+#[cfg_attr(
+    not(feature = "native-tests"),
+    ignore = "starts installed shells; run mise run cli:shells:native"
+)]
+fn a_bash_without_bracketed_paste_refuses_a_run_after_a_program_left_the_mode_on() {
+    for (name, shell) in installed_shells(&["bash"]) {
+        if bash_version(&shell) >= 404 {
+            continue;
+        }
+        let mut bench = Bench::new(&shell);
+        bench.input(vec![text("printf '\\033[?2004hLEFT%s\\n' -ON\r")]);
+        bench.await_row("LEFT-ON");
+        assert_eq!(
+            bench.run_within(1, "true", Duration::from_secs(5)),
+            RunReply::Refused(RunRefusal::NoBracketedPaste),
+            "{name}"
+        );
+    }
 }
 
 fn text(text: &str) -> InputEvent {

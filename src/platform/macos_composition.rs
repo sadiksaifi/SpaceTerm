@@ -425,8 +425,8 @@ mod tests {
                     }
                 });
                 assert_eq!(lookup(expected_key), expected.as_deref(), "{shell}");
-                // macOS's Bash 3.2 cannot run SpaceTerm's startup files, so it starts as is.
-                // Disabled integration still runs them for PATH.
+                // macOS's Bash 3.2 reaches SpaceTerm's files through a replaced HOME. This
+                // planner captured no HOME to restore, so it starts as is, unintegrated.
                 if shell == "/bin/bash" {
                     assert_eq!(launch.arguments(), [OsStr::new("-l")]);
                 }
