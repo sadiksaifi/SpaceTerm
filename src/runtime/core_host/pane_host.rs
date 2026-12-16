@@ -293,8 +293,8 @@ impl CorePaneHost {
             pane.runtime
                 .shutdown_and_wait(Duration::from_secs(5))
                 .map_err(|_| Refusal::CleanupUnresolved)?;
-            // A nonzero exit or a signal keeps the Pane and its Active Client, so every client
-            // can say why the shell ended. Its output goes with the runtime (ADR 0053).
+            // An exit that keeps the Pane under ADR 0053 keeps its Active Client too, so every
+            // client can say why the shell ended. Its output goes with the runtime.
             if let Some(end) = pane.end {
                 self.dormant = Some(DormantPane {
                     device: pane.device,
@@ -306,7 +306,7 @@ impl CorePaneHost {
                 self.pane = None;
                 return Ok(());
             }
-            // A zero exit closes the Pane even without a subscribed client. Keep its final
+            // Any other exit closes the Pane even without a subscribed client. Keep its final
             // screen until its channels receive it, but never retain it across a restart.
             self.identity = None;
         }
@@ -376,7 +376,7 @@ impl CorePaneHost {
             return Ok(());
         };
         if pane.ended {
-            // A zero exit closed the Pane; its runtime stays until its channels see the end.
+            // The exit closed the Pane; its runtime stays until its channels see the end.
             if pane.end.is_none() && !pane.bindings.is_empty() {
                 return Err(Refusal::Missing);
             }
@@ -1139,12 +1139,8 @@ impl OwnedPane {
         }
     }
 }
-/// Why a shell's exit keeps its Pane, or `None` when the exit closes it. A zero exit, or any
-/// exit after the shell drew its own prompt, is the person's own Control-D or `exit`, so the Pane
-/// closes as terminals conventionally do. Such a shell exits with its last command's status, so
-/// its code says nothing about why it ended. A nonzero code before that prompt, from a failing
-/// startup file or a shell without prompt markers, or a signal keeps the Pane, so the person
-/// learns why the shell ended. A shutdown the server asked for belongs to whatever asked for it.
+/// Why a shell's exit keeps its Pane under ADR 0053, or `None` when the exit closes it. A
+/// shutdown the server asked for belongs to whatever asked for it.
 pub(super) fn kept_exit(
     exit: &crate::terminal::session::TerminalSessionExit,
 ) -> Option<pane::SessionEnd> {

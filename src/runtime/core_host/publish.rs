@@ -292,9 +292,9 @@ impl OwnedPane {
 }
 
 impl CorePaneHost {
-    /// What the Pane holds for the channel bound to `lease`, which `device` claimed. A shell that
-    /// exited with code zero, or after its own prompt, yields its final screen once, then the Pane
-    /// retires. Any other exit keeps the Pane, which presents Session Ended instead of that screen.
+    /// What the Pane holds for the channel bound to `lease`, which `device` claimed. A shell whose
+    /// exit closes the Pane under ADR 0053 yields its final screen once, then the Pane retires.
+    /// Any other exit keeps the Pane, which presents Session Ended instead of that screen.
     pub(super) fn observe(&mut self, device: [u8; 32], lease: &Lease) -> Observed {
         let Some(pane) = &mut self.pane else {
             let event = if self.failed_directory_session == Some((*lease).into()) {

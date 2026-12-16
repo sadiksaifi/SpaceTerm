@@ -92,7 +92,7 @@ pub struct LineState {
 pub enum SessionEnd {
     /// End All Sessions ended the Session.
     EndAllSessions,
-    /// The shell exited on its own with a nonzero code. A zero exit closes the Pane instead.
+    /// The shell exited on its own with a nonzero code that kept its Pane under ADR 0053.
     Exited { code: u32 },
     /// A signal ended the shell.
     Signaled,

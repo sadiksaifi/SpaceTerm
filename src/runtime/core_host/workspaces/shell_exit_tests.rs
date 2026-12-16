@@ -1,6 +1,5 @@
-//! A shell that exits with code zero, or exits after it drew its own prompt, closes its Pane.
-//! Any other exit keeps the Pane, which every client presents as Session Ended until someone
-//! starts a fresh Session or closes it.
+//! A shell's exit closes or keeps its Pane under ADR 0053. A kept Pane presents Session Ended to
+//! every client until someone starts a fresh Session or closes it.
 use super::*;
 use crate::runtime::core_host::agent_io_tests::{Home, installed, integrated_host};
 use crate::runtime::core_host::tests::{

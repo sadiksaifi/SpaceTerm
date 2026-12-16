@@ -184,9 +184,8 @@ pub enum TerminalSessionExit {
     /// A nonzero exit code before the owning shell drew a fresh prompt of its own, or from a
     /// shell without SpaceTerm's prompt markers.
     ExitCode(u32),
-    /// A nonzero exit code after the owning shell drew a fresh prompt of its own. A shell quit
-    /// with Control-D or `exit` exits with its last command's status, so this is how it quits
-    /// after a command that failed or was interrupted.
+    /// A nonzero exit code after the owning shell drew a fresh prompt of its own, as when
+    /// Control-D or `exit` follows a command that failed (ADR 0053).
     ExitCodeAfterPrompt(u32),
     Signal(String),
     GracefulShutdown,
