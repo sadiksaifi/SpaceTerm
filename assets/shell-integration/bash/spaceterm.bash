@@ -67,6 +67,12 @@ if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPA
             }
         '
     )
+    # Bash before 4.4 has a line editor without bracketed paste. A mode a program left on, as a
+    # dropped `ssh` session can, would let a pasted command reach its prompt garbled.
+    _spaceterm_paste_off=0
+    if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
+        _spaceterm_paste_off=1
+    fi
     _spaceterm_set_status() {
         return "$1"
     }
@@ -76,6 +82,10 @@ if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPA
         local _spaceterm_status=$?
         if (( _spaceterm_command_active )); then
             printf '\e]133;D;%d%s\a' "$_spaceterm_status" "$_spaceterm_owner"
+        fi
+        # Before the prompt's marker, so no run is admitted while the mode is still on.
+        if (( _spaceterm_paste_off )); then
+            printf '\e[?2004l'
         fi
         printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$(_spaceterm_encode "$PWD")" "$_spaceterm_owner"
         _spaceterm_command_active=1

@@ -2,7 +2,9 @@
 //! shell with SpaceTerm shell integration; shells that are not installed are skipped.
 use super::dispatch::Served;
 use super::pane_host::decode_key;
-use super::tests::{Home, create_workspace, installed, integrated_host, size, workspace_inventory};
+use super::tests::{
+    Home, create_workspace, installed, installed_shells, integrated_host, size, workspace_inventory,
+};
 use super::*;
 use spaceterm_core::attachments::Attachment;
 use spaceterm_core::connection::outbox::Outbox;
@@ -273,6 +275,30 @@ fn bash_has_bracketed_paste(shell: &std::path::Path) -> bool {
         .trim()
         .parse::<u32>()
         .is_ok_and(|version| version >= 501)
+}
+
+/// A Bash whose line editor has no bracketed paste refuses a run even when a program left the
+/// terminal's bracketed paste mode on, as a dropped `ssh` session can. Its line editor would
+/// garble the pasted command.
+#[test]
+#[cfg_attr(
+    not(feature = "native-tests"),
+    ignore = "starts installed shells; run mise run cli:shells:native"
+)]
+fn a_bash_without_bracketed_paste_refuses_a_run_after_a_program_left_the_mode_on() {
+    for (name, shell) in installed_shells(&["bash"]) {
+        if bash_has_bracketed_paste(&shell) {
+            continue;
+        }
+        let mut bench = Bench::new(&shell);
+        bench.input(vec![text("printf '\\033[?2004hLEFT%s\\n' -ON\r")]);
+        bench.await_row("LEFT-ON");
+        assert_eq!(
+            bench.run_within(1, "true", Duration::from_secs(5)),
+            RunReply::Refused(RunRefusal::NoBracketedPaste),
+            "{name}"
+        );
+    }
 }
 
 fn text(text: &str) -> InputEvent {
