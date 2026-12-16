@@ -198,34 +198,49 @@ fn quitting_an_integrated_shell_after_a_failed_command_closes_its_pane() {
     ignore = "starts installed shells; run mise run cli:shells:native"
 )]
 fn an_integrated_shell_whose_startup_file_fails_keeps_its_pane() {
-    let Some(shell) = installed("zsh") else {
-        return;
-    };
-    let home = Home::new();
-    std::fs::write(home.0.join(".zshrc"), "exit 3\n").unwrap();
-    let mut host = WorkspaceHost::new(integrated_host(&shell, &home));
-    let (_, _, _, second) = split(&mut host);
-    let lease = start(&mut host, 1, second);
+    // fish only leaves a sourced file on `exit`, so its startup file replaces the shell instead.
+    for (name, startup, contents) in [
+        ("zsh", ".zshrc", "exit 3\n"),
+        ("bash", ".bash_profile", "exit 3\n"),
+        ("fish", ".config/fish/config.fish", "exec sh -c 'exit 3'\n"),
+    ] {
+        let Some(shell) = installed(name) else {
+            continue;
+        };
+        let home = Home::new();
+        let startup = home.0.join(startup);
+        std::fs::create_dir_all(startup.parent().unwrap()).unwrap();
+        std::fs::write(startup, contents).unwrap();
+        let mut host = WorkspaceHost::new(integrated_host(&shell, &home));
+        let (_, _, _, second) = split(&mut host);
+        let lease = start(&mut host, 1, second);
 
-    let deadline = Instant::now() + Duration::from_secs(20);
-    let ended = loop {
-        host.tick(Instant::now());
-        if let Err(event) = screen(&mut host, [1; 32], lease) {
-            break event;
-        }
-        assert!(Instant::now() < deadline, "the shell did not exit");
-        std::thread::sleep(Duration::from_millis(10));
-    };
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let ended = loop {
+            host.tick(Instant::now());
+            if let Err(event) = screen(&mut host, [1; 32], lease) {
+                break event;
+            }
+            assert!(Instant::now() < deadline, "{name}: the shell did not exit");
+            std::thread::sleep(Duration::from_millis(10));
+        };
 
-    assert!(matches!(ended, PaneEvent::SessionEnded));
-    assert!(matches!(
-        select(&mut host, 1, second, false),
-        Reply::Restored {
-            session_ended: Some(SessionEnd::Exited { code: 3 }),
-            ..
-        }
-    ));
-    host.shutdown().unwrap();
+        assert!(
+            matches!(ended, PaneEvent::SessionEnded),
+            "{name}: {ended:?}"
+        );
+        assert!(
+            matches!(
+                select(&mut host, 1, second, false),
+                Reply::Restored {
+                    session_ended: Some(SessionEnd::Exited { code: 3 }),
+                    ..
+                }
+            ),
+            "{name}: the Pane says the shell exited with code 3"
+        );
+        host.shutdown().unwrap();
+    }
 }
 
 #[test]
