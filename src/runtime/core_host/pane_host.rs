@@ -1139,10 +1139,12 @@ impl OwnedPane {
         }
     }
 }
-/// Why a shell's exit keeps its Pane, or `None` when the exit closes it. A zero exit is the
-/// person's own `exit`, so the Pane closes as terminals conventionally do. A nonzero code or a
-/// signal keeps the Pane, so the person learns why the shell ended. A shutdown the server asked
-/// for belongs to whatever asked for it.
+/// Why a shell's exit keeps its Pane, or `None` when the exit closes it. A zero exit, or any
+/// exit after the shell drew its own prompt, is the person's own Control-D or `exit`, so the Pane
+/// closes as terminals conventionally do. Such a shell exits with its last command's status, so
+/// its code says nothing about why it ended. A nonzero code before that prompt, from a failing
+/// startup file or a shell without prompt markers, or a signal keeps the Pane, so the person
+/// learns why the shell ended. A shutdown the server asked for belongs to whatever asked for it.
 pub(super) fn kept_exit(
     exit: &crate::terminal::session::TerminalSessionExit,
 ) -> Option<pane::SessionEnd> {
@@ -1154,6 +1156,7 @@ pub(super) fn kept_exit(
         TerminalSessionExit::Signal(_) => Some(pane::SessionEnd::Signaled),
         TerminalSessionExit::Success
         | TerminalSessionExit::ExitCode(_)
+        | TerminalSessionExit::ExitCodeAfterPrompt(_)
         | TerminalSessionExit::GracefulShutdown
         | TerminalSessionExit::ForcedShutdown => None,
     }

@@ -181,7 +181,13 @@ impl TerminalAppearanceUpdate {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TerminalSessionExit {
     Success,
+    /// A nonzero exit code before the owning shell drew a fresh prompt of its own, or from a
+    /// shell without SpaceTerm's prompt markers.
     ExitCode(u32),
+    /// A nonzero exit code after the owning shell drew a fresh prompt of its own. A shell quit
+    /// with Control-D or `exit` exits with its last command's status, so this is how it quits
+    /// after a command that failed or was interrupted.
+    ExitCodeAfterPrompt(u32),
     Signal(String),
     GracefulShutdown,
     ForcedShutdown,
@@ -191,7 +197,9 @@ impl fmt::Display for TerminalSessionExit {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Success => formatter.write_str("Shell exited successfully"),
-            Self::ExitCode(code) => write!(formatter, "Shell exited with code {code}"),
+            Self::ExitCode(code) | Self::ExitCodeAfterPrompt(code) => {
+                write!(formatter, "Shell exited with code {code}")
+            }
             Self::Signal(signal) => write!(formatter, "Shell exited after signal {signal}"),
             Self::GracefulShutdown => formatter.write_str("Shell shut down"),
             Self::ForcedShutdown => formatter.write_str("Shell shutdown forced"),
@@ -2166,6 +2174,7 @@ impl TerminalWorker {
         let event = classify_reader_stop(
             read_error,
             self.native_pty.wait_for_exit(FINAL_CHILD_WAIT_TIMEOUT),
+            self.emulator.prompt_progress().fresh > 0,
         );
         // A preview reply waiting to be written must not send the last screen as live.
         self.events.ending(Some(&event));
@@ -2845,12 +2854,19 @@ impl TerminalWorker {
     }
 }
 
+/// `prompted` says whether the owning shell drew a fresh prompt of its own before it stopped.
 fn classify_reader_stop(
     read_error: Option<crate::platform::native_pty::NativePtyReadFailure>,
     wait_result: Result<NativePtyExit, NativePtyWaitFailure>,
+    prompted: bool,
 ) -> TerminalSessionEvent {
     match (read_error, wait_result) {
-        (None, Ok(exit)) => TerminalSessionEvent::Exited(classify_native_pty_exit(exit)),
+        (None, Ok(exit)) => TerminalSessionEvent::Exited(match classify_native_pty_exit(exit) {
+            TerminalSessionExit::ExitCode(code) if prompted => {
+                TerminalSessionExit::ExitCodeAfterPrompt(code)
+            }
+            exit => exit,
+        }),
         (Some(read_error), Ok(exit)) => {
             TerminalSessionEvent::Failed(TerminalSessionFailure::PtyRead {
                 read_error: read_error.to_string(),

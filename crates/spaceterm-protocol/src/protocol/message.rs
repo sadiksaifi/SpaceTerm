@@ -195,11 +195,12 @@ pub struct PaneMessage {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub enum PaneEvent {
-    /// The shell exited with code zero, which closed its Pane. The channel is closed.
+    /// The shell exited with code zero, or after it drew its own prompt, which closed its Pane.
+    /// The channel is closed.
     Ended,
     /// The Terminal Session ended and its Pane stays: End All Sessions ended it, or its shell
-    /// exited with a nonzero code or after a signal. The channel is closed, and a new claim says
-    /// why.
+    /// exited with a nonzero code before its own prompt or after a signal. The channel is closed,
+    /// and a new claim says why.
     SessionEnded,
     /// The Terminal Session failed. The channel is closed.
     Failed,

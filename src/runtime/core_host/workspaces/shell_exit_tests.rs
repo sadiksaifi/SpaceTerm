@@ -1,6 +1,8 @@
-//! A shell that exits with code zero closes its Pane. Any other exit keeps the Pane, which every
-//! client presents as Session Ended until someone starts a fresh Session or closes it.
+//! A shell that exits with code zero, or exits after it drew its own prompt, closes its Pane.
+//! Any other exit keeps the Pane, which every client presents as Session Ended until someone
+//! starts a fresh Session or closes it.
 use super::*;
+use crate::runtime::core_host::agent_io_tests::{Home, installed, integrated_host};
 use crate::runtime::core_host::tests::{
     await_text, command, host, screen, size, workspace_inventory,
 };
@@ -148,6 +150,82 @@ fn a_nonzero_exit_keeps_the_last_pane_and_says_why_to_every_client() {
         "another client learns why the Session ended"
     );
     assert_eq!(session(&mut host, pane), None, "observing starts nothing");
+    host.shutdown().unwrap();
+}
+
+/// Waits until the host's Panes are `expected`.
+fn await_panes(host: &mut WorkspaceHost, expected: &[Id], what: &str) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while panes(host) != expected {
+        assert!(Instant::now() < deadline, "{what}");
+        host.tick(Instant::now());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
+/// A shell quit with `exit` after a failed command exits with that command's code, which says
+/// nothing about why it ended, so its Pane closes.
+#[test]
+#[cfg_attr(
+    not(feature = "native-tests"),
+    ignore = "starts installed shells; run mise run cli:shells:native"
+)]
+fn quitting_an_integrated_shell_after_a_failed_command_closes_its_pane() {
+    for name in ["zsh", "bash", "fish"] {
+        let Some(shell) = installed(name) else {
+            continue;
+        };
+        let home = Home::with_short_prompts();
+        let mut host = WorkspaceHost::new(integrated_host(&shell, &home));
+        let (_, _, root, second) = split(&mut host);
+        let lease = start(&mut host, 1, second);
+
+        command(&mut host, 1, lease, "false; exit");
+
+        await_panes(
+            &mut host,
+            &[root],
+            &format!("{name}: the quit shell's Pane stayed"),
+        );
+        host.shutdown().unwrap();
+    }
+}
+
+/// An integrated shell that exits before its first prompt, as from a failing startup file, keeps
+/// its Pane and says why.
+#[test]
+#[cfg_attr(
+    not(feature = "native-tests"),
+    ignore = "starts installed shells; run mise run cli:shells:native"
+)]
+fn an_integrated_shell_whose_startup_file_fails_keeps_its_pane() {
+    let Some(shell) = installed("zsh") else {
+        return;
+    };
+    let home = Home::new();
+    std::fs::write(home.0.join(".zshrc"), "exit 3\n").unwrap();
+    let mut host = WorkspaceHost::new(integrated_host(&shell, &home));
+    let (_, _, _, second) = split(&mut host);
+    let lease = start(&mut host, 1, second);
+
+    let deadline = Instant::now() + Duration::from_secs(20);
+    let ended = loop {
+        host.tick(Instant::now());
+        if let Err(event) = screen(&mut host, [1; 32], lease) {
+            break event;
+        }
+        assert!(Instant::now() < deadline, "the shell did not exit");
+        std::thread::sleep(Duration::from_millis(10));
+    };
+
+    assert!(matches!(ended, PaneEvent::SessionEnded));
+    assert!(matches!(
+        select(&mut host, 1, second, false),
+        Reply::Restored {
+            session_ended: Some(SessionEnd::Exited { code: 3 }),
+            ..
+        }
+    ));
     host.shutdown().unwrap();
 }
 

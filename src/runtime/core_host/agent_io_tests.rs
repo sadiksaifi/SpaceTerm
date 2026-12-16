@@ -50,10 +50,10 @@ impl NativePtyAdapterFactory for EmptyHome {
 }
 
 /// A temporary home directory, removed on drop.
-struct Home(std::path::PathBuf);
+pub(super) struct Home(pub(super) std::path::PathBuf);
 
 impl Home {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let path = std::env::temp_dir().join(format!(
             "spaceterm-run-home-{}-{:x}",
             std::process::id(),
@@ -66,7 +66,7 @@ impl Home {
     /// A home whose startup files give zsh, bash and fish a short prompt. The system's default
     /// prompts hold the user and host names, and a long host name, as on CI runners, wraps typed
     /// input across rows.
-    fn with_short_prompts() -> Self {
+    pub(super) fn with_short_prompts() -> Self {
         let home = Self::new();
         std::fs::write(home.0.join(".zshrc"), "PROMPT='%# '\nRPROMPT=''\n").unwrap();
         std::fs::write(home.0.join(".bash_profile"), "PS1='\\$ '\n").unwrap();
@@ -89,7 +89,7 @@ impl Drop for Home {
 
 /// The shell named `SPACETERM_TEST_<SHELL>`, such as `SPACETERM_TEST_FISH`, else the first one
 /// on PATH.
-fn installed(shell: &str) -> Option<std::path::PathBuf> {
+pub(super) fn installed(shell: &str) -> Option<std::path::PathBuf> {
     let found = std::env::var_os(format!("SPACETERM_TEST_{}", shell.to_ascii_uppercase()))
         .map(std::path::PathBuf::from)
         .or_else(|| {
@@ -104,7 +104,7 @@ fn installed(shell: &str) -> Option<std::path::PathBuf> {
     found
 }
 
-fn integrated_host(shell: &std::path::Path, home: &Home) -> CorePaneHost {
+pub(super) fn integrated_host(shell: &std::path::Path, home: &Home) -> CorePaneHost {
     let filesystem = local_filesystem();
     let directory = filesystem.validate_directory(&home.0).unwrap();
     let factory = NativeTerminalSessionFactory::new(
