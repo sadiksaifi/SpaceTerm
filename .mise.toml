@@ -505,9 +505,9 @@ run = [
 ]
 
 [tasks."cli:shells:native"]
-description = "Run pane run in every installed shell with SpaceTerm integration. SPACETERM_TEST_<SHELL> names a shell's path"
+description = "Run pane run and shell exits in every installed shell with SpaceTerm integration. SPACETERM_TEST_<SHELL> names a shell's path"
 run = [
-    "cargo test -p spaceterm --lib --features native-tests --locked -- agent_io_tests:: --test-threads=1 --nocapture",
+    "cargo test -p spaceterm --lib --features native-tests --locked -- agent_io_tests:: shell_exit_tests:: --test-threads=1 --nocapture",
     "cargo test -p spaceterm --lib --features native-tests --locked -- shell_integration::",
 ]
 
