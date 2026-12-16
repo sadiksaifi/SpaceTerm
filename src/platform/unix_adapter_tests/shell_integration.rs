@@ -397,7 +397,7 @@ fn bash_and_zsh_should_mark_their_own_prompt_markers_with_the_prompt_owner() {
     let (forged, _) = owned_prompt_reports(
         "/bin/bash",
         "shell-integration/bash/spaceterm.bash",
-        r#"_spaceterm_command_active=1; (exit 7); _spaceterm_prompt"#,
+        r#"_spaceterm_command_active=1; (exit 7); _spaceterm_prompt; :"#,
         "$(touch x)",
     );
     assert_eq!(forged[0], "133;D;7");
