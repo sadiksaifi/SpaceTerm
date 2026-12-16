@@ -1,7 +1,7 @@
 //! A shell's exit closes or keeps its Pane under ADR 0053. A kept Pane presents Session Ended to
 //! every client until someone starts a fresh Session or closes it.
 use super::*;
-use crate::runtime::core_host::agent_io_tests::{Home, installed, integrated_host};
+use crate::runtime::core_host::tests::{Home, installed, integrated_host};
 use crate::runtime::core_host::tests::{
     await_text, command, host, screen, size, workspace_inventory,
 };
