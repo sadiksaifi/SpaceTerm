@@ -73,11 +73,6 @@ if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPA
     if (( BASH_VERSINFO[0] < 4 || (BASH_VERSINFO[0] == 4 && BASH_VERSINFO[1] < 4) )); then
         _spaceterm_paste_off=1
     fi
-    _spaceterm_set_status() {
-        return "$1"
-    }
-    # The person's own PROMPT_COMMAND, which the prompt hook runs after its markers.
-    _spaceterm_user_prompt_command=${PROMPT_COMMAND-}
     _spaceterm_prompt() {
         local _spaceterm_status=$?
         if (( _spaceterm_command_active )); then
@@ -89,13 +84,11 @@ if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPA
         fi
         printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$(_spaceterm_encode "$PWD")" "$_spaceterm_owner"
         _spaceterm_command_active=1
-        # The person's PROMPT_COMMAND reads the command's status. Restoring it inside this
-        # function fires no ERR trap, and the hook's own status becomes theirs. With `set -e`,
-        # a failing status would end the shell, so it stays 0 there.
-        [[ $- == *e* ]] || _spaceterm_set_status "$_spaceterm_status"
-        eval "$_spaceterm_user_prompt_command"
+        return "$_spaceterm_status"
     }
-    PROMPT_COMMAND=_spaceterm_prompt
+    # The hook hands the command's status on to the person's own PROMPT_COMMAND. As the first
+    # command of an `&&` list, its failing status fires no ERR trap and ends no `set -e` shell.
+    PROMPT_COMMAND="_spaceterm_prompt && :${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
     PS0='\[\e]133;C'"$_spaceterm_owner"'\a\]'
     PS1="${PS1}\[\e]133;B\a\]"
 fi

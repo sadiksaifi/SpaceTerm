@@ -258,7 +258,8 @@ fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
         .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
         .output()
         .unwrap();
-    assert!(output.status.success());
+    // The hook hands the command's status on.
+    assert_eq!(output.status.code(), Some(7), "{output:?}");
     let reports = osc_reports(&output.stdout);
     assert_eq!(reports.len(), 3);
     assert_eq!(reports[0], "133;D;7");
@@ -274,56 +275,115 @@ fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
     assert_eq!(&*tracker.snapshot().directory.path, directory);
 }
 
-/// A shell with `set -e` would end on a failing PROMPT_COMMAND, so SpaceTerm's prompt hook
-/// keeps that shell running after a failed command that `set -e` allowed.
-#[test]
-fn bash_prompt_hook_keeps_an_errexit_shell_running() {
+/// Runs `script` in an interactive Bash that reads it from stdin, so the shell runs
+/// PROMPT_COMMAND before each line as it would at a prompt. Returns its stdout and stderr.
+fn bash_prompts(bash: &str, script: &str) -> (String, String) {
+    use std::io::Write;
     let integration = resource_root().join("shell-integration/bash/spaceterm.bash");
-    let output = session_free_command("/bin/bash")
-        .args([
-            "--noprofile",
-            "--norc",
-            "-ic",
-            r#"source "$1"; set -e; (exit 7) || _spaceterm_prompt; printf ALIVE"#,
-            "spaceterm",
-        ])
-        .arg(integration)
+    let mut child = session_free_command(bash)
+        .args(["--noprofile", "--norc", "-i"])
         .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
-        .output()
+        .env("SPACETERM_TEST_INTEGRATION", integration)
+        // A prompt hook that calls itself fails instead of hanging the test.
+        .env("FUNCNEST", "50")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert!(
-        String::from_utf8_lossy(&output.stdout).ends_with("ALIVE"),
-        "{output:?}"
-    );
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(script.as_bytes())
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while child.try_wait().unwrap().is_none() {
+        if Instant::now() > deadline {
+            child.kill().unwrap();
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let output = child.wait_with_output().unwrap();
+    (
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
 }
 
-/// The person's own PROMPT_COMMAND reads the command's status, and their ERR trap fires once for
-/// a failed command, not again for SpaceTerm's prompt hook.
+/// The Bash versions on this host that the prompt hook checks run.
+fn bash_versions() -> impl Iterator<Item = &'static str> {
+    ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/bin/bash"]
+        .into_iter()
+        .filter(|bash| std::path::Path::new(bash).is_file())
+}
+
+/// The person's own PROMPT_COMMAND reads the command's status, and their ERR trap fires once
+/// for a failed command, with or without errtrace, not again for SpaceTerm's prompt hook.
 #[test]
 fn bash_prompt_hook_keeps_the_status_without_firing_the_err_trap_again() {
-    let integration = resource_root().join("shell-integration/bash/spaceterm.bash");
-    for bash in ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/bin/bash"] {
-        if !std::path::Path::new(bash).is_file() {
-            continue;
+    for bash in bash_versions() {
+        for errtrace in ["", "set -E"] {
+            let (stdout, stderr) = bash_prompts(
+                bash,
+                &format!(
+                    "mine() {{ printf 'MINE=%s;' \"$?\"; }}\nPROMPT_COMMAND=mine\n\
+                     source \"$SPACETERM_TEST_INTEGRATION\"\n{errtrace}\n\
+                     trap 'printf TRAP\\;' ERR\nfalse\nexit 0\n"
+                ),
+            );
+            assert_eq!(
+                stdout.matches("TRAP;").count(),
+                1,
+                "{bash} {errtrace:?}: {stdout:?} {stderr:?}"
+            );
+            assert!(
+                stdout.contains("MINE=1;"),
+                "{bash} {errtrace:?}: {stdout:?}"
+            );
         }
-        let output = session_free_command(bash)
-            .args([
-                "--noprofile",
-                "--norc",
-                "-ic",
-                // The shell runs PROMPT_COMMAND before each prompt as one top-level command.
-                r#"mine() { printf 'MINE=%s;' "$?"; }; PROMPT_COMMAND=mine; source "$1"
-trap 'printf TRAP\;' ERR; false; eval "$PROMPT_COMMAND"; printf 'AFTER=%s' "$?""#,
-                "spaceterm",
-            ])
-            .arg(&integration)
-            .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
-            .output()
-            .unwrap();
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert_eq!(stdout.matches("TRAP;").count(), 1, "{bash}: {output:?}");
-        assert!(stdout.contains("MINE=1;"), "{bash}: {output:?}");
-        assert!(stdout.ends_with("AFTER=0"), "{bash}: {output:?}");
+    }
+}
+
+/// A `set -e` shell keeps running after a failed command that `set -e` allowed, and the person's
+/// PROMPT_COMMAND still reads its status.
+#[test]
+fn bash_prompt_hook_keeps_an_errexit_shell_running() {
+    for bash in bash_versions() {
+        let (stdout, stderr) = bash_prompts(
+            bash,
+            "mine() { printf 'MINE=%s;' \"$?\"; }\nPROMPT_COMMAND=mine\n\
+             source \"$SPACETERM_TEST_INTEGRATION\"\nset -e\nfalse && true\n\
+             printf ALIVE\\;\nexit 0\n",
+        );
+        assert!(stdout.contains("MINE=1;"), "{bash}: {stdout:?} {stderr:?}");
+        assert!(stdout.contains("ALIVE;"), "{bash}: {stdout:?} {stderr:?}");
+    }
+}
+
+/// A prompt tool that wraps PROMPT_COMMAND unless it finds its own hook there, as starship does,
+/// still finds it after SpaceTerm's hook joined, so initializing it again changes nothing.
+#[test]
+fn bash_prompt_hook_keeps_the_persons_hooks_in_prompt_command() {
+    for bash in bash_versions() {
+        let (stdout, stderr) = bash_prompts(
+            bash,
+            "init() {\n\
+               if [[ \"${PROMPT_COMMAND-}\" != *tool_precmd* ]]; then\n\
+                 TOOL_SAVED=${PROMPT_COMMAND-}\n\
+                 tool_precmd() { eval \"$TOOL_SAVED\"; printf 'TOOL;'; }\n\
+                 PROMPT_COMMAND=tool_precmd\n\
+               fi\n\
+             }\n\
+             init\nsource \"$SPACETERM_TEST_INTEGRATION\"\ninit\ntrue\nexit 0\n",
+        );
+        assert!(
+            !stderr.contains("nesting level"),
+            "{bash}: {stdout:?} {stderr:?}"
+        );
+        assert!(stdout.contains("TOOL;"), "{bash}: {stdout:?}");
+        assert!(stdout.contains("133;A"), "{bash}: {stdout:?}");
     }
 }
 
@@ -422,7 +482,7 @@ fn bash_and_zsh_should_mark_their_own_prompt_markers_with_the_prompt_owner() {
     let (forged, _) = owned_prompt_reports(
         "/bin/bash",
         "shell-integration/bash/spaceterm.bash",
-        r#"_spaceterm_command_active=1; (exit 7); _spaceterm_prompt"#,
+        r#"_spaceterm_command_active=1; (exit 7); _spaceterm_prompt; :"#,
         "$(touch x)",
     );
     assert_eq!(forged[0], "133;D;7");
