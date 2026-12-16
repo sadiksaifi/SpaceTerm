@@ -78,8 +78,9 @@ if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPA
         if (( _spaceterm_command_active )); then
             printf '\e]133;D;%d%s\a' "$_spaceterm_status" "$_spaceterm_owner"
         fi
-        # Before the prompt's marker, so no run is admitted while the mode is still on.
-        if (( _spaceterm_paste_off )); then
+        # Before the prompt's marker, so no run is admitted while the mode is still on. ble.sh
+        # reads bracketed pastes itself and turns the mode on for the person's own pastes.
+        if (( _spaceterm_paste_off )) && [[ -z ${BLE_ATTACHED-} ]]; then
             printf '\e[?2004l'
         fi
         printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$(_spaceterm_encode "$PWD")" "$_spaceterm_owner"
@@ -89,6 +90,8 @@ if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPA
     # The hook hands the command's status on to the person's own PROMPT_COMMAND. As the first
     # command of an `&&` list, its failing status fires no ERR trap and ends no `set -e` shell.
     PROMPT_COMMAND="_spaceterm_prompt && :${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+    # The hook's function exists only in this shell, so a nested Bash must not inherit it.
+    export -n PROMPT_COMMAND
     PS0='\[\e]133;C'"$_spaceterm_owner"'\a\]'
     PS1="${PS1}\[\e]133;B\a\]"
 fi

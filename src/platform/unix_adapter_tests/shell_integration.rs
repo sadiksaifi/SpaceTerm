@@ -387,6 +387,59 @@ fn bash_prompt_hook_keeps_the_persons_hooks_in_prompt_command() {
     }
 }
 
+/// A nested interactive Bash does not inherit SpaceTerm's prompt hook through an exported
+/// PROMPT_COMMAND, where the hook's function does not exist.
+#[test]
+fn bash_prompt_hook_stays_out_of_nested_shells() {
+    for bash in bash_versions() {
+        let (stdout, stderr) = bash_prompts(
+            bash,
+            &format!(
+                "export PROMPT_COMMAND='history -a'\nsource \"$SPACETERM_TEST_INTEGRATION\"\n\
+                 printf 'true\\n' | {bash} --noprofile --norc -i 2>&1 \\\n\
+                 | grep -c 'not found' | sed 's/^/NESTED_ERRORS=/'\nexit 0\n"
+            ),
+        );
+        assert!(
+            stdout.contains("NESTED_ERRORS=0\n"),
+            "{bash}: {stdout:?} {stderr:?}"
+        );
+    }
+}
+
+/// A Bash before 4.4 turns a stale bracketed paste mode off at its prompt, unless ble.sh, which
+/// reads bracketed pastes itself, turned it on for the person's own pastes.
+#[test]
+fn old_bash_turns_bracketed_paste_off_at_prompts_unless_ble_sh_is_attached() {
+    for bash in bash_versions() {
+        let output = session_free_command(bash)
+            .args(["-c", "echo $((BASH_VERSINFO[0] * 100 + BASH_VERSINFO[1]))"])
+            .output()
+            .unwrap();
+        let version: u32 = String::from_utf8_lossy(&output.stdout)
+            .trim()
+            .parse()
+            .unwrap();
+        if version >= 404 {
+            continue;
+        }
+        for (ble, expected) in [("", true), ("BLE_ATTACHED=1", false)] {
+            let (stdout, stderr) = bash_prompts(
+                bash,
+                &format!("source \"$SPACETERM_TEST_INTEGRATION\"\n{ble}\ntrue\nexit 0\n"),
+            );
+            // The reset after ble.sh attached, at the prompt after `true`.
+            let after = stdout.rsplit_once("133;A").map_or("", |(before, _)| before);
+            let last_prompt = after.rsplit_once("133;D").map_or(after, |(_, last)| last);
+            assert_eq!(
+                last_prompt.contains("\u{1b}[?2004l"),
+                expected,
+                "{bash} {ble:?}: {stdout:?} {stderr:?}"
+            );
+        }
+    }
+}
+
 /// A login profile with `set -u` loads SpaceTerm's Bash file without an error when shell
 /// integration is off.
 #[test]
