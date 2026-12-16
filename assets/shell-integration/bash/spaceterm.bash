@@ -67,18 +67,25 @@ if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPA
             }
         '
     )
+    _spaceterm_set_status() {
+        return "$1"
+    }
+    # The person's own PROMPT_COMMAND, which the prompt hook runs after its markers.
+    _spaceterm_user_prompt_command=${PROMPT_COMMAND-}
     _spaceterm_prompt() {
-        local status=$?
+        local _spaceterm_status=$?
         if (( _spaceterm_command_active )); then
-            printf '\e]133;D;%d%s\a' "$status" "$_spaceterm_owner"
+            printf '\e]133;D;%d%s\a' "$_spaceterm_status" "$_spaceterm_owner"
         fi
         printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$(_spaceterm_encode "$PWD")" "$_spaceterm_owner"
         _spaceterm_command_active=1
-        # PROMPT_COMMAND entries after this one still read the command's status, except with
-        # `set -e`, where a failing PROMPT_COMMAND would end the shell.
-        [[ $- == *e* ]] || return "$status"
+        # The person's PROMPT_COMMAND reads the command's status. Restoring it inside this
+        # function fires no ERR trap, and the hook's own status becomes theirs. With `set -e`,
+        # a failing status would end the shell, so it stays 0 there.
+        [[ $- == *e* ]] || _spaceterm_set_status "$_spaceterm_status"
+        eval "$_spaceterm_user_prompt_command"
     }
-    PROMPT_COMMAND="_spaceterm_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
+    PROMPT_COMMAND=_spaceterm_prompt
     PS0='\[\e]133;C'"$_spaceterm_owner"'\a\]'
     PS1="${PS1}\[\e]133;B\a\]"
 fi

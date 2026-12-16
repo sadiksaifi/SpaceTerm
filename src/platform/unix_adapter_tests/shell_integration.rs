@@ -250,7 +250,7 @@ fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
             "--noprofile",
             "--norc",
             "-ic",
-            r#"source "$1"; PWD=$2; _spaceterm_command_active=1; (exit 7); _spaceterm_prompt; printf 'STATUS=%s' "$?""#,
+            r#"source "$1"; PWD=$2; _spaceterm_command_active=1; (exit 7); _spaceterm_prompt"#,
             "spaceterm",
         ])
         .arg(integration)
@@ -259,11 +259,6 @@ fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
         .output()
         .unwrap();
     assert!(output.status.success());
-    // A PROMPT_COMMAND entry after SpaceTerm's still reads the command's status.
-    assert!(
-        String::from_utf8_lossy(&output.stdout).ends_with("STATUS=7"),
-        "{output:?}"
-    );
     let reports = osc_reports(&output.stdout);
     assert_eq!(reports.len(), 3);
     assert_eq!(reports[0], "133;D;7");
@@ -300,6 +295,36 @@ fn bash_prompt_hook_keeps_an_errexit_shell_running() {
         String::from_utf8_lossy(&output.stdout).ends_with("ALIVE"),
         "{output:?}"
     );
+}
+
+/// The person's own PROMPT_COMMAND reads the command's status, and their ERR trap fires once for
+/// a failed command, not again for SpaceTerm's prompt hook.
+#[test]
+fn bash_prompt_hook_keeps_the_status_without_firing_the_err_trap_again() {
+    let integration = resource_root().join("shell-integration/bash/spaceterm.bash");
+    for bash in ["/bin/bash", "/opt/homebrew/bin/bash", "/usr/bin/bash"] {
+        if !std::path::Path::new(bash).is_file() {
+            continue;
+        }
+        let output = session_free_command(bash)
+            .args([
+                "--noprofile",
+                "--norc",
+                "-ic",
+                // The shell runs PROMPT_COMMAND before each prompt as one top-level command.
+                r#"mine() { printf 'MINE=%s;' "$?"; }; PROMPT_COMMAND=mine; source "$1"
+trap 'printf TRAP\;' ERR; false; eval "$PROMPT_COMMAND"; printf 'AFTER=%s' "$?""#,
+                "spaceterm",
+            ])
+            .arg(&integration)
+            .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert_eq!(stdout.matches("TRAP;").count(), 1, "{bash}: {output:?}");
+        assert!(stdout.contains("MINE=1;"), "{bash}: {output:?}");
+        assert!(stdout.ends_with("AFTER=0"), "{bash}: {output:?}");
+    }
 }
 
 /// A login profile with `set -u` loads SpaceTerm's Bash file without an error when shell
@@ -397,7 +422,7 @@ fn bash_and_zsh_should_mark_their_own_prompt_markers_with_the_prompt_owner() {
     let (forged, _) = owned_prompt_reports(
         "/bin/bash",
         "shell-integration/bash/spaceterm.bash",
-        r#"_spaceterm_command_active=1; (exit 7); _spaceterm_prompt; :"#,
+        r#"_spaceterm_command_active=1; (exit 7); _spaceterm_prompt"#,
         "$(touch x)",
     );
     assert_eq!(forged[0], "133;D;7");
