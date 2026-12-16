@@ -2,7 +2,7 @@
 //! shell with SpaceTerm shell integration; shells that are not installed are skipped.
 use super::dispatch::Served;
 use super::pane_host::decode_key;
-use super::tests::{create_workspace, size, workspace_inventory};
+use super::tests::{Home, create_workspace, installed, integrated_host, size, workspace_inventory};
 use super::*;
 use spaceterm_core::attachments::Attachment;
 use spaceterm_core::connection::outbox::Outbox;
@@ -27,109 +27,6 @@ const PERSON: Peer = Peer {
 const CHANNEL: Channel = Channel(1);
 /// Generous, because a shell's first prompt waits for its startup files.
 const DEADLINE: Duration = Duration::from_secs(20);
-
-/// Starts every shell with an empty home, so only SpaceTerm's integration and the system's
-/// startup files run.
-struct EmptyHome {
-    pty: Arc<dyn NativePtyAdapterFactory>,
-    home: String,
-}
-
-impl NativePtyAdapterFactory for EmptyHome {
-    fn create(
-        &self,
-        launch: crate::platform::shell_launch::PreparedShellLaunch,
-        size: crate::platform::native_pty::NativePtySize,
-    ) -> Result<
-        crate::platform::native_pty::NativePtyAdapterParts,
-        crate::platform::native_pty::NativePtyAdapterConstructionFailure,
-    > {
-        self.pty
-            .create(launch.with_environment_value("HOME", &self.home), size)
-    }
-}
-
-/// A temporary home directory, removed on drop.
-struct Home(std::path::PathBuf);
-
-impl Home {
-    fn new() -> Self {
-        let path = std::env::temp_dir().join(format!(
-            "spaceterm-run-home-{}-{:x}",
-            std::process::id(),
-            u64::from_ne_bytes(nonce().unwrap()[..8].try_into().unwrap())
-        ));
-        std::fs::create_dir(&path).unwrap();
-        Self(path)
-    }
-
-    /// A home whose startup files give zsh, bash and fish a short prompt. The system's default
-    /// prompts hold the user and host names, and a long host name, as on CI runners, wraps typed
-    /// input across rows.
-    fn with_short_prompts() -> Self {
-        let home = Self::new();
-        std::fs::write(home.0.join(".zshrc"), "PROMPT='%# '\nRPROMPT=''\n").unwrap();
-        std::fs::write(home.0.join(".bash_profile"), "PS1='\\$ '\n").unwrap();
-        let fish = home.0.join(".config/fish");
-        std::fs::create_dir_all(&fish).unwrap();
-        std::fs::write(
-            fish.join("config.fish"),
-            "function fish_prompt\n    printf '> '\nend\n",
-        )
-        .unwrap();
-        home
-    }
-}
-
-impl Drop for Home {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
-
-/// The shell named `SPACETERM_TEST_<SHELL>`, such as `SPACETERM_TEST_FISH`, else the first one
-/// on PATH.
-fn installed(shell: &str) -> Option<std::path::PathBuf> {
-    let found = std::env::var_os(format!("SPACETERM_TEST_{}", shell.to_ascii_uppercase()))
-        .map(std::path::PathBuf::from)
-        .or_else(|| {
-            std::env::split_paths(&std::env::var_os("PATH")?)
-                .map(|directory| directory.join(shell))
-                .find(|candidate| candidate.is_file())
-        })
-        .filter(|path| path.is_file());
-    if found.is_none() {
-        eprintln!("{shell} is not installed; skipping its run checks");
-    }
-    found
-}
-
-fn integrated_host(shell: &std::path::Path, home: &Home) -> CorePaneHost {
-    let filesystem = local_filesystem();
-    let directory = filesystem.validate_directory(&home.0).unwrap();
-    let factory = NativeTerminalSessionFactory::new(
-        Arc::new(EmptyHome {
-            pty: native_pty_factory(Arc::default()),
-            home: home.0.to_str().unwrap().into(),
-        }),
-        ShellLaunchPlanner::new(
-            shell.into(),
-            crate::platform::launch_host::resource_root(),
-            ShellIntegrationMode::Automatic,
-            ShellEnvironment::default(),
-            ShellIntegrationPolicy {
-                legacy_bash: false,
-                path_list_separator: ':',
-                fallback_xdg_data_dirs: "/usr/local/share:/usr/share".into(),
-            },
-            &[],
-        ),
-        filesystem,
-        LocalMachine::default(),
-        Arc::default(),
-    );
-    CorePaneHost::new(factory, directory).unwrap()
-}
 
 /// One server, one Pane, and the clients that use it.
 struct Bench {

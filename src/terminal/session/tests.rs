@@ -445,6 +445,11 @@ fn recording_native_terminal_session_factory() -> (
 }
 
 fn direct_native_pty(records: ScriptedPtyRecords) -> NativePtyOwner {
+    direct_native_pty_exiting(records, 0)
+}
+
+/// A started PTY whose shell exits with `exit_code` once waited for.
+fn direct_native_pty_exiting(records: ScriptedPtyRecords, exit_code: u32) -> NativePtyOwner {
     let factory = ScriptedSessionAdapterFactory::immediate(NativePtyAdapterParts {
         adapter: Box::new(ScriptedPty {
             reader: Some(Box::new(io::empty())),
@@ -455,7 +460,7 @@ fn direct_native_pty(records: ScriptedPtyRecords) -> NativePtyOwner {
             write_error: None,
             wait_error: None,
             wait_times_out: false,
-            exit_code: 0,
+            exit_code,
         }),
         termination: Arc::new(NoopNativePtyTermination),
     });
@@ -5505,6 +5510,29 @@ fn a_bare_integrated_shell_has_no_work_going_on_only_after_an_hour_of_silence() 
             .work_going_on(Instant::now() + IDLE_PERIOD / 2)
     );
     worker.finish();
+}
+
+/// A nonzero exit after the owning shell drew a fresh prompt of its own is how a shell quits
+/// with Control-D or `exit` after a command that failed. Before that prompt, as for a failing
+/// startup file, or with only another shell's prompt, it stays a plain exit code.
+#[test]
+fn a_nonzero_exit_after_the_owning_shells_fresh_prompt_is_marked_as_after_a_prompt() {
+    for (output, expected) in [
+        (FRESH_PROMPT, TerminalSessionExit::ExitCodeAfterPrompt(1)),
+        (&b"startup failed\r\n"[..], TerminalSessionExit::ExitCode(1)),
+        (
+            &b"\x1b]133;A\x07$ \x1b]133;B\x07"[..],
+            TerminalSessionExit::ExitCode(1),
+        ),
+    ] {
+        let records = ScriptedPtyRecords::default();
+        let mut worker = idle_worker_on(records.clone(), SHELL_FOREGROUND, Some(false));
+        worker.native_pty = direct_native_pty_exiting(records, 1);
+        shows(&mut worker, output);
+        assert!(!worker.finish_reader_output(None));
+        assert_eq!(worker.events.exit().get(), Some(&expected));
+        worker.finish();
+    }
 }
 
 #[test]
