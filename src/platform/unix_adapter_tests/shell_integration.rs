@@ -250,7 +250,7 @@ fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
             "--noprofile",
             "--norc",
             "-ic",
-            r#"source "$1"; PWD=$2; _spaceterm_command_active=1; (exit 7); _spaceterm_prompt"#,
+            r#"source "$1"; PWD=$2; _spaceterm_command_active=1; (exit 7); _spaceterm_prompt; printf 'STATUS=%s' "$?""#,
             "spaceterm",
         ])
         .arg(integration)
@@ -259,6 +259,11 @@ fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
         .output()
         .unwrap();
     assert!(output.status.success());
+    // A PROMPT_COMMAND entry after SpaceTerm's still reads the command's status.
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("STATUS=7"),
+        "{output:?}"
+    );
     let reports = osc_reports(&output.stdout);
     assert_eq!(reports.len(), 3);
     assert_eq!(reports[0], "133;D;7");
@@ -272,6 +277,53 @@ fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
     );
     assert!(tracker.set_reported_directory(reports[1].strip_prefix("7;").unwrap()));
     assert_eq!(&*tracker.snapshot().directory.path, directory);
+}
+
+/// A shell with `set -e` would end on a failing PROMPT_COMMAND, so SpaceTerm's prompt hook
+/// keeps that shell running after a failed command that `set -e` allowed.
+#[test]
+fn bash_prompt_hook_keeps_an_errexit_shell_running() {
+    let integration = resource_root().join("shell-integration/bash/spaceterm.bash");
+    let output = session_free_command("/bin/bash")
+        .args([
+            "--noprofile",
+            "--norc",
+            "-ic",
+            r#"source "$1"; set -e; (exit 7) || _spaceterm_prompt; printf ALIVE"#,
+            "spaceterm",
+        ])
+        .arg(integration)
+        .env("SPACETERM_SHELL_INTEGRATION_VERSION", "1")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("ALIVE"),
+        "{output:?}"
+    );
+}
+
+/// A login profile with `set -u` loads SpaceTerm's Bash file without an error when shell
+/// integration is off.
+#[test]
+fn bash_file_loads_under_nounset_with_integration_off() {
+    let integration = resource_root().join("shell-integration/bash/spaceterm.bash");
+    let output = session_free_command("/bin/bash")
+        .args([
+            "--noprofile",
+            "--norc",
+            "-ic",
+            r#"set -u; source "$1"; printf LOADED"#,
+            "spaceterm",
+        ])
+        .arg(integration)
+        .env_remove("SPACETERM_SHELL_INTEGRATION_VERSION")
+        .output()
+        .unwrap();
+    assert!(
+        String::from_utf8_lossy(&output.stdout).ends_with("LOADED")
+            && !String::from_utf8_lossy(&output.stderr).contains("unbound"),
+        "{output:?}"
+    );
 }
 
 /// Runs a bash or zsh snippet after sourcing the integration with a Prompt Owner set, and

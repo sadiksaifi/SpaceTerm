@@ -32,7 +32,7 @@ if [[ -n "${SPACETERM_CLI:-}" && -n "${PATH+set}" ]]; then
     unset _spaceterm_cli_dir _spaceterm_path _spaceterm_rest _spaceterm_entry
 fi
 
-if [[ $- == *i* && "$SPACETERM_SHELL_INTEGRATION_VERSION" == 1 && -z "${_SPACETERM_INTEGRATION_LOADED:-}" ]]; then
+if [[ $- == *i* && "${SPACETERM_SHELL_INTEGRATION_VERSION:-}" == 1 && -z "${_SPACETERM_INTEGRATION_LOADED:-}" ]]; then
     _SPACETERM_INTEGRATION_LOADED=1
     _spaceterm_command_active=0
     # The session's Prompt Owner marks this shell's own prompt markers; only hex is accepted.
@@ -74,6 +74,9 @@ if [[ $- == *i* && "$SPACETERM_SHELL_INTEGRATION_VERSION" == 1 && -z "${_SPACETE
         fi
         printf '\e]7;file://localhost%s\a\e]133;A;redraw=last%s\a' "$(_spaceterm_encode "$PWD")" "$_spaceterm_owner"
         _spaceterm_command_active=1
+        # PROMPT_COMMAND entries after this one still read the command's status, except with
+        # `set -e`, where a failing PROMPT_COMMAND would end the shell.
+        [[ $- == *e* ]] || return "$status"
     }
     PROMPT_COMMAND="_spaceterm_prompt${PROMPT_COMMAND:+;$PROMPT_COMMAND}"
     PS0='\[\e]133;C'"$_spaceterm_owner"'\a\]'
