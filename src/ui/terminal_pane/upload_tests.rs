@@ -628,3 +628,42 @@ fn an_exited_pane_hides_its_upload_capsule(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(cx.debug_bounds("upload-capsule-try-again").is_none());
 }
+
+/// A drop's paste refused for now is asked again on its own, so the Pane never tells the person
+/// that nothing was sent: they would paste the paths a second time.
+#[gpui::test]
+fn a_drop_refused_for_now_retries_without_a_notice(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    answer
+        .try_send(Ok(PasteRequestOutcome::Rejected(
+            PasteRejection::EarlierPasteUnsettled,
+        )))
+        .unwrap();
+    until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.authoritative_status()),
+        None
+    );
+    answer.try_send(Ok(PasteRequestOutcome::Written)).unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.authoritative_status()),
+        None
+    );
+    assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
+}

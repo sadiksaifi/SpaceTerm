@@ -273,6 +273,15 @@ impl PasteTaken {
     }
 }
 
+/// Whether the caller asks again for a paste the Terminal Session refused for now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PasteRetry {
+    /// The paste is dropped, so the person learns why.
+    Never,
+    /// The caller asks again on its own after [`PasteTaken::Later`].
+    Later,
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PasteRequestGuard {
     session_identity: u64,
@@ -4029,14 +4038,16 @@ impl TerminalPane {
     }
 
     fn request_paste_text(&mut self, text: PastePayload, cx: &mut Context<Self>) {
-        self.request_paste_text_then(text, cx, |_, _, _| {});
+        self.request_paste_text_then(text, PasteRetry::Never, cx, |_, _, _| {});
     }
 
     /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
-    /// paste.
+    /// paste. A caller that asks again after [`PasteTaken::Later`] says so with `retry`, and a
+    /// refusal it will retry raises no notice, since the paste is not lost.
     fn request_paste_text_then(
         &mut self,
         text: PastePayload,
+        retry: PasteRetry,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PasteTaken, &mut Context<Self>) + 'static,
     ) {
@@ -4073,6 +4084,12 @@ impl TerminalPane {
                         Ok(Ok(PasteRequestOutcome::Unconfirmed)) => {}
                         Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) => {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
+                        }
+                        Ok(Ok(PasteRequestOutcome::Rejected(_)))
+                            if taken == PasteTaken::Later && retry == PasteRetry::Later =>
+                        {
+                            // Redrawn, the Pane offers the paste again.
+                            cx.notify();
                         }
                         Ok(Ok(PasteRequestOutcome::Rejected(rejection))) => {
                             if let Some(notice) = Self::paste_refusal_notice(rejection) {

@@ -10,7 +10,7 @@
 //!   dropped on, once the Pane has Terminal Input Focus. While one of them failed, nothing is
 //!   pasted until Try Again places it. A Terminal Session that ended since takes nothing.
 //! - Closing the Pane cancels its transfers.
-use super::{PasteTaken, StatusIntent, TerminalPane};
+use super::{PasteRetry, PasteTaken, StatusIntent, TerminalPane};
 use crate::terminal::pane_upload::{self, RemoteUploads};
 use crate::terminal::pane_upload_view::{CAPSULE_EXIT, CapsuleVisibility, PaneUploads, UploadId};
 use crate::terminal::paste::PastePayload;
@@ -257,14 +257,19 @@ impl TerminalPane {
         }
         let (paste, session) = self.pending_upload_pastes.remove(0);
         self.upload_paste_in_flight = true;
-        self.request_paste_text_then(paste.clone(), cx, move |pane, taken, cx| {
-            pane.upload_paste_in_flight = false;
-            match taken {
-                PasteTaken::Taken | PasteTaken::Never => pane.flush_upload_pastes(cx),
-                // It waits for the next chance, such as the next focus.
-                PasteTaken::Later => pane.pending_upload_pastes.insert(0, (paste, session)),
-            }
-        });
+        self.request_paste_text_then(
+            paste.clone(),
+            PasteRetry::Later,
+            cx,
+            move |pane, taken, cx| {
+                pane.upload_paste_in_flight = false;
+                match taken {
+                    PasteTaken::Taken | PasteTaken::Never => pane.flush_upload_pastes(cx),
+                    // It waits for the next chance, such as the next focus.
+                    PasteTaken::Later => pane.pending_upload_pastes.insert(0, (paste, session)),
+                }
+            },
+        );
     }
 
     /// Redraws the capsule, forgets uploads with nothing left to show, and wakes the Pane when
