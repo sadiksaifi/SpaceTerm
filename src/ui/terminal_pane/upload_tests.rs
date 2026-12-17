@@ -703,3 +703,44 @@ fn a_drop_refused_across_a_focus_change_is_offered_again(cx: &mut TestAppContext
         None
     );
 }
+
+/// A drop's confirmation that arrives after the person looked away is withdrawn, not shown, so
+/// the drop asks again instead of losing its paths.
+#[gpui::test]
+fn a_drop_whose_confirmation_arrives_after_a_focus_change_is_offered_again(
+    cx: &mut TestAppContext,
+) {
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| pane.update(cx, |pane, cx| pane.focus(window, cx)));
+    cx.run_until_parked();
+    answer
+        .try_send(Ok(PasteRequestOutcome::ConfirmationRequired(
+            PasteConfirmation {
+                id: crate::terminal::PasteConfirmationId::new(7),
+                byte_len: 16,
+                line_count: 2,
+                risk: crate::terminal::PasteRisk {
+                    multiline: true,
+                    control_bytes: false,
+                    closing_fence: false,
+                },
+            },
+        )))
+        .unwrap();
+    until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+}

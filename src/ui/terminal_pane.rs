@@ -4070,11 +4070,17 @@ impl TerminalPane {
                     if !this.paste_request_guard_is_current(guard) {
                         if let Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) =
                             outcome
-                            && this.terminal_session.native_service_session_identity
-                                == guard.session_identity
-                            && let Some(session) = &this.terminal_session.session
                         {
-                            let _ = session.resolve_paste(confirmation.id, PasteDecision::Cancel);
+                            if this.terminal_session.native_service_session_identity
+                                == guard.session_identity
+                                && let Some(session) = &this.terminal_session.session
+                            {
+                                let _ =
+                                    session.resolve_paste(confirmation.id, PasteDecision::Cancel);
+                            }
+                            // The confirmation is withdrawn unseen, so the paste was not taken.
+                            then(this, PasteTaken::Later, cx);
+                            return;
                         }
                         then(this, taken, cx);
                         return;
