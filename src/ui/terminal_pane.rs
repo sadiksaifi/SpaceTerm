@@ -4533,6 +4533,11 @@ impl TerminalPane {
         let pane = cx.weak_entity();
         let window_handle = self.window_handle;
         self.pending_paste = Some(confirmation);
+        // The confirmation now shows why another paste waited.
+        let waiting = crate::terminal::native_services::paste::PasteRejection::ConfirmationPending;
+        if self.status.as_deref() == Some(waiting.to_string().as_str()) {
+            self.status = None;
+        }
         let result = owner.update(cx, |_, cx| {
             alert.present(window, cx, move |outcome, cx| {
                 let decision = match outcome {
@@ -5671,9 +5676,14 @@ impl Render for TerminalPane {
             .child(self.accessibility_element.decorate_text(terminal_text))
             .child(scrollbar)
             .when_some(find_bar, |root, find_bar| root.child(find_bar))
-            // A Terminal Failure or a paste confirmation speaks for the Pane first.
+            // A Terminal Failure or a paste confirmation speaks for the Pane first. An exited Pane
+            // is closing, so it shows no capsule.
             .when_some(
-                upload_capsule.filter(|_| paste_confirmation.is_none() && status.is_none()),
+                upload_capsule.filter(|_| {
+                    paste_confirmation.is_none()
+                        && status.is_none()
+                        && !matches!(self.pane_state, PaneTerminalState::Exited(_))
+                }),
                 |root, capsule| root.child(capsule),
             )
             .when(self.upload_finished_announcement.is_some(), |root| {

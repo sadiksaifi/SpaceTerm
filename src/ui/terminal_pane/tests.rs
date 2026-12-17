@@ -5147,17 +5147,91 @@ fn a_paste_behind_a_confirmation_elsewhere_explains_its_refusal(cx: &mut TestApp
     );
 }
 
-/// The Save dialog closing is the feedback for a successful export.
+/// Once this Pane's own paste confirmation opens, it shows why another paste waited, so the
+/// waiting notice does not come back after the person answers it.
 #[gpui::test]
-fn a_successful_diagnostics_export_shows_no_notice(cx: &mut TestAppContext) {
-    let (pane, cx, _records) = connected_terminal_pane(cx);
-    let status = pane.update(cx, |pane, cx| {
-        let export = pane.begin_operation(pane.screen.generation, None);
-        pane.latest_export_operation = Some(export.id);
-        pane.finish_export(export, Ok(()), PathBuf::from("diagnostics.txt"), cx);
-        pane.authoritative_status()
+fn this_panes_paste_confirmation_replaces_the_waiting_notice(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    let confirmation = PasteConfirmation {
+        id: crate::terminal::PasteConfirmationId::new(22),
+        byte_len: 12,
+        line_count: 2,
+        risk: crate::terminal::PasteRisk {
+            multiline: true,
+            control_bytes: false,
+            closing_fence: false,
+        },
+    };
+    let (sender, response) = async_channel::bounded(1);
+    let (pane, cx, _records) = terminal_pane_with_session_options(cx, |sessions| {
+        sessions
+            .with_pending_paste_response(response)
+            .with_paste_resolution(Ok(PasteResolution::Cancelled))
     });
-    assert_eq!(status, None);
+    let paste = |cx: &mut VisualTestContext| {
+        let origin = current_native_service_origin(&pane, cx);
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.insert_native_service_text(origin, "first\nsecond".to_owned(), window, cx)
+            })
+        });
+    };
+    paste(cx);
+    sender
+        .try_send(Ok(PasteRequestOutcome::Rejected(
+            PasteRejection::ConfirmationPending,
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.authoritative_status()),
+        Some("Confirm or cancel the previous paste first.".to_owned())
+    );
+
+    paste(cx);
+    sender
+        .try_send(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation)))
+        .unwrap();
+    cx.run_until_parked();
+    let cancel = cx.debug_bounds("modal-action-cancel-unsafe-paste").unwrap();
+    cx.simulate_click(cancel.center(), Modifiers::none());
+    cx.run_until_parked();
+
+    assert_eq!(
+        pane.read_with(cx, |pane, _| (
+            pane.pending_paste,
+            pane.authoritative_status()
+        )),
+        (None, None)
+    );
+}
+
+/// The Save dialog closing is the feedback for a successful export, so only a failed one shows a
+/// notice.
+#[gpui::test]
+fn diagnostics_export_shows_a_notice_only_when_it_fails(cx: &mut TestAppContext) {
+    let directory =
+        std::env::temp_dir().join(format!("spaceterm-export-notice-{}", std::process::id()));
+    std::fs::create_dir_all(&directory).unwrap();
+    let written = directory.join("diagnostics.txt");
+    let unwritable = directory.join("missing").join("diagnostics.txt");
+    let (pane, cx, _records) = connected_terminal_pane(cx);
+    let export_to = |path: PathBuf, cx: &mut VisualTestContext| {
+        cx.update(|window, cx| {
+            pane.update(cx, |pane, cx| {
+                pane.export_diagnostics(&ExportTerminalDiagnostics, window, cx);
+            });
+        });
+        cx.simulate_new_path_selection(move |_| Some(path));
+        cx.run_until_parked();
+        pane.read_with(cx, |pane, _| pane.authoritative_status())
+    };
+
+    assert_eq!(export_to(written.clone(), cx), None);
+    assert!(std::fs::metadata(&written).unwrap().len() > 0);
+    assert!(export_to(unwritable, cx).is_some());
+    std::fs::remove_dir_all(directory).unwrap();
 }
 
 #[gpui::test]
