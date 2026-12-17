@@ -639,6 +639,11 @@ pub(crate) struct TerminalPane {
     pending_upload_pastes: Vec<(PastePayload, u64)>,
     /// One of them is with the Terminal Session, which takes one paste request at a time.
     upload_paste_in_flight: bool,
+    /// The first was refused for now, so the queue waits for a wake instead of asking on every
+    /// redraw.
+    upload_paste_blocked: bool,
+    /// A wake came while one was in flight, so a refusal for now asks again at once.
+    upload_paste_woken: bool,
     /// Wakes the Pane when the upload capsule is due to appear or leave.
     _upload_wake: Option<Task<()>>,
     /// While set, assistive technology hears that the uploads finished. The task clears it.
@@ -931,6 +936,8 @@ impl TerminalPane {
             next_upload: 0,
             pending_upload_pastes: Vec::new(),
             upload_paste_in_flight: false,
+            upload_paste_blocked: false,
+            upload_paste_woken: false,
             _upload_wake: None,
             upload_finished_announcement: None,
         }
@@ -1231,6 +1238,7 @@ impl TerminalPane {
         let (_, focus_gained) = self.sync_terminal_input_focus(window, cx);
         self.surface_active = terminal_surface_active(self.product_focus, activity);
         if focus_gained {
+            self.wake_upload_pastes(cx);
             self.clear_attention(cx);
         }
         if let Some(source) = &self.visibility_source {
@@ -2708,6 +2716,9 @@ impl TerminalPane {
             TerminalSessionEvent::Exited(status) => {
                 self.context_menu = None;
                 self.cancel_pending_paste();
+                // Dropped paths belong to the shell that ended.
+                self.pending_upload_pastes.clear();
+                self.upload_paste_blocked = false;
                 self.file_preview.dismiss();
                 self.requested_permissions.clear();
                 self.permission_request.clear();
@@ -4038,7 +4049,10 @@ impl TerminalPane {
     }
 
     fn request_paste_text(&mut self, text: PastePayload, cx: &mut Context<Self>) {
-        self.request_paste_text_then(text, PasteRetry::Never, cx, |_, _, _| {});
+        // Its reply settles it, so a drop that waited behind it can paste.
+        self.request_paste_text_then(text, PasteRetry::Never, cx, |pane, _, cx| {
+            pane.wake_upload_pastes(cx)
+        });
     }
 
     /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
@@ -4068,6 +4082,9 @@ impl TerminalPane {
                 this.update(cx, |this, cx| {
                     let taken = PasteTaken::of(&outcome);
                     if !this.paste_request_guard_is_current(guard) {
+                        // Focus changed while it was in flight, so a drop refused for that
+                        // asks again.
+                        this.wake_upload_pastes(cx);
                         if let Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) =
                             outcome
                         {
@@ -4627,6 +4644,8 @@ impl TerminalPane {
             let _ = cx.update_window(window_handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     this.sync_terminal_input_focus(window, cx);
+                    // The answer settled, so a drop that waited behind it can paste.
+                    this.wake_upload_pastes(cx);
                     if this.terminal_session.native_service_session_identity
                         != guard.session_identity
                         || this.current_input_generation() != guard.input_generation
@@ -5234,6 +5253,9 @@ impl Render for TerminalPane {
                 window_modal_is_open(window, cx),
                 cx,
             );
+        if focus_gained {
+            self.wake_upload_pastes(cx);
+        }
         self.flush_pending_file_insertion(cx);
         self.sync_paste_unconfirmed();
         self.sync_unsent_input();

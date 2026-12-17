@@ -629,10 +629,12 @@ fn an_exited_pane_hides_its_upload_capsule(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("upload-capsule-try-again").is_none());
 }
 
-/// A drop's paste refused for now is asked again on its own, so the Pane never tells the person
-/// that nothing was sent: they would paste the paths a second time.
+/// A drop's paste refused behind an earlier paste waits, with no notice and no repeated asking,
+/// and is asked again once that earlier paste settles. A notice would be false, since the paths
+/// still paste, and asking on every redraw would keep scrolling the Pane and clearing the
+/// Selection.
 #[gpui::test]
-fn a_drop_refused_for_now_retries_without_a_notice(cx: &mut TestAppContext) {
+fn a_drop_refused_behind_an_earlier_paste_waits_for_it_quietly(cx: &mut TestAppContext) {
     use crate::terminal::native_services::paste::PasteRejection;
 
     let machine = Arc::new(Machine::default());
@@ -654,17 +656,65 @@ fn a_drop_refused_for_now_retries_without_a_notice(cx: &mut TestAppContext) {
             PasteRejection::EarlierPasteUnsettled,
         )))
         .unwrap();
-    until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(
+        pastes(&records).len(),
+        1,
+        "it waits instead of asking again"
+    );
     assert_eq!(
         pane.read_with(cx, |pane, _| pane.authoritative_status()),
         None
     );
+
+    // The earlier paste settles: the person's own paste is written.
+    pane.update(cx, |pane, cx| {
+        pane.request_paste_text(PastePayload::from("own".to_owned()), cx)
+    });
+    until(cx, "the person's paste is asked", |_| {
+        pastes(&records).len() == 2
+    });
+    answer.try_send(Ok(PasteRequestOutcome::Written)).unwrap();
+    until(cx, "the drop asks again", |_| pastes(&records).len() == 3);
     answer.try_send(Ok(PasteRequestOutcome::Written)).unwrap();
     cx.run_until_parked();
     assert_eq!(
         pane.read_with(cx, |pane, _| pane.authoritative_status()),
         None
     );
+    assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
+}
+
+/// Paths waiting to paste belong to the shell they were dropped on, so they go when it ends and
+/// never reach a shell started later in the same Pane.
+#[gpui::test]
+fn a_drop_waiting_to_paste_is_discarded_when_its_shell_ends(cx: &mut TestAppContext) {
+    let machine = Arc::new(Machine::default());
+    machine.hold_commits();
+    let (pane, cx, _records) = remote_pane(cx, Some(&machine));
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the upload waits for its commit", |_| {
+        machine.held() == 1
+    });
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    machine.release_commits();
+    until(cx, "the drop waits for focus", |cx| {
+        pane.read_with(cx, |pane, _| !pane.pending_upload_pastes.is_empty())
+    });
+    pane.update(cx, |pane, cx| {
+        pane.handle_event(
+            TerminalSessionEvent::Exited(crate::terminal::TerminalSessionExit::ExitCode(1)),
+            cx,
+        );
+    });
     assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
 }
 

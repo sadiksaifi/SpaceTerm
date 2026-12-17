@@ -246,7 +246,10 @@ impl TerminalPane {
     /// takes one paste request at a time, so the drops paste in turn, and each stays queued
     /// until it is taken.
     pub(super) fn flush_upload_pastes(&mut self, cx: &mut Context<Self>) {
-        if self.upload_paste_in_flight || !self.interactive_input_available() {
+        if self.upload_paste_in_flight
+            || self.upload_paste_blocked
+            || !self.interactive_input_available()
+        {
             return;
         }
         let current = self.terminal_session.native_service_session_identity;
@@ -264,16 +267,33 @@ impl TerminalPane {
             move |pane, taken, cx| {
                 pane.upload_paste_in_flight = false;
                 match taken {
-                    PasteTaken::Taken | PasteTaken::Never => pane.flush_upload_pastes(cx),
-                    // It waits for the next chance. A redraw offers it again, since a focus
-                    // that came back while it was in flight could not.
+                    PasteTaken::Taken | PasteTaken::Never => {
+                        pane.upload_paste_woken = false;
+                        pane.flush_upload_pastes(cx);
+                    }
+                    // It waits for a wake: focus returning, or the paste ahead of it settling.
                     PasteTaken::Later => {
                         pane.pending_upload_pastes.insert(0, (paste, session));
-                        cx.notify();
+                        if std::mem::take(&mut pane.upload_paste_woken) {
+                            pane.flush_upload_pastes(cx);
+                        } else {
+                            pane.upload_paste_blocked = true;
+                        }
                     }
                 }
             },
         );
+    }
+
+    /// Lets staged paths refused for now ask again, since what held them back may have changed.
+    /// One in flight asks again at once if it is refused for now.
+    pub(super) fn wake_upload_pastes(&mut self, cx: &mut Context<Self>) {
+        if self.upload_paste_in_flight {
+            self.upload_paste_woken = true;
+            return;
+        }
+        self.upload_paste_blocked = false;
+        self.flush_upload_pastes(cx);
     }
 
     /// Redraws the capsule, forgets uploads with nothing left to show, and wakes the Pane when
