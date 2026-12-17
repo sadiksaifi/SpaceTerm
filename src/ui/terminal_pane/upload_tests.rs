@@ -599,3 +599,32 @@ fn a_drop_after_one_of_too_many_items_clears_the_warning_so_its_capsule_shows(
     assert!(pane.read_with(cx, |pane, _| !pane.upload_transfers.is_empty()));
     machine.release_commits();
 }
+
+/// A Pane whose shell exited is about to close, so its upload capsule no longer shows on it.
+#[gpui::test]
+fn an_exited_pane_hides_its_upload_capsule(cx: &mut TestAppContext) {
+    let machine = Arc::new(Machine::default());
+    let (pane, cx, _records) = remote_pane(cx, Some(&machine));
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    machine.fail_next_commit(Error::InsufficientSpace);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the failed upload's capsule shows", |cx| {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        cx.debug_bounds("upload-capsule-try-again").is_some()
+    });
+
+    pane.update(cx, |pane, cx| {
+        pane.handle_event(
+            TerminalSessionEvent::Exited(crate::terminal::TerminalSessionExit::Success),
+            cx,
+        );
+    });
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("upload-capsule-try-again").is_none());
+}
