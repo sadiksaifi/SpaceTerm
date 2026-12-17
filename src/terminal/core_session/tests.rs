@@ -1390,6 +1390,17 @@ fn modal_dismissal_restores_focus_after_the_already_approved_paste() {
         .handle
         .resolve_paste(confirmation.id, super::super::PasteDecision::Confirm);
     adapter.handle.interactive_focus(true, true);
+    // A paste made before the Core acknowledges the answer waits on this client, not on a
+    // dialog the person already closed.
+    let next = adapter
+        .handle
+        .request_paste(super::super::PastePayload::from("next".to_owned()));
+    assert_eq!(
+        next.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Rejected(
+            super::super::paste::PasteRejection::EarlierPasteUnsettled
+        )
+    );
     adapter.handle.key(KeyInput::text_input("after"));
     let mut order = Vec::new();
     adapter
