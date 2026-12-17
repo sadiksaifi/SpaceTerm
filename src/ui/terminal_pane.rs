@@ -4086,11 +4086,7 @@ impl TerminalPane {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
                         }
                         Ok(Ok(PasteRequestOutcome::Rejected(_)))
-                            if taken == PasteTaken::Later && retry == PasteRetry::Later =>
-                        {
-                            // Redrawn, the Pane offers the paste again.
-                            cx.notify();
-                        }
+                            if taken == PasteTaken::Later && retry == PasteRetry::Later => {}
                         Ok(Ok(PasteRequestOutcome::Rejected(rejection))) => {
                             if let Some(notice) = Self::paste_refusal_notice(rejection) {
                                 this.status = Some(notice);

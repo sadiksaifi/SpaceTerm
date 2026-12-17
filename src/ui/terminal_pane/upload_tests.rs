@@ -667,3 +667,39 @@ fn a_drop_refused_for_now_retries_without_a_notice(cx: &mut TestAppContext) {
     );
     assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
 }
+
+/// A drop's paste refused after the person looked away and back is offered again on its own: the
+/// redraw that focus brought came while the paste was still in flight.
+#[gpui::test]
+fn a_drop_refused_across_a_focus_change_is_offered_again(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| pane.update(cx, |pane, cx| pane.focus(window, cx)));
+    cx.run_until_parked();
+    answer
+        .try_send(Ok(PasteRequestOutcome::Rejected(
+            PasteRejection::TerminalUnfocused,
+        )))
+        .unwrap();
+    until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.authoritative_status()),
+        None
+    );
+}

@@ -265,8 +265,12 @@ impl TerminalPane {
                 pane.upload_paste_in_flight = false;
                 match taken {
                     PasteTaken::Taken | PasteTaken::Never => pane.flush_upload_pastes(cx),
-                    // It waits for the next chance, such as the next focus.
-                    PasteTaken::Later => pane.pending_upload_pastes.insert(0, (paste, session)),
+                    // It waits for the next chance. A redraw offers it again, since a focus
+                    // that came back while it was in flight could not.
+                    PasteTaken::Later => {
+                        pane.pending_upload_pastes.insert(0, (paste, session));
+                        cx.notify();
+                    }
                 }
             },
         );
