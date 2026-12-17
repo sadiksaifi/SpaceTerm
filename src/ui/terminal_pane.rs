@@ -168,20 +168,17 @@ impl DeliveredKeyPresses {
 pub(crate) enum StatusIntent {
     #[default]
     Information,
-    Success,
     Warning,
     Error,
 }
 
 impl StatusIntent {
     #[cfg(any(test, feature = "developer-tools"))]
-    pub(super) const ALL: [Self; 4] =
-        [Self::Information, Self::Success, Self::Warning, Self::Error];
+    pub(super) const ALL: [Self; 3] = [Self::Information, Self::Warning, Self::Error];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Information => "Information",
-            Self::Success => "Success",
             Self::Warning => "Warning",
             Self::Error => "Error",
         }
@@ -191,7 +188,6 @@ impl StatusIntent {
     pub(crate) const fn color(self, colors: &crate::appearance::ChromeColors) -> Color {
         match self {
             Self::Information => colors.info,
-            Self::Success => colors.success,
             Self::Warning => colors.warning,
             Self::Error => colors.error,
         }
@@ -201,7 +197,6 @@ impl StatusIntent {
     pub(crate) const fn glyph(self, differentiate_without_color: bool) -> IconName {
         match self {
             Self::Information => IconName::Info,
-            Self::Success => IconName::Check,
             Self::Error if differentiate_without_color => IconName::CircleAlert,
             Self::Warning | Self::Error => IconName::TriangleAlert,
         }
@@ -2051,10 +2046,12 @@ impl TerminalPane {
                 .is_none_or(|recovery| self.pending_recovery == Some(recovery))
     }
 
+    /// The Pane's notice. It reports only what the person cannot see or feel elsewhere: an exit
+    /// shows none, because the Pane leaving, or its Session Ended screen, already says so.
     fn authoritative_status(&self) -> Option<String> {
         match &self.pane_state {
             PaneTerminalState::Running => self.status.clone(),
-            PaneTerminalState::Exited(exit) => Some(exit.to_string()),
+            PaneTerminalState::Exited(_) => None,
             PaneTerminalState::Failed { failure, .. } => Some(failure.to_string()),
         }
     }
@@ -4076,11 +4073,14 @@ impl TerminalPane {
                         Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) => {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
                         }
-                        Ok(Ok(PasteRequestOutcome::Rejected(rejection))) => {
+                        Ok(Ok(PasteRequestOutcome::Rejected(rejection)))
+                            if !this.paste_refusal_is_visible(rejection) =>
+                        {
                             this.status = Some(rejection.to_string());
                             this.status_intent = StatusIntent::Warning;
                             cx.notify();
                         }
+                        Ok(Ok(PasteRequestOutcome::Rejected(_))) => {}
                         Ok(Err(_)) | Err(_) => {
                             this.status = Some("Paste failed. Nothing was sent.".to_owned());
                             this.status_intent = StatusIntent::Error;
@@ -4092,6 +4092,21 @@ impl TerminalPane {
             });
         })
         .detach();
+    }
+
+    /// Whether the screen already shows why a paste was refused: an empty paste looks the same
+    /// as nothing, and this Pane's own open confirmation shows why another paste waits.
+    fn paste_refusal_is_visible(
+        &self,
+        rejection: crate::terminal::native_services::paste::PasteRejection,
+    ) -> bool {
+        use crate::terminal::native_services::paste::PasteRejection;
+
+        match rejection {
+            PasteRejection::Empty => true,
+            PasteRejection::ConfirmationPending => self.pending_paste.is_some(),
+            PasteRejection::TooLarge { .. } | PasteRejection::TerminalUnfocused => false,
+        }
     }
 
     fn paste_request_guard(&self) -> PasteRequestGuard {
@@ -4265,10 +4280,7 @@ impl TerminalPane {
             if let Some(recovery) = operation.recovery {
                 self.clear_recovery(recovery);
             }
-            if matches!(self.pane_state, PaneTerminalState::Running) {
-                self.status = Some("Diagnostics exported".to_owned());
-                self.status_intent = StatusIntent::Success;
-            }
+            // The Save dialog closing is the feedback for a successful export.
         } else {
             self.present_failure_at(
                 TerminalFailure::resource("export-diagnostics-file"),
@@ -5411,17 +5423,13 @@ impl Render for TerminalPane {
         }
         // A failed Terminal Session reads as an error notice.
         let status_intent = match self.pane_state {
-            PaneTerminalState::Failed { .. } => Some(StatusIntent::Error),
-            PaneTerminalState::Exited(_) => None,
-            PaneTerminalState::Running => Some(self.status_intent),
+            PaneTerminalState::Failed { .. } => StatusIntent::Error,
+            PaneTerminalState::Exited(_) | PaneTerminalState::Running => self.status_intent,
         };
-        let (status_color, status_icon) = match status_intent {
-            None => (floating_colors.text_muted, IconName::Square),
-            Some(intent) => (
-                intent.color(floating_control_colors),
-                intent.glyph(appearance.capabilities.differentiate_without_color),
-            ),
-        };
+        let (status_color, status_icon) = (
+            status_intent.color(floating_control_colors),
+            status_intent.glyph(appearance.capabilities.differentiate_without_color),
+        );
         let diagnostics_available =
             self.pane_state.failure().is_some() && self.diagnostics.record_count() > 0;
         let recovery_available = self.pending_recovery.is_some();
@@ -5761,10 +5769,7 @@ impl Render for TerminalPane {
                             .role(gpui::accesskit::Role::Status)
                             .aria_label("Terminal status")
                             .aria_description(status.clone())
-                            .aria_value(
-                                status_intent
-                                    .map_or("Terminal Session exited", StatusIntent::label),
-                            )
+                            .aria_value(status_intent.label())
                             .debug_selector(|| "terminal-status".to_owned())
                             .absolute()
                             .right(px(TERMINAL_SIDE_INSET))

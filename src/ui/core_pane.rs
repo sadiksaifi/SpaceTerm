@@ -324,9 +324,7 @@ fn render_screen_content(
         .tone(match intent {
             StatusIntent::Warning => spaceterm_ui::EmptyStateTone::Warning,
             StatusIntent::Error => spaceterm_ui::EmptyStateTone::Error,
-            StatusIntent::Information | StatusIntent::Success => {
-                spaceterm_ui::EmptyStateTone::Quiet
-            }
+            StatusIntent::Information => spaceterm_ui::EmptyStateTone::Quiet,
         })
         .detail_element(
             div()

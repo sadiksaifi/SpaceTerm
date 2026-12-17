@@ -5071,6 +5071,95 @@ fn native_service_return_routes_through_paste_payload_instead_of_ime(cx: &mut Te
     );
 }
 
+fn paste_notice_after_refusal(
+    cx: &mut TestAppContext,
+    rejection: crate::terminal::native_services::paste::PasteRejection,
+    own_confirmation: Option<PasteConfirmation>,
+) -> Option<String> {
+    let (pane, cx, _records) = terminal_pane_with_paste_response(
+        cx,
+        Ok(PasteRequestOutcome::Rejected(rejection)),
+        Ok(PasteResolution::Cancelled),
+    );
+    pane.update(cx, |pane, _| pane.pending_paste = own_confirmation);
+    let origin = current_native_service_origin(&pane, cx);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.insert_native_service_text(origin, "text".to_owned(), window, cx)
+        })
+    });
+    cx.run_until_parked();
+    pane.read_with(cx, |pane, _| pane.authoritative_status())
+}
+
+/// Nothing appearing is all an empty paste can show, so it raises no notice.
+#[gpui::test]
+fn an_empty_paste_shows_no_notice(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    assert_eq!(
+        paste_notice_after_refusal(cx, PasteRejection::Empty, None),
+        None
+    );
+}
+
+/// A paste refused for its size says why, since nothing on screen does.
+#[gpui::test]
+fn an_oversized_paste_explains_its_refusal(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    assert_eq!(
+        paste_notice_after_refusal(cx, PasteRejection::TooLarge { limit: 4 }, None),
+        Some("Paste up to 4 bytes at a time.".to_owned())
+    );
+}
+
+/// This Pane's own open paste confirmation already shows why another paste waits.
+#[gpui::test]
+fn a_paste_behind_this_panes_open_confirmation_shows_no_notice(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    let confirmation = PasteConfirmation {
+        id: crate::terminal::PasteConfirmationId::new(21),
+        byte_len: 12,
+        line_count: 2,
+        risk: crate::terminal::PasteRisk {
+            multiline: true,
+            control_bytes: false,
+            closing_fence: false,
+        },
+    };
+    assert_eq!(
+        paste_notice_after_refusal(cx, PasteRejection::ConfirmationPending, Some(confirmation)),
+        None
+    );
+}
+
+/// A confirmation held for another window or device is not on this screen, so the notice says
+/// why the paste waits.
+#[gpui::test]
+fn a_paste_behind_a_confirmation_elsewhere_explains_its_refusal(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    assert_eq!(
+        paste_notice_after_refusal(cx, PasteRejection::ConfirmationPending, None),
+        Some("Confirm or cancel the previous paste first.".to_owned())
+    );
+}
+
+/// The Save dialog closing is the feedback for a successful export.
+#[gpui::test]
+fn a_successful_diagnostics_export_shows_no_notice(cx: &mut TestAppContext) {
+    let (pane, cx, _records) = connected_terminal_pane(cx);
+    let status = pane.update(cx, |pane, cx| {
+        let export = pane.begin_operation(pane.screen.generation, None);
+        pane.latest_export_operation = Some(export.id);
+        pane.finish_export(export, Ok(()), PathBuf::from("diagnostics.txt"), cx);
+        pane.authoritative_status()
+    });
+    assert_eq!(status, None);
+}
+
 #[gpui::test]
 fn focus_loss_before_paste_reply_cancels_stale_confirmation(cx: &mut TestAppContext) {
     let confirmation = PasteConfirmation {
@@ -7431,7 +7520,6 @@ fn terminal_notices_publish_bounded_status_classifications(cx: &mut TestAppConte
     let (pane, cx, _) = connected_terminal_pane(cx);
     for (intent, value) in [
         (StatusIntent::Information, "Information"),
-        (StatusIntent::Success, "Success"),
         (StatusIntent::Warning, "Warning"),
         (StatusIntent::Error, "Error"),
     ] {
@@ -8282,6 +8370,7 @@ fn normal_exit_remains_distinct_from_stale_failures(cx: &mut TestAppContext) {
             cx,
         );
     });
+    // The exit shows no notice: the Pane leaving, or its Session Ended screen, is the feedback.
     assert_eq!(
         pane.read_with(cx, |pane, _| (
             pane.pane_state.clone(),
@@ -8291,7 +8380,7 @@ fn normal_exit_remains_distinct_from_stale_failures(cx: &mut TestAppContext) {
         (
             PaneTerminalState::exited(crate::terminal::TerminalSessionExit::Success),
             None,
-            Some("Shell exited successfully".to_owned()),
+            None,
         )
     );
 }
