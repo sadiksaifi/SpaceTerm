@@ -1160,6 +1160,25 @@ fn blur_and_refocus_discard_queued_keys_but_allow_current_input_method_text() {
     assert_eq!(text, vec![Some("日本語".into())]);
 }
 
+/// A paste behind this client's own earlier paste, still unanswered, is refused for that reason,
+/// not as one waiting on a confirmation the person could answer.
+#[test]
+fn a_paste_behind_this_clients_unsettled_paste_is_refused_as_such() {
+    let adapter = Adapter::new();
+    let _first = adapter
+        .handle
+        .request_paste(super::super::PastePayload::from("one".to_owned()));
+    let second = adapter
+        .handle
+        .request_paste(super::super::PastePayload::from("two".to_owned()));
+    assert_eq!(
+        second.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Rejected(
+            super::super::paste::PasteRejection::EarlierPasteUnsettled
+        )
+    );
+}
+
 #[test]
 fn an_inflight_paste_confirmation_is_cancelled_after_local_focus_loss() {
     let mut adapter = Adapter::new();

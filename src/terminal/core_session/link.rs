@@ -54,7 +54,7 @@ pub(super) fn submit_input(
             || interaction.resolving.is_some()
         {
             let _ = reply.try_send(Ok(super::super::PasteRequestOutcome::Rejected(
-                super::super::paste::PasteRejection::ConfirmationPending,
+                super::super::paste::PasteRejection::EarlierPasteUnsettled,
             )));
             return false;
         }

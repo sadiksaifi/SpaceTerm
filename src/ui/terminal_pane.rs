@@ -265,6 +265,7 @@ impl PasteTaken {
             )) => Self::Taken,
             Ok(Ok(PasteRequestOutcome::Rejected(
                 crate::terminal::native_services::paste::PasteRejection::ConfirmationPending
+                | crate::terminal::native_services::paste::PasteRejection::EarlierPasteUnsettled
                 | crate::terminal::native_services::paste::PasteRejection::TerminalUnfocused,
             ))) => Self::Later,
             Ok(Ok(PasteRequestOutcome::Rejected(_)) | Err(_)) | Err(_) => Self::Never,
@@ -585,9 +586,6 @@ pub(crate) struct TerminalPane {
     /// discards that read.
     pending_paste_read: Option<Task<()>>,
     pending_paste: Option<PasteConfirmation>,
-    /// This Pane's paste requests and confirmation answers still waiting for their replies. While
-    /// one waits, a refused paste is waiting behind this Pane's own earlier paste.
-    paste_exchanges_in_flight: usize,
     // Releasing the caller retires the Modal with its Paste Payload, including on Pane close.
     paste_confirmation_owner: Option<PasteConfirmationOwnership>,
     /// Permissions a Permission Request asked for that the person has not answered. The Pane
@@ -898,7 +896,6 @@ impl TerminalPane {
             pending_file_insertion: None,
             pending_paste_read: None,
             pending_paste: None,
-            paste_exchanges_in_flight: 0,
             paste_confirmation_owner: None,
             requested_permissions: Vec::new(),
             permission_request: Vec::new(),
@@ -4053,14 +4050,11 @@ impl TerminalPane {
         };
         let guard = self.paste_request_guard();
         let receiver = session.request_paste(text);
-        self.paste_exchanges_in_flight += 1;
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let outcome = receiver.recv().await;
             let _ = cx.update_window(window_handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
-                    this.paste_exchanges_in_flight =
-                        this.paste_exchanges_in_flight.saturating_sub(1);
                     let taken = PasteTaken::of(&outcome);
                     if !this.paste_request_guard_is_current(guard) {
                         if let Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) =
@@ -4081,7 +4075,7 @@ impl TerminalPane {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
                         }
                         Ok(Ok(PasteRequestOutcome::Rejected(rejection))) => {
-                            if let Some(notice) = this.paste_refusal_notice(rejection) {
+                            if let Some(notice) = Self::paste_refusal_notice(rejection) {
                                 this.status = Some(notice);
                                 this.status_intent = StatusIntent::Warning;
                                 cx.notify();
@@ -4100,26 +4094,12 @@ impl TerminalPane {
         .detach();
     }
 
-    /// The notice for a refused paste, or none when the screen already shows why: an empty paste
-    /// looks the same as nothing, and this Pane's own open confirmation shows why another paste
-    /// waits. A paste behind this Pane's own earlier paste still in flight was dropped, and the
-    /// notice says so in words that stay true once that earlier paste settles.
+    /// The notice for a refused paste, or none for an empty one, which looks the same as nothing.
     fn paste_refusal_notice(
-        &self,
         rejection: crate::terminal::native_services::paste::PasteRejection,
     ) -> Option<String> {
-        use crate::terminal::native_services::paste::PasteRejection;
-
-        match rejection {
-            PasteRejection::Empty => None,
-            PasteRejection::ConfirmationPending if self.pending_paste.is_some() => None,
-            PasteRejection::ConfirmationPending if self.paste_exchanges_in_flight > 0 => {
-                Some("The previous paste was still in progress. Nothing was sent.".to_owned())
-            }
-            PasteRejection::ConfirmationPending
-            | PasteRejection::TooLarge { .. }
-            | PasteRejection::TerminalUnfocused => Some(rejection.to_string()),
-        }
+        (rejection != crate::terminal::native_services::paste::PasteRejection::Empty)
+            .then(|| rejection.to_string())
     }
 
     fn paste_request_guard(&self) -> PasteRequestGuard {
@@ -4621,15 +4601,12 @@ impl TerminalPane {
             return;
         };
         let receiver = session.resolve_paste(confirmation.id, decision);
-        self.paste_exchanges_in_flight += 1;
         cx.notify();
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let outcome = receiver.recv().await;
             let _ = cx.update_window(window_handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
-                    this.paste_exchanges_in_flight =
-                        this.paste_exchanges_in_flight.saturating_sub(1);
                     this.sync_terminal_input_focus(window, cx);
                     if this.terminal_session.native_service_session_identity
                         != guard.session_identity

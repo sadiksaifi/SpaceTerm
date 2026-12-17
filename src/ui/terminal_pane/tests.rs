@@ -5074,14 +5074,12 @@ fn native_service_return_routes_through_paste_payload_instead_of_ime(cx: &mut Te
 fn paste_notice_after_refusal(
     cx: &mut TestAppContext,
     rejection: crate::terminal::native_services::paste::PasteRejection,
-    own_confirmation: Option<PasteConfirmation>,
 ) -> Option<String> {
     let (pane, cx, _records) = terminal_pane_with_paste_response(
         cx,
         Ok(PasteRequestOutcome::Rejected(rejection)),
         Ok(PasteResolution::Cancelled),
     );
-    pane.update(cx, |pane, _| pane.pending_paste = own_confirmation);
     let origin = current_native_service_origin(&pane, cx);
     cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {
@@ -5097,10 +5095,7 @@ fn paste_notice_after_refusal(
 fn an_empty_paste_shows_no_notice(cx: &mut TestAppContext) {
     use crate::terminal::native_services::paste::PasteRejection;
 
-    assert_eq!(
-        paste_notice_after_refusal(cx, PasteRejection::Empty, None),
-        None
-    );
+    assert_eq!(paste_notice_after_refusal(cx, PasteRejection::Empty), None);
 }
 
 /// A paste refused for its size says why, since nothing on screen does.
@@ -5109,29 +5104,8 @@ fn an_oversized_paste_explains_its_refusal(cx: &mut TestAppContext) {
     use crate::terminal::native_services::paste::PasteRejection;
 
     assert_eq!(
-        paste_notice_after_refusal(cx, PasteRejection::TooLarge { limit: 4 }, None),
+        paste_notice_after_refusal(cx, PasteRejection::TooLarge { limit: 4 }),
         Some("Paste up to 4 bytes at a time.".to_owned())
-    );
-}
-
-/// This Pane's own open paste confirmation already shows why another paste waits.
-#[gpui::test]
-fn a_paste_behind_this_panes_open_confirmation_shows_no_notice(cx: &mut TestAppContext) {
-    use crate::terminal::native_services::paste::PasteRejection;
-
-    let confirmation = PasteConfirmation {
-        id: crate::terminal::PasteConfirmationId::new(21),
-        byte_len: 12,
-        line_count: 2,
-        risk: crate::terminal::PasteRisk {
-            multiline: true,
-            control_bytes: false,
-            closing_fence: false,
-        },
-    };
-    assert_eq!(
-        paste_notice_after_refusal(cx, PasteRejection::ConfirmationPending, Some(confirmation)),
-        None
     );
 }
 
@@ -5142,7 +5116,7 @@ fn a_paste_behind_a_confirmation_elsewhere_explains_its_refusal(cx: &mut TestApp
     use crate::terminal::native_services::paste::PasteRejection;
 
     assert_eq!(
-        paste_notice_after_refusal(cx, PasteRejection::ConfirmationPending, None),
+        paste_notice_after_refusal(cx, PasteRejection::ConfirmationPending),
         Some("Confirm or cancel the previous paste first.".to_owned())
     );
 }
@@ -5207,67 +5181,15 @@ fn this_panes_paste_confirmation_replaces_the_waiting_notice(cx: &mut TestAppCon
     );
 }
 
-/// A paste refused while this Pane's own earlier paste is still being answered says so, and the
-/// notice stays true once that answer arrives.
+/// A paste refused behind this client's own earlier paste says it was dropped, in words that stay
+/// true once that earlier paste settles.
 #[gpui::test]
-fn a_paste_behind_this_panes_answer_in_flight_says_the_previous_paste_was_in_progress(
-    cx: &mut TestAppContext,
-) {
+fn a_paste_behind_this_clients_earlier_paste_says_nothing_was_sent(cx: &mut TestAppContext) {
     use crate::terminal::native_services::paste::PasteRejection;
 
-    let confirmation = PasteConfirmation {
-        id: crate::terminal::PasteConfirmationId::new(23),
-        byte_len: 12,
-        line_count: 2,
-        risk: crate::terminal::PasteRisk {
-            multiline: true,
-            control_bytes: false,
-            closing_fence: false,
-        },
-    };
-    let (sender, response) = async_channel::bounded(1);
-    let (resolver, resolution) = async_channel::bounded(1);
-    let (pane, cx, _records) = terminal_pane_with_session_options(cx, |sessions| {
-        sessions
-            .with_pending_paste_response(response)
-            .with_pending_paste_resolution(resolution)
-    });
-    let paste = |cx: &mut VisualTestContext| {
-        let origin = current_native_service_origin(&pane, cx);
-        cx.update(|window, cx| {
-            pane.update(cx, |pane, cx| {
-                pane.insert_native_service_text(origin, "first\nsecond".to_owned(), window, cx)
-            })
-        });
-    };
-    paste(cx);
-    sender
-        .try_send(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation)))
-        .unwrap();
-    cx.run_until_parked();
-    let cancel = cx.debug_bounds("modal-action-cancel-unsafe-paste").unwrap();
-    cx.simulate_click(cancel.center(), Modifiers::none());
-    cx.run_until_parked();
-
-    paste(cx);
-    sender
-        .try_send(Ok(PasteRequestOutcome::Rejected(
-            PasteRejection::ConfirmationPending,
-        )))
-        .unwrap();
-    cx.run_until_parked();
-    let in_progress =
-        Some("The previous paste was still in progress. Nothing was sent.".to_owned());
     assert_eq!(
-        pane.read_with(cx, |pane, _| pane.authoritative_status()),
-        in_progress
-    );
-
-    resolver.try_send(Ok(PasteResolution::Cancelled)).unwrap();
-    cx.run_until_parked();
-    assert_eq!(
-        pane.read_with(cx, |pane, _| pane.authoritative_status()),
-        in_progress
+        paste_notice_after_refusal(cx, PasteRejection::EarlierPasteUnsettled),
+        Some("The previous paste was still in progress. Nothing was sent.".to_owned())
     );
 }
 
