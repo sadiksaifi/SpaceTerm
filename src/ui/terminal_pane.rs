@@ -1406,6 +1406,11 @@ impl TerminalPane {
                 self.permission_request_showing = None;
             }
             self.advance_native_service_focus_epoch();
+            if focused {
+                // Every route back to Terminal Input Focus ends a drop's wait for it; the
+                // next redraw pastes it.
+                self.upload_paste_blocked = false;
+            }
             if !focused {
                 self.key_input_adapter.reset();
                 self.pressed_button = None;

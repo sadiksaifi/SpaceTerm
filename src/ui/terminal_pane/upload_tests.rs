@@ -824,3 +824,44 @@ fn a_drop_whose_confirmation_arrives_after_a_focus_change_is_offered_again(
         .unwrap();
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
 }
+
+/// Focus restored by a route that settles it before the next redraw, such as closing Terminal
+/// Find, still ends a drop's wait for it.
+#[gpui::test]
+fn a_drop_waiting_for_focus_pastes_however_focus_returns(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    // The Terminal Session saw focus leave before the Pane did.
+    answer
+        .try_send(Ok(PasteRequestOutcome::Rejected(
+            PasteRejection::TerminalUnfocused,
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.upload_paste_blocked));
+    cx.update(|window, cx| window.blur(cx));
+    cx.run_until_parked();
+    // Focus returns and is settled at once, before any redraw sees it change.
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.focus(window, cx);
+            pane.synchronize_terminal_input_focus(window, cx);
+        })
+    });
+    cx.update(|window, _| window.refresh());
+    until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+}
