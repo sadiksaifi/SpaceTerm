@@ -118,6 +118,9 @@ pub enum TerminalSessionEvent {
     Line(spaceterm_core::pane::LineState),
     /// A paste may have been written before the connection lost its acknowledgement.
     PasteUnconfirmed,
+    /// The screens that follow are of the Terminal Session this generation names, as
+    /// `TerminalSessionHandle::terminal_session_generation` counts them.
+    SessionPresented(u64),
     Exited(TerminalSessionExit),
     Failed(TerminalSessionFailure),
 }

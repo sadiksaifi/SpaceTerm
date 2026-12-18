@@ -660,6 +660,8 @@ pub(crate) struct TerminalPane {
     /// The first was refused for now, so the queue waits for a wake instead of asking on every
     /// redraw.
     upload_paste_blocked: bool,
+    /// The Terminal Session the Pane's screen shows, so a drop is for the shell the person saw.
+    presented_session_generation: u64,
     /// Wakes the queue once this client's earlier paste settles.
     _upload_paste_settle: Option<Task<()>>,
     /// Wakes the Pane when the upload capsule is due to appear or leave.
@@ -955,6 +957,7 @@ impl TerminalPane {
             pending_upload_pastes: Vec::new(),
             upload_paste_in_flight: false,
             upload_paste_blocked: false,
+            presented_session_generation: 0,
             _upload_paste_settle: None,
             _upload_wake: None,
             upload_finished_announcement: None,
@@ -2735,6 +2738,10 @@ impl TerminalPane {
             }
             TerminalSessionEvent::PasteUnconfirmed => {
                 self.sync_paste_unconfirmed();
+            }
+            TerminalSessionEvent::SessionPresented(generation) => {
+                self.presented_session_generation = generation;
+                return false;
             }
             TerminalSessionEvent::Exited(status) => {
                 self.context_menu = None;

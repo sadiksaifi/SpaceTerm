@@ -142,6 +142,7 @@ fn real_shell_output_round_trips_through_the_pty_and_emulator() {
             Ok(
                 TerminalSessionEvent::Line(_)
                 | TerminalSessionEvent::PasteUnconfirmed
+                | TerminalSessionEvent::SessionPresented(_)
                 | TerminalSessionEvent::MetadataChanged(_)
                 | TerminalSessionEvent::SelectionCopyReady
                 | TerminalSessionEvent::ClientEffectsReady
@@ -198,6 +199,7 @@ fn real_shell_exit_command_emits_an_exited_event() {
             Ok(
                 TerminalSessionEvent::Line(_)
                 | TerminalSessionEvent::PasteUnconfirmed
+                | TerminalSessionEvent::SessionPresented(_)
                 | TerminalSessionEvent::MetadataChanged(_)
                 | TerminalSessionEvent::SelectionCopyReady
                 | TerminalSessionEvent::ClientEffectsReady

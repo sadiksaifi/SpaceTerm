@@ -865,3 +865,48 @@ fn a_drop_waiting_for_focus_pastes_however_focus_returns(cx: &mut TestAppContext
     cx.update(|window, _| window.refresh());
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
 }
+
+/// A drop is for the shell on the Pane's screen. When the connection already attached to the
+/// next Terminal Session but its first screen has yet to reach the Pane, the drop's paths
+/// never reach that next Session. Once its screen shows, a drop pastes into it.
+#[gpui::test]
+fn a_drop_is_for_the_terminal_session_on_screen(cx: &mut TestAppContext) {
+    let machine = Arc::new(Machine::default());
+    let (pane, cx, records) = remote_pane(cx, Some(&machine));
+    let session = records.starts()[0].session_id;
+    // The connection attached to the next Session; its screen has not reached the Pane.
+    records.leave_terminal_session(session);
+    let (_first, first) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&first, window, cx)
+        });
+    });
+    until(cx, "the first drop is placed and dropped", |cx| {
+        pane.read_with(cx, |pane, _| {
+            pane.upload_transfers.is_empty() && pane.pending_upload_pastes.is_empty()
+        })
+    });
+    cx.run_until_parked();
+    assert!(
+        pastes(&records).is_empty(),
+        "the next Session got the old drop"
+    );
+
+    records
+        .last_event_sender()
+        .unwrap()
+        .try_send(TerminalSessionEvent::SessionPresented(1))
+        .unwrap();
+    cx.run_until_parked();
+    let (_second, second) = Dropped::new(&["b.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&second, window, cx)
+        });
+    });
+    until(cx, "the second drop pastes", |_| {
+        !pastes(&records).is_empty()
+    });
+    assert_eq!(pastes(&records), ["'/staging/b.txt'"]);
+}

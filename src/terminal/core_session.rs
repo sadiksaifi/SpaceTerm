@@ -102,6 +102,8 @@ pub(crate) struct CorePaneState {
     session_generation: AtomicU64,
     /// The Terminal Session the Pane last attached to, as its lease names it.
     attached_session_id: Mutex<Option<[u8; 32]>>,
+    /// The generation the screens sent to the Pane last named.
+    presented_session_generation: AtomicU64,
     retry: AtomicBool,
     selected: Arc<AtomicBool>,
     /// The Pane is the Focused Pane of the Tab and Workspace the person has open.
@@ -166,6 +168,7 @@ impl CorePaneState {
             session_end: Mutex::default(),
             session_generation: AtomicU64::new(0),
             attached_session_id: Mutex::default(),
+            presented_session_generation: AtomicU64::new(u64::MAX),
             retry: AtomicBool::new(false),
             selected: Arc::default(),
             foreground: AtomicBool::new(false),

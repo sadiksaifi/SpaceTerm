@@ -468,6 +468,15 @@ pub(super) fn show(
     mapping.local = generation;
     state.connected(epoch, mapping, paste_unconfirmed)?;
     if let Some(presented) = presented {
+        // The Pane learns which Terminal Session it shows before that Session's first screen.
+        let session = state.session_generation.load(Ordering::Acquire);
+        if state
+            .presented_session_generation
+            .swap(session, Ordering::AcqRel)
+            != session
+        {
+            let _ = events.force_send(TerminalSessionEvent::SessionPresented(session));
+        }
         let _ = events.force_send(TerminalSessionEvent::Screen(presented));
     }
     Ok(mapping)

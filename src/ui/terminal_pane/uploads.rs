@@ -318,16 +318,12 @@ impl TerminalPane {
         self.flush_upload_pastes(cx);
     }
 
-    /// The Terminal Session a drop pastes into: this Pane's session handle, and the Session it
-    /// presents now.
+    /// The Terminal Session a drop pastes into: this Pane's session handle, and the Session its
+    /// screen shows, which a connection that already attached to another has yet to replace.
     fn paste_target(&self) -> PasteTarget {
         PasteTarget {
             handle: self.terminal_session.native_service_session_identity,
-            session: self
-                .terminal_session
-                .session
-                .as_ref()
-                .map_or(0, |session| session.terminal_session_generation()),
+            session: self.presented_session_generation,
         }
     }
 

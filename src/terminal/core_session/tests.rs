@@ -2385,6 +2385,41 @@ fn semantic_lines(
     messages
 }
 
+/// The Pane learns which Terminal Session its screens show before that Session's first screen,
+/// and only then, so a drop is for the shell the person saw.
+#[test]
+fn a_new_terminal_sessions_first_screen_follows_its_announcement() {
+    let mut pane = PushedPane::new(4);
+    let presented = |pane: &PushedPane| {
+        std::iter::from_fn(|| pane.events.1.try_recv().ok())
+            .filter_map(|event| match event {
+                TerminalSessionEvent::SessionPresented(session) => Some(Some(session)),
+                TerminalSessionEvent::Screen(_) => Some(None),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    pane.push_frame();
+    pane.turn();
+    assert_eq!(presented(&pane), [Some(0), None]);
+    pane.emulator.feed(b"\r\nline");
+    pane.push_frame();
+    pane.turn();
+    assert_eq!(
+        presented(&pane),
+        [None],
+        "the same Session is announced once"
+    );
+
+    let state = Arc::clone(&pane.adapter.handle.state);
+    state.attached_to([1; 32]);
+    state.attached_to([9; 32]);
+    pane.emulator.feed(b"\r\nline");
+    pane.push_frame();
+    pane.turn();
+    assert_eq!(presented(&pane), [Some(1), None]);
+}
+
 #[test]
 fn a_frame_then_a_semantic_tail_in_one_drain_publish_the_view_the_frame_moved() {
     let mut pane = PushedPane::new(40);
