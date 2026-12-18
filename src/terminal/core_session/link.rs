@@ -43,10 +43,14 @@ pub(super) fn submit_input(
         return false;
     }
     if let Input::Paste(_, bound, reply) = &input {
-        // Read after the epoch: a claim advances the generation before the epoch, so a paste
-        // tagged with the new epoch always sees the new generation.
-        if bound.is_some_and(|generation| {
-            generation != state.session_generation.load(Ordering::Acquire)
+        // Read after the epoch: a claim records its Session before it advances the epoch, so a
+        // paste tagged with the new epoch always sees the new Session.
+        if bound.is_some_and(|session| {
+            *state
+                .attached_session_id
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                != Some(session)
         }) {
             let _ = reply.try_send(Ok(super::super::PasteRequestOutcome::Rejected(
                 super::super::paste::PasteRejection::TerminalSessionChanged,
@@ -1730,7 +1734,6 @@ pub(super) fn present(
                 .reading
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
-                .scrollback
                 .attach(lease.session);
             let mut demand = inbox::Demand::new(state.presentable.load(Ordering::Acquire), max_hz);
             // A shell this client just started streams its output from the start. Its name stays

@@ -745,31 +745,19 @@ mod tests {
         assert!(granted.is_some());
         assert!(!state.start_waiting());
         assert_eq!(
-            state.session_generation.load(Ordering::Acquire),
-            1,
-            "the new Session is not the one that ended"
+            *state.attached_session_id.lock().unwrap(),
+            Some([3; 32]),
+            "the connection names the new Session"
         );
     }
 
-    /// Reattaching to the Terminal Session the Pane already presented keeps its generation, so
-    /// work bound to it survives a reconnect.
+    /// The connection names the Terminal Session each claim attached it to, and none while the
+    /// Pane presents an ended or restored Session, so a paste bound to one reaches no other.
     #[test]
-    fn reattaching_the_same_terminal_session_keeps_its_generation() {
-        let state = CorePaneState::new();
-        for _ in 0..2 {
-            let granted = run_claim(&state, |_| Ok(attached())).unwrap();
-            assert!(granted.is_some());
-        }
-        assert_eq!(state.session_generation.load(Ordering::Acquire), 0);
-    }
-
-    /// A reconnect that attaches to another Terminal Session than the last, such as a shell
-    /// another client started meanwhile, advances the generation, so work bound to the old one
-    /// never reaches it.
-    #[test]
-    fn attaching_to_another_terminal_session_advances_its_generation() {
+    fn the_connection_names_the_terminal_session_it_is_attached_to() {
         let state = CorePaneState::new();
         run_claim(&state, |_| Ok(attached())).unwrap();
+        assert_eq!(*state.attached_session_id.lock().unwrap(), Some([3; 32]));
         run_claim(&state, |_| {
             Ok(Reply::Attached {
                 lease: Lease {
@@ -781,7 +769,9 @@ mod tests {
             })
         })
         .unwrap();
-        assert_eq!(state.session_generation.load(Ordering::Acquire), 1);
+        assert_eq!(*state.attached_session_id.lock().unwrap(), Some([9; 32]));
+        state.left_session();
+        assert_eq!(*state.attached_session_id.lock().unwrap(), None);
     }
 
     #[test]

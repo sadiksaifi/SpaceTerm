@@ -22,10 +22,17 @@ use std::time::{Duration, Instant};
 
 /// The Terminal Session a drop was made on. Its staged paths paste into no other.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) struct PasteTarget {
-    handle: u64,
-    session: u64,
+pub(super) enum PasteTarget {
+    /// The server Terminal Session the Pane's screen showed. The connection admits the paste
+    /// only while it is attached to that Session, through whichever route.
+    Session([u8; 32]),
+    /// A Terminal Session with no server identity, known by the Pane's session handle.
+    Handle(u64),
 }
+
+/// How long a drop waits before asking again behind a confirmation held for another window or
+/// device, of whose answer this one hears nothing.
+const ELSEWHERE_RETRY: Duration = Duration::from_secs(2);
 
 /// The warning a drop of too many items shows in place of the upload capsule.
 const DROP_LIMIT: &str = "Drop up to 256 files at a time.";
@@ -253,9 +260,14 @@ impl TerminalPane {
     /// takes one paste request at a time, so the drops paste in turn, and each stays queued
     /// until it is taken.
     pub(super) fn flush_upload_pastes(&mut self, cx: &mut Context<Self>) {
-        let current = self.paste_target();
+        let current = self.terminal_session.native_service_session_identity;
+        // A server Session's drop waits through a reconnect; the connection refuses it if the
+        // Pane is attached to another Session by then.
         self.pending_upload_pastes
-            .retain(|(_, session)| *session == current);
+            .retain(|(_, target)| match target {
+                PasteTarget::Session(_) => true,
+                PasteTarget::Handle(handle) => *handle == current,
+            });
         // A wait ends with the paths that waited.
         if self.pending_upload_pastes.is_empty() {
             self.upload_paste_blocked = false;
@@ -272,9 +284,13 @@ impl TerminalPane {
         }
         let (paste, session) = self.pending_upload_pastes.remove(0);
         self.upload_paste_in_flight = true;
+        let bound = match session {
+            PasteTarget::Session(terminal_session) => Some(terminal_session),
+            PasteTarget::Handle(_) => None,
+        };
         self.request_paste_text_then(
             paste.clone(),
-            Some(session.session),
+            bound,
             PasteRetry::Later,
             cx,
             move |pane, taken, cx| {
@@ -295,8 +311,13 @@ impl TerminalPane {
     fn wait_for(&mut self, wait: PasteWait, cx: &mut Context<Self>) {
         match wait {
             PasteWait::Nothing => self.flush_upload_pastes(cx),
-            PasteWait::Focus | PasteWait::ConfirmationElsewhere => {
+            PasteWait::Focus => self.upload_paste_blocked = true,
+            PasteWait::ConfirmationElsewhere => {
                 self.upload_paste_blocked = true;
+                self._upload_paste_settle = Some(cx.spawn(async move |this, cx| {
+                    cx.background_executor().timer(ELSEWHERE_RETRY).await;
+                    let _ = this.update(cx, |pane, cx| pane.wake_upload_pastes(cx));
+                }));
             }
             PasteWait::EarlierPaste => {
                 self.upload_paste_blocked = true;
@@ -318,12 +339,12 @@ impl TerminalPane {
         self.flush_upload_pastes(cx);
     }
 
-    /// The Terminal Session a drop pastes into: this Pane's session handle, and the Session its
-    /// screen shows, which a connection that already attached to another has yet to replace.
+    /// The Terminal Session a drop pastes into: the one the Pane's screen shows, which a
+    /// connection that already attached to another has yet to replace.
     fn paste_target(&self) -> PasteTarget {
-        PasteTarget {
-            handle: self.terminal_session.native_service_session_identity,
-            session: self.presented_session_generation,
+        match self.screen.terminal_session {
+            Some(session) => PasteTarget::Session(session),
+            None => PasteTarget::Handle(self.terminal_session.native_service_session_identity),
         }
     }
 

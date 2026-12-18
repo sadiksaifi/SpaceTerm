@@ -881,7 +881,7 @@ impl Adapter {
         let screen = emulator.snapshot().unwrap().unwrap();
         let mapping = self.tracking_screen(4, 17, false);
         let mut reading = self.handle.state.reading.lock().unwrap();
-        reading.scrollback.attach(self.active.lease.session);
+        reading.attach(self.active.lease.session);
         reading.scrollback.screen(screen);
         mapping
     }
@@ -1166,24 +1166,20 @@ fn blur_and_refocus_discard_queued_keys_but_allow_current_input_method_text() {
 fn a_paste_bound_to_a_terminal_session_never_reaches_the_next() {
     let mut adapter = Adapter::new();
     adapter.handle.interactive_focus(true, true);
-    let generation = adapter.handle.terminal_session_generation();
-    // Another Terminal Session attached after the caller read the generation.
-    adapter.handle.state.attached_to([1; 32]);
+    // The Pane's screen showed Session 1; the connection attached to Session 9 since.
     adapter.handle.state.attached_to([9; 32]);
-    let stale = adapter.handle.request_paste_into(
-        super::super::PastePayload::from("old".to_owned()),
-        generation,
-    );
+    let stale = adapter
+        .handle
+        .request_paste_into(super::super::PastePayload::from("old".to_owned()), [1; 32]);
     assert_eq!(
         stale.try_recv().unwrap().unwrap(),
         super::super::PasteRequestOutcome::Rejected(
             super::super::paste::PasteRejection::TerminalSessionChanged
         )
     );
-    let current = adapter.handle.request_paste_into(
-        super::super::PastePayload::from("new".to_owned()),
-        adapter.handle.terminal_session_generation(),
-    );
+    let current = adapter
+        .handle
+        .request_paste_into(super::super::PastePayload::from("new".to_owned()), [9; 32]);
     let mut pasted = Vec::new();
     adapter
         .drain(|request| match request {
@@ -2193,7 +2189,6 @@ impl PushedPane {
             .reading
             .lock()
             .unwrap()
-            .scrollback
             .attach(adapter.active.lease.session);
         let mut emulator =
             crate::terminal::emulator::TerminalEmulator::new(TerminalGeometry::from_grid(
@@ -2385,39 +2380,22 @@ fn semantic_lines(
     messages
 }
 
-/// The Pane learns which Terminal Session its screens show before that Session's first screen,
-/// and only then, so a drop is for the shell the person saw.
+/// Every screen the Pane receives names the Terminal Session its rows came from, so a drop is
+/// for the shell the person saw, however many screens the Pane skipped.
 #[test]
-fn a_new_terminal_sessions_first_screen_follows_its_announcement() {
+fn every_presented_screen_names_its_terminal_session() {
     let mut pane = PushedPane::new(4);
-    let presented = |pane: &PushedPane| {
-        std::iter::from_fn(|| pane.events.1.try_recv().ok())
-            .filter_map(|event| match event {
-                TerminalSessionEvent::SessionPresented(session) => Some(Some(session)),
-                TerminalSessionEvent::Screen(_) => Some(None),
-                _ => None,
-            })
-            .collect::<Vec<_>>()
-    };
+    let session = pane.adapter.active.lease.session;
     pane.push_frame();
     pane.turn();
-    assert_eq!(presented(&pane), [Some(0), None]);
-    pane.emulator.feed(b"\r\nline");
-    pane.push_frame();
-    pane.turn();
-    assert_eq!(
-        presented(&pane),
-        [None],
-        "the same Session is announced once"
-    );
-
-    let state = Arc::clone(&pane.adapter.handle.state);
-    state.attached_to([1; 32]);
-    state.attached_to([9; 32]);
-    pane.emulator.feed(b"\r\nline");
-    pane.push_frame();
-    pane.turn();
-    assert_eq!(presented(&pane), [Some(1), None]);
+    let named = std::iter::from_fn(|| pane.events.1.try_recv().ok())
+        .filter_map(|event| match event {
+            TerminalSessionEvent::Screen(screen) => Some(screen.terminal_session),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!named.is_empty());
+    assert!(named.iter().all(|named| *named == Some(session)));
 }
 
 #[test]

@@ -118,9 +118,6 @@ pub enum TerminalSessionEvent {
     Line(spaceterm_core::pane::LineState),
     /// A paste may have been written before the connection lost its acknowledgement.
     PasteUnconfirmed,
-    /// The screens that follow are of the Terminal Session this generation names, as
-    /// `TerminalSessionHandle::terminal_session_generation` counts them.
-    SessionPresented(u64),
     Exited(TerminalSessionExit),
     Failed(TerminalSessionFailure),
 }
@@ -572,10 +569,9 @@ pub trait TerminalSessionHandle {
         0
     }
 
-    /// Changes whenever the Pane leaves the Terminal Session it presented, so work bound to that
-    /// Session never reaches the next one.
-    fn terminal_session_generation(&self) -> u64 {
-        0
+    /// The server Terminal Session the Pane is attached to now, as its lease names it.
+    fn terminal_session(&self) -> Option<[u8; 32]> {
+        None
     }
 
     /// Fires once this client holds no paste: none requested, awaiting confirmation, or being
@@ -618,15 +614,15 @@ pub trait TerminalSessionHandle {
         &self,
         text: PastePayload,
     ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>>;
-    /// [`Self::request_paste`], only into the Terminal Session `session_generation` names, as
-    /// [`Self::terminal_session_generation`] gave it. The check and the paste are one step, so a
-    /// Session the Pane attaches to meanwhile never receives it.
+    /// [`Self::request_paste`], only into the server Terminal Session `session` names, as a
+    /// screen's `terminal_session` gave it. The check and the paste are one step, so a Session
+    /// the Pane attaches to meanwhile never receives it.
     fn request_paste_into(
         &self,
         text: PastePayload,
-        session_generation: u64,
+        session: [u8; 32],
     ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>> {
-        if self.terminal_session_generation() == session_generation {
+        if self.terminal_session() == Some(session) {
             return self.request_paste(text);
         }
         let (refused, receiver) = async_channel::bounded(1);

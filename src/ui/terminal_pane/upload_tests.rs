@@ -681,36 +681,6 @@ fn a_drop_refused_behind_an_earlier_paste_waits_for_it_quietly(cx: &mut TestAppC
     assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
 }
 
-/// A drop belongs to the Terminal Session it was made on. Paths still waiting when the Pane
-/// leaves that Session, as a Session Ended screen does, never reach the shell started next
-/// through the same handle.
-#[gpui::test]
-fn a_drop_never_reaches_the_next_terminal_session_of_its_pane(cx: &mut TestAppContext) {
-    let machine = Arc::new(Machine::default());
-    machine.hold_commits();
-    let (pane, cx, records) = remote_pane(cx, Some(&machine));
-    let (_files, paths) = Dropped::new(&["a.txt"]);
-    cx.update(|window, cx| {
-        pane.update(cx, |pane, cx| {
-            pane.upload_dropped_file_paths(&paths, window, cx)
-        });
-    });
-    until(cx, "the upload waits for its commit", |_| {
-        machine.held() == 1
-    });
-    // The shell ends while the upload finishes, and the next one starts in the same Pane.
-    records.leave_terminal_session(records.starts()[0].session_id);
-    machine.release_commits();
-    until(cx, "the upload is placed", |cx| {
-        pane.read_with(cx, |pane, _| pane.upload_transfers.is_empty())
-    });
-    cx.update(|window, cx| pane.update(cx, |pane, cx| pane.focus(window, cx)));
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    assert!(pastes(&records).is_empty());
-    assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
-}
-
 /// A drop refused because the Pane lost Terminal Input Focus waits for focus to return, with no
 /// asking again while it is away.
 #[gpui::test]
@@ -866,16 +836,36 @@ fn a_drop_waiting_for_focus_pastes_however_focus_returns(cx: &mut TestAppContext
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
 }
 
-/// A drop is for the shell on the Pane's screen. When the connection already attached to the
-/// next Terminal Session but its first screen has yet to reach the Pane, the drop's paths
-/// never reach that next Session. Once its screen shows, a drop pastes into it.
+/// Shows a screen of the server Terminal Session `session` names, as the connection draws it.
+fn show_session(
+    records: &TestTerminalSessionRecords,
+    cx: &mut VisualTestContext,
+    generation: u64,
+    session: [u8; 32],
+) {
+    let mut screen = (*text_screen(generation, &["$"])).clone();
+    screen.terminal_session = Some(session);
+    records
+        .last_event_sender()
+        .unwrap()
+        .try_send(TerminalSessionEvent::Screen(Arc::new(screen)))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+/// A drop is for the shell on the Pane's screen. When the connection already attached to
+/// another Terminal Session, by a reconnect or Start Session, but its screen has yet to reach
+/// the Pane, the drop's paths never reach that other Session. Once its screen shows, a drop
+/// pastes into it.
 #[gpui::test]
 fn a_drop_is_for_the_terminal_session_on_screen(cx: &mut TestAppContext) {
     let machine = Arc::new(Machine::default());
     let (pane, cx, records) = remote_pane(cx, Some(&machine));
-    let session = records.starts()[0].session_id;
+    let handle = records.starts()[0].session_id;
+    records.attach_terminal_session(handle, [1; 32]);
+    show_session(&records, cx, 1, [1; 32]);
     // The connection attached to the next Session; its screen has not reached the Pane.
-    records.leave_terminal_session(session);
+    records.attach_terminal_session(handle, [2; 32]);
     let (_first, first) = Dropped::new(&["a.txt"]);
     cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {
@@ -892,13 +882,12 @@ fn a_drop_is_for_the_terminal_session_on_screen(cx: &mut TestAppContext) {
         pastes(&records).is_empty(),
         "the next Session got the old drop"
     );
+    assert_eq!(
+        pane.read_with(cx, |pane, _| pane.authoritative_status()),
+        None
+    );
 
-    records
-        .last_event_sender()
-        .unwrap()
-        .try_send(TerminalSessionEvent::SessionPresented(1))
-        .unwrap();
-    cx.run_until_parked();
+    show_session(&records, cx, 2, [2; 32]);
     let (_second, second) = Dropped::new(&["b.txt"]);
     cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {
@@ -909,4 +898,37 @@ fn a_drop_is_for_the_terminal_session_on_screen(cx: &mut TestAppContext) {
         !pastes(&records).is_empty()
     });
     assert_eq!(pastes(&records), ["'/staging/b.txt'"]);
+}
+
+/// A drop refused behind a confirmation held for another window or device hears nothing when
+/// that confirmation ends, so it asks again after a while instead of waiting for local focus.
+#[gpui::test]
+fn a_drop_behind_a_confirmation_elsewhere_asks_again_after_a_while(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    answer
+        .try_send(Ok(PasteRequestOutcome::Rejected(
+            PasteRejection::ConfirmationPending,
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(pastes(&records).len(), 1, "it does not ask on every redraw");
+    cx.executor().advance_clock(Duration::from_secs(3));
+    until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
 }

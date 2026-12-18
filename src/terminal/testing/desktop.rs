@@ -148,7 +148,8 @@ pub(crate) struct TestTerminalSessionRecords {
         Rc<RefCell<BTreeMap<usize, async_channel::Sender<Arc<TerminalAccessibilityModel>>>>>,
     interactive_availability: Rc<RefCell<BTreeMap<usize, crate::terminal::InteractiveInput>>>,
     input_generations: Rc<RefCell<BTreeMap<usize, u64>>>,
-    terminal_session_generations: Rc<RefCell<BTreeMap<usize, u64>>>,
+    /// The server Terminal Session each handle is attached to now.
+    terminal_sessions: Rc<RefCell<BTreeMap<usize, [u8; 32]>>>,
     /// While set, a wait for this client's paste to settle holds until `settle_pastes`.
     held_paste_settles: Rc<RefCell<Option<Vec<async_channel::Sender<()>>>>>,
     unconfirmed_pastes: Rc<RefCell<BTreeMap<usize, bool>>>,
@@ -196,14 +197,12 @@ impl TestTerminalSessionRecords {
             .insert(session_id, true);
     }
 
-    /// The Pane left the Terminal Session it presented, as a Session Ended screen does, and
-    /// keeps the same handle for the next one.
-    pub(crate) fn leave_terminal_session(&self, session_id: usize) {
-        *self
-            .terminal_session_generations
+    /// The handle is attached to the server Terminal Session `session` names, as a reconnect
+    /// or Start Session does, while the Pane's screen may still show another.
+    pub(crate) fn attach_terminal_session(&self, session_id: usize, session: [u8; 32]) {
+        self.terminal_sessions
             .borrow_mut()
-            .entry(session_id)
-            .or_default() += 1;
+            .insert(session_id, session);
     }
 
     /// Waits for this client's paste to settle hold until [`Self::settle_pastes`].
@@ -589,13 +588,12 @@ impl TerminalSessionHandle for TestTerminalSessionHandle {
             .unwrap_or(0)
     }
 
-    fn terminal_session_generation(&self) -> u64 {
+    fn terminal_session(&self) -> Option<[u8; 32]> {
         self.records
-            .terminal_session_generations
+            .terminal_sessions
             .borrow()
             .get(&self.session_id)
             .copied()
-            .unwrap_or(0)
     }
 
     fn paste_settled(&self) -> async_channel::Receiver<()> {

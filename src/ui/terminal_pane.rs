@@ -660,9 +660,8 @@ pub(crate) struct TerminalPane {
     /// The first was refused for now, so the queue waits for a wake instead of asking on every
     /// redraw.
     upload_paste_blocked: bool,
-    /// The Terminal Session the Pane's screen shows, so a drop is for the shell the person saw.
-    presented_session_generation: u64,
-    /// Wakes the queue once this client's earlier paste settles.
+
+    /// Wakes the queue once what refused its first paste may have changed.
     _upload_paste_settle: Option<Task<()>>,
     /// Wakes the Pane when the upload capsule is due to appear or leave.
     _upload_wake: Option<Task<()>>,
@@ -957,7 +956,6 @@ impl TerminalPane {
             pending_upload_pastes: Vec::new(),
             upload_paste_in_flight: false,
             upload_paste_blocked: false,
-            presented_session_generation: 0,
             _upload_paste_settle: None,
             _upload_wake: None,
             upload_finished_announcement: None,
@@ -2739,10 +2737,7 @@ impl TerminalPane {
             TerminalSessionEvent::PasteUnconfirmed => {
                 self.sync_paste_unconfirmed();
             }
-            TerminalSessionEvent::SessionPresented(generation) => {
-                self.presented_session_generation = generation;
-                return false;
-            }
+
             TerminalSessionEvent::Exited(status) => {
                 self.context_menu = None;
                 self.cancel_pending_paste();
@@ -4080,13 +4075,13 @@ impl TerminalPane {
     }
 
     /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
-    /// paste. A paste `bound` to a Terminal Session generation reaches no other Session. A caller
+    /// paste. A paste `bound` to a server Terminal Session reaches no other Session. A caller
     /// that asks again after [`PasteTaken::Later`] says so with `retry`, and a refusal it will
     /// retry raises no notice, since the paste is not lost.
     fn request_paste_text_then(
         &mut self,
         text: PastePayload,
-        bound: Option<u64>,
+        bound: Option<[u8; 32]>,
         retry: PasteRetry,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PasteTaken, &mut Context<Self>) + 'static,
@@ -4101,7 +4096,7 @@ impl TerminalPane {
         };
         let guard = self.paste_request_guard();
         let receiver = match bound {
-            Some(generation) => session.request_paste_into(text, generation),
+            Some(terminal_session) => session.request_paste_into(text, terminal_session),
             None => session.request_paste(text),
         };
         let window_handle = self.window_handle;

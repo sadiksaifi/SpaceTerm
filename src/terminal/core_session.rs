@@ -97,13 +97,9 @@ pub(crate) struct CorePaneState {
     admission: Mutex<Admission>,
     /// Why the Pane's Session ended, as the server last said, while nobody started a new one.
     session_end: Mutex<Option<pane::SessionEnd>>,
-    /// Advances each time the Pane leaves its Terminal Session or attaches to another, so work
-    /// bound to one never reaches the next.
-    session_generation: AtomicU64,
-    /// The Terminal Session the Pane last attached to, as its lease names it.
+    /// The Terminal Session the Pane is attached to, as its lease names it. None while the Pane
+    /// presents no live Session.
     attached_session_id: Mutex<Option<[u8; 32]>>,
-    /// The generation the screens sent to the Pane last named.
-    presented_session_generation: AtomicU64,
     retry: AtomicBool,
     selected: Arc<AtomicBool>,
     /// The Pane is the Focused Pane of the Tab and Workspace the person has open.
@@ -166,9 +162,7 @@ impl CorePaneState {
             retaining_input: Arc::default(),
             admission: Mutex::new(Admission::Pending),
             session_end: Mutex::default(),
-            session_generation: AtomicU64::new(0),
             attached_session_id: Mutex::default(),
-            presented_session_generation: AtomicU64::new(u64::MAX),
             retry: AtomicBool::new(false),
             selected: Arc::default(),
             foreground: AtomicBool::new(false),
@@ -680,20 +674,18 @@ impl CorePaneState {
         std::mem::take(&mut *self.unsent_notice.lock().unwrap_or_else(|e| e.into_inner()))
     }
     /// The Terminal Session the kept input was for ended or belongs to another client.
-    /// The Pane attached to the Terminal Session `session` names. Another than the last one,
-    /// such as a shell another client started while this one reconnected, is a new Session.
+    /// The Pane attached to the Terminal Session `session` names.
     fn attached_to(&self, session: [u8; 32]) {
-        let mut attached = self
+        *self
             .attached_session_id
             .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        if attached.is_some_and(|last| last != session) {
-            self.session_generation.fetch_add(1, Ordering::AcqRel);
-        }
-        *attached = Some(session);
+            .unwrap_or_else(|e| e.into_inner()) = Some(session);
     }
     fn left_session(&self) {
-        self.session_generation.fetch_add(1, Ordering::AcqRel);
+        *self
+            .attached_session_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let unshown = {
             let mut pending = self.unsent_notice.lock().unwrap_or_else(|e| e.into_inner());
             pending.session_left = true;
@@ -1116,10 +1108,10 @@ enum Input {
     CopyOrForward(InputModifiers),
     Pointer(u64, pane::Pointer),
     Wheel(u64, pane::Wheel),
-    /// The text, and the Terminal Session generation it is bound to, if any.
+    /// The text, and the Terminal Session it is bound to, if any.
     Paste(
         String,
-        Option<u64>,
+        Option<[u8; 32]>,
         async_channel::Sender<Result<super::PasteRequestOutcome, String>>,
     ),
     ResolvePaste(
@@ -1347,12 +1339,12 @@ impl PresentationHandle {
         }
         Some((mapping, x, y))
     }
-    /// Asks the Core to paste `payload`, only into the Terminal Session generation `bound`
-    /// names when it names one.
+    /// Asks the Core to paste `payload`, only into the Terminal Session `bound` names when it
+    /// names one.
     fn paste(
         &self,
         payload: super::PastePayload,
-        bound: Option<u64>,
+        bound: Option<[u8; 32]>,
     ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
         let (tx, rx) = async_channel::bounded(1);
         if payload.text().len() > super::paste::MAX_PASTE_BYTES {
@@ -1568,9 +1560,6 @@ impl TerminalSessionHandle for PresentationHandle {
     fn input_generation(&self) -> u64 {
         self.state.epoch.load(Ordering::Acquire)
     }
-    fn terminal_session_generation(&self) -> u64 {
-        self.state.session_generation.load(Ordering::Acquire)
-    }
     fn paste_settled(&self) -> async_channel::Receiver<()> {
         let (waiter, settled) = async_channel::bounded(1);
         let mut interaction = self
@@ -1656,9 +1645,9 @@ impl TerminalSessionHandle for PresentationHandle {
     fn request_paste_into(
         &self,
         payload: super::PastePayload,
-        session_generation: u64,
+        session: [u8; 32],
     ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
-        self.paste(payload, Some(session_generation))
+        self.paste(payload, Some(session))
     }
     fn resolve_paste(
         &self,
