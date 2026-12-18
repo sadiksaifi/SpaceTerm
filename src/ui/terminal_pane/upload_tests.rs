@@ -219,6 +219,11 @@ fn remote_pane_with<'a>(
         cx,
         sessions(core_sessions(records.clone()).on_another_machine(uploads)),
     );
+    // The connection draws its Terminal Session, which a drop is for.
+    if let Some(start) = records.starts().first() {
+        records.attach_terminal_session(start.session_id, REMOTE_SESSION);
+        show_session(&records, cx, 1, REMOTE_SESSION);
+    }
     (pane, cx, records)
 }
 
@@ -373,9 +378,8 @@ fn staged_paths_wait_for_terminal_input_focus_and_never_reach_another_terminal_s
     until(cx, "the second upload waits for its commit", |_| {
         !machine.state.lock().unwrap().held.is_empty()
     });
-    pane.update(cx, |pane, _| {
-        pane.terminal_session.native_service_session_identity += 1;
-    });
+    // The connection attaches to another Terminal Session.
+    records.attach_terminal_session(records.starts()[0].session_id, [8; 32]);
     machine.release_commits();
     until(cx, "the second upload is placed", |cx| {
         pane.read_with(cx, |pane, _| pane.upload_transfers.is_empty())
@@ -836,6 +840,9 @@ fn a_drop_waiting_for_focus_pastes_however_focus_returns(cx: &mut TestAppContext
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
 }
 
+/// The server Terminal Session a remote Pane's connection draws first.
+const REMOTE_SESSION: [u8; 32] = [7; 32];
+
 /// Shows a screen of the server Terminal Session `session` names, as the connection draws it.
 fn show_session(
     records: &TestTerminalSessionRecords,
@@ -851,6 +858,8 @@ fn show_session(
         .try_send(TerminalSessionEvent::Screen(Arc::new(screen)))
         .unwrap();
     cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
 }
 
 /// A drop is for the shell on the Pane's screen. When the connection already attached to
@@ -863,7 +872,7 @@ fn a_drop_is_for_the_terminal_session_on_screen(cx: &mut TestAppContext) {
     let (pane, cx, records) = remote_pane(cx, Some(&machine));
     let handle = records.starts()[0].session_id;
     records.attach_terminal_session(handle, [1; 32]);
-    show_session(&records, cx, 1, [1; 32]);
+    show_session(&records, cx, 2, [1; 32]);
     // The connection attached to the next Session; its screen has not reached the Pane.
     records.attach_terminal_session(handle, [2; 32]);
     let (_first, first) = Dropped::new(&["a.txt"]);
@@ -887,7 +896,7 @@ fn a_drop_is_for_the_terminal_session_on_screen(cx: &mut TestAppContext) {
         None
     );
 
-    show_session(&records, cx, 2, [2; 32]);
+    show_session(&records, cx, 3, [2; 32]);
     let (_second, second) = Dropped::new(&["b.txt"]);
     cx.update(|window, cx| {
         pane.update(cx, |pane, cx| {
@@ -931,4 +940,34 @@ fn a_drop_behind_a_confirmation_elsewhere_asks_again_after_a_while(cx: &mut Test
     assert_eq!(pastes(&records).len(), 1, "it does not ask on every redraw");
     cx.executor().advance_clock(Duration::from_secs(3));
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+}
+
+/// A drop is for the frame the Pane drew. A newer Screen of another Terminal Session that the
+/// Pane accepted but has not drawn, or failed to draw, does not make the drop that Session's.
+#[gpui::test]
+fn a_drop_is_for_the_frame_the_pane_drew(cx: &mut TestAppContext) {
+    let machine = Arc::new(Machine::default());
+    let (pane, cx, records) = remote_pane(cx, Some(&machine));
+    let handle = records.starts()[0].session_id;
+    // The connection attached to Session 2 and its first Screen arrives, not yet drawn.
+    records.attach_terminal_session(handle, [2; 32]);
+    let mut next = (*text_screen(5, &["$"])).clone();
+    next.terminal_session = Some([2; 32]);
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.handle_event(TerminalSessionEvent::Screen(Arc::new(next)), cx);
+            pane.upload_dropped_file_paths(&paths, window, cx);
+        });
+    });
+    until(cx, "the drop is placed and dropped", |cx| {
+        pane.read_with(cx, |pane, _| {
+            pane.upload_transfers.is_empty() && pane.pending_upload_pastes.is_empty()
+        })
+    });
+    cx.run_until_parked();
+    assert!(
+        pastes(&records).is_empty(),
+        "the undrawn Session got the drop"
+    );
 }

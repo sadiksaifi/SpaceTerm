@@ -588,12 +588,27 @@ impl TerminalSessionHandle for TestTerminalSessionHandle {
             .unwrap_or(0)
     }
 
-    fn terminal_session(&self) -> Option<[u8; 32]> {
-        self.records
+    /// Pastes only while the records name `session` as the attached one, as SpaceTerm Core's
+    /// connection admits a bound paste.
+    fn request_paste_into(
+        &self,
+        text: crate::terminal::native_services::PastePayload,
+        session: [u8; 32],
+    ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>> {
+        let attached = self
+            .records
             .terminal_sessions
             .borrow()
             .get(&self.session_id)
-            .copied()
+            .copied();
+        if attached == Some(session) {
+            return self.request_paste(text);
+        }
+        let (refused, receiver) = async_channel::bounded(1);
+        let _ = refused.try_send(Ok(PasteRequestOutcome::Rejected(
+            crate::terminal::native_services::paste::PasteRejection::TerminalSessionChanged,
+        )));
+        receiver
     }
 
     fn paste_settled(&self) -> async_channel::Receiver<()> {

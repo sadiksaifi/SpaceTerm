@@ -569,11 +569,6 @@ pub trait TerminalSessionHandle {
         0
     }
 
-    /// The server Terminal Session the Pane is attached to now, as its lease names it.
-    fn terminal_session(&self) -> Option<[u8; 32]> {
-        None
-    }
-
     /// Fires once this client holds no paste: none requested, awaiting confirmation, or being
     /// answered. A Terminal Session that takes pastes one by one in order settles at once.
     fn paste_settled(&self) -> async_channel::Receiver<()> {
@@ -616,15 +611,13 @@ pub trait TerminalSessionHandle {
     ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>>;
     /// [`Self::request_paste`], only into the server Terminal Session `session` names, as a
     /// screen's `terminal_session` gave it. The check and the paste are one step, so a Session
-    /// the Pane attaches to meanwhile never receives it.
+    /// the Pane attaches to meanwhile never receives it. A Terminal Session with no server
+    /// identity refuses it.
     fn request_paste_into(
         &self,
-        text: PastePayload,
-        session: [u8; 32],
+        _text: PastePayload,
+        _session: [u8; 32],
     ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>> {
-        if self.terminal_session() == Some(session) {
-            return self.request_paste(text);
-        }
         let (refused, receiver) = async_channel::bounded(1);
         let _ = refused.try_send(Ok(PasteRequestOutcome::Rejected(
             crate::terminal::native_services::paste::PasteRejection::TerminalSessionChanged,

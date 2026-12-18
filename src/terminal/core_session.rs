@@ -143,6 +143,9 @@ pub(crate) struct CorePaneState {
     /// Whether the input the worker sends now was typed at a hidden prompt. Shared with the
     /// link, which records it per Input serial.
     sending_hidden: Arc<AtomicBool>,
+    /// Whether the input the worker sends now is a paste its caller asks for again when it was
+    /// never sent, such as a dropped file's paths, so nothing keeps it for the person to copy.
+    sending_retried: Arc<AtomicBool>,
     reading: Mutex<reading::Reading>,
     accessibility: Mutex<accessibility::RetainedSemantics>,
     accessibility_demand: AtomicBool,
@@ -189,6 +192,7 @@ impl CorePaneState {
             hidden_input: AtomicBool::new(false),
             line: Mutex::default(),
             sending_hidden: Arc::default(),
+            sending_retried: Arc::default(),
             reading: Mutex::default(),
             accessibility: Mutex::default(),
             accessibility_demand: AtomicBool::new(false),
@@ -1355,7 +1359,10 @@ impl PresentationHandle {
             )));
             return rx;
         }
-        self.typed();
+        // A bound paste returns the view once its Session takes it.
+        if bound.is_none() {
+            self.typed();
+        }
         self.send(Input::Paste(payload.text().to_owned(), bound, tx));
         rx
     }

@@ -1161,16 +1161,31 @@ fn blur_and_refocus_discard_queued_keys_but_allow_current_input_method_text() {
 }
 
 /// A paste bound to a Terminal Session reaches it, and never the Session the Pane attached to
-/// after the paste's caller last looked, however late that attachment came.
+/// after the caller last looked: not one admitted under the new lease, and not one queued under
+/// the old lease that the new one would otherwise send.
 #[test]
 fn a_paste_bound_to_a_terminal_session_never_reaches_the_next() {
     let mut adapter = Adapter::new();
+    let old = adapter.active.lease.session;
+    adapter.handle.state.attached_to(old);
+    let queued = adapter
+        .handle
+        .request_paste_into(super::super::PastePayload::from("queued".to_owned()), old);
+    // The connection attaches to Session 9 under a new lease and epoch.
+    let next = [9; 32];
+    adapter.handle.state.attached_to(next);
+    adapter.active.epoch = adapter.handle.state.invalidate();
+    adapter.active.lease.session = next;
+    adapter.handle.state.set(CorePaneStatus::Connected);
+    {
+        let mut interaction = adapter.handle.state.interaction.lock().unwrap();
+        interaction.interactive = true;
+        interaction.reading = true;
+    }
     adapter.handle.interactive_focus(true, true);
-    // The Pane's screen showed Session 1; the connection attached to Session 9 since.
-    adapter.handle.state.attached_to([9; 32]);
     let stale = adapter
         .handle
-        .request_paste_into(super::super::PastePayload::from("old".to_owned()), [1; 32]);
+        .request_paste_into(super::super::PastePayload::from("stale".to_owned()), old);
     assert_eq!(
         stale.try_recv().unwrap().unwrap(),
         super::super::PasteRequestOutcome::Rejected(
@@ -1179,24 +1194,32 @@ fn a_paste_bound_to_a_terminal_session_never_reaches_the_next() {
     );
     let current = adapter
         .handle
-        .request_paste_into(super::super::PastePayload::from("new".to_owned()), [9; 32]);
+        .request_paste_into(super::super::PastePayload::from("current".to_owned()), next);
     let mut pasted = Vec::new();
     adapter
         .drain(|request| match request {
             Request::Input {
+                lease,
                 input: pane::InteractiveInput::Paste { text },
                 ..
             } => {
-                pasted.push(text.clone());
+                pasted.push((lease.session, text.clone()));
                 Ok(Reply::Paste(pane::PasteOutcome::Written))
             }
             _ => Ok(Reply::Unchanged),
         })
         .unwrap();
-    assert_eq!(pasted, ["new"]);
+    assert_eq!(pasted, [(next, "current".to_owned())]);
     assert_eq!(
         current.try_recv().unwrap().unwrap(),
         super::super::PasteRequestOutcome::Written
+    );
+    assert_eq!(
+        queued.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Rejected(
+            super::super::paste::PasteRejection::TerminalUnfocused
+        ),
+        "the old lease's paste was never sent"
     );
 }
 
@@ -2378,6 +2401,54 @@ fn semantic_lines(
         origin: None,
     }));
     messages
+}
+
+/// A bound paste, such as a dropped file's paths, returns the view to the screen only once its
+/// Session takes it. An automatic attempt the Core refuses leaves the person's scrolled view.
+#[test]
+fn a_refused_bound_paste_leaves_the_view_where_the_person_put_it() {
+    let mut pane = PushedPane::new(40);
+    pane.push_frame();
+    pane.turn();
+    let session = pane.adapter.active.lease.session;
+    pane.adapter.handle.state.attached_to(session);
+    pane.adapter
+        .handle
+        .scroll_scrollback(ScrollbackMovement::Top);
+    let following = |pane: &PushedPane| {
+        pane.adapter
+            .handle
+            .state
+            .reading
+            .lock()
+            .unwrap()
+            .scrollback
+            .following()
+    };
+    assert!(!following(&pane));
+    for (outcome, follows) in [
+        (
+            pane::PasteOutcome::Rejected(pane::PasteRejection::ConfirmationPending),
+            false,
+        ),
+        (pane::PasteOutcome::Written, true),
+    ] {
+        let _reply = pane.adapter.handle.request_paste_into(
+            super::super::PastePayload::from("paths".to_owned()),
+            session,
+        );
+        assert!(!following(&pane), "asking moves nothing");
+        pane.adapter
+            .drain(|request| match request {
+                Request::Input {
+                    input: pane::InteractiveInput::Paste { .. },
+                    ..
+                } => Ok(Reply::Paste(outcome)),
+                _ => Ok(Reply::Unchanged),
+            })
+            .unwrap();
+        assert_eq!(following(&pane), follows);
+    }
 }
 
 /// Every screen the Pane receives names the Terminal Session its rows came from, so a drop is

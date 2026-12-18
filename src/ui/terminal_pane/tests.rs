@@ -5098,18 +5098,6 @@ fn an_empty_paste_shows_no_notice(cx: &mut TestAppContext) {
     assert_eq!(paste_notice_after_refusal(cx, PasteRejection::Empty), None);
 }
 
-/// A paste bound to a shell that ended goes with it, as the Pane already shows, so it raises
-/// no notice.
-#[gpui::test]
-fn a_paste_for_a_shell_that_ended_shows_no_notice(cx: &mut TestAppContext) {
-    use crate::terminal::native_services::paste::PasteRejection;
-
-    assert_eq!(
-        paste_notice_after_refusal(cx, PasteRejection::TerminalSessionChanged),
-        None
-    );
-}
-
 /// A paste refused for its size says why, since nothing on screen does.
 #[gpui::test]
 fn an_oversized_paste_explains_its_refusal(cx: &mut TestAppContext) {

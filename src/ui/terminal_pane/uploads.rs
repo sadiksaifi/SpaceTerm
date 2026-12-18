@@ -20,15 +20,10 @@ use spaceterm_ui::ControlMotion;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-/// The Terminal Session a drop was made on. Its staged paths paste into no other.
+/// The server Terminal Session a drop was made on, as the screen the Pane drew named it. The
+/// connection admits its paste only while attached to that Session, through whichever route.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(super) enum PasteTarget {
-    /// The server Terminal Session the Pane's screen showed. The connection admits the paste
-    /// only while it is attached to that Session, through whichever route.
-    Session([u8; 32]),
-    /// A Terminal Session with no server identity, known by the Pane's session handle.
-    Handle(u64),
-}
+pub(super) struct PasteTarget([u8; 32]);
 
 /// How long a drop waits before asking again behind a confirmation held for another window or
 /// device, of whose answer this one hears nothing.
@@ -108,7 +103,10 @@ impl TerminalPane {
         } else {
             CAPSULE_EXIT
         };
-        let session = self.paste_target();
+        // A drop is for the shell the person saw. With no server Session drawn, it has none.
+        let Some(session) = self.paste_target() else {
+            return;
+        };
         let drop = UploadId(self.next_upload);
         for places in pane_upload::batches(paths) {
             let batch: Vec<PathBuf> = places.iter().map(|&place| paths[place].clone()).collect();
@@ -260,14 +258,6 @@ impl TerminalPane {
     /// takes one paste request at a time, so the drops paste in turn, and each stays queued
     /// until it is taken.
     pub(super) fn flush_upload_pastes(&mut self, cx: &mut Context<Self>) {
-        let current = self.terminal_session.native_service_session_identity;
-        // A server Session's drop waits through a reconnect; the connection refuses it if the
-        // Pane is attached to another Session by then.
-        self.pending_upload_pastes
-            .retain(|(_, target)| match target {
-                PasteTarget::Session(_) => true,
-                PasteTarget::Handle(handle) => *handle == current,
-            });
         // A wait ends with the paths that waited.
         if self.pending_upload_pastes.is_empty() {
             self.upload_paste_blocked = false;
@@ -284,13 +274,9 @@ impl TerminalPane {
         }
         let (paste, session) = self.pending_upload_pastes.remove(0);
         self.upload_paste_in_flight = true;
-        let bound = match session {
-            PasteTarget::Session(terminal_session) => Some(terminal_session),
-            PasteTarget::Handle(_) => None,
-        };
         self.request_paste_text_then(
             paste.clone(),
-            bound,
+            Some(session.0),
             PasteRetry::Later,
             cx,
             move |pane, taken, cx| {
@@ -339,13 +325,10 @@ impl TerminalPane {
         self.flush_upload_pastes(cx);
     }
 
-    /// The Terminal Session a drop pastes into: the one the Pane's screen shows, which a
-    /// connection that already attached to another has yet to replace.
-    fn paste_target(&self) -> PasteTarget {
-        match self.screen.terminal_session {
-            Some(session) => PasteTarget::Session(session),
-            None => PasteTarget::Handle(self.terminal_session.native_service_session_identity),
-        }
+    /// The Terminal Session a drop pastes into: the one the frame the Pane last drew names.
+    /// A newer Screen it has yet to draw, or failed to, may already be of another Session.
+    fn paste_target(&self) -> Option<PasteTarget> {
+        self.last_valid_screen.terminal_session.map(PasteTarget)
     }
 
     /// Redraws the capsule, forgets uploads with nothing left to show, and wakes the Pane when
