@@ -146,6 +146,8 @@ pub(crate) struct CorePaneState {
     /// Whether the input the worker sends now is a paste its caller asks for again when it was
     /// never sent, such as a dropped file's paths, so nothing keeps it for the person to copy.
     sending_retried: Arc<AtomicBool>,
+    /// The request the worker last exchanged never left this client. Shared with the link.
+    unsent_request: Arc<AtomicBool>,
     reading: Mutex<reading::Reading>,
     accessibility: Mutex<accessibility::RetainedSemantics>,
     accessibility_demand: AtomicBool,
@@ -193,6 +195,7 @@ impl CorePaneState {
             line: Mutex::default(),
             sending_hidden: Arc::default(),
             sending_retried: Arc::default(),
+            unsent_request: Arc::default(),
             reading: Mutex::default(),
             accessibility: Mutex::default(),
             accessibility_demand: AtomicBool::new(false),

@@ -2451,6 +2451,59 @@ fn a_refused_bound_paste_leaves_the_view_where_the_person_put_it() {
     }
 }
 
+/// A bound paste whose confirmation the client withdraws unseen, because focus moved while the
+/// paste was with the Core, leaves the person's view and Selection alone.
+#[test]
+fn a_withdrawn_bound_confirmation_leaves_the_view_alone() {
+    let mut pane = PushedPane::new(40);
+    pane.push_frame();
+    pane.turn();
+    let session = pane.adapter.active.lease.session;
+    pane.adapter.handle.state.attached_to(session);
+    pane.adapter
+        .handle
+        .scroll_scrollback(ScrollbackMovement::Top);
+    let _reply = pane
+        .adapter
+        .handle
+        .request_paste_into(super::super::PastePayload::from("a\nb".to_owned()), session);
+    let state = Arc::clone(&pane.adapter.handle.state);
+    pane.adapter
+        .drain(|request| match request {
+            Request::Input {
+                input: pane::InteractiveInput::Paste { .. },
+                ..
+            } => {
+                // Focus moves while the paste is with the Core, so its confirmation would show
+                // to no one.
+                state.interaction.lock().unwrap().focus_generation += 1;
+                Ok(Reply::Paste(pane::PasteOutcome::ConfirmationRequired(
+                    pane::PasteConfirmation {
+                        id: 3,
+                        byte_len: 3,
+                        line_count: 2,
+                        multiline: true,
+                        control_bytes: false,
+                        closing_fence: false,
+                    },
+                )))
+            }
+            _ => Ok(Reply::Unchanged),
+        })
+        .unwrap();
+    assert!(
+        !pane
+            .adapter
+            .handle
+            .state
+            .reading
+            .lock()
+            .unwrap()
+            .scrollback
+            .following()
+    );
+}
+
 /// Every screen the Pane receives names the Terminal Session its rows came from, so a drop is
 /// for the shell the person saw, however many screens the Pane skipped.
 #[test]

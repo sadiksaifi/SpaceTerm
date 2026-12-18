@@ -209,6 +209,7 @@ impl ActiveInput {
                 break;
             };
             if state.epoch.load(Ordering::Acquire) != self.epoch {
+                discard_input(state, submitted.epoch, submitted.command);
                 return Err(CoreError::Protocol);
             }
             if matches!(submitted.command, Input::Key(_)) {
@@ -216,7 +217,10 @@ impl ActiveInput {
                 continue;
             }
             if let Err(error) = self.send_keys(state, std::mem::take(&mut keys), exchange) {
+                // The command taken from the queue behind the keys was never sent; its caller
+                // hears so.
                 retain_local_input(state, &submitted);
+                discard_input(state, submitted.epoch, submitted.command);
                 return Err(error);
             }
             self.process(state, submitted, exchange, paste_unconfirmed)?;
@@ -493,6 +497,7 @@ impl ActiveInput {
                 )
             }
         };
+        state.unsent_request.store(false, Ordering::Release);
         let result = exchange(&request);
         if let Request::Input {
             input: pane::InteractiveInput::ResolvePaste { id, .. },
@@ -524,12 +529,15 @@ impl ActiveInput {
                 return Ok(());
             }
             Err(error) => {
+                // A bound paste that never left this client is retried by its caller, so it
+                // hears it was not sent rather than that it may have been.
                 let refused = matches!(
                     error,
                     CoreError::StaleControl
                         | CoreError::SessionUnavailable
                         | CoreError::Unsupported
-                );
+                ) || (matches!(paste_reply, Some(PasteReply::Request(_, true)))
+                    && state.unsent_request.load(Ordering::Acquire));
                 if uncertain_write && !refused {
                     *paste_unconfirmed = true;
                 }
@@ -565,18 +573,14 @@ impl ActiveInput {
             }
             return Err(CoreError::Protocol);
         };
-        // A bound paste returns the view to the screen only once its Session takes it, so an
-        // automatic attempt that is refused leaves the person's view and Selection alone.
-        if matches!(reply, PasteReply::Request(_, true))
-            && matches!(
-                outcome,
-                pane::PasteOutcome::Written | pane::PasteOutcome::ConfirmationRequired(_)
-            )
-        {
-            let mut reading = state.reading.lock().unwrap_or_else(|e| e.into_inner());
-            let changed = reading.scrollback.input();
-            reading.mark_changed(changed);
-        }
+        // A bound paste returns the view to the screen only once its Session wrote it or its
+        // confirmation will show, so an automatic attempt that is refused or withdrawn leaves
+        // the person's view and Selection alone. It changes after the interaction lock is
+        // released.
+        let returns_view = ReturnView {
+            state,
+            armed: std::cell::Cell::new(false),
+        };
         let mut interaction = state.interaction.lock().unwrap_or_else(|e| e.into_inner());
         if interaction.paste_request == Some((self.epoch, generation)) {
             interaction.paste_request = None;
@@ -584,9 +588,12 @@ impl ActiveInput {
         let current = state.epoch.load(Ordering::Acquire) == self.epoch
             && interaction.focus_generation == generation;
         match reply {
-            PasteReply::Request(reply, _) => {
+            PasteReply::Request(reply, bound) => {
                 let outcome = match outcome {
-                    pane::PasteOutcome::Written => super::super::PasteRequestOutcome::Written,
+                    pane::PasteOutcome::Written => {
+                        returns_view.armed.set(bound);
+                        super::super::PasteRequestOutcome::Written
+                    }
                     pane::PasteOutcome::Rejected(rejection) => {
                         super::super::PasteRequestOutcome::Rejected(decode_paste_rejection(
                             rejection,
@@ -606,6 +613,7 @@ impl ActiveInput {
                                 )));
                             return Ok(());
                         }
+                        returns_view.armed.set(bound);
                         interaction.next_paste = interaction.next_paste.saturating_add(1);
                         let id =
                             super::super::paste::PasteConfirmationId::new(interaction.next_paste);
@@ -639,6 +647,7 @@ impl ActiveInput {
                 if reply.try_send(Ok(outcome)).is_err()
                     && let Some(pending) = interaction.pending.take()
                 {
+                    returns_view.armed.set(false);
                     drop(interaction);
                     let _ = exchange(&input_request(pane::InteractiveInput::ResolvePaste {
                         id: pending.wire_id,
@@ -743,6 +752,8 @@ pub(super) struct PaneLink {
     sending_hidden: Arc<AtomicBool>,
     /// Shared with [`CorePaneState::sending_retried`].
     sending_retried: Arc<AtomicBool>,
+    /// Shared with [`CorePaneState::unsent_request`].
+    unsent_request: Arc<AtomicBool>,
     /// The bound channel's Input serials typed at a hidden prompt, until the Core confirms them.
     hidden_serials: Arc<Mutex<unsent::HiddenSerials>>,
     /// An error or refusal ended the bound channel, so what the link still holds of its input
@@ -790,6 +801,7 @@ impl PaneLink {
             unsent: Arc::default(),
             sending_hidden: Arc::default(),
             sending_retried: Arc::default(),
+            unsent_request: Arc::default(),
             hidden_serials: Arc::default(),
             failed: std::cell::Cell::new(false),
             bound_channel: Arc::default(),
@@ -1136,6 +1148,7 @@ impl PaneLink {
         if let Err(error) = self.reported() {
             self.failed.set(true);
             self.retaining_input.store(true, Ordering::Release);
+            self.unsent_request.store(true, Ordering::Release);
             self.keep(
                 unsent::Delivery::NotSent,
                 &request_input(request),
@@ -1157,6 +1170,7 @@ impl PaneLink {
                 sending_hidden || self.holds_hidden(),
             );
             if !captured && self.last_input() == before {
+                self.unsent_request.store(true, Ordering::Release);
                 self.keep(
                     unsent::Delivery::NotSent,
                     &request_input(request),
@@ -1596,6 +1610,7 @@ fn send(
     });
     if result.is_err() && !entered {
         connection.retaining_input.store(true, Ordering::Release);
+        connection.unsent_request.store(true, Ordering::Release);
         let hidden = connection.sending_hidden.load(Ordering::Acquire);
         connection.keep(unsent::Delivery::NotSent, &request_input(request), hidden);
     }
@@ -1692,6 +1707,7 @@ pub(super) fn present(
             connection.unsent = Arc::clone(&state.unsent);
             connection.sending_hidden = Arc::clone(&state.sending_hidden);
             connection.sending_retried = Arc::clone(&state.sending_retried);
+            connection.unsent_request = Arc::clone(&state.unsent_request);
             connection.retaining_input = Arc::clone(&state.retaining_input);
             let Some(claim::Granted {
                 lease,
@@ -2267,6 +2283,22 @@ fn request_input(request: &Request) -> Vec<InputEvent> {
     }
 }
 
+/// Returns the view to the screen and clears the Selection when armed, once dropped, which is
+/// after the interaction lock it is declared before.
+struct ReturnView<'a> {
+    state: &'a CorePaneState,
+    armed: std::cell::Cell<bool>,
+}
+impl Drop for ReturnView<'_> {
+    fn drop(&mut self) {
+        if self.armed.get() {
+            let mut reading = self.state.reading.lock().unwrap_or_else(|e| e.into_inner());
+            let changed = reading.scrollback.input();
+            reading.mark_changed(changed);
+        }
+    }
+}
+
 /// Input still queued when a worker retires was never sent. Each caller hears so, rather than
 /// a closed reply, so a paste its caller retries, such as a dropped file's paths, waits for the
 /// next presentation of the same Terminal Session instead of being lost.
@@ -2623,6 +2655,101 @@ mod tests {
                 ),
                 "the caller hears it was not sent"
             );
+        }
+    }
+
+    /// A paste taken from the queue behind keys that failed to send was never sent either. Its
+    /// caller hears so, rather than a closed reply, and a bound paste is not kept to copy.
+    #[test]
+    fn a_paste_behind_failed_keys_hears_it_was_not_sent() {
+        let Adapter {
+            handle,
+            input,
+            mut active,
+            ..
+        } = Adapter::new();
+        handle.state.attached_to(active.lease.session);
+        active.focus_sent = Some((
+            handle.state.interaction.lock().unwrap().focus_generation,
+            pane::FocusTarget::Terminal,
+        ));
+        for key in typed("ls") {
+            handle.key(key);
+        }
+        let reply = handle.request_paste_into(
+            super::super::super::PastePayload::from("paths".to_owned()),
+            active.lease.session,
+        );
+        let result = active.drain(
+            &handle.state,
+            &input,
+            &mut |request| match request {
+                Request::Keys { .. } => Err(CoreError::ServiceBusy),
+                _ => Ok(Reply::Unchanged),
+            },
+            &mut false,
+        );
+        assert_eq!(result, Err(CoreError::ServiceBusy));
+        assert_eq!(
+            reply.try_recv().unwrap().unwrap(),
+            super::super::super::PasteRequestOutcome::Rejected(
+                super::super::super::paste::PasteRejection::TerminalUnfocused
+            )
+        );
+        assert!(
+            handle
+                .state
+                .unsent_input()
+                .is_none_or(|input| !input.text.contains("paths")),
+            "the retried paste is not kept to copy"
+        );
+    }
+
+    /// A bound paste the connection refused before it left this client, such as behind a full
+    /// queue, hears it was not sent, so its caller retries it. An ordinary paste still hears it
+    /// may have been sent.
+    #[test]
+    fn a_bound_paste_that_never_left_hears_it_was_not_sent() {
+        for (bound, expected) in [
+            (
+                true,
+                super::super::super::PasteRequestOutcome::Rejected(
+                    super::super::super::paste::PasteRejection::TerminalUnfocused,
+                ),
+            ),
+            (false, super::super::super::PasteRequestOutcome::Unconfirmed),
+        ] {
+            let Adapter {
+                handle,
+                input,
+                mut active,
+                ..
+            } = Adapter::new();
+            handle.state.attached_to(active.lease.session);
+            let payload = super::super::super::PastePayload::from("paths".to_owned());
+            let reply = if bound {
+                handle.request_paste_into(payload, active.lease.session)
+            } else {
+                handle.request_paste(payload)
+            };
+            let state = Arc::clone(&handle.state);
+            let _ = active.drain(
+                &handle.state,
+                &input,
+                &mut |request| match request {
+                    Request::Input {
+                        input: pane::InteractiveInput::Paste { .. },
+                        ..
+                    } => {
+                        // The link refused it before queueing any of it.
+                        state.unsent_request.store(true, Ordering::Release);
+                        Err(CoreError::Protocol)
+                    }
+                    _ => Ok(Reply::Unchanged),
+                },
+                &mut false,
+            );
+            assert_eq!(reply.try_recv().unwrap().unwrap(), expected);
         }
     }
 
