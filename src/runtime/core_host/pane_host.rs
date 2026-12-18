@@ -1027,6 +1027,10 @@ impl OwnedPane {
                         crate::terminal::native_services::paste::PasteRejection::TerminalUnfocused => {
                             pane::PasteRejection::TerminalUnfocused
                         }
+                        // Only a client binds a paste to the Terminal Session it presents.
+                        crate::terminal::native_services::paste::PasteRejection::TerminalSessionChanged => {
+                            pane::PasteRejection::TerminalUnfocused
+                        }
                     }),
                 };
                 Ok(Reply::Paste(outcome))

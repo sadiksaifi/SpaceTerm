@@ -4069,15 +4069,17 @@ impl TerminalPane {
     }
 
     fn request_paste_text(&mut self, text: PastePayload, cx: &mut Context<Self>) {
-        self.request_paste_text_then(text, PasteRetry::Never, cx, |_, _, _| {});
+        self.request_paste_text_then(text, None, PasteRetry::Never, cx, |_, _, _| {});
     }
 
     /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
-    /// paste. A caller that asks again after [`PasteTaken::Later`] says so with `retry`, and a
-    /// refusal it will retry raises no notice, since the paste is not lost.
+    /// paste. A paste `bound` to a Terminal Session generation reaches no other Session. A caller
+    /// that asks again after [`PasteTaken::Later`] says so with `retry`, and a refusal it will
+    /// retry raises no notice, since the paste is not lost.
     fn request_paste_text_then(
         &mut self,
         text: PastePayload,
+        bound: Option<u64>,
         retry: PasteRetry,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PasteTaken, &mut Context<Self>) + 'static,
@@ -4091,7 +4093,10 @@ impl TerminalPane {
             return;
         };
         let guard = self.paste_request_guard();
-        let receiver = session.request_paste(text);
+        let receiver = match bound {
+            Some(generation) => session.request_paste_into(text, generation),
+            None => session.request_paste(text),
+        };
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let outcome = receiver.recv().await;
@@ -4151,12 +4156,18 @@ impl TerminalPane {
         .detach();
     }
 
-    /// The notice for a refused paste, or none for an empty one, which looks the same as nothing.
+    /// The notice for a refused paste, or none for an empty one, which looks the same as nothing,
+    /// or one bound to a shell that ended.
     fn paste_refusal_notice(
         rejection: crate::terminal::native_services::paste::PasteRejection,
     ) -> Option<String> {
-        (rejection != crate::terminal::native_services::paste::PasteRejection::Empty)
-            .then(|| rejection.to_string())
+        use crate::terminal::native_services::paste::PasteRejection;
+        // A drop for a shell that ended goes with it, as the Pane already shows.
+        (!matches!(
+            rejection,
+            PasteRejection::Empty | PasteRejection::TerminalSessionChanged
+        ))
+        .then(|| rejection.to_string())
     }
 
     fn paste_request_guard(&self) -> PasteRequestGuard {

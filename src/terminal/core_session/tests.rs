@@ -1160,6 +1160,50 @@ fn blur_and_refocus_discard_queued_keys_but_allow_current_input_method_text() {
     assert_eq!(text, vec![Some("日本語".into())]);
 }
 
+/// A paste bound to a Terminal Session reaches it, and never the Session the Pane attached to
+/// after the paste's caller last looked, however late that attachment came.
+#[test]
+fn a_paste_bound_to_a_terminal_session_never_reaches_the_next() {
+    let mut adapter = Adapter::new();
+    adapter.handle.interactive_focus(true, true);
+    let generation = adapter.handle.terminal_session_generation();
+    // Another Terminal Session attached after the caller read the generation.
+    adapter.handle.state.attached_to([1; 32]);
+    adapter.handle.state.attached_to([9; 32]);
+    let stale = adapter.handle.request_paste_into(
+        super::super::PastePayload::from("old".to_owned()),
+        generation,
+    );
+    assert_eq!(
+        stale.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Rejected(
+            super::super::paste::PasteRejection::TerminalSessionChanged
+        )
+    );
+    let current = adapter.handle.request_paste_into(
+        super::super::PastePayload::from("new".to_owned()),
+        adapter.handle.terminal_session_generation(),
+    );
+    let mut pasted = Vec::new();
+    adapter
+        .drain(|request| match request {
+            Request::Input {
+                input: pane::InteractiveInput::Paste { text },
+                ..
+            } => {
+                pasted.push(text.clone());
+                Ok(Reply::Paste(pane::PasteOutcome::Written))
+            }
+            _ => Ok(Reply::Unchanged),
+        })
+        .unwrap();
+    assert_eq!(pasted, ["new"]);
+    assert_eq!(
+        current.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Written
+    );
+}
+
 /// A wait for this client's paste to settle ends once the Core answers it, and not before, so
 /// a paste refused behind it asks again exactly then.
 #[test]

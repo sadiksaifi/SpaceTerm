@@ -42,7 +42,17 @@ pub(super) fn submit_input(
         discard_input(state, epoch, input);
         return false;
     }
-    if let Input::Paste(_, reply) = &input {
+    if let Input::Paste(_, bound, reply) = &input {
+        // Read after the epoch: a claim advances the generation before the epoch, so a paste
+        // tagged with the new epoch always sees the new generation.
+        if bound.is_some_and(|generation| {
+            generation != state.session_generation.load(Ordering::Acquire)
+        }) {
+            let _ = reply.try_send(Ok(super::super::PasteRequestOutcome::Rejected(
+                super::super::paste::PasteRejection::TerminalSessionChanged,
+            )));
+            return false;
+        }
         if interaction
             .pending
             .is_some_and(|pending| std::time::Instant::now() >= pending.deadline)
@@ -110,7 +120,7 @@ fn discard_input(state: &CorePaneState, epoch: u64, input: Input) {
         Input::Commit(_, reply) => {
             let _ = reply.try_send(InputMethodOutcome::Interrupted);
         }
-        Input::Paste(_, reply) => {
+        Input::Paste(_, _, reply) => {
             let mut interaction = state.interaction.lock().unwrap_or_else(|e| e.into_inner());
             if interaction
                 .paste_request
@@ -449,7 +459,7 @@ impl ActiveInput {
                 None,
             ),
             Input::Activate => (Request::Activate { lease: self.lease }, None),
-            Input::Paste(text, reply) => (
+            Input::Paste(text, _, reply) => (
                 input_request(pane::InteractiveInput::Paste { text }),
                 Some(PasteReply::Request(reply)),
             ),
@@ -2183,7 +2193,7 @@ pub(super) fn show(
 fn retain_local_input(state: &CorePaneState, submitted: &SubmittedInput) {
     let event = match &submitted.command {
         Input::Key(key) => InputEvent::Key(encode_key(key.clone())),
-        Input::Commit(text, _) | Input::Paste(text, _) => InputEvent::Paste {
+        Input::Commit(text, _) | Input::Paste(text, _, _) => InputEvent::Paste {
             text: text.clone(),
             last: true,
         },

@@ -615,6 +615,23 @@ pub trait TerminalSessionHandle {
         &self,
         text: PastePayload,
     ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>>;
+    /// [`Self::request_paste`], only into the Terminal Session `session_generation` names, as
+    /// [`Self::terminal_session_generation`] gave it. The check and the paste are one step, so a
+    /// Session the Pane attaches to meanwhile never receives it.
+    fn request_paste_into(
+        &self,
+        text: PastePayload,
+        session_generation: u64,
+    ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>> {
+        if self.terminal_session_generation() == session_generation {
+            return self.request_paste(text);
+        }
+        let (refused, receiver) = async_channel::bounded(1);
+        let _ = refused.try_send(Ok(PasteRequestOutcome::Rejected(
+            crate::terminal::native_services::paste::PasteRejection::TerminalSessionChanged,
+        )));
+        receiver
+    }
     fn resolve_paste(
         &self,
         id: PasteConfirmationId,

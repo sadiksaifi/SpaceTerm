@@ -274,6 +274,7 @@ impl TerminalPane {
         self.upload_paste_in_flight = true;
         self.request_paste_text_then(
             paste.clone(),
+            Some(session.session),
             PasteRetry::Later,
             cx,
             move |pane, taken, cx| {

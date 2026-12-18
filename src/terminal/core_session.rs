@@ -1113,8 +1113,10 @@ enum Input {
     CopyOrForward(InputModifiers),
     Pointer(u64, pane::Pointer),
     Wheel(u64, pane::Wheel),
+    /// The text, and the Terminal Session generation it is bound to, if any.
     Paste(
         String,
+        Option<u64>,
         async_channel::Sender<Result<super::PasteRequestOutcome, String>>,
     ),
     ResolvePaste(
@@ -1143,7 +1145,7 @@ impl Input {
             Self::Key(_) | Self::CopyOrForward(_) | Self::Pointer(..) | Self::Wheel(..) => {
                 target == pane::FocusTarget::Terminal
             }
-            Self::Paste(_, reply) => target == pane::FocusTarget::Terminal && !reply.is_closed(),
+            Self::Paste(_, _, reply) => target == pane::FocusTarget::Terminal && !reply.is_closed(),
             Self::ResolvePaste(pending, _, _) => {
                 target == pane::FocusTarget::Terminal
                     || target
@@ -1341,6 +1343,26 @@ impl PresentationHandle {
             return None;
         }
         Some((mapping, x, y))
+    }
+    /// Asks the Core to paste `payload`, only into the Terminal Session generation `bound`
+    /// names when it names one.
+    fn paste(
+        &self,
+        payload: super::PastePayload,
+        bound: Option<u64>,
+    ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
+        let (tx, rx) = async_channel::bounded(1);
+        if payload.text().len() > super::paste::MAX_PASTE_BYTES {
+            let _ = tx.try_send(Ok(super::PasteRequestOutcome::Rejected(
+                super::paste::PasteRejection::TooLarge {
+                    limit: super::paste::MAX_PASTE_BYTES,
+                },
+            )));
+            return rx;
+        }
+        self.typed();
+        self.send(Input::Paste(payload.text().to_owned(), bound, tx));
+        rx
     }
     fn send(&self, input: Input) {
         submit_input(&self.state, &self.input, input);
@@ -1626,18 +1648,14 @@ impl TerminalSessionHandle for PresentationHandle {
         &self,
         payload: super::PastePayload,
     ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
-        let (tx, rx) = async_channel::bounded(1);
-        if payload.text().len() > super::paste::MAX_PASTE_BYTES {
-            let _ = tx.try_send(Ok(super::PasteRequestOutcome::Rejected(
-                super::paste::PasteRejection::TooLarge {
-                    limit: super::paste::MAX_PASTE_BYTES,
-                },
-            )));
-            return rx;
-        }
-        self.typed();
-        self.send(Input::Paste(payload.text().to_owned(), tx));
-        rx
+        self.paste(payload, None)
+    }
+    fn request_paste_into(
+        &self,
+        payload: super::PastePayload,
+        session_generation: u64,
+    ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
+        self.paste(payload, Some(session_generation))
     }
     fn resolve_paste(
         &self,
