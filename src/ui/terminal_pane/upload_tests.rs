@@ -797,6 +797,55 @@ fn a_drop_whose_confirmation_arrives_after_a_focus_change_is_offered_again(
         )))
         .unwrap();
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+    assert!(
+        !returned_to_screen(&records),
+        "a confirmation withdrawn unseen moved the view"
+    );
+}
+
+fn returned_to_screen(records: &TestTerminalSessionRecords) -> bool {
+    records
+        .commands()
+        .iter()
+        .any(|call| call.command == RecordedCommand::ReturnToScreen)
+}
+
+/// A drop's paste held for confirmation returns the view to the screen once the confirmation
+/// shows, as pasting does, and not before.
+#[gpui::test]
+fn a_drop_returns_the_view_when_its_confirmation_shows(cx: &mut TestAppContext) {
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    assert!(!returned_to_screen(&records), "asking moves nothing");
+    answer
+        .try_send(Ok(PasteRequestOutcome::ConfirmationRequired(
+            PasteConfirmation {
+                id: crate::terminal::PasteConfirmationId::new(9),
+                byte_len: 16,
+                line_count: 2,
+                risk: crate::terminal::PasteRisk {
+                    multiline: true,
+                    control_bytes: false,
+                    closing_fence: false,
+                },
+            },
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.pending_paste.is_some()));
+    assert!(returned_to_screen(&records));
 }
 
 /// Focus restored by a route that settles it before the next redraw, such as closing Terminal

@@ -122,6 +122,7 @@ pub(crate) enum RecordedCommand {
     EndFind(FindQueryGeneration),
     RequestPaste(String),
     ResolvePaste(PasteConfirmationId, PasteDecision),
+    ReturnToScreen,
     CopyOrForward(crate::terminal::InputModifiers),
     RequestSelectionCopy,
     RequestSelectionCopyAt(PresentationGeneration),
@@ -586,6 +587,10 @@ impl TerminalSessionHandle for TestTerminalSessionHandle {
             .get(&self.session_id)
             .copied()
             .unwrap_or(0)
+    }
+
+    fn return_to_screen(&self) {
+        self.record(RecordedCommand::ReturnToScreen);
     }
 
     /// Pastes only while the records name `session` as the attached one, as SpaceTerm Core's

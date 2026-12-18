@@ -1652,6 +1652,9 @@ impl TerminalSessionHandle for PresentationHandle {
     ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
         self.paste(payload, None)
     }
+    fn return_to_screen(&self) {
+        self.typed();
+    }
     fn request_paste_into(
         &self,
         payload: super::PastePayload,

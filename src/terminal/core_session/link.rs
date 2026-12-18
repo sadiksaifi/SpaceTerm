@@ -573,10 +573,10 @@ impl ActiveInput {
             }
             return Err(CoreError::Protocol);
         };
-        // A bound paste returns the view to the screen only once its Session wrote it or its
-        // confirmation will show, so an automatic attempt that is refused or withdrawn leaves
-        // the person's view and Selection alone. It changes after the interaction lock is
-        // released.
+        // A bound paste returns the view to the screen only once its Session wrote it, so an
+        // automatic attempt that is refused leaves the person's view and Selection alone. One
+        // held for confirmation returns it when the Pane shows the confirmation. It changes after
+        // the interaction lock is released.
         let returns_view = ReturnView {
             state,
             armed: std::cell::Cell::new(false),
@@ -613,7 +613,6 @@ impl ActiveInput {
                                 )));
                             return Ok(());
                         }
-                        returns_view.armed.set(bound);
                         interaction.next_paste = interaction.next_paste.saturating_add(1);
                         let id =
                             super::super::paste::PasteConfirmationId::new(interaction.next_paste);
@@ -647,7 +646,6 @@ impl ActiveInput {
                 if reply.try_send(Ok(outcome)).is_err()
                     && let Some(pending) = interaction.pending.take()
                 {
-                    returns_view.armed.set(false);
                     drop(interaction);
                     let _ = exchange(&input_request(pane::InteractiveInput::ResolvePaste {
                         id: pending.wire_id,
@@ -1169,8 +1167,11 @@ impl PaneLink {
                 &local,
                 sending_hidden || self.holds_hidden(),
             );
-            if !captured && self.last_input() == before {
-                self.unsent_request.store(true, Ordering::Release);
+            // No Input serial was taken, so the request never left this client, whether the
+            // link kept its text, as a paste it refused to queue, or not.
+            let unsent = self.last_input() == before;
+            self.unsent_request.store(unsent, Ordering::Release);
+            if !captured && unsent {
                 self.keep(
                     unsent::Delivery::NotSent,
                     &request_input(request),
@@ -3011,6 +3012,74 @@ mod tests {
         let digest = format!("{:x}", Sha256::digest(expected.as_bytes()));
         wait(&mut host, Some(&digest));
         host.shutdown().unwrap();
+    }
+
+    /// A dropped file's paste that the link refuses before queueing any of it, because its
+    /// retained input is full, hears it was not sent, so its upload retries it; and it is not
+    /// kept for the person to copy.
+    #[test]
+    fn a_bound_paste_the_link_cannot_queue_hears_it_was_not_sent() {
+        use spaceterm_core::connection::link::LinkEvent;
+        let mut adapter = Adapter::new();
+        let state = Arc::clone(&adapter.handle.state);
+        state.attached_to(adapter.active.lease.session);
+        let link = CoreLink::new(
+            Arc::new(|_: LinkEvent| {}),
+            Arc::new(|| {}),
+            std::time::Instant::now(),
+        );
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let mut connection = PaneLink::new(link.clone(), None, Arc::clone(&notify));
+        connection.unsent = Arc::clone(&state.unsent);
+        connection.retaining_input = Arc::clone(&state.retaining_input);
+        connection.sending_retried = Arc::clone(&state.sending_retried);
+        connection.unsent_request = Arc::clone(&state.unsent_request);
+        let channel = link
+            .open_channel(connection.sink(super::super::inbox::Inbox::new(notify)))
+            .unwrap();
+        let _claim = channel
+            .claim(
+                spaceterm_core::attachments::Attachment {
+                    workspace: [1; 32],
+                    generation: 1,
+                },
+                [2; 32],
+                pane::AttachmentClaim::Select { explicit: true },
+                *adapter.handle.size.lock().unwrap(),
+                None,
+            )
+            .unwrap();
+        connection
+            .bound_channel
+            .store(channel.channel().unwrap().0, Ordering::Release);
+        // Earlier pastes the Core has yet to acknowledge fill the link's retained input.
+        let full = "x".repeat(spaceterm_core::protocol::limits::MAX_PASTE_BYTES);
+        connection.channel = Some((channel, adapter.active.lease));
+        adapter
+            .active
+            .sync_focus(&state, &mut |request| connection.exchange(request))
+            .unwrap();
+        let bound = &connection.channel.as_ref().unwrap().0;
+        while bound.paste(1, &full).is_ok() {}
+        while bound.paste(1, "'/staging/a.txt'").is_ok() {}
+        let reply = adapter.handle.request_paste_into(
+            super::super::super::PastePayload::from("'/staging/a.txt'".to_owned()),
+            adapter.active.lease.session,
+        );
+        let result = adapter.drain_rounds(1, |request| connection.exchange(request));
+        assert!(result.is_err());
+        assert_eq!(
+            reply.try_recv().unwrap().unwrap(),
+            super::super::super::PasteRequestOutcome::Rejected(
+                super::super::super::paste::PasteRejection::TerminalUnfocused
+            )
+        );
+        assert!(
+            state
+                .unsent_input()
+                .is_none_or(|input| !input.text.contains("staging")),
+            "the retried paste is not kept to copy"
+        );
     }
 
     #[test]

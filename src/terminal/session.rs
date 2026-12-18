@@ -609,6 +609,10 @@ pub trait TerminalSessionHandle {
         &self,
         text: PastePayload,
     ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>>;
+    /// Returns the view to the screen and clears the Selection, as pasting does. A paste bound
+    /// to a Terminal Session does so only once the person sees it taken.
+    fn return_to_screen(&self) {}
+
     /// [`Self::request_paste`], only into the server Terminal Session `session` names, as a
     /// screen's `terminal_session` gave it. The check and the paste are one step, so a Session
     /// the Pane attaches to meanwhile never receives it. A Terminal Session with no server

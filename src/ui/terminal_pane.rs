@@ -4134,6 +4134,13 @@ impl TerminalPane {
                         Ok(Ok(PasteRequestOutcome::Unconfirmed)) => {}
                         Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) => {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
+                            // A bound paste moves the view only once its confirmation shows.
+                            if bound.is_some()
+                                && this.pending_paste == Some(confirmation)
+                                && let Some(session) = &this.terminal_session.session
+                            {
+                                session.return_to_screen();
+                            }
                         }
                         Ok(Ok(PasteRequestOutcome::Rejected(_)))
                             if matches!(taken, PasteTaken::Later(_))
