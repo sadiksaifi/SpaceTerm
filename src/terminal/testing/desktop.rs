@@ -122,6 +122,7 @@ pub(crate) enum RecordedCommand {
     EndFind(FindQueryGeneration),
     RequestPaste(String),
     ResolvePaste(PasteConfirmationId, PasteDecision),
+    ReturnToScreen,
     CopyOrForward(crate::terminal::InputModifiers),
     RequestSelectionCopy,
     RequestSelectionCopyAt(PresentationGeneration),
@@ -148,6 +149,10 @@ pub(crate) struct TestTerminalSessionRecords {
         Rc<RefCell<BTreeMap<usize, async_channel::Sender<Arc<TerminalAccessibilityModel>>>>>,
     interactive_availability: Rc<RefCell<BTreeMap<usize, crate::terminal::InteractiveInput>>>,
     input_generations: Rc<RefCell<BTreeMap<usize, u64>>>,
+    /// The server Terminal Session each handle is attached to now.
+    terminal_sessions: Rc<RefCell<BTreeMap<usize, [u8; 32]>>>,
+    /// While set, a wait for this client's paste to settle holds until `settle_pastes`.
+    held_paste_settles: Rc<RefCell<Option<Vec<async_channel::Sender<()>>>>>,
     unconfirmed_pastes: Rc<RefCell<BTreeMap<usize, bool>>>,
     unsent_inputs:
         Rc<RefCell<BTreeMap<usize, crate::terminal::core_session::unsent::UnsentChange>>>,
@@ -191,6 +196,31 @@ impl TestTerminalSessionRecords {
         self.unconfirmed_pastes
             .borrow_mut()
             .insert(session_id, true);
+    }
+
+    /// The handle is attached to the server Terminal Session `session` names, as a reconnect
+    /// or Start Session does, while the Pane's screen may still show another.
+    pub(crate) fn attach_terminal_session(&self, session_id: usize, session: [u8; 32]) {
+        self.terminal_sessions
+            .borrow_mut()
+            .insert(session_id, session);
+    }
+
+    /// Waits for this client's paste to settle hold until [`Self::settle_pastes`].
+    pub(crate) fn hold_paste_settles(&self) {
+        *self.held_paste_settles.borrow_mut() = Some(Vec::new());
+    }
+
+    /// This client's earlier paste settled.
+    pub(crate) fn settle_pastes(&self) {
+        for waiter in self
+            .held_paste_settles
+            .borrow_mut()
+            .iter_mut()
+            .flat_map(|waiters| waiters.drain(..))
+        {
+            let _ = waiter.try_send(());
+        }
     }
 
     pub(crate) fn advance_input_generation(&self, session_id: usize) {
@@ -557,6 +587,44 @@ impl TerminalSessionHandle for TestTerminalSessionHandle {
             .get(&self.session_id)
             .copied()
             .unwrap_or(0)
+    }
+
+    fn return_to_screen(&self) {
+        self.record(RecordedCommand::ReturnToScreen);
+    }
+
+    /// Pastes only while the records name `session` as the attached one, as SpaceTerm Core's
+    /// connection admits a bound paste.
+    fn request_paste_into(
+        &self,
+        text: crate::terminal::native_services::PastePayload,
+        session: [u8; 32],
+    ) -> async_channel::Receiver<Result<PasteRequestOutcome, String>> {
+        let attached = self
+            .records
+            .terminal_sessions
+            .borrow()
+            .get(&self.session_id)
+            .copied();
+        if attached == Some(session) {
+            return self.request_paste(text);
+        }
+        let (refused, receiver) = async_channel::bounded(1);
+        let _ = refused.try_send(Ok(PasteRequestOutcome::Rejected(
+            crate::terminal::native_services::paste::PasteRejection::TerminalSessionChanged,
+        )));
+        receiver
+    }
+
+    fn paste_settled(&self) -> async_channel::Receiver<()> {
+        let (waiter, settled) = async_channel::bounded(1);
+        match self.records.held_paste_settles.borrow_mut().as_mut() {
+            Some(waiters) => waiters.push(waiter),
+            None => {
+                let _ = waiter.try_send(());
+            }
+        }
+        settled
     }
 
     fn interactive_input(&self) -> crate::terminal::InteractiveInput {

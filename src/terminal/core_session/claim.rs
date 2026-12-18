@@ -517,6 +517,7 @@ impl ClaimWorker<'_> {
         let Reply::Attached { lease } = reply else {
             return Err(CoreError::Protocol);
         };
+        state.attached_to(lease.session);
         // A selection made while the admitting request was in flight selected this running
         // shell. It cannot authorize another shell after a later server restart.
         {
@@ -743,6 +744,34 @@ mod tests {
         .unwrap();
         assert!(granted.is_some());
         assert!(!state.start_waiting());
+        assert_eq!(
+            *state.attached_session_id.lock().unwrap(),
+            Some([3; 32]),
+            "the connection names the new Session"
+        );
+    }
+
+    /// The connection names the Terminal Session each claim attached it to, and none while the
+    /// Pane presents an ended or restored Session, so a paste bound to one reaches no other.
+    #[test]
+    fn the_connection_names_the_terminal_session_it_is_attached_to() {
+        let state = CorePaneState::new();
+        run_claim(&state, |_| Ok(attached())).unwrap();
+        assert_eq!(*state.attached_session_id.lock().unwrap(), Some([3; 32]));
+        run_claim(&state, |_| {
+            Ok(Reply::Attached {
+                lease: Lease {
+                    core: [2; 32],
+                    session: [9; 32],
+                    control: [4; 32],
+                    connection: [5; 32],
+                },
+            })
+        })
+        .unwrap();
+        assert_eq!(*state.attached_session_id.lock().unwrap(), Some([9; 32]));
+        state.left_session();
+        assert_eq!(*state.attached_session_id.lock().unwrap(), None);
     }
 
     #[test]

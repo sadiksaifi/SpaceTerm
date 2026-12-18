@@ -1018,10 +1018,17 @@ impl OwnedPane {
                                 limit: limit as u32,
                             }
                         }
-                        crate::terminal::native_services::paste::PasteRejection::ConfirmationPending => {
+                        // Only a client's link refuses a paste behind its own; a Core's Session waits
+                        // on one confirmation at a time.
+                        crate::terminal::native_services::paste::PasteRejection::ConfirmationPending
+                        | crate::terminal::native_services::paste::PasteRejection::EarlierPasteUnsettled => {
                             pane::PasteRejection::ConfirmationPending
                         }
                         crate::terminal::native_services::paste::PasteRejection::TerminalUnfocused => {
+                            pane::PasteRejection::TerminalUnfocused
+                        }
+                        // Only a client binds a paste to the Terminal Session it presents.
+                        crate::terminal::native_services::paste::PasteRejection::TerminalSessionChanged => {
                             pane::PasteRejection::TerminalUnfocused
                         }
                     }),

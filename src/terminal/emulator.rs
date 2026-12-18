@@ -280,6 +280,9 @@ pub struct ScreenSnapshot {
     /// The highest client Input serial written to the PTY before this state was captured.
     /// Zero before any, and in screens a client builds.
     pub input_serial: u32,
+    /// The server Terminal Session these rows came from, as its lease names it. None for a
+    /// Terminal Session this process runs, and for a screen no Session drew.
+    pub terminal_session: Option<[u8; 32]>,
 }
 
 impl Deref for ScreenSnapshot {
@@ -350,6 +353,7 @@ impl ScreenSnapshot {
                 .snapshot(),
             graphics: GraphicsSnapshot::default(),
             input_serial: 0,
+            terminal_session: None,
         })
     }
 
@@ -487,6 +491,7 @@ impl ScreenSnapshot {
             .snapshot(),
             graphics: GraphicsSnapshot::default(),
             input_serial: 0,
+            terminal_session: None,
         }
     }
 }
@@ -2496,6 +2501,7 @@ impl TerminalEmulator {
             metadata,
             graphics,
             input_serial: self.input_serial,
+            terminal_session: None,
         });
         Ok(Some(screen))
     }

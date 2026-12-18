@@ -168,20 +168,17 @@ impl DeliveredKeyPresses {
 pub(crate) enum StatusIntent {
     #[default]
     Information,
-    Success,
     Warning,
     Error,
 }
 
 impl StatusIntent {
     #[cfg(any(test, feature = "developer-tools"))]
-    pub(super) const ALL: [Self; 4] =
-        [Self::Information, Self::Success, Self::Warning, Self::Error];
+    pub(super) const ALL: [Self; 3] = [Self::Information, Self::Warning, Self::Error];
 
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Self::Information => "Information",
-            Self::Success => "Success",
             Self::Warning => "Warning",
             Self::Error => "Error",
         }
@@ -191,7 +188,6 @@ impl StatusIntent {
     pub(crate) const fn color(self, colors: &crate::appearance::ChromeColors) -> Color {
         match self {
             Self::Information => colors.info,
-            Self::Success => colors.success,
             Self::Warning => colors.warning,
             Self::Error => colors.error,
         }
@@ -201,7 +197,6 @@ impl StatusIntent {
     pub(crate) const fn glyph(self, differentiate_without_color: bool) -> IconName {
         match self {
             Self::Information => IconName::Info,
-            Self::Success => IconName::Check,
             Self::Error if differentiate_without_color => IconName::CircleAlert,
             Self::Warning | Self::Error => IconName::TriangleAlert,
         }
@@ -254,27 +249,55 @@ impl std::fmt::Debug for TerminalPaneEvent {
 enum PasteTaken {
     /// It wrote the paste, or holds it for the person's confirmation.
     Taken,
-    /// It holds another paste, or the Pane has no Terminal Input Focus: asking later can work.
-    Later,
+    /// It refused the paste for now: asking again after `PasteWait` can work.
+    Later(PasteWait),
     /// It refused the paste for good.
     Never,
 }
 
+/// What a paste refused for now waits for before asking again can work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PasteWait {
+    /// Terminal Input Focus.
+    Focus,
+    /// This client's earlier paste or confirmation answer settling.
+    EarlierPaste,
+    /// A confirmation held for another window or device, of which this one hears nothing.
+    ConfirmationElsewhere,
+    /// Nothing: focus changed while it was in flight, so its refusal may no longer hold.
+    Nothing,
+}
+
 impl PasteTaken {
     fn of(outcome: &Result<Result<PasteRequestOutcome, String>, async_channel::RecvError>) -> Self {
+        use crate::terminal::native_services::paste::PasteRejection;
         match outcome {
             Ok(Ok(
                 PasteRequestOutcome::Written
                 | PasteRequestOutcome::Unconfirmed
                 | PasteRequestOutcome::ConfirmationRequired(_),
             )) => Self::Taken,
-            Ok(Ok(PasteRequestOutcome::Rejected(
-                crate::terminal::native_services::paste::PasteRejection::ConfirmationPending
-                | crate::terminal::native_services::paste::PasteRejection::TerminalUnfocused,
-            ))) => Self::Later,
+            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::TerminalUnfocused))) => {
+                Self::Later(PasteWait::Focus)
+            }
+            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::EarlierPasteUnsettled))) => {
+                Self::Later(PasteWait::EarlierPaste)
+            }
+            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::ConfirmationPending))) => {
+                Self::Later(PasteWait::ConfirmationElsewhere)
+            }
             Ok(Ok(PasteRequestOutcome::Rejected(_)) | Err(_)) | Err(_) => Self::Never,
         }
     }
+}
+
+/// Whether the caller asks again for a paste the Terminal Session refused for now.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PasteRetry {
+    /// The paste is dropped, so the person learns why.
+    Never,
+    /// The caller asks again on its own after [`PasteTaken::Later`].
+    Later,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -631,9 +654,15 @@ pub(crate) struct TerminalPane {
     next_upload: u64,
     /// Staged paths of finished uploads that wait for Terminal Input Focus, each with the
     /// Terminal Session its files were dropped on.
-    pending_upload_pastes: Vec<(PastePayload, u64)>,
+    pending_upload_pastes: Vec<(PastePayload, uploads::PasteTarget)>,
     /// One of them is with the Terminal Session, which takes one paste request at a time.
     upload_paste_in_flight: bool,
+    /// The first was refused for now, so the queue waits for a wake instead of asking on every
+    /// redraw.
+    upload_paste_blocked: bool,
+
+    /// Wakes the queue once what refused its first paste may have changed.
+    _upload_paste_settle: Option<Task<()>>,
     /// Wakes the Pane when the upload capsule is due to appear or leave.
     _upload_wake: Option<Task<()>>,
     /// While set, assistive technology hears that the uploads finished. The task clears it.
@@ -926,6 +955,8 @@ impl TerminalPane {
             next_upload: 0,
             pending_upload_pastes: Vec::new(),
             upload_paste_in_flight: false,
+            upload_paste_blocked: false,
+            _upload_paste_settle: None,
             _upload_wake: None,
             upload_finished_announcement: None,
         }
@@ -1226,6 +1257,7 @@ impl TerminalPane {
         let (_, focus_gained) = self.sync_terminal_input_focus(window, cx);
         self.surface_active = terminal_surface_active(self.product_focus, activity);
         if focus_gained {
+            self.wake_upload_pastes(cx);
             self.clear_attention(cx);
         }
         if let Some(source) = &self.visibility_source {
@@ -1375,6 +1407,11 @@ impl TerminalPane {
                 self.permission_request_showing = None;
             }
             self.advance_native_service_focus_epoch();
+            if focused {
+                // Every route back to Terminal Input Focus ends a drop's wait for it; the
+                // next redraw pastes it.
+                self.upload_paste_blocked = false;
+            }
             if !focused {
                 self.key_input_adapter.reset();
                 self.pressed_button = None;
@@ -2051,10 +2088,12 @@ impl TerminalPane {
                 .is_none_or(|recovery| self.pending_recovery == Some(recovery))
     }
 
+    /// The Pane's notice. It reports only what the person cannot see or feel elsewhere: an exit
+    /// shows none, because the Pane leaving, or its Session Ended screen, already says so.
     fn authoritative_status(&self) -> Option<String> {
         match &self.pane_state {
             PaneTerminalState::Running => self.status.clone(),
-            PaneTerminalState::Exited(exit) => Some(exit.to_string()),
+            PaneTerminalState::Exited(_) => None,
             PaneTerminalState::Failed { failure, .. } => Some(failure.to_string()),
         }
     }
@@ -2698,6 +2737,7 @@ impl TerminalPane {
             TerminalSessionEvent::PasteUnconfirmed => {
                 self.sync_paste_unconfirmed();
             }
+
             TerminalSessionEvent::Exited(status) => {
                 self.context_menu = None;
                 self.cancel_pending_paste();
@@ -3758,7 +3798,6 @@ impl TerminalPane {
         if !self.terminal_input_focus || self.terminal_session.session.is_none() {
             return;
         }
-        self.flush_upload_pastes(cx);
         let Some((insertion, generation)) = self.pending_file_insertion.take() else {
             return;
         };
@@ -4031,27 +4070,34 @@ impl TerminalPane {
     }
 
     fn request_paste_text(&mut self, text: PastePayload, cx: &mut Context<Self>) {
-        self.request_paste_text_then(text, cx, |_, _, _| {});
+        self.request_paste_text_then(text, None, PasteRetry::Never, cx, |_, _, _| {});
     }
 
     /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
-    /// paste.
+    /// paste. A paste `bound` to a server Terminal Session reaches no other Session. A caller
+    /// that asks again after [`PasteTaken::Later`] says so with `retry`, and a refusal it will
+    /// retry raises no notice, since the paste is not lost.
     fn request_paste_text_then(
         &mut self,
         text: PastePayload,
+        bound: Option<[u8; 32]>,
+        retry: PasteRetry,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PasteTaken, &mut Context<Self>) + 'static,
     ) {
         if !self.interactive_input_available() {
-            then(self, PasteTaken::Later, cx);
+            then(self, PasteTaken::Later(PasteWait::Focus), cx);
             return;
         }
         let Some(session) = &self.terminal_session.session else {
-            then(self, PasteTaken::Later, cx);
+            then(self, PasteTaken::Later(PasteWait::Focus), cx);
             return;
         };
         let guard = self.paste_request_guard();
-        let receiver = session.request_paste(text);
+        let receiver = match bound {
+            Some(terminal_session) => session.request_paste_into(text, terminal_session),
+            None => session.request_paste(text),
+        };
         let window_handle = self.window_handle;
         cx.spawn(async move |this, cx| {
             let outcome = receiver.recv().await;
@@ -4061,25 +4107,66 @@ impl TerminalPane {
                     if !this.paste_request_guard_is_current(guard) {
                         if let Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) =
                             outcome
-                            && this.terminal_session.native_service_session_identity
-                                == guard.session_identity
-                            && let Some(session) = &this.terminal_session.session
                         {
-                            let _ = session.resolve_paste(confirmation.id, PasteDecision::Cancel);
+                            if this.terminal_session.native_service_session_identity
+                                == guard.session_identity
+                                && let Some(session) = &this.terminal_session.session
+                            {
+                                let _ =
+                                    session.resolve_paste(confirmation.id, PasteDecision::Cancel);
+                            }
+                            // The confirmation is withdrawn unseen, so the paste was not taken.
+                            then(this, PasteTaken::Later(PasteWait::Nothing), cx);
+                            return;
                         }
+                        // Focus changed while it was in flight, so a refusal for now may no
+                        // longer hold.
+                        let taken = match taken {
+                            PasteTaken::Later(_) => PasteTaken::Later(PasteWait::Nothing),
+                            taken => taken,
+                        };
                         then(this, taken, cx);
                         return;
                     }
                     match outcome {
                         Ok(Ok(PasteRequestOutcome::Written)) => this.clear_attention(cx),
                         Ok(Ok(PasteRequestOutcome::Unconfirmed)) => {}
+                        Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation)))
+                            if bound.is_some() =>
+                        {
+                            // A bound paste is asked for again, so its confirmation shows now or
+                            // not at all: behind another Modal it would wait unseen, then be
+                            // cancelled when that Modal takes focus.
+                            if !spaceterm_ui::window_modal_is_open(window, cx) {
+                                this.present_paste_confirmation(confirmation, guard, window, cx);
+                            }
+                            if this.pending_paste != Some(confirmation) {
+                                if this.pending_paste.is_none()
+                                    && let Some(session) = &this.terminal_session.session
+                                {
+                                    let _ = session
+                                        .resolve_paste(confirmation.id, PasteDecision::Cancel);
+                                }
+                                then(this, PasteTaken::Later(PasteWait::Focus), cx);
+                                return;
+                            }
+                            // It moves the view only once its confirmation shows.
+                            if let Some(session) = &this.terminal_session.session {
+                                session.return_to_screen();
+                            }
+                        }
                         Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) => {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
                         }
+                        Ok(Ok(PasteRequestOutcome::Rejected(_)))
+                            if matches!(taken, PasteTaken::Later(_))
+                                && retry == PasteRetry::Later => {}
                         Ok(Ok(PasteRequestOutcome::Rejected(rejection))) => {
-                            this.status = Some(rejection.to_string());
-                            this.status_intent = StatusIntent::Warning;
-                            cx.notify();
+                            if let Some(notice) = Self::paste_refusal_notice(rejection) {
+                                this.status = Some(notice);
+                                this.status_intent = StatusIntent::Warning;
+                                cx.notify();
+                            }
                         }
                         Ok(Err(_)) | Err(_) => {
                             this.status = Some("Paste failed. Nothing was sent.".to_owned());
@@ -4092,6 +4179,20 @@ impl TerminalPane {
             });
         })
         .detach();
+    }
+
+    /// The notice for a refused paste, or none for an empty one, which looks the same as nothing,
+    /// or one bound to a shell that ended.
+    fn paste_refusal_notice(
+        rejection: crate::terminal::native_services::paste::PasteRejection,
+    ) -> Option<String> {
+        use crate::terminal::native_services::paste::PasteRejection;
+        // A drop for a shell that ended goes with it, as the Pane already shows.
+        (!matches!(
+            rejection,
+            PasteRejection::Empty | PasteRejection::TerminalSessionChanged
+        ))
+        .then(|| rejection.to_string())
     }
 
     fn paste_request_guard(&self) -> PasteRequestGuard {
@@ -4265,10 +4366,7 @@ impl TerminalPane {
             if let Some(recovery) = operation.recovery {
                 self.clear_recovery(recovery);
             }
-            if matches!(self.pane_state, PaneTerminalState::Running) {
-                self.status = Some("Diagnostics exported".to_owned());
-                self.status_intent = StatusIntent::Success;
-            }
+            // The Save dialog closing is the feedback for a successful export.
         } else {
             self.present_failure_at(
                 TerminalFailure::resource("export-diagnostics-file"),
@@ -4521,6 +4619,11 @@ impl TerminalPane {
         let pane = cx.weak_entity();
         let window_handle = self.window_handle;
         self.pending_paste = Some(confirmation);
+        // The confirmation now shows why another paste waited.
+        let waiting = crate::terminal::native_services::paste::PasteRejection::ConfirmationPending;
+        if self.status.as_deref() == Some(waiting.to_string().as_str()) {
+            self.status = None;
+        }
         let result = owner.update(cx, |_, cx| {
             alert.present(window, cx, move |outcome, cx| {
                 let decision = match outcome {
@@ -5205,6 +5308,11 @@ impl Render for TerminalPane {
                 window_modal_is_open(window, cx),
                 cx,
             );
+        if focus_gained {
+            self.wake_upload_pastes(cx);
+        } else {
+            self.flush_upload_pastes(cx);
+        }
         self.flush_pending_file_insertion(cx);
         self.sync_paste_unconfirmed();
         self.sync_unsent_input();
@@ -5411,17 +5519,13 @@ impl Render for TerminalPane {
         }
         // A failed Terminal Session reads as an error notice.
         let status_intent = match self.pane_state {
-            PaneTerminalState::Failed { .. } => Some(StatusIntent::Error),
-            PaneTerminalState::Exited(_) => None,
-            PaneTerminalState::Running => Some(self.status_intent),
+            PaneTerminalState::Failed { .. } => StatusIntent::Error,
+            PaneTerminalState::Exited(_) | PaneTerminalState::Running => self.status_intent,
         };
-        let (status_color, status_icon) = match status_intent {
-            None => (floating_colors.text_muted, IconName::Square),
-            Some(intent) => (
-                intent.color(floating_control_colors),
-                intent.glyph(appearance.capabilities.differentiate_without_color),
-            ),
-        };
+        let (status_color, status_icon) = (
+            status_intent.color(floating_control_colors),
+            status_intent.glyph(appearance.capabilities.differentiate_without_color),
+        );
         let diagnostics_available =
             self.pane_state.failure().is_some() && self.diagnostics.record_count() > 0;
         let recovery_available = self.pending_recovery.is_some();
@@ -5663,9 +5767,14 @@ impl Render for TerminalPane {
             .child(self.accessibility_element.decorate_text(terminal_text))
             .child(scrollbar)
             .when_some(find_bar, |root, find_bar| root.child(find_bar))
-            // A Terminal Failure or a paste confirmation speaks for the Pane first.
+            // A Terminal Failure or a paste confirmation speaks for the Pane first. An exited Pane
+            // is closing, so it shows no capsule.
             .when_some(
-                upload_capsule.filter(|_| paste_confirmation.is_none() && status.is_none()),
+                upload_capsule.filter(|_| {
+                    paste_confirmation.is_none()
+                        && status.is_none()
+                        && !matches!(self.pane_state, PaneTerminalState::Exited(_))
+                }),
                 |root, capsule| root.child(capsule),
             )
             .when(self.upload_finished_announcement.is_some(), |root| {
@@ -5761,10 +5870,7 @@ impl Render for TerminalPane {
                             .role(gpui::accesskit::Role::Status)
                             .aria_label("Terminal status")
                             .aria_description(status.clone())
-                            .aria_value(
-                                status_intent
-                                    .map_or("Terminal Session exited", StatusIntent::label),
-                            )
+                            .aria_value(status_intent.label())
                             .debug_selector(|| "terminal-status".to_owned())
                             .absolute()
                             .right(px(TERMINAL_SIDE_INSET))

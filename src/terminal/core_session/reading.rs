@@ -38,6 +38,8 @@ pub(super) struct Reading {
     prediction: Option<super::prediction::Overlay>,
     /// The view's latest screen carries predictions.
     predicted: bool,
+    /// The Terminal Session whose rows the reading holds, which every presented screen names.
+    session: Option<[u8; 32]>,
 }
 
 /// What one worker turn of reading asks for.
@@ -51,6 +53,18 @@ pub(super) struct Turn {
 }
 
 impl Reading {
+    /// Records whether a change made the view need presenting again.
+    pub(super) fn mark_changed(&mut self, changed: bool) {
+        self.changed |= changed;
+    }
+
+    /// Reads the Terminal Session `session` names. Cached rows survive a reconnect to the same
+    /// one.
+    pub(super) fn attach(&mut self, session: [u8; 32]) {
+        self.scrollback.attach(session);
+        self.session = Some(session);
+    }
+
     /// The connection ended. Cached rows stay for a reconnect to the same Terminal Session; the
     /// gesture, pending pages and any deferred copy do not.
     pub(super) fn disconnect(&mut self) {
@@ -86,6 +100,7 @@ impl Reading {
         generation: PresentationGeneration,
     ) -> Option<Arc<ScreenSnapshot>> {
         let mut presented = self.scrollback.present(generation)?;
+        Arc::make_mut(&mut presented).terminal_session = self.session;
         self.predicted = false;
         if let Some(overlay) = &self.prediction
             && self.scrollback.following()

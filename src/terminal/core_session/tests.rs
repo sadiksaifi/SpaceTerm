@@ -881,7 +881,7 @@ impl Adapter {
         let screen = emulator.snapshot().unwrap().unwrap();
         let mapping = self.tracking_screen(4, 17, false);
         let mut reading = self.handle.state.reading.lock().unwrap();
-        reading.scrollback.attach(self.active.lease.session);
+        reading.attach(self.active.lease.session);
         reading.scrollback.screen(screen);
         mapping
     }
@@ -1160,6 +1160,145 @@ fn blur_and_refocus_discard_queued_keys_but_allow_current_input_method_text() {
     assert_eq!(text, vec![Some("日本語".into())]);
 }
 
+/// A paste bound to a Terminal Session reaches it, and never the Session the Pane attached to
+/// after the caller last looked: not one admitted under the new lease, and not one queued under
+/// the old lease that the new one would otherwise send.
+#[test]
+fn a_paste_bound_to_a_terminal_session_never_reaches_the_next() {
+    let mut adapter = Adapter::new();
+    let old = adapter.active.lease.session;
+    adapter.handle.state.attached_to(old);
+    let queued = adapter
+        .handle
+        .request_paste_into(super::super::PastePayload::from("queued".to_owned()), old);
+    // The connection attaches to Session 9 under a new lease and epoch.
+    let next = [9; 32];
+    adapter.handle.state.attached_to(next);
+    adapter.active.epoch = adapter.handle.state.invalidate();
+    adapter.active.lease.session = next;
+    adapter.handle.state.set(CorePaneStatus::Connected);
+    {
+        let mut interaction = adapter.handle.state.interaction.lock().unwrap();
+        interaction.interactive = true;
+        interaction.reading = true;
+    }
+    adapter.handle.interactive_focus(true, true);
+    let stale = adapter
+        .handle
+        .request_paste_into(super::super::PastePayload::from("stale".to_owned()), old);
+    assert_eq!(
+        stale.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Rejected(
+            super::super::paste::PasteRejection::TerminalSessionChanged
+        )
+    );
+    let current = adapter
+        .handle
+        .request_paste_into(super::super::PastePayload::from("current".to_owned()), next);
+    let mut pasted = Vec::new();
+    adapter
+        .drain(|request| match request {
+            Request::Input {
+                lease,
+                input: pane::InteractiveInput::Paste { text },
+                ..
+            } => {
+                pasted.push((lease.session, text.clone()));
+                Ok(Reply::Paste(pane::PasteOutcome::Written))
+            }
+            _ => Ok(Reply::Unchanged),
+        })
+        .unwrap();
+    assert_eq!(pasted, [(next, "current".to_owned())]);
+    assert_eq!(
+        current.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Written
+    );
+    assert_eq!(
+        queued.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Rejected(
+            super::super::paste::PasteRejection::TerminalUnfocused
+        ),
+        "the old lease's paste was never sent"
+    );
+}
+
+/// A wait for this client's paste to settle ends once the Core answers it, and not before, so
+/// a paste refused behind it asks again exactly then.
+#[test]
+fn a_paste_settles_when_the_core_answers_it() {
+    let mut adapter = Adapter::new();
+    adapter.handle.interactive_focus(true, true);
+    let _first = adapter
+        .handle
+        .request_paste(super::super::PastePayload::from("one".to_owned()));
+    let settled = adapter.handle.paste_settled();
+    assert!(
+        settled.try_recv().is_err(),
+        "the paste is still with the Core"
+    );
+    adapter
+        .drain(|request| match request {
+            Request::Input {
+                input: pane::InteractiveInput::Paste { .. },
+                ..
+            } => Ok(Reply::Paste(pane::PasteOutcome::Written)),
+            _ => Ok(Reply::Unchanged),
+        })
+        .unwrap();
+    assert!(settled.try_recv().is_ok());
+    assert!(
+        adapter.handle.paste_settled().try_recv().is_ok(),
+        "with no paste held, a wait ends at once"
+    );
+}
+
+/// A confirmation the Pane cancels holds this client's paste until the Core answers the
+/// cancellation, then a wait for the paste to settle ends.
+#[test]
+fn a_cancelled_confirmation_settles_when_the_core_answers_it() {
+    let mut adapter = Adapter::new();
+    let confirmation = adapter.confirmation();
+    let settled = adapter.handle.paste_settled();
+    assert!(settled.try_recv().is_err(), "the confirmation is open");
+    let _cancelled = adapter
+        .handle
+        .resolve_paste(confirmation.id, super::super::PasteDecision::Cancel);
+    assert!(
+        settled.try_recv().is_err(),
+        "the cancellation is with the Core"
+    );
+    adapter
+        .drain(|request| match request {
+            Request::Input {
+                input: pane::InteractiveInput::ResolvePaste { confirm: false, .. },
+                ..
+            } => Ok(Reply::Paste(pane::PasteOutcome::Cancelled)),
+            _ => Ok(Reply::Unchanged),
+        })
+        .unwrap();
+    assert!(settled.try_recv().is_ok());
+}
+
+/// A paste behind this client's own earlier paste, still unanswered, is refused for that reason,
+/// not as one waiting on a confirmation the person could answer.
+#[test]
+fn a_paste_behind_this_clients_unsettled_paste_is_refused_as_such() {
+    let adapter = Adapter::new();
+    let _first = adapter
+        .handle
+        .request_paste(super::super::PastePayload::from("one".to_owned()));
+    let second = adapter
+        .handle
+        .request_paste(super::super::PastePayload::from("two".to_owned()));
+    assert_eq!(
+        second.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Rejected(
+            super::super::paste::PasteRejection::EarlierPasteUnsettled
+        )
+    );
+}
+
 #[test]
 fn an_inflight_paste_confirmation_is_cancelled_after_local_focus_loss() {
     let mut adapter = Adapter::new();
@@ -1371,6 +1510,17 @@ fn modal_dismissal_restores_focus_after_the_already_approved_paste() {
         .handle
         .resolve_paste(confirmation.id, super::super::PasteDecision::Confirm);
     adapter.handle.interactive_focus(true, true);
+    // A paste made before the Core acknowledges the answer waits on this client, not on a
+    // dialog the person already closed.
+    let next = adapter
+        .handle
+        .request_paste(super::super::PastePayload::from("next".to_owned()));
+    assert_eq!(
+        next.try_recv().unwrap().unwrap(),
+        super::super::PasteRequestOutcome::Rejected(
+            super::super::paste::PasteRejection::EarlierPasteUnsettled
+        )
+    );
     adapter.handle.key(KeyInput::text_input("after"));
     let mut order = Vec::new();
     adapter
@@ -2062,7 +2212,6 @@ impl PushedPane {
             .reading
             .lock()
             .unwrap()
-            .scrollback
             .attach(adapter.active.lease.session);
         let mut emulator =
             crate::terminal::emulator::TerminalEmulator::new(TerminalGeometry::from_grid(
@@ -2252,6 +2401,125 @@ fn semantic_lines(
         origin: None,
     }));
     messages
+}
+
+/// A bound paste, such as a dropped file's paths, returns the view to the screen only once its
+/// Session takes it. An automatic attempt the Core refuses leaves the person's scrolled view.
+#[test]
+fn a_refused_bound_paste_leaves_the_view_where_the_person_put_it() {
+    let mut pane = PushedPane::new(40);
+    pane.push_frame();
+    pane.turn();
+    let session = pane.adapter.active.lease.session;
+    pane.adapter.handle.state.attached_to(session);
+    pane.adapter
+        .handle
+        .scroll_scrollback(ScrollbackMovement::Top);
+    let following = |pane: &PushedPane| {
+        pane.adapter
+            .handle
+            .state
+            .reading
+            .lock()
+            .unwrap()
+            .scrollback
+            .following()
+    };
+    assert!(!following(&pane));
+    for (outcome, follows) in [
+        (
+            pane::PasteOutcome::Rejected(pane::PasteRejection::ConfirmationPending),
+            false,
+        ),
+        (pane::PasteOutcome::Written, true),
+    ] {
+        let _reply = pane.adapter.handle.request_paste_into(
+            super::super::PastePayload::from("paths".to_owned()),
+            session,
+        );
+        assert!(!following(&pane), "asking moves nothing");
+        pane.adapter
+            .drain(|request| match request {
+                Request::Input {
+                    input: pane::InteractiveInput::Paste { .. },
+                    ..
+                } => Ok(Reply::Paste(outcome)),
+                _ => Ok(Reply::Unchanged),
+            })
+            .unwrap();
+        assert_eq!(following(&pane), follows);
+    }
+}
+
+/// A bound paste whose confirmation the client withdraws unseen, because focus moved while the
+/// paste was with the Core, leaves the person's view and Selection alone.
+#[test]
+fn a_withdrawn_bound_confirmation_leaves_the_view_alone() {
+    let mut pane = PushedPane::new(40);
+    pane.push_frame();
+    pane.turn();
+    let session = pane.adapter.active.lease.session;
+    pane.adapter.handle.state.attached_to(session);
+    pane.adapter
+        .handle
+        .scroll_scrollback(ScrollbackMovement::Top);
+    let _reply = pane
+        .adapter
+        .handle
+        .request_paste_into(super::super::PastePayload::from("a\nb".to_owned()), session);
+    let state = Arc::clone(&pane.adapter.handle.state);
+    pane.adapter
+        .drain(|request| match request {
+            Request::Input {
+                input: pane::InteractiveInput::Paste { .. },
+                ..
+            } => {
+                // Focus moves while the paste is with the Core, so its confirmation would show
+                // to no one.
+                state.interaction.lock().unwrap().focus_generation += 1;
+                Ok(Reply::Paste(pane::PasteOutcome::ConfirmationRequired(
+                    pane::PasteConfirmation {
+                        id: 3,
+                        byte_len: 3,
+                        line_count: 2,
+                        multiline: true,
+                        control_bytes: false,
+                        closing_fence: false,
+                    },
+                )))
+            }
+            _ => Ok(Reply::Unchanged),
+        })
+        .unwrap();
+    assert!(
+        !pane
+            .adapter
+            .handle
+            .state
+            .reading
+            .lock()
+            .unwrap()
+            .scrollback
+            .following()
+    );
+}
+
+/// Every screen the Pane receives names the Terminal Session its rows came from, so a drop is
+/// for the shell the person saw, however many screens the Pane skipped.
+#[test]
+fn every_presented_screen_names_its_terminal_session() {
+    let mut pane = PushedPane::new(4);
+    let session = pane.adapter.active.lease.session;
+    pane.push_frame();
+    pane.turn();
+    let named = std::iter::from_fn(|| pane.events.1.try_recv().ok())
+        .filter_map(|event| match event {
+            TerminalSessionEvent::Screen(screen) => Some(screen.terminal_session),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert!(!named.is_empty());
+    assert!(named.iter().all(|named| *named == Some(session)));
 }
 
 #[test]

@@ -97,6 +97,9 @@ pub(crate) struct CorePaneState {
     admission: Mutex<Admission>,
     /// Why the Pane's Session ended, as the server last said, while nobody started a new one.
     session_end: Mutex<Option<pane::SessionEnd>>,
+    /// The Terminal Session the Pane is attached to, as its lease names it. None while the Pane
+    /// presents no live Session.
+    attached_session_id: Mutex<Option<[u8; 32]>>,
     retry: AtomicBool,
     selected: Arc<AtomicBool>,
     /// The Pane is the Focused Pane of the Tab and Workspace the person has open.
@@ -140,6 +143,11 @@ pub(crate) struct CorePaneState {
     /// Whether the input the worker sends now was typed at a hidden prompt. Shared with the
     /// link, which records it per Input serial.
     sending_hidden: Arc<AtomicBool>,
+    /// Whether the input the worker sends now is a paste its caller asks for again when it was
+    /// never sent, such as a dropped file's paths, so nothing keeps it for the person to copy.
+    sending_retried: Arc<AtomicBool>,
+    /// The request the worker last exchanged never left this client. Shared with the link.
+    unsent_request: Arc<AtomicBool>,
     reading: Mutex<reading::Reading>,
     accessibility: Mutex<accessibility::RetainedSemantics>,
     accessibility_demand: AtomicBool,
@@ -159,6 +167,7 @@ impl CorePaneState {
             retaining_input: Arc::default(),
             admission: Mutex::new(Admission::Pending),
             session_end: Mutex::default(),
+            attached_session_id: Mutex::default(),
             retry: AtomicBool::new(false),
             selected: Arc::default(),
             foreground: AtomicBool::new(false),
@@ -185,6 +194,8 @@ impl CorePaneState {
             hidden_input: AtomicBool::new(false),
             line: Mutex::default(),
             sending_hidden: Arc::default(),
+            sending_retried: Arc::default(),
+            unsent_request: Arc::default(),
             reading: Mutex::default(),
             accessibility: Mutex::default(),
             accessibility_demand: AtomicBool::new(false),
@@ -670,7 +681,18 @@ impl CorePaneState {
         std::mem::take(&mut *self.unsent_notice.lock().unwrap_or_else(|e| e.into_inner()))
     }
     /// The Terminal Session the kept input was for ended or belongs to another client.
+    /// The Pane attached to the Terminal Session `session` names.
+    fn attached_to(&self, session: [u8; 32]) {
+        *self
+            .attached_session_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(session);
+    }
     fn left_session(&self) {
+        *self
+            .attached_session_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         let unshown = {
             let mut pending = self.unsent_notice.lock().unwrap_or_else(|e| e.into_inner());
             pending.session_left = true;
@@ -1093,8 +1115,10 @@ enum Input {
     CopyOrForward(InputModifiers),
     Pointer(u64, pane::Pointer),
     Wheel(u64, pane::Wheel),
+    /// The text, and the Terminal Session it is bound to, if any.
     Paste(
         String,
+        Option<[u8; 32]>,
         async_channel::Sender<Result<super::PasteRequestOutcome, String>>,
     ),
     ResolvePaste(
@@ -1123,7 +1147,7 @@ impl Input {
             Self::Key(_) | Self::CopyOrForward(_) | Self::Pointer(..) | Self::Wheel(..) => {
                 target == pane::FocusTarget::Terminal
             }
-            Self::Paste(_, reply) => target == pane::FocusTarget::Terminal && !reply.is_closed(),
+            Self::Paste(_, _, reply) => target == pane::FocusTarget::Terminal && !reply.is_closed(),
             Self::ResolvePaste(pending, _, _) => {
                 target == pane::FocusTarget::Terminal
                     || target
@@ -1177,6 +1201,9 @@ struct Interaction {
     resolving: Option<ResolvingPaste>,
     paste_request: Option<(u64, u64)>,
     next_paste: u64,
+    /// Told once this client holds no paste: none requested, awaiting confirmation, or
+    /// resolving.
+    settle_waiters: Vec<async_channel::Sender<()>>,
 }
 impl Default for Interaction {
     fn default() -> Self {
@@ -1191,11 +1218,24 @@ impl Default for Interaction {
             pending: None,
             resolving: None,
             paste_request: None,
+            settle_waiters: Vec::new(),
             next_paste: 0,
         }
     }
 }
 impl Interaction {
+    /// Whether this client holds a paste: requested, awaiting confirmation, or resolving.
+    fn paste_unsettled(&self) -> bool {
+        self.paste_request.is_some() || self.pending.is_some() || self.resolving.is_some()
+    }
+    /// Tells those waiting for this client's paste to settle, once it holds none.
+    fn settle(&mut self) {
+        if !self.paste_unsettled() {
+            for waiter in self.settle_waiters.drain(..) {
+                let _ = waiter.try_send(());
+            }
+        }
+    }
     fn disconnect(&mut self) {
         self.application_pointer_active = false;
         self.interactive = false;
@@ -1209,6 +1249,7 @@ impl Interaction {
             self.target = pane::FocusTarget::Unfocused;
         }
         self.focus_generation = self.focus_generation.saturating_add(1);
+        self.settle();
     }
     fn focus(&mut self, target: pane::FocusTarget) {
         if self.target != target {
@@ -1225,6 +1266,7 @@ impl Interaction {
             } else {
                 self.resolving = None;
             }
+            self.settle();
         }
     }
     fn wire_focus(&self) -> (u64, pane::FocusTarget) {
@@ -1303,6 +1345,29 @@ impl PresentationHandle {
             return None;
         }
         Some((mapping, x, y))
+    }
+    /// Asks the Core to paste `payload`, only into the Terminal Session `bound` names when it
+    /// names one.
+    fn paste(
+        &self,
+        payload: super::PastePayload,
+        bound: Option<[u8; 32]>,
+    ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
+        let (tx, rx) = async_channel::bounded(1);
+        if payload.text().len() > super::paste::MAX_PASTE_BYTES {
+            let _ = tx.try_send(Ok(super::PasteRequestOutcome::Rejected(
+                super::paste::PasteRejection::TooLarge {
+                    limit: super::paste::MAX_PASTE_BYTES,
+                },
+            )));
+            return rx;
+        }
+        // A bound paste returns the view once its Session takes it.
+        if bound.is_none() {
+            self.typed();
+        }
+        self.send(Input::Paste(payload.text().to_owned(), bound, tx));
+        rx
     }
     fn send(&self, input: Input) {
         submit_input(&self.state, &self.input, input);
@@ -1505,6 +1570,17 @@ impl TerminalSessionHandle for PresentationHandle {
     fn input_generation(&self) -> u64 {
         self.state.epoch.load(Ordering::Acquire)
     }
+    fn paste_settled(&self) -> async_channel::Receiver<()> {
+        let (waiter, settled) = async_channel::bounded(1);
+        let mut interaction = self
+            .state
+            .interaction
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        interaction.settle_waiters.push(waiter);
+        interaction.settle();
+        settled
+    }
     fn take_paste_unconfirmed(&self) -> bool {
         self.state.paste_unconfirmed.swap(false, Ordering::AcqRel)
     }
@@ -1574,18 +1650,17 @@ impl TerminalSessionHandle for PresentationHandle {
         &self,
         payload: super::PastePayload,
     ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
-        let (tx, rx) = async_channel::bounded(1);
-        if payload.text().len() > super::paste::MAX_PASTE_BYTES {
-            let _ = tx.try_send(Ok(super::PasteRequestOutcome::Rejected(
-                super::paste::PasteRejection::TooLarge {
-                    limit: super::paste::MAX_PASTE_BYTES,
-                },
-            )));
-            return rx;
-        }
+        self.paste(payload, None)
+    }
+    fn return_to_screen(&self) {
         self.typed();
-        self.send(Input::Paste(payload.text().to_owned(), tx));
-        rx
+    }
+    fn request_paste_into(
+        &self,
+        payload: super::PastePayload,
+        session: [u8; 32],
+    ) -> async_channel::Receiver<Result<super::PasteRequestOutcome, String>> {
+        self.paste(payload, Some(session))
     }
     fn resolve_paste(
         &self,

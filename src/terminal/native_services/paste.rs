@@ -58,9 +58,17 @@ pub enum PasteRequestOutcome {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PasteRejection {
     Empty,
-    TooLarge { limit: usize },
+    TooLarge {
+        limit: usize,
+    },
     ConfirmationPending,
+    /// This client's own earlier paste or confirmation answer still waits for its reply. Only a
+    /// client's link refuses this way.
+    EarlierPasteUnsettled,
     TerminalUnfocused,
+    /// The paste was bound to a Terminal Session the Pane no longer presents, such as the
+    /// shell a dropped file's paths were for. Only a client refuses this way.
+    TerminalSessionChanged,
 }
 
 impl std::fmt::Display for PasteRejection {
@@ -73,7 +81,13 @@ impl std::fmt::Display for PasteRejection {
             Self::ConfirmationPending => {
                 formatter.write_str("Confirm or cancel the previous paste first.")
             }
+            Self::EarlierPasteUnsettled => {
+                formatter.write_str("The previous paste was still in progress. Nothing was sent.")
+            }
             Self::TerminalUnfocused => formatter.write_str("Select this Pane, then paste again."),
+            Self::TerminalSessionChanged => {
+                formatter.write_str("The shell this paste was for ended. Nothing was sent.")
+            }
         }
     }
 }
