@@ -848,8 +848,8 @@ fn a_drop_returns_the_view_when_its_confirmation_shows(cx: &mut TestAppContext) 
     assert!(returned_to_screen(&records));
 }
 
-/// A drop's confirmation that arrives while another Modal holds the window would wait unseen
-/// behind it, then be cancelled when that Modal takes focus. It is withdrawn instead, the view
+/// A drop's confirmation handled while another Modal holds the window, before the Pane has read
+/// its focus since, would wait unseen behind it, then be cancelled when that Modal takes focus. It is withdrawn instead, the view
 /// stays where the person put it, and the drop asks again once the Pane has focus back.
 #[gpui::test]
 fn a_drop_whose_confirmation_meets_another_modal_waits_for_it(cx: &mut TestAppContext) {
@@ -878,11 +878,13 @@ fn a_drop_whose_confirmation_meets_another_modal_waits_for_it(cx: &mut TestAppCo
             closing_fence: false,
         },
     };
-    // Another Modal opens just as the reply arrives; it takes focus only on the next redraw.
+    let before = pane.read_with(cx, |pane, _| {
+        (
+            pane.native_service_focus_epoch.get(),
+            pane.native_service_hierarchy_generation,
+        )
+    });
     let other = cx.update(|window, cx| {
-        answer
-            .try_send(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation)))
-            .unwrap();
         pane.update(cx, |_, cx| {
             Alert::new(
                 ModalId::new("other-modal"),
@@ -899,6 +901,17 @@ fn a_drop_whose_confirmation_meets_another_modal_waits_for_it(cx: &mut TestAppCo
         })
     });
     cx.run_until_parked();
+    // The reply is handled before the Pane reads its focus after the Modal opened: what it
+    // last knew still says it holds Terminal Input Focus, so the request still looks current.
+    pane.update(cx, |pane, _| {
+        pane.terminal_input_focus = true;
+        pane.native_service_focus_epoch.set(before.0);
+        pane.native_service_hierarchy_generation = before.1;
+    });
+    answer
+        .try_send(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation)))
+        .unwrap();
+    cx.run_until_parked();
     assert!(pane.read_with(cx, |pane, _| pane.pending_paste.is_none()));
     assert!(
         records.commands().iter().any(|call| call.command
@@ -912,6 +925,62 @@ fn a_drop_whose_confirmation_meets_another_modal_waits_for_it(cx: &mut TestAppCo
     );
     cx.update(|window, cx| other.dismiss(window, cx).unwrap());
     let _ = answer.try_send(Ok(PasteRequestOutcome::Written));
+    until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+}
+
+/// A drop waiting behind an earlier paste never pastes into the shell while another Modal
+/// holds the window, even when the earlier paste settles before the Pane reads its focus after
+/// the Modal opened. It pastes once the Modal is gone.
+#[gpui::test]
+fn a_drop_never_pastes_while_another_modal_holds_the_window(cx: &mut TestAppContext) {
+    use crate::terminal::native_services::paste::PasteRejection;
+    use spaceterm_ui::{Alert, ModalAction, ModalActionRole, ModalId};
+
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    records.hold_paste_settles();
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    answer
+        .try_send(Ok(PasteRequestOutcome::Rejected(
+            PasteRejection::EarlierPasteUnsettled,
+        )))
+        .unwrap();
+    cx.run_until_parked();
+    let other = cx.update(|window, cx| {
+        pane.update(cx, |_, cx| {
+            Alert::new(
+                ModalId::new("other-modal"),
+                "Other",
+                "Other",
+                "Another question.",
+                vec![
+                    ModalAction::new((), "OK", ModalActionRole::Affirmative, "other-modal-ok")
+                        .default_action(true),
+                ],
+            )
+            .present(window, cx, |_, _| {})
+            .unwrap()
+        })
+    });
+    cx.run_until_parked();
+    // The Pane has yet to read its focus since the Modal opened: what it last knew still says
+    // it holds Terminal Input Focus.
+    pane.update(cx, |pane, _| pane.terminal_input_focus = true);
+    records.settle_pastes();
+    cx.run_until_parked();
+    assert_eq!(pastes(&records).len(), 1, "nothing pastes behind the Modal");
+    cx.update(|window, cx| other.dismiss(window, cx).unwrap());
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
 }
 

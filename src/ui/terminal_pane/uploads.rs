@@ -282,7 +282,9 @@ impl TerminalPane {
             move |pane, taken, cx| {
                 pane.upload_paste_in_flight = false;
                 match taken {
-                    PasteTaken::Taken | PasteTaken::Never => pane.flush_upload_pastes(cx),
+                    // The next paths go on the Pane's next redraw, which first reads where focus
+                    // is and whether a Modal holds the window.
+                    PasteTaken::Taken | PasteTaken::Never => cx.notify(),
                     PasteTaken::Later(wait) => {
                         pane.pending_upload_pastes.insert(0, (paste, session));
                         pane.wait_for(wait, cx);
@@ -296,13 +298,13 @@ impl TerminalPane {
     /// ask again on every redraw. Focus returning wakes every wait.
     fn wait_for(&mut self, wait: PasteWait, cx: &mut Context<Self>) {
         match wait {
-            PasteWait::Nothing => self.flush_upload_pastes(cx),
+            PasteWait::Nothing => cx.notify(),
             PasteWait::Focus => self.upload_paste_blocked = true,
             PasteWait::ConfirmationElsewhere => {
                 self.upload_paste_blocked = true;
                 self._upload_paste_settle = Some(cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(ELSEWHERE_RETRY).await;
-                    let _ = this.update(cx, |pane, cx| pane.wake_upload_pastes(cx));
+                    let _ = this.update(cx, |pane, cx| pane.wake_on_next_redraw(cx));
                 }));
             }
             PasteWait::EarlierPaste => {
@@ -313,13 +315,21 @@ impl TerminalPane {
                 let settled = session.paste_settled();
                 self._upload_paste_settle = Some(cx.spawn(async move |this, cx| {
                     let _ = settled.recv().await;
-                    let _ = this.update(cx, |pane, cx| pane.wake_upload_pastes(cx));
+                    let _ = this.update(cx, |pane, cx| pane.wake_on_next_redraw(cx));
                 }));
             }
         }
     }
 
+    /// Lets staged paths refused for now ask again on the next redraw. An asynchronous wake
+    /// never sends them itself: a Modal may have opened since the Pane last read its focus.
+    fn wake_on_next_redraw(&mut self, cx: &mut Context<Self>) {
+        self.upload_paste_blocked = false;
+        cx.notify();
+    }
+
     /// Lets staged paths refused for now ask again, since what held them back may have changed.
+    /// Only for a caller that has just read the Pane's focus.
     pub(super) fn wake_upload_pastes(&mut self, cx: &mut Context<Self>) {
         self.upload_paste_blocked = false;
         self.flush_upload_pastes(cx);
