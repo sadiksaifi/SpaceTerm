@@ -569,6 +569,20 @@ pub trait TerminalSessionHandle {
         0
     }
 
+    /// Changes whenever the Pane leaves the Terminal Session it presented, so work bound to that
+    /// Session never reaches the next one.
+    fn terminal_session_generation(&self) -> u64 {
+        0
+    }
+
+    /// Fires once this client holds no paste: none requested, awaiting confirmation, or being
+    /// answered. A Terminal Session that takes pastes one by one in order settles at once.
+    fn paste_settled(&self) -> async_channel::Receiver<()> {
+        let (settled, receiver) = async_channel::bounded(1);
+        let _ = settled.try_send(());
+        receiver
+    }
+
     /// Consumes a retained uncertain-paste notice after control has been reconciled.
     fn take_paste_unconfirmed(&self) -> bool {
         false

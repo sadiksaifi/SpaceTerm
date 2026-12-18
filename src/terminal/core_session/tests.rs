@@ -1160,6 +1160,36 @@ fn blur_and_refocus_discard_queued_keys_but_allow_current_input_method_text() {
     assert_eq!(text, vec![Some("日本語".into())]);
 }
 
+/// A wait for this client's paste to settle ends once the Core answers it, and not before, so
+/// a paste refused behind it asks again exactly then.
+#[test]
+fn a_paste_settles_when_the_core_answers_it() {
+    let mut adapter = Adapter::new();
+    adapter.handle.interactive_focus(true, true);
+    let _first = adapter
+        .handle
+        .request_paste(super::super::PastePayload::from("one".to_owned()));
+    let settled = adapter.handle.paste_settled();
+    assert!(
+        settled.try_recv().is_err(),
+        "the paste is still with the Core"
+    );
+    adapter
+        .drain(|request| match request {
+            Request::Input {
+                input: pane::InteractiveInput::Paste { .. },
+                ..
+            } => Ok(Reply::Paste(pane::PasteOutcome::Written)),
+            _ => Ok(Reply::Unchanged),
+        })
+        .unwrap();
+    assert!(settled.try_recv().is_ok());
+    assert!(
+        adapter.handle.paste_settled().try_recv().is_ok(),
+        "with no paste held, a wait ends at once"
+    );
+}
+
 /// A paste behind this client's own earlier paste, still unanswered, is refused for that reason,
 /// not as one waiting on a confirmation the person could answer.
 #[test]

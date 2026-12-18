@@ -743,6 +743,21 @@ mod tests {
         .unwrap();
         assert!(granted.is_some());
         assert!(!state.start_waiting());
+        assert_eq!(
+            state.session_generation.load(Ordering::Acquire),
+            1,
+            "the new Session is not the one that ended"
+        );
+    }
+
+    /// Reattaching to the Terminal Session the Pane already presented keeps its generation, so
+    /// work bound to it survives a reconnect.
+    #[test]
+    fn reattaching_the_same_terminal_session_keeps_its_generation() {
+        let state = CorePaneState::new();
+        let granted = run_claim(&state, |_| Ok(attached())).unwrap();
+        assert!(granted.is_some());
+        assert_eq!(state.session_generation.load(Ordering::Acquire), 0);
     }
 
     #[test]

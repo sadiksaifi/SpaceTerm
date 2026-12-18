@@ -131,8 +131,13 @@ fn discard_input(state: &CorePaneState, epoch: u64, input: Input) {
             }
             let _ = reply.try_send(Ok(super::super::PasteResolution::Stale));
         }
-        _ => {}
+        _ => return,
     }
+    state
+        .interaction
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .settle();
 }
 
 /// The most queued commands a Pane worker sends before it checks the screen again, so typing
@@ -339,6 +344,22 @@ impl ActiveInput {
     }
 
     pub(super) fn process(
+        &mut self,
+        state: &CorePaneState,
+        submitted: SubmittedInput,
+        exchange: &mut impl FnMut(&Request) -> Result<Reply, CoreError>,
+        paste_unconfirmed: &mut bool,
+    ) -> Result<(), CoreError> {
+        let processed = self.process_input(state, submitted, exchange, paste_unconfirmed);
+        // A paste or answer this settled frees the client for the next paste.
+        state
+            .interaction
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .settle();
+        processed
+    }
+    fn process_input(
         &mut self,
         state: &CorePaneState,
         submitted: SubmittedInput,

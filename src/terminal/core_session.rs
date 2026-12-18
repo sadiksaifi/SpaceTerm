@@ -97,6 +97,9 @@ pub(crate) struct CorePaneState {
     admission: Mutex<Admission>,
     /// Why the Pane's Session ended, as the server last said, while nobody started a new one.
     session_end: Mutex<Option<pane::SessionEnd>>,
+    /// Advances each time the Pane leaves its Terminal Session, so work bound to one never
+    /// reaches the next.
+    session_generation: AtomicU64,
     retry: AtomicBool,
     selected: Arc<AtomicBool>,
     /// The Pane is the Focused Pane of the Tab and Workspace the person has open.
@@ -159,6 +162,7 @@ impl CorePaneState {
             retaining_input: Arc::default(),
             admission: Mutex::new(Admission::Pending),
             session_end: Mutex::default(),
+            session_generation: AtomicU64::new(0),
             retry: AtomicBool::new(false),
             selected: Arc::default(),
             foreground: AtomicBool::new(false),
@@ -671,6 +675,7 @@ impl CorePaneState {
     }
     /// The Terminal Session the kept input was for ended or belongs to another client.
     fn left_session(&self) {
+        self.session_generation.fetch_add(1, Ordering::AcqRel);
         let unshown = {
             let mut pending = self.unsent_notice.lock().unwrap_or_else(|e| e.into_inner());
             pending.session_left = true;
@@ -1177,6 +1182,9 @@ struct Interaction {
     resolving: Option<ResolvingPaste>,
     paste_request: Option<(u64, u64)>,
     next_paste: u64,
+    /// Told once this client holds no paste: none requested, awaiting confirmation, or
+    /// resolving.
+    settle_waiters: Vec<async_channel::Sender<()>>,
 }
 impl Default for Interaction {
     fn default() -> Self {
@@ -1191,11 +1199,24 @@ impl Default for Interaction {
             pending: None,
             resolving: None,
             paste_request: None,
+            settle_waiters: Vec::new(),
             next_paste: 0,
         }
     }
 }
 impl Interaction {
+    /// Whether this client holds a paste: requested, awaiting confirmation, or resolving.
+    fn paste_unsettled(&self) -> bool {
+        self.paste_request.is_some() || self.pending.is_some() || self.resolving.is_some()
+    }
+    /// Tells those waiting for this client's paste to settle, once it holds none.
+    fn settle(&mut self) {
+        if !self.paste_unsettled() {
+            for waiter in self.settle_waiters.drain(..) {
+                let _ = waiter.try_send(());
+            }
+        }
+    }
     fn disconnect(&mut self) {
         self.application_pointer_active = false;
         self.interactive = false;
@@ -1209,6 +1230,7 @@ impl Interaction {
             self.target = pane::FocusTarget::Unfocused;
         }
         self.focus_generation = self.focus_generation.saturating_add(1);
+        self.settle();
     }
     fn focus(&mut self, target: pane::FocusTarget) {
         if self.target != target {
@@ -1225,6 +1247,7 @@ impl Interaction {
             } else {
                 self.resolving = None;
             }
+            self.settle();
         }
     }
     fn wire_focus(&self) -> (u64, pane::FocusTarget) {
@@ -1504,6 +1527,20 @@ impl TerminalSessionHandle for PresentationHandle {
     }
     fn input_generation(&self) -> u64 {
         self.state.epoch.load(Ordering::Acquire)
+    }
+    fn terminal_session_generation(&self) -> u64 {
+        self.state.session_generation.load(Ordering::Acquire)
+    }
+    fn paste_settled(&self) -> async_channel::Receiver<()> {
+        let (waiter, settled) = async_channel::bounded(1);
+        let mut interaction = self
+            .state
+            .interaction
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        interaction.settle_waiters.push(waiter);
+        interaction.settle();
+        settled
     }
     fn take_paste_unconfirmed(&self) -> bool {
         self.state.paste_unconfirmed.swap(false, Ordering::AcqRel)
