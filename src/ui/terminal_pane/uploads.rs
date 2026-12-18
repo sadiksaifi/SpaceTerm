@@ -10,7 +10,7 @@
 //!   dropped on, once the Pane has Terminal Input Focus. While one of them failed, nothing is
 //!   pasted until Try Again places it. A Terminal Session that ended since takes nothing.
 //! - Closing the Pane cancels its transfers.
-use super::{PasteRetry, PasteTaken, StatusIntent, TerminalPane};
+use super::{PasteRetry, PasteTaken, PasteWait, StatusIntent, TerminalPane};
 use crate::terminal::pane_upload::{self, RemoteUploads};
 use crate::terminal::pane_upload_view::{CAPSULE_EXIT, CapsuleVisibility, PaneUploads, UploadId};
 use crate::terminal::paste::PastePayload;
@@ -19,6 +19,13 @@ use spaceterm_client::transfer::{MachinePath, Transfer, TransferEvent, TransferP
 use spaceterm_ui::ControlMotion;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
+
+/// The Terminal Session a drop was made on. Its staged paths paste into no other.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct PasteTarget {
+    handle: u64,
+    session: u64,
+}
 
 /// The warning a drop of too many items shows in place of the upload capsule.
 const DROP_LIMIT: &str = "Drop up to 256 files at a time.";
@@ -37,7 +44,7 @@ pub(super) struct UploadTransfer {
     /// The dropped items, kept so Try Again can send them again.
     paths: Vec<PathBuf>,
     /// The Terminal Session the items were dropped on.
-    session: u64,
+    session: PasteTarget,
     /// Counts the transfer's starts, so a late event of an earlier one changes nothing.
     attempt: u64,
     transfer: Transfer<MachinePath>,
@@ -94,7 +101,7 @@ impl TerminalPane {
         } else {
             CAPSULE_EXIT
         };
-        let session = self.terminal_session.native_service_session_identity;
+        let session = self.paste_target();
         let drop = UploadId(self.next_upload);
         for places in pane_upload::batches(paths) {
             let batch: Vec<PathBuf> = places.iter().map(|&place| paths[place].clone()).collect();
@@ -246,15 +253,20 @@ impl TerminalPane {
     /// takes one paste request at a time, so the drops paste in turn, and each stays queued
     /// until it is taken.
     pub(super) fn flush_upload_pastes(&mut self, cx: &mut Context<Self>) {
+        let current = self.paste_target();
+        self.pending_upload_pastes
+            .retain(|(_, session)| *session == current);
+        // A wait ends with the paths that waited.
+        if self.pending_upload_pastes.is_empty() {
+            self.upload_paste_blocked = false;
+        }
         if self.upload_paste_in_flight
             || self.upload_paste_blocked
+            || !self.terminal_input_focus
             || !self.interactive_input_available()
         {
             return;
         }
-        let current = self.terminal_session.native_service_session_identity;
-        self.pending_upload_pastes
-            .retain(|(_, session)| *session == current);
         if self.pending_upload_pastes.is_empty() {
             return;
         }
@@ -267,33 +279,55 @@ impl TerminalPane {
             move |pane, taken, cx| {
                 pane.upload_paste_in_flight = false;
                 match taken {
-                    PasteTaken::Taken | PasteTaken::Never => {
-                        pane.upload_paste_woken = false;
-                        pane.flush_upload_pastes(cx);
-                    }
-                    // It waits for a wake: focus returning, or the paste ahead of it settling.
-                    PasteTaken::Later => {
+                    PasteTaken::Taken | PasteTaken::Never => pane.flush_upload_pastes(cx),
+                    PasteTaken::Later(wait) => {
                         pane.pending_upload_pastes.insert(0, (paste, session));
-                        if std::mem::take(&mut pane.upload_paste_woken) {
-                            pane.flush_upload_pastes(cx);
-                        } else {
-                            pane.upload_paste_blocked = true;
-                        }
+                        pane.wait_for(wait, cx);
                     }
                 }
             },
         );
     }
 
-    /// Lets staged paths refused for now ask again, since what held them back may have changed.
-    /// One in flight asks again at once if it is refused for now.
-    pub(super) fn wake_upload_pastes(&mut self, cx: &mut Context<Self>) {
-        if self.upload_paste_in_flight {
-            self.upload_paste_woken = true;
-            return;
+    /// Holds the staged paths refused for now until what they wait for happens, so they never
+    /// ask again on every redraw. Focus returning wakes every wait.
+    fn wait_for(&mut self, wait: PasteWait, cx: &mut Context<Self>) {
+        match wait {
+            PasteWait::Nothing => self.flush_upload_pastes(cx),
+            PasteWait::Focus | PasteWait::ConfirmationElsewhere => {
+                self.upload_paste_blocked = true;
+            }
+            PasteWait::EarlierPaste => {
+                self.upload_paste_blocked = true;
+                let Some(session) = &self.terminal_session.session else {
+                    return;
+                };
+                let settled = session.paste_settled();
+                self._upload_paste_settle = Some(cx.spawn(async move |this, cx| {
+                    let _ = settled.recv().await;
+                    let _ = this.update(cx, |pane, cx| pane.wake_upload_pastes(cx));
+                }));
+            }
         }
+    }
+
+    /// Lets staged paths refused for now ask again, since what held them back may have changed.
+    pub(super) fn wake_upload_pastes(&mut self, cx: &mut Context<Self>) {
         self.upload_paste_blocked = false;
         self.flush_upload_pastes(cx);
+    }
+
+    /// The Terminal Session a drop pastes into: this Pane's session handle, and the Session it
+    /// presents now.
+    fn paste_target(&self) -> PasteTarget {
+        PasteTarget {
+            handle: self.terminal_session.native_service_session_identity,
+            session: self
+                .terminal_session
+                .session
+                .as_ref()
+                .map_or(0, |session| session.terminal_session_generation()),
+        }
     }
 
     /// Redraws the capsule, forgets uploads with nothing left to show, and wakes the Pane when

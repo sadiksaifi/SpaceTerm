@@ -249,25 +249,43 @@ impl std::fmt::Debug for TerminalPaneEvent {
 enum PasteTaken {
     /// It wrote the paste, or holds it for the person's confirmation.
     Taken,
-    /// It holds another paste, or the Pane has no Terminal Input Focus: asking later can work.
-    Later,
+    /// It refused the paste for now: asking again after `PasteWait` can work.
+    Later(PasteWait),
     /// It refused the paste for good.
     Never,
 }
 
+/// What a paste refused for now waits for before asking again can work.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PasteWait {
+    /// Terminal Input Focus.
+    Focus,
+    /// This client's earlier paste or confirmation answer settling.
+    EarlierPaste,
+    /// A confirmation held for another window or device, of which this one hears nothing.
+    ConfirmationElsewhere,
+    /// Nothing: focus changed while it was in flight, so its refusal may no longer hold.
+    Nothing,
+}
+
 impl PasteTaken {
     fn of(outcome: &Result<Result<PasteRequestOutcome, String>, async_channel::RecvError>) -> Self {
+        use crate::terminal::native_services::paste::PasteRejection;
         match outcome {
             Ok(Ok(
                 PasteRequestOutcome::Written
                 | PasteRequestOutcome::Unconfirmed
                 | PasteRequestOutcome::ConfirmationRequired(_),
             )) => Self::Taken,
-            Ok(Ok(PasteRequestOutcome::Rejected(
-                crate::terminal::native_services::paste::PasteRejection::ConfirmationPending
-                | crate::terminal::native_services::paste::PasteRejection::EarlierPasteUnsettled
-                | crate::terminal::native_services::paste::PasteRejection::TerminalUnfocused,
-            ))) => Self::Later,
+            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::TerminalUnfocused))) => {
+                Self::Later(PasteWait::Focus)
+            }
+            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::EarlierPasteUnsettled))) => {
+                Self::Later(PasteWait::EarlierPaste)
+            }
+            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::ConfirmationPending))) => {
+                Self::Later(PasteWait::ConfirmationElsewhere)
+            }
             Ok(Ok(PasteRequestOutcome::Rejected(_)) | Err(_)) | Err(_) => Self::Never,
         }
     }
@@ -636,14 +654,14 @@ pub(crate) struct TerminalPane {
     next_upload: u64,
     /// Staged paths of finished uploads that wait for Terminal Input Focus, each with the
     /// Terminal Session its files were dropped on.
-    pending_upload_pastes: Vec<(PastePayload, u64)>,
+    pending_upload_pastes: Vec<(PastePayload, uploads::PasteTarget)>,
     /// One of them is with the Terminal Session, which takes one paste request at a time.
     upload_paste_in_flight: bool,
     /// The first was refused for now, so the queue waits for a wake instead of asking on every
     /// redraw.
     upload_paste_blocked: bool,
-    /// A wake came while one was in flight, so a refusal for now asks again at once.
-    upload_paste_woken: bool,
+    /// Wakes the queue once this client's earlier paste settles.
+    _upload_paste_settle: Option<Task<()>>,
     /// Wakes the Pane when the upload capsule is due to appear or leave.
     _upload_wake: Option<Task<()>>,
     /// While set, assistive technology hears that the uploads finished. The task clears it.
@@ -937,7 +955,7 @@ impl TerminalPane {
             pending_upload_pastes: Vec::new(),
             upload_paste_in_flight: false,
             upload_paste_blocked: false,
-            upload_paste_woken: false,
+            _upload_paste_settle: None,
             _upload_wake: None,
             upload_finished_announcement: None,
         }
@@ -2716,9 +2734,6 @@ impl TerminalPane {
             TerminalSessionEvent::Exited(status) => {
                 self.context_menu = None;
                 self.cancel_pending_paste();
-                // Dropped paths belong to the shell that ended.
-                self.pending_upload_pastes.clear();
-                self.upload_paste_blocked = false;
                 self.file_preview.dismiss();
                 self.requested_permissions.clear();
                 self.permission_request.clear();
@@ -4049,10 +4064,7 @@ impl TerminalPane {
     }
 
     fn request_paste_text(&mut self, text: PastePayload, cx: &mut Context<Self>) {
-        // Its reply settles it, so a drop that waited behind it can paste.
-        self.request_paste_text_then(text, PasteRetry::Never, cx, |pane, _, cx| {
-            pane.wake_upload_pastes(cx)
-        });
+        self.request_paste_text_then(text, PasteRetry::Never, cx, |_, _, _| {});
     }
 
     /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
@@ -4066,11 +4078,11 @@ impl TerminalPane {
         then: impl FnOnce(&mut Self, PasteTaken, &mut Context<Self>) + 'static,
     ) {
         if !self.interactive_input_available() {
-            then(self, PasteTaken::Later, cx);
+            then(self, PasteTaken::Later(PasteWait::Focus), cx);
             return;
         }
         let Some(session) = &self.terminal_session.session else {
-            then(self, PasteTaken::Later, cx);
+            then(self, PasteTaken::Later(PasteWait::Focus), cx);
             return;
         };
         let guard = self.paste_request_guard();
@@ -4082,9 +4094,6 @@ impl TerminalPane {
                 this.update(cx, |this, cx| {
                     let taken = PasteTaken::of(&outcome);
                     if !this.paste_request_guard_is_current(guard) {
-                        // Focus changed while it was in flight, so a drop refused for that
-                        // asks again.
-                        this.wake_upload_pastes(cx);
                         if let Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) =
                             outcome
                         {
@@ -4096,9 +4105,15 @@ impl TerminalPane {
                                     session.resolve_paste(confirmation.id, PasteDecision::Cancel);
                             }
                             // The confirmation is withdrawn unseen, so the paste was not taken.
-                            then(this, PasteTaken::Later, cx);
+                            then(this, PasteTaken::Later(PasteWait::Nothing), cx);
                             return;
                         }
+                        // Focus changed while it was in flight, so a refusal for now may no
+                        // longer hold.
+                        let taken = match taken {
+                            PasteTaken::Later(_) => PasteTaken::Later(PasteWait::Nothing),
+                            taken => taken,
+                        };
                         then(this, taken, cx);
                         return;
                     }
@@ -4109,7 +4124,8 @@ impl TerminalPane {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
                         }
                         Ok(Ok(PasteRequestOutcome::Rejected(_)))
-                            if taken == PasteTaken::Later && retry == PasteRetry::Later => {}
+                            if matches!(taken, PasteTaken::Later(_))
+                                && retry == PasteRetry::Later => {}
                         Ok(Ok(PasteRequestOutcome::Rejected(rejection))) => {
                             if let Some(notice) = Self::paste_refusal_notice(rejection) {
                                 this.status = Some(notice);
@@ -4644,8 +4660,6 @@ impl TerminalPane {
             let _ = cx.update_window(window_handle, |_, window, cx| {
                 this.update(cx, |this, cx| {
                     this.sync_terminal_input_focus(window, cx);
-                    // The answer settled, so a drop that waited behind it can paste.
-                    this.wake_upload_pastes(cx);
                     if this.terminal_session.native_service_session_identity
                         != guard.session_identity
                         || this.current_input_generation() != guard.input_generation

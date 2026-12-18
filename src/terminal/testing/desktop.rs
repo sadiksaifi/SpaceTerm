@@ -148,6 +148,9 @@ pub(crate) struct TestTerminalSessionRecords {
         Rc<RefCell<BTreeMap<usize, async_channel::Sender<Arc<TerminalAccessibilityModel>>>>>,
     interactive_availability: Rc<RefCell<BTreeMap<usize, crate::terminal::InteractiveInput>>>,
     input_generations: Rc<RefCell<BTreeMap<usize, u64>>>,
+    terminal_session_generations: Rc<RefCell<BTreeMap<usize, u64>>>,
+    /// While set, a wait for this client's paste to settle holds until `settle_pastes`.
+    held_paste_settles: Rc<RefCell<Option<Vec<async_channel::Sender<()>>>>>,
     unconfirmed_pastes: Rc<RefCell<BTreeMap<usize, bool>>>,
     unsent_inputs:
         Rc<RefCell<BTreeMap<usize, crate::terminal::core_session::unsent::UnsentChange>>>,
@@ -191,6 +194,33 @@ impl TestTerminalSessionRecords {
         self.unconfirmed_pastes
             .borrow_mut()
             .insert(session_id, true);
+    }
+
+    /// The Pane left the Terminal Session it presented, as a Session Ended screen does, and
+    /// keeps the same handle for the next one.
+    pub(crate) fn leave_terminal_session(&self, session_id: usize) {
+        *self
+            .terminal_session_generations
+            .borrow_mut()
+            .entry(session_id)
+            .or_default() += 1;
+    }
+
+    /// Waits for this client's paste to settle hold until [`Self::settle_pastes`].
+    pub(crate) fn hold_paste_settles(&self) {
+        *self.held_paste_settles.borrow_mut() = Some(Vec::new());
+    }
+
+    /// This client's earlier paste settled.
+    pub(crate) fn settle_pastes(&self) {
+        for waiter in self
+            .held_paste_settles
+            .borrow_mut()
+            .iter_mut()
+            .flat_map(|waiters| waiters.drain(..))
+        {
+            let _ = waiter.try_send(());
+        }
     }
 
     pub(crate) fn advance_input_generation(&self, session_id: usize) {
@@ -557,6 +587,26 @@ impl TerminalSessionHandle for TestTerminalSessionHandle {
             .get(&self.session_id)
             .copied()
             .unwrap_or(0)
+    }
+
+    fn terminal_session_generation(&self) -> u64 {
+        self.records
+            .terminal_session_generations
+            .borrow()
+            .get(&self.session_id)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn paste_settled(&self) -> async_channel::Receiver<()> {
+        let (waiter, settled) = async_channel::bounded(1);
+        match self.records.held_paste_settles.borrow_mut().as_mut() {
+            Some(waiters) => waiters.push(waiter),
+            None => {
+                let _ = waiter.try_send(());
+            }
+        }
+        settled
     }
 
     fn interactive_input(&self) -> crate::terminal::InteractiveInput {
