@@ -1190,6 +1190,33 @@ fn a_paste_settles_when_the_core_answers_it() {
     );
 }
 
+/// A confirmation the Pane cancels holds this client's paste until the Core answers the
+/// cancellation, then a wait for the paste to settle ends.
+#[test]
+fn a_cancelled_confirmation_settles_when_the_core_answers_it() {
+    let mut adapter = Adapter::new();
+    let confirmation = adapter.confirmation();
+    let settled = adapter.handle.paste_settled();
+    assert!(settled.try_recv().is_err(), "the confirmation is open");
+    let _cancelled = adapter
+        .handle
+        .resolve_paste(confirmation.id, super::super::PasteDecision::Cancel);
+    assert!(
+        settled.try_recv().is_err(),
+        "the cancellation is with the Core"
+    );
+    adapter
+        .drain(|request| match request {
+            Request::Input {
+                input: pane::InteractiveInput::ResolvePaste { confirm: false, .. },
+                ..
+            } => Ok(Reply::Paste(pane::PasteOutcome::Cancelled)),
+            _ => Ok(Reply::Unchanged),
+        })
+        .unwrap();
+    assert!(settled.try_recv().is_ok());
+}
+
 /// A paste behind this client's own earlier paste, still unanswered, is refused for that reason,
 /// not as one waiting on a confirmation the person could answer.
 #[test]
