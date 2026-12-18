@@ -243,8 +243,9 @@ impl TerminalPane {
             .and_then(|paths| PastePayload::remote_paths(&paths))
         {
             Ok(paste) => {
+                // They go on the next redraw, after the Pane reads its focus.
                 self.pending_upload_pastes.push((paste, session));
-                self.flush_pending_file_insertion(cx);
+                cx.notify();
             }
             Err(message) => {
                 self.status = Some(message.to_owned());
@@ -257,6 +258,9 @@ impl TerminalPane {
     /// dropped on a Terminal Session that ended since are discarded. The Terminal Session
     /// takes one paste request at a time, so the drops paste in turn, and each stays queued
     /// until it is taken.
+    /// Sends the next staged paths. Called only right after the Pane read its focus from the
+    /// window, on a redraw or a surface refresh, so a Modal that opened since is never missed;
+    /// everything else that lets paths go asks for a redraw instead.
     pub(super) fn flush_upload_pastes(&mut self, cx: &mut Context<Self>) {
         // A wait ends with the paths that waited.
         if self.pending_upload_pastes.is_empty() {

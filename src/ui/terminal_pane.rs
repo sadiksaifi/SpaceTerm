@@ -3798,7 +3798,6 @@ impl TerminalPane {
         if !self.terminal_input_focus || self.terminal_session.session.is_none() {
             return;
         }
-        self.flush_upload_pastes(cx);
         let Some((insertion, generation)) = self.pending_file_insertion.take() else {
             return;
         };
@@ -5311,6 +5310,8 @@ impl Render for TerminalPane {
             );
         if focus_gained {
             self.wake_upload_pastes(cx);
+        } else {
+            self.flush_upload_pastes(cx);
         }
         self.flush_pending_file_insertion(cx);
         self.sync_paste_unconfirmed();

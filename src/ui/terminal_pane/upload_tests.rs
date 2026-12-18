@@ -984,6 +984,51 @@ fn a_drop_never_pastes_while_another_modal_holds_the_window(cx: &mut TestAppCont
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
 }
 
+/// A drop whose upload finishes while another Modal holds the window, before the Pane has read
+/// its focus since, pastes nothing until the Modal is gone.
+#[gpui::test]
+fn a_drop_finishing_behind_another_modal_waits_for_it(cx: &mut TestAppContext) {
+    use spaceterm_ui::{Alert, ModalAction, ModalActionRole, ModalId};
+
+    let machine = Arc::new(Machine::default());
+    machine.hold_commits();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| sessions);
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the upload waits to commit", |_| machine.held() == 1);
+    let other = cx.update(|window, cx| {
+        pane.update(cx, |_, cx| {
+            Alert::new(
+                ModalId::new("other-modal"),
+                "Other",
+                "Other",
+                "Another question.",
+                vec![
+                    ModalAction::new((), "OK", ModalActionRole::Affirmative, "other-modal-ok")
+                        .default_action(true),
+                ],
+            )
+            .present(window, cx, |_, _| {})
+            .unwrap()
+        })
+    });
+    cx.run_until_parked();
+    // The Pane has yet to read its focus since the Modal opened.
+    pane.update(cx, |pane, _| pane.terminal_input_focus = true);
+    machine.release_commits();
+    cx.run_until_parked();
+    assert!(
+        pastes(&records).is_empty(),
+        "nothing pastes behind the Modal"
+    );
+    cx.update(|window, cx| other.dismiss(window, cx).unwrap());
+    until(cx, "the drop pastes", |_| pastes(&records).len() == 1);
+}
+
 /// Focus restored by a route that settles it before the next redraw, such as closing Terminal
 /// Find, still ends a drop's wait for it.
 #[gpui::test]
