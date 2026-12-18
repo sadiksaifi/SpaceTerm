@@ -517,6 +517,7 @@ impl ClaimWorker<'_> {
         let Reply::Attached { lease } = reply else {
             return Err(CoreError::Protocol);
         };
+        state.attached_to(lease.session);
         // A selection made while the admitting request was in flight selected this running
         // shell. It cannot authorize another shell after a later server restart.
         {
@@ -755,9 +756,32 @@ mod tests {
     #[test]
     fn reattaching_the_same_terminal_session_keeps_its_generation() {
         let state = CorePaneState::new();
-        let granted = run_claim(&state, |_| Ok(attached())).unwrap();
-        assert!(granted.is_some());
+        for _ in 0..2 {
+            let granted = run_claim(&state, |_| Ok(attached())).unwrap();
+            assert!(granted.is_some());
+        }
         assert_eq!(state.session_generation.load(Ordering::Acquire), 0);
+    }
+
+    /// A reconnect that attaches to another Terminal Session than the last, such as a shell
+    /// another client started meanwhile, advances the generation, so work bound to the old one
+    /// never reaches it.
+    #[test]
+    fn attaching_to_another_terminal_session_advances_its_generation() {
+        let state = CorePaneState::new();
+        run_claim(&state, |_| Ok(attached())).unwrap();
+        run_claim(&state, |_| {
+            Ok(Reply::Attached {
+                lease: Lease {
+                    core: [2; 32],
+                    session: [9; 32],
+                    control: [4; 32],
+                    connection: [5; 32],
+                },
+            })
+        })
+        .unwrap();
+        assert_eq!(state.session_generation.load(Ordering::Acquire), 1);
     }
 
     #[test]

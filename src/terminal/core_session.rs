@@ -97,9 +97,11 @@ pub(crate) struct CorePaneState {
     admission: Mutex<Admission>,
     /// Why the Pane's Session ended, as the server last said, while nobody started a new one.
     session_end: Mutex<Option<pane::SessionEnd>>,
-    /// Advances each time the Pane leaves its Terminal Session, so work bound to one never
-    /// reaches the next.
+    /// Advances each time the Pane leaves its Terminal Session or attaches to another, so work
+    /// bound to one never reaches the next.
     session_generation: AtomicU64,
+    /// The Terminal Session the Pane last attached to, as its lease names it.
+    attached_session_id: Mutex<Option<[u8; 32]>>,
     retry: AtomicBool,
     selected: Arc<AtomicBool>,
     /// The Pane is the Focused Pane of the Tab and Workspace the person has open.
@@ -163,6 +165,7 @@ impl CorePaneState {
             admission: Mutex::new(Admission::Pending),
             session_end: Mutex::default(),
             session_generation: AtomicU64::new(0),
+            attached_session_id: Mutex::default(),
             retry: AtomicBool::new(false),
             selected: Arc::default(),
             foreground: AtomicBool::new(false),
@@ -674,6 +677,18 @@ impl CorePaneState {
         std::mem::take(&mut *self.unsent_notice.lock().unwrap_or_else(|e| e.into_inner()))
     }
     /// The Terminal Session the kept input was for ended or belongs to another client.
+    /// The Pane attached to the Terminal Session `session` names. Another than the last one,
+    /// such as a shell another client started while this one reconnected, is a new Session.
+    fn attached_to(&self, session: [u8; 32]) {
+        let mut attached = self
+            .attached_session_id
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if attached.is_some_and(|last| last != session) {
+            self.session_generation.fetch_add(1, Ordering::AcqRel);
+        }
+        *attached = Some(session);
+    }
     fn left_session(&self) {
         self.session_generation.fetch_add(1, Ordering::AcqRel);
         let unshown = {
