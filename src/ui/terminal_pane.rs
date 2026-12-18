@@ -4132,15 +4132,32 @@ impl TerminalPane {
                     match outcome {
                         Ok(Ok(PasteRequestOutcome::Written)) => this.clear_attention(cx),
                         Ok(Ok(PasteRequestOutcome::Unconfirmed)) => {}
-                        Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) => {
-                            this.present_paste_confirmation(confirmation, guard, window, cx);
-                            // A bound paste moves the view only once its confirmation shows.
-                            if bound.is_some()
-                                && this.pending_paste == Some(confirmation)
-                                && let Some(session) = &this.terminal_session.session
-                            {
+                        Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation)))
+                            if bound.is_some() =>
+                        {
+                            // A bound paste is asked for again, so its confirmation shows now or
+                            // not at all: behind another Modal it would wait unseen, then be
+                            // cancelled when that Modal takes focus.
+                            if !spaceterm_ui::window_modal_is_open(window, cx) {
+                                this.present_paste_confirmation(confirmation, guard, window, cx);
+                            }
+                            if this.pending_paste != Some(confirmation) {
+                                if this.pending_paste.is_none()
+                                    && let Some(session) = &this.terminal_session.session
+                                {
+                                    let _ = session
+                                        .resolve_paste(confirmation.id, PasteDecision::Cancel);
+                                }
+                                then(this, PasteTaken::Later(PasteWait::Focus), cx);
+                                return;
+                            }
+                            // It moves the view only once its confirmation shows.
+                            if let Some(session) = &this.terminal_session.session {
                                 session.return_to_screen();
                             }
+                        }
+                        Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) => {
+                            this.present_paste_confirmation(confirmation, guard, window, cx);
                         }
                         Ok(Ok(PasteRequestOutcome::Rejected(_)))
                             if matches!(taken, PasteTaken::Later(_))

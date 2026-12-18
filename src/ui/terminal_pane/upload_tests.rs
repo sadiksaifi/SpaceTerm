@@ -848,6 +848,73 @@ fn a_drop_returns_the_view_when_its_confirmation_shows(cx: &mut TestAppContext) 
     assert!(returned_to_screen(&records));
 }
 
+/// A drop's confirmation that arrives while another Modal holds the window would wait unseen
+/// behind it, then be cancelled when that Modal takes focus. It is withdrawn instead, the view
+/// stays where the person put it, and the drop asks again once the Pane has focus back.
+#[gpui::test]
+fn a_drop_whose_confirmation_meets_another_modal_waits_for_it(cx: &mut TestAppContext) {
+    use spaceterm_ui::{Alert, ModalAction, ModalActionRole, ModalId};
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    let confirmation = PasteConfirmation {
+        id: crate::terminal::PasteConfirmationId::new(9),
+        byte_len: 16,
+        line_count: 2,
+        risk: crate::terminal::PasteRisk {
+            multiline: true,
+            control_bytes: false,
+            closing_fence: false,
+        },
+    };
+    // Another Modal opens just as the reply arrives; it takes focus only on the next redraw.
+    let other = cx.update(|window, cx| {
+        answer
+            .try_send(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation)))
+            .unwrap();
+        pane.update(cx, |_, cx| {
+            Alert::new(
+                ModalId::new("other-modal"),
+                "Other",
+                "Other",
+                "Another question.",
+                vec![
+                    ModalAction::new((), "OK", ModalActionRole::Affirmative, "other-modal-ok")
+                        .default_action(true),
+                ],
+            )
+            .present(window, cx, |_, _| {})
+            .unwrap()
+        })
+    });
+    cx.run_until_parked();
+    assert!(pane.read_with(cx, |pane, _| pane.pending_paste.is_none()));
+    assert!(
+        records.commands().iter().any(|call| call.command
+            == RecordedCommand::ResolvePaste(confirmation.id, PasteDecision::Cancel)),
+        "the unseen confirmation is withdrawn"
+    );
+    assert!(!returned_to_screen(&records), "the view stays put");
+    assert!(
+        pane.read_with(cx, |pane, _| !pane.pending_upload_pastes.is_empty()),
+        "the drop still waits to paste"
+    );
+    cx.update(|window, cx| other.dismiss(window, cx).unwrap());
+    let _ = answer.try_send(Ok(PasteRequestOutcome::Written));
+    until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+}
+
 /// Focus restored by a route that settles it before the next redraw, such as closing Terminal
 /// Find, still ends a drop's wait for it.
 #[gpui::test]

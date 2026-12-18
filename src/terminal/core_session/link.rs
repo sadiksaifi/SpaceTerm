@@ -875,6 +875,7 @@ impl PaneLink {
         let hidden_serials = Arc::clone(&self.hidden_serials);
         let bound_channel = Arc::clone(&self.bound_channel);
         let retaining_input = Arc::clone(&self.retaining_input);
+        let sending_retried = Arc::clone(&self.sending_retried);
         let notify = Arc::clone(&self.notify);
         Arc::new(move |event: ChannelEvent| {
             {
@@ -936,11 +937,12 @@ impl PaneLink {
                             &returned.take_unconfirmed_input(channel),
                             hidden,
                         );
-                        kept.keep(
-                            unsent::Delivery::NotSent,
-                            &returned.take_unsent_input(channel),
-                            hidden,
-                        );
+                        let never_sent = returned.take_unsent_input(channel);
+                        // As in `PaneLink::keep`: a paste its caller asks for again leaves the
+                        // person nothing to copy, whichever of this and the worker takes it.
+                        if !sending_retried.load(Ordering::Acquire) {
+                            kept.keep(unsent::Delivery::NotSent, &never_sent, hidden);
+                        }
                         drop(kept);
                         received.closed.get_or_insert(error.into());
                     }
@@ -2471,6 +2473,64 @@ mod tests {
                 text: String::new(),
             })
         );
+    }
+
+    /// The link's end takes a paste it refused to queue before the worker can. A paste its
+    /// caller asks for again is still not kept for the person to copy, whichever takes it.
+    #[test]
+    fn a_link_that_ends_keeps_no_retried_paste() {
+        use spaceterm_core::connection::link::{LinkError, LinkEvent};
+        for retried in [true, false] {
+            let now = std::time::Instant::now();
+            let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+            let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+            let client = PaneLink::new(link.clone(), None, Arc::clone(&notify));
+            let channel = link
+                .open_channel(client.sink(super::super::inbox::Inbox::new(notify)))
+                .unwrap();
+            let _claim = channel
+                .claim(
+                    spaceterm_core::attachments::Attachment {
+                        workspace: [1; 32],
+                        generation: 1,
+                    },
+                    [2; 32],
+                    pane::AttachmentClaim::Select { explicit: true },
+                    pane::PaneSize {
+                        columns: 80,
+                        rows: 24,
+                        cell_width: 8,
+                        cell_height: 16,
+                    },
+                    None,
+                )
+                .unwrap();
+            client
+                .bound_channel
+                .store(channel.channel().unwrap().0, Ordering::Release);
+            client.sending_retried.store(retried, Ordering::Release);
+            // The worker holds the reply inbox as the link ends, so the link's end waits for it.
+            let held = client.inbox.state.lock().unwrap();
+            let ending = std::thread::spawn({
+                let link = link.clone();
+                move || link.fail(LinkError::Closed)
+            });
+            let probe: Arc<dyn ChannelSink> = Arc::new(|_: ChannelEvent| {});
+            while link.open_channel(Arc::clone(&probe)).is_ok() {
+                std::thread::yield_now();
+            }
+            // Refused, so the link keeps the paste's text, which its end then takes.
+            assert!(channel.paste(1, "'/staging/a.txt'").is_err());
+            drop(held);
+            ending.join().unwrap();
+            let kept = client
+                .unsent
+                .lock()
+                .unwrap()
+                .input()
+                .is_some_and(|input| input.text.contains("staging"));
+            assert_eq!(kept, !retried);
+        }
     }
 
     /// A lost connection keeps only the input the Core never confirmed, as delivery unknown.
