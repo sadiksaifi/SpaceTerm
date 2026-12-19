@@ -730,7 +730,10 @@ impl TerminalSessionHandle for TestTerminalSessionHandle {
 }
 
 /// A screen showing `rows` of plain output text, titled "text preflight".
-pub(crate) fn text_screen(generation: u64, rows: &[&str]) -> std::sync::Arc<crate::terminal::ScreenSnapshot> {
+pub(crate) fn text_screen(
+    generation: u64,
+    rows: &[&str],
+) -> std::sync::Arc<crate::terminal::ScreenSnapshot> {
     let rows = rows
         .iter()
         .map(|row| {
