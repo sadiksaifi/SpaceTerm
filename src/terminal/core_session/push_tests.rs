@@ -1260,9 +1260,8 @@ fn a_killed_shell_shows_session_ended_at_once_without_a_blank_screen() {
     // The shell prints, then dies 0.3 s later.
     let mut printed = None;
     let mut cleared = false;
-    let until = Instant::now() + Duration::from_secs(10);
-    while !matches!(state.status(), CorePaneStatus::SessionEnded(_)) {
-        assert!(Instant::now() < until, "got {:?}", state.status());
+    let mut last = None;
+    let mut drain = || {
         while let Ok(event) = started.events.try_recv() {
             if let TerminalSessionEvent::Screen(screen) = event {
                 if shows(&screen, "LAST-OUTPUT") {
@@ -1270,16 +1269,30 @@ fn a_killed_shell_shows_session_ended_at_once_without_a_blank_screen() {
                 } else if printed.is_some() && blank(&screen) {
                     cleared = true;
                 }
+                last = Some(screen.generation);
             }
         }
+    };
+    let until = Instant::now() + Duration::from_secs(10);
+    while !matches!(state.status(), CorePaneStatus::SessionEnded(_)) {
+        assert!(Instant::now() < until, "got {:?}", state.status());
+        drain();
         std::thread::sleep(Duration::from_millis(2));
     }
+    let ended = Instant::now();
+    // Every screen sent before Session Ended is already queued.
+    drain();
     let printed = printed.expect("the shell's output arrived before it ended");
     assert!(
-        printed.elapsed() < Duration::from_millis(1200),
+        ended - printed < Duration::from_millis(1200),
         "Session Ended took {:?} after the output, past the retry backoff",
-        printed.elapsed()
+        ended - printed
     );
     assert!(!cleared, "a blank screen came ahead of Session Ended");
+    assert!(
+        state.ended_screens() >= last,
+        "the fence {:?} leaves the ended Session's screen {last:?} free to return",
+        state.ended_screens()
+    );
     drop(started);
 }

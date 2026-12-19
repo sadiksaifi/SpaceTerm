@@ -2140,19 +2140,20 @@ pub(super) fn present(
                 // A missing old Session does not mean its retained Pane was removed. Reconcile
                 // by Pane identity before deciding, even after several End All operations.
                 let reconciled = std::mem::take(&mut reconciling);
-                let error = if error == CoreError::SessionUnavailable
-                    && !reconciled
-                    && std::mem::take(&mut attached_session)
-                {
-                    CoreError::StaleControl
-                } else if error == CoreError::SessionUnavailable && state.listed(pane_id) {
-                    // A Pane the route's live inventory still lists was not removed. A Core
-                    // that is being replaced can answer this way, so the worker reconnects
-                    // within its bounded recovery.
-                    CoreError::Protocol
-                } else {
-                    error
-                };
+                let error =
+                    if error == CoreError::SessionUnavailable && !reconciled && attached_session {
+                        // Once only: the next claim reconciles. Whether this worker attached before
+                        // still decides a restart's start.
+                        reconciling = true;
+                        CoreError::StaleControl
+                    } else if error == CoreError::SessionUnavailable && state.listed(pane_id) {
+                        // A Pane the route's live inventory still lists was not removed. A Core
+                        // that is being replaced can answer this way, so the worker reconnects
+                        // within its bounded recovery.
+                        CoreError::Protocol
+                    } else {
+                        error
+                    };
                 if error == CoreError::SessionUnavailable {
                     state.set(CorePaneStatus::Ended);
                     let _ = events
