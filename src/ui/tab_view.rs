@@ -3508,10 +3508,18 @@ impl TabView {
         // Pane already holds moves with it. A sidebar rename, the Workspace Switcher, and
         // Terminal Find keep the keys a person is typing, whatever the server publishes here.
         let pane_holds_focus = self.pane_holds_focus(pane_id, &terminal, window, cx);
+        let ended_screens = self
+            .binding
+            .view(pane_id)
+            .and_then(crate::ui::core_pane::CorePaneView::ended_screens);
         terminal.update(cx, |terminal, cx| {
             terminal.set_machine_connection_interrupted(sync.interrupted, window, cx);
             if sync.clear_presentation {
                 terminal.clear_core_presentation(cx);
+                // A screen the ended channel sent may still wait for this Pane.
+                if let Some(through) = ended_screens {
+                    terminal.refuse_screens_through(through);
+                }
             }
         });
         if !self.active || self.tab.focused_pane_id() != pane_id || !pane_holds_focus {

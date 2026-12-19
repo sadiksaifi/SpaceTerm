@@ -1643,6 +1643,9 @@ pub(super) fn present(
     let mut generation = PresentationGeneration::default();
     let mut paste_unconfirmed = false;
     let mut stale_reclaim = StaleReclaim::default();
+    // The next claim reconciles a stale channel by Pane identity, so a missing Session in its
+    // answer means the Pane closed.
+    let mut reconciling = false;
     while alive.load(Ordering::Acquire) {
         if attachment.as_ref().is_some_and(|permit| !permit.active()) {
             return;
@@ -1708,6 +1711,7 @@ pub(super) fn present(
             };
             state.set_session_end(None);
             attached_session = true;
+            reconciling = false;
             stale_reclaim.attached(lease.session);
             // Authenticate and receive the authoritative screen before enabling input.
             let epoch = state.attach(&presenter)?;
@@ -2127,7 +2131,9 @@ pub(super) fn present(
                 let error = connection_failure(&core, connected_link.as_ref(), error);
                 // A missing old Session does not mean its retained Pane was removed. Reconcile
                 // by Pane identity before deciding, even after several End All operations.
+                let reconciled = std::mem::take(&mut reconciling);
                 let error = if error == CoreError::SessionUnavailable
+                    && !reconciled
                     && std::mem::take(&mut attached_session)
                 {
                     CoreError::StaleControl
@@ -2166,7 +2172,11 @@ pub(super) fn present(
                         state.retaining_input.store(true, Ordering::Release);
                         // This claim is the reconciliation by Pane identity, so a missing Session
                         // now means the Pane closed: the Pane keeps its screen until it leaves.
-                        attached_session = false;
+                        // Whether this worker attached before still decides a restart's start.
+                        reconciling = true;
+                        // Every screen the ended channel sent is older than this generation.
+                        generation = generation.next();
+                        state.end_screens(generation);
                         continue;
                     }
                     clear_presentation(&events, &mut generation, &appearance);

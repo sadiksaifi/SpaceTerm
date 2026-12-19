@@ -943,6 +943,12 @@ mod connection {
             None
         }
 
+        /// The presentation generation through which screens belong to a channel the Core
+        /// ended, which a Pane that leaves its screen for Session Ended must not take.
+        fn ended_screens(&self) -> Option<crate::terminal::PresentationGeneration> {
+            None
+        }
+
         /// Identifies the connection that last supplied an authoritative screen. It changes when a
         /// new connection reaches the Terminal Session, and it outlives any status the Pane misses.
         fn connection_generation(&self) -> u64;
@@ -1057,6 +1063,10 @@ mod connection {
 
         fn session_end(&self) -> Option<SessionEnd> {
             Self::session_end(self)
+        }
+
+        fn ended_screens(&self) -> Option<crate::terminal::PresentationGeneration> {
+            Self::ended_screens(self)
         }
 
         fn connection_generation(&self) -> u64 {
@@ -1588,6 +1598,11 @@ mod connection {
                 return Some(RestartEnd::StartFailed(target));
             }
             Some(RestartEnd::SameVersion)
+        }
+
+        /// The presentation generation through which screens belong to a channel the Core ended.
+        pub(crate) fn ended_screens(&self) -> Option<crate::terminal::PresentationGeneration> {
+            self.connection.ended_screens()
         }
 
         /// The screen replacing the Pane, if one does.

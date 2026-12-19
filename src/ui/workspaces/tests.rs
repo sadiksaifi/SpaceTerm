@@ -709,8 +709,10 @@ fn session_ended_replaces_the_last_screen_in_the_update_that_shows_it(cx: &mut T
         "the Root Pane shows the shell's screen"
     );
 
+    // The worker ended the channel after its screens through generation 2.
     let pane = harness.panes.pane(ROOT_PANE);
     let end = SessionEnd::Signaled;
+    pane.end_screens(crate::terminal::PresentationGeneration::from_counter(2));
     pane.set_session_end(Some(end));
     pane.set(CorePaneStatus::SessionEnded(end));
     settle(&harness, cx);
@@ -720,10 +722,35 @@ fn session_ended_replaces_the_last_screen_in_the_update_that_shows_it(cx: &mut T
             .find("Session Ended. A signal ended the shell.")
             .is_some()
     );
-    assert!(
-        terminal.read_with(cx, |terminal, _| terminal.title() != "text preflight"),
+    let title = || terminal.read_with(cx, |terminal, _| terminal.title());
+    assert_ne!(
+        title(),
+        "text preflight",
         "the ended shell's screen and title leave with Session Ended"
     );
+
+    // The ended channel's last screen reaches the Pane only after Session Ended did.
+    let screens = harness
+        .records
+        .last_event_sender()
+        .expect("the Root Pane's Terminal Session is open");
+    let send = |generation| {
+        screens
+            .try_send(crate::terminal::TerminalSessionEvent::Screen(
+                crate::terminal::testing::text_screen(generation, &["yes"]),
+            ))
+            .expect("the Root Pane receives its screen");
+    };
+    send(2);
+    cx.run_until_parked();
+    assert_ne!(
+        title(),
+        "text preflight",
+        "a screen of the ended channel stays out"
+    );
+    send(3);
+    cx.run_until_parked();
+    assert_eq!(title(), "text preflight", "the next channel's screens show");
 }
 
 /// A restart that ended the Pane's Terminal Session while the person typed says the text wasn't
