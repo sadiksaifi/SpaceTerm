@@ -10,7 +10,7 @@
 //!   dropped on, once the Pane has Terminal Input Focus. While one of them failed, nothing is
 //!   pasted until Try Again places it. A Terminal Session that ended since takes nothing.
 //! - Closing the Pane cancels its transfers.
-use super::{PasteRetry, PasteTaken, PasteWait, StatusIntent, TerminalPane};
+use super::{PasteTaken, StatusIntent, TerminalPane};
 use crate::terminal::pane_upload::{self, RemoteUploads};
 use crate::terminal::pane_upload_view::{CAPSULE_EXIT, CapsuleVisibility, PaneUploads, UploadId};
 use crate::terminal::paste::PastePayload;
@@ -25,9 +25,9 @@ use std::time::{Duration, Instant};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) struct PasteTarget([u8; 32]);
 
-/// How long a drop waits before asking again behind a confirmation held for another window or
-/// device, of whose answer this one hears nothing.
-const ELSEWHERE_RETRY: Duration = Duration::from_secs(2);
+/// How long a drop's paste refused for now waits before asking again, unless the Pane gets
+/// Terminal Input Focus back first.
+const PASTE_RETRY: Duration = Duration::from_secs(1);
 
 /// The warning a drop of too many items shows in place of the upload capsule.
 const DROP_LIMIT: &str = "Drop up to 256 files at a time.";
@@ -254,13 +254,11 @@ impl TerminalPane {
         }
     }
 
-    /// Pastes the staged paths that wait, now that the Pane has Terminal Input Focus. Paths
-    /// dropped on a Terminal Session that ended since are discarded. The Terminal Session
-    /// takes one paste request at a time, so the drops paste in turn, and each stays queued
-    /// until it is taken.
-    /// Sends the next staged paths. Called only right after the Pane read its focus from the
-    /// window, on a redraw or a surface refresh, so a Modal that opened since is never missed;
-    /// everything else that lets paths go asks for a redraw instead.
+    /// Sends the next staged paths while the Pane has Terminal Input Focus. The drops paste in
+    /// turn, one request at a time, and each stays queued until it is taken or refused for good.
+    /// Called only right after the Pane read its focus from the window, on a redraw or a surface
+    /// refresh, so a Modal that opened since is never missed; everything else that lets paths go
+    /// asks for a redraw instead.
     pub(super) fn flush_upload_pastes(&mut self, cx: &mut Context<Self>) {
         // A wait ends with the paths that waited.
         if self.pending_upload_pastes.is_empty() {
@@ -281,55 +279,42 @@ impl TerminalPane {
         self.request_paste_text_then(
             paste.clone(),
             Some(session.0),
-            PasteRetry::Later,
             cx,
             move |pane, taken, cx| {
                 pane.upload_paste_in_flight = false;
                 match taken {
-                    // The next paths go on the Pane's next redraw, which first reads where focus
-                    // is and whether a Modal holds the window.
-                    PasteTaken::Taken | PasteTaken::Never => cx.notify(),
-                    PasteTaken::Later(wait) => {
+                    // Pasting returns the view to the screen, once the paste is taken, so an attempt
+                    // refused for now leaves the person's view and Selection alone.
+                    PasteTaken::Taken => {
+                        if let Some(session) = &pane.terminal_session.session {
+                            session.return_to_screen();
+                        }
+                        cx.notify();
+                    }
+                    // The next paths go on the Pane's next redraw, which first reads where focus is
+                    // and whether a Modal holds the window.
+                    PasteTaken::Never => cx.notify(),
+                    PasteTaken::Later => {
                         pane.pending_upload_pastes.insert(0, (paste, session));
-                        pane.wait_for(wait, cx);
+                        pane.retry_upload_paste_later(cx);
                     }
                 }
             },
         );
     }
 
-    /// Holds the staged paths refused for now until what they wait for happens, so they never
-    /// ask again on every redraw. Focus returning wakes every wait.
-    fn wait_for(&mut self, wait: PasteWait, cx: &mut Context<Self>) {
-        match wait {
-            PasteWait::Nothing => cx.notify(),
-            PasteWait::Focus => self.upload_paste_blocked = true,
-            PasteWait::ConfirmationElsewhere => {
-                self.upload_paste_blocked = true;
-                self._upload_paste_settle = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor().timer(ELSEWHERE_RETRY).await;
-                    let _ = this.update(cx, |pane, cx| pane.wake_on_next_redraw(cx));
-                }));
-            }
-            PasteWait::EarlierPaste => {
-                self.upload_paste_blocked = true;
-                let Some(session) = &self.terminal_session.session else {
-                    return;
-                };
-                let settled = session.paste_settled();
-                self._upload_paste_settle = Some(cx.spawn(async move |this, cx| {
-                    let _ = settled.recv().await;
-                    let _ = this.update(cx, |pane, cx| pane.wake_on_next_redraw(cx));
-                }));
-            }
-        }
-    }
-
-    /// Lets staged paths refused for now ask again on the next redraw. An asynchronous wake
-    /// never sends them itself: a Modal may have opened since the Pane last read its focus.
-    fn wake_on_next_redraw(&mut self, cx: &mut Context<Self>) {
-        self.upload_paste_blocked = false;
-        cx.notify();
+    /// Holds the staged paths refused for now, so they never ask again on every redraw. They ask
+    /// again once the Pane gets Terminal Input Focus back, or after [`PASTE_RETRY`], on the next
+    /// redraw: a Modal may have opened since the Pane last read its focus.
+    fn retry_upload_paste_later(&mut self, cx: &mut Context<Self>) {
+        self.upload_paste_blocked = true;
+        self._upload_paste_retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(PASTE_RETRY).await;
+            let _ = this.update(cx, |pane, cx| {
+                pane.upload_paste_blocked = false;
+                cx.notify();
+            });
+        }));
     }
 
     /// Lets staged paths refused for now ask again, since what held them back may have changed.

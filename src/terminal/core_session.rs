@@ -143,11 +143,6 @@ pub(crate) struct CorePaneState {
     /// Whether the input the worker sends now was typed at a hidden prompt. Shared with the
     /// link, which records it per Input serial.
     sending_hidden: Arc<AtomicBool>,
-    /// Whether the input the worker sends now is a paste its caller asks for again when it was
-    /// never sent, such as a dropped file's paths, so nothing keeps it for the person to copy.
-    sending_retried: Arc<AtomicBool>,
-    /// The request the worker last exchanged never left this client. Shared with the link.
-    unsent_request: Arc<AtomicBool>,
     reading: Mutex<reading::Reading>,
     accessibility: Mutex<accessibility::RetainedSemantics>,
     accessibility_demand: AtomicBool,
@@ -194,8 +189,6 @@ impl CorePaneState {
             hidden_input: AtomicBool::new(false),
             line: Mutex::default(),
             sending_hidden: Arc::default(),
-            sending_retried: Arc::default(),
-            unsent_request: Arc::default(),
             reading: Mutex::default(),
             accessibility: Mutex::default(),
             accessibility_demand: AtomicBool::new(false),
@@ -1201,9 +1194,6 @@ struct Interaction {
     resolving: Option<ResolvingPaste>,
     paste_request: Option<(u64, u64)>,
     next_paste: u64,
-    /// Told once this client holds no paste: none requested, awaiting confirmation, or
-    /// resolving.
-    settle_waiters: Vec<async_channel::Sender<()>>,
 }
 impl Default for Interaction {
     fn default() -> Self {
@@ -1218,24 +1208,11 @@ impl Default for Interaction {
             pending: None,
             resolving: None,
             paste_request: None,
-            settle_waiters: Vec::new(),
             next_paste: 0,
         }
     }
 }
 impl Interaction {
-    /// Whether this client holds a paste: requested, awaiting confirmation, or resolving.
-    fn paste_unsettled(&self) -> bool {
-        self.paste_request.is_some() || self.pending.is_some() || self.resolving.is_some()
-    }
-    /// Tells those waiting for this client's paste to settle, once it holds none.
-    fn settle(&mut self) {
-        if !self.paste_unsettled() {
-            for waiter in self.settle_waiters.drain(..) {
-                let _ = waiter.try_send(());
-            }
-        }
-    }
     fn disconnect(&mut self) {
         self.application_pointer_active = false;
         self.interactive = false;
@@ -1249,7 +1226,6 @@ impl Interaction {
             self.target = pane::FocusTarget::Unfocused;
         }
         self.focus_generation = self.focus_generation.saturating_add(1);
-        self.settle();
     }
     fn focus(&mut self, target: pane::FocusTarget) {
         if self.target != target {
@@ -1266,7 +1242,6 @@ impl Interaction {
             } else {
                 self.resolving = None;
             }
-            self.settle();
         }
     }
     fn wire_focus(&self) -> (u64, pane::FocusTarget) {
@@ -1362,7 +1337,7 @@ impl PresentationHandle {
             )));
             return rx;
         }
-        // A bound paste returns the view once its Session takes it.
+        // A bound paste leaves the view to its caller, which returns it once the paste is taken.
         if bound.is_none() {
             self.typed();
         }
@@ -1569,17 +1544,6 @@ impl TerminalSessionHandle for PresentationHandle {
     }
     fn input_generation(&self) -> u64 {
         self.state.epoch.load(Ordering::Acquire)
-    }
-    fn paste_settled(&self) -> async_channel::Receiver<()> {
-        let (waiter, settled) = async_channel::bounded(1);
-        let mut interaction = self
-            .state
-            .interaction
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        interaction.settle_waiters.push(waiter);
-        interaction.settle();
-        settled
     }
     fn take_paste_unconfirmed(&self) -> bool {
         self.state.paste_unconfirmed.swap(false, Ordering::AcqRel)

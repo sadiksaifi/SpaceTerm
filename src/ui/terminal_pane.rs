@@ -249,23 +249,10 @@ impl std::fmt::Debug for TerminalPaneEvent {
 enum PasteTaken {
     /// It wrote the paste, or holds it for the person's confirmation.
     Taken,
-    /// It refused the paste for now: asking again after `PasteWait` can work.
-    Later(PasteWait),
+    /// It refused the paste for now, so asking again later can work.
+    Later,
     /// It refused the paste for good.
     Never,
-}
-
-/// What a paste refused for now waits for before asking again can work.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum PasteWait {
-    /// Terminal Input Focus.
-    Focus,
-    /// This client's earlier paste or confirmation answer settling.
-    EarlierPaste,
-    /// A confirmation held for another window or device, of which this one hears nothing.
-    ConfirmationElsewhere,
-    /// Nothing: focus changed while it was in flight, so its refusal may no longer hold.
-    Nothing,
 }
 
 impl PasteTaken {
@@ -277,27 +264,14 @@ impl PasteTaken {
                 | PasteRequestOutcome::Unconfirmed
                 | PasteRequestOutcome::ConfirmationRequired(_),
             )) => Self::Taken,
-            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::TerminalUnfocused))) => {
-                Self::Later(PasteWait::Focus)
-            }
-            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::EarlierPasteUnsettled))) => {
-                Self::Later(PasteWait::EarlierPaste)
-            }
-            Ok(Ok(PasteRequestOutcome::Rejected(PasteRejection::ConfirmationPending))) => {
-                Self::Later(PasteWait::ConfirmationElsewhere)
-            }
+            Ok(Ok(PasteRequestOutcome::Rejected(
+                PasteRejection::TerminalUnfocused
+                | PasteRejection::EarlierPasteUnsettled
+                | PasteRejection::ConfirmationPending,
+            ))) => Self::Later,
             Ok(Ok(PasteRequestOutcome::Rejected(_)) | Err(_)) | Err(_) => Self::Never,
         }
     }
-}
-
-/// Whether the caller asks again for a paste the Terminal Session refused for now.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum PasteRetry {
-    /// The paste is dropped, so the person learns why.
-    Never,
-    /// The caller asks again on its own after [`PasteTaken::Later`].
-    Later,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -661,8 +635,8 @@ pub(crate) struct TerminalPane {
     /// redraw.
     upload_paste_blocked: bool,
 
-    /// Wakes the queue once what refused its first paste may have changed.
-    _upload_paste_settle: Option<Task<()>>,
+    /// Lets the queue ask again a while after its first paste was refused for now.
+    _upload_paste_retry: Option<Task<()>>,
     /// Wakes the Pane when the upload capsule is due to appear or leave.
     _upload_wake: Option<Task<()>>,
     /// While set, assistive technology hears that the uploads finished. The task clears it.
@@ -956,7 +930,7 @@ impl TerminalPane {
             pending_upload_pastes: Vec::new(),
             upload_paste_in_flight: false,
             upload_paste_blocked: false,
-            _upload_paste_settle: None,
+            _upload_paste_retry: None,
             _upload_wake: None,
             upload_finished_announcement: None,
         }
@@ -4070,27 +4044,25 @@ impl TerminalPane {
     }
 
     fn request_paste_text(&mut self, text: PastePayload, cx: &mut Context<Self>) {
-        self.request_paste_text_then(text, None, PasteRetry::Never, cx, |_, _, _| {});
+        self.request_paste_text_then(text, None, cx, |_, _, _| {});
     }
 
     /// [`Self::request_paste_text`], then `then` learns whether the Terminal Session took the
-    /// paste. A paste `bound` to a server Terminal Session reaches no other Session. A caller
-    /// that asks again after [`PasteTaken::Later`] says so with `retry`, and a refusal it will
-    /// retry raises no notice, since the paste is not lost.
+    /// paste. A paste `bound` to a server Terminal Session reaches no other Session, and its
+    /// caller asks again after [`PasteTaken::Later`], so that refusal raises no notice.
     fn request_paste_text_then(
         &mut self,
         text: PastePayload,
         bound: Option<[u8; 32]>,
-        retry: PasteRetry,
         cx: &mut Context<Self>,
         then: impl FnOnce(&mut Self, PasteTaken, &mut Context<Self>) + 'static,
     ) {
         if !self.interactive_input_available() {
-            then(self, PasteTaken::Later(PasteWait::Focus), cx);
+            then(self, PasteTaken::Later, cx);
             return;
         }
         let Some(session) = &self.terminal_session.session else {
-            then(self, PasteTaken::Later(PasteWait::Focus), cx);
+            then(self, PasteTaken::Later, cx);
             return;
         };
         let guard = self.paste_request_guard();
@@ -4116,51 +4088,20 @@ impl TerminalPane {
                                     session.resolve_paste(confirmation.id, PasteDecision::Cancel);
                             }
                             // The confirmation is withdrawn unseen, so the paste was not taken.
-                            then(this, PasteTaken::Later(PasteWait::Nothing), cx);
+                            then(this, PasteTaken::Later, cx);
                             return;
                         }
-                        // Focus changed while it was in flight, so a refusal for now may no
-                        // longer hold.
-                        let taken = match taken {
-                            PasteTaken::Later(_) => PasteTaken::Later(PasteWait::Nothing),
-                            taken => taken,
-                        };
                         then(this, taken, cx);
                         return;
                     }
                     match outcome {
                         Ok(Ok(PasteRequestOutcome::Written)) => this.clear_attention(cx),
                         Ok(Ok(PasteRequestOutcome::Unconfirmed)) => {}
-                        Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation)))
-                            if bound.is_some() =>
-                        {
-                            // A bound paste is asked for again, so its confirmation shows now or
-                            // not at all: behind another Modal it would wait unseen, then be
-                            // cancelled when that Modal takes focus.
-                            if !spaceterm_ui::window_modal_is_open(window, cx) {
-                                this.present_paste_confirmation(confirmation, guard, window, cx);
-                            }
-                            if this.pending_paste != Some(confirmation) {
-                                if this.pending_paste.is_none()
-                                    && let Some(session) = &this.terminal_session.session
-                                {
-                                    let _ = session
-                                        .resolve_paste(confirmation.id, PasteDecision::Cancel);
-                                }
-                                then(this, PasteTaken::Later(PasteWait::Focus), cx);
-                                return;
-                            }
-                            // It moves the view only once its confirmation shows.
-                            if let Some(session) = &this.terminal_session.session {
-                                session.return_to_screen();
-                            }
-                        }
                         Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) => {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
                         }
                         Ok(Ok(PasteRequestOutcome::Rejected(_)))
-                            if matches!(taken, PasteTaken::Later(_))
-                                && retry == PasteRetry::Later => {}
+                            if taken == PasteTaken::Later && bound.is_some() => {}
                         Ok(Ok(PasteRequestOutcome::Rejected(rejection))) => {
                             if let Some(notice) = Self::paste_refusal_notice(rejection) {
                                 this.status = Some(notice);

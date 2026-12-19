@@ -151,8 +151,6 @@ pub(crate) struct TestTerminalSessionRecords {
     input_generations: Rc<RefCell<BTreeMap<usize, u64>>>,
     /// The server Terminal Session each handle is attached to now.
     terminal_sessions: Rc<RefCell<BTreeMap<usize, [u8; 32]>>>,
-    /// While set, a wait for this client's paste to settle holds until `settle_pastes`.
-    held_paste_settles: Rc<RefCell<Option<Vec<async_channel::Sender<()>>>>>,
     unconfirmed_pastes: Rc<RefCell<BTreeMap<usize, bool>>>,
     unsent_inputs:
         Rc<RefCell<BTreeMap<usize, crate::terminal::core_session::unsent::UnsentChange>>>,
@@ -204,23 +202,6 @@ impl TestTerminalSessionRecords {
         self.terminal_sessions
             .borrow_mut()
             .insert(session_id, session);
-    }
-
-    /// Waits for this client's paste to settle hold until [`Self::settle_pastes`].
-    pub(crate) fn hold_paste_settles(&self) {
-        *self.held_paste_settles.borrow_mut() = Some(Vec::new());
-    }
-
-    /// This client's earlier paste settled.
-    pub(crate) fn settle_pastes(&self) {
-        for waiter in self
-            .held_paste_settles
-            .borrow_mut()
-            .iter_mut()
-            .flat_map(|waiters| waiters.drain(..))
-        {
-            let _ = waiter.try_send(());
-        }
     }
 
     pub(crate) fn advance_input_generation(&self, session_id: usize) {
@@ -614,17 +595,6 @@ impl TerminalSessionHandle for TestTerminalSessionHandle {
             crate::terminal::native_services::paste::PasteRejection::TerminalSessionChanged,
         )));
         receiver
-    }
-
-    fn paste_settled(&self) -> async_channel::Receiver<()> {
-        let (waiter, settled) = async_channel::bounded(1);
-        match self.records.held_paste_settles.borrow_mut().as_mut() {
-            Some(waiters) => waiters.push(waiter),
-            None => {
-                let _ = waiter.try_send(());
-            }
-        }
-        settled
     }
 
     fn interactive_input(&self) -> crate::terminal::InteractiveInput {

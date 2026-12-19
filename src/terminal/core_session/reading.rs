@@ -53,11 +53,6 @@ pub(super) struct Turn {
 }
 
 impl Reading {
-    /// Records whether a change made the view need presenting again.
-    pub(super) fn mark_changed(&mut self, changed: bool) {
-        self.changed |= changed;
-    }
-
     /// Reads the Terminal Session `session` names. Cached rows survive a reconnect to the same
     /// one.
     pub(super) fn attach(&mut self, session: [u8; 32]) {
