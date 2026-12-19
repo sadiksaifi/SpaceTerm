@@ -1819,6 +1819,16 @@ impl TerminalPane {
     /// Screens the server publishes after it. The former screen, title, accessible text, and
     /// cached frames are gone, and the next measurement supplies dimensions again. The server
     /// publishes Terminal Metadata to every client whatever control it holds, so that stays.
+    /// Takes no screen at or below `generation`, because each belongs to a channel the Core
+    /// ended. A later channel's screens are newer.
+    pub(crate) fn refuse_screens_through(
+        &mut self,
+        generation: crate::terminal::PresentationGeneration,
+    ) {
+        let accepted = &mut self.terminal_session.accepted_screen_generation;
+        *accepted = Some(accepted.map_or(generation, |accepted| accepted.max(generation)));
+    }
+
     pub(crate) fn clear_core_presentation(&mut self, cx: &mut Context<Self>) {
         let update = crate::terminal::TerminalAppearanceUpdate::new(
             self.appearance.generation,

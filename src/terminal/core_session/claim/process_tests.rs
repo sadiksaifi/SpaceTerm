@@ -450,7 +450,7 @@ fn client_process() {
             pane_observed |= result.is_ok();
             result
         },
-        || {},
+        |_| {},
     );
     if losing_start {
         assert!(matches!(result, Err(CoreError::Protocol)));

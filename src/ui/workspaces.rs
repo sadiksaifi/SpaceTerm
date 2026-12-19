@@ -4432,6 +4432,7 @@ mod core_workspaces {
             status: Mutex<crate::terminal::core_session::CorePaneStatus>,
             startup_pending: std::sync::atomic::AtomicBool,
             session_end: Mutex<Option<spaceterm_core::pane::SessionEnd>>,
+            ended_screens: Mutex<Option<crate::terminal::PresentationGeneration>>,
             generation: std::sync::atomic::AtomicU64,
             selections: std::sync::atomic::AtomicUsize,
             created_starts: std::sync::atomic::AtomicUsize,
@@ -4461,6 +4462,7 @@ mod core_workspaces {
                     parked: std::sync::atomic::AtomicBool::new(false),
                     rearms: std::sync::atomic::AtomicUsize::new(0),
                     session_end: Mutex::default(),
+                    ended_screens: Mutex::default(),
                     generation: std::sync::atomic::AtomicU64::new(0),
                     selections: std::sync::atomic::AtomicUsize::new(0),
                     created_starts: std::sync::atomic::AtomicUsize::new(0),
@@ -4588,6 +4590,11 @@ mod core_workspaces {
                 self.changes.publish();
             }
 
+            /// The worker ended the channel whose screens reach through `generation`.
+            pub(crate) fn end_screens(&self, generation: crate::terminal::PresentationGeneration) {
+                *self.ended_screens.lock().expect("ended screens") = Some(generation);
+            }
+
             /// The server says why the Pane's Session ended, if it did.
             pub(crate) fn set_session_end(&self, end: Option<spaceterm_core::pane::SessionEnd>) {
                 *self.session_end.lock().expect("session end") = end;
@@ -4689,6 +4696,10 @@ mod core_workspaces {
 
             fn session_end(&self) -> Option<spaceterm_core::pane::SessionEnd> {
                 *self.session_end.lock().expect("session end")
+            }
+
+            fn ended_screens(&self) -> Option<crate::terminal::PresentationGeneration> {
+                *self.ended_screens.lock().expect("ended screens")
             }
 
             fn connection_generation(&self) -> u64 {

@@ -9,6 +9,7 @@ mod interaction_tests;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use spaceterm_core::hierarchy::{
@@ -114,17 +115,18 @@ struct WorkspaceHarness {
     manager: Entity<TabManager>,
     edits: Rc<ScriptedEdits>,
     panes: Rc<ScriptedPanes>,
+    /// The Terminal Sessions the Panes opened.
+    records: crate::terminal::testing::TestTerminalSessionRecords,
 }
 
 /// A Tab strip presenting one server Workspace's Root Tab, as the Workspace Window binds it.
 fn tab_manager(cx: &mut TestAppContext) -> (WorkspaceHarness, &mut VisualTestContext) {
     cx.update(crate::ui::init)
         .expect("UI initialization should succeed");
+    let records = crate::terminal::testing::TestTerminalSessionRecords::default();
     let session_factory: Rc<dyn TerminalSessionFactory> = Rc::new(
-        crate::terminal::testing::TestTerminalSessionFactory::new(
-            crate::terminal::testing::TestTerminalSessionRecords::default(),
-        )
-        .with_reading_available(true),
+        crate::terminal::testing::TestTerminalSessionFactory::new(records.clone())
+            .with_reading_available(true),
     );
     let session_factory = WorkspaceTerminalSessionFactory::new_core(session_factory);
     let panes = ScriptedPanes::new(session_factory.clone());
@@ -163,6 +165,7 @@ fn tab_manager(cx: &mut TestAppContext) -> (WorkspaceHarness, &mut VisualTestCon
             manager,
             edits,
             panes,
+            records,
         },
         cx,
     )
@@ -415,6 +418,39 @@ fn a_pane_whose_shell_exits_should_keep_its_place_until_the_core_publishes(
 ) {
     let (harness, cx) = tab_manager(cx);
 
+    let terminal = harness.manager.read_with(cx, |manager, cx| {
+        manager
+            .active_tab_view()
+            .read(cx)
+            .focused_terminal_for_test()
+            .expect("the Root Pane presents a terminal")
+    });
+    let mut screen = crate::terminal::testing::text_screen(1, &["cargo build", "Finished"]);
+    Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata)
+        .directory
+        .path = Arc::from("/projects/build");
+    let run = crate::ui::terminal_pane::CoreSessionRun {
+        boot: [1; 32],
+        session: [2; 32],
+    };
+    harness
+        .records
+        .last_event_sender()
+        .expect("the Root Pane's Terminal Session is open")
+        .try_send(crate::terminal::TerminalSessionEvent::Screen(Arc::clone(
+            &screen,
+        )))
+        .expect("the Root Pane receives its screen");
+    cx.run_until_parked();
+    terminal.update(cx, |terminal, cx| {
+        terminal.present_core_metadata(Some((run, Arc::clone(&screen.metadata))), cx);
+    });
+    let shown = terminal.read_with(cx, |terminal, _| (terminal.snapshot(), terminal.title()));
+    assert_eq!(
+        shown.1, "text preflight",
+        "the Root Pane presents the shell's screen and title"
+    );
+
     // The Terminal Session ends before the next reading of the inventory. The server may have
     // created a Pane this client has not seen, so membership waits for what the server publishes.
     harness.panes.pane(ROOT_PANE).set(CorePaneStatus::Ended);
@@ -431,6 +467,15 @@ fn a_pane_whose_shell_exits_should_keep_its_place_until_the_core_publishes(
         "an exit this client heard first must not close a Tab the server still has"
     );
     assert_eq!(pane_count(&harness, cx), 1);
+    assert_eq!(
+        terminal.read_with(cx, |terminal, _| (
+            terminal.snapshot(),
+            terminal.title(),
+            terminal.caption().directory
+        )),
+        (shown.0, shown.1, "/projects/build".into()),
+        "the ended shell's Pane keeps its screen, title and directory until the server removes it"
+    );
 
     publish(
         &harness,
@@ -632,6 +677,80 @@ fn an_ended_pane_should_show_session_ended_without_starting_one(cx: &mut TestApp
         A11yTree::read(cx).node("Reconnecting…")["aria"]["description"],
         "Start Session waits for SpaceTerm Core to reconnect."
     );
+}
+
+/// The Session Ended view replaces the ended shell's screen in the update that shows it, so the
+/// worker sends no empty screen ahead of it and the Pane never paints blank in between.
+#[gpui::test]
+fn session_ended_replaces_the_last_screen_in_the_update_that_shows_it(cx: &mut TestAppContext) {
+    use spaceterm_core::pane::SessionEnd;
+    use spaceterm_ui::a11y_testing::A11yTree;
+
+    let (harness, cx) = tab_manager(cx);
+    let terminal = harness.manager.read_with(cx, |manager, cx| {
+        manager
+            .active_tab_view()
+            .read(cx)
+            .focused_terminal_for_test()
+            .expect("the Root Pane presents a terminal")
+    });
+    harness
+        .records
+        .last_event_sender()
+        .expect("the Root Pane's Terminal Session is open")
+        .try_send(crate::terminal::TerminalSessionEvent::Screen(
+            crate::terminal::testing::text_screen(1, &["yes", "yes"]),
+        ))
+        .expect("the Root Pane receives its screen");
+    cx.run_until_parked();
+    assert_eq!(
+        terminal.read_with(cx, |terminal, _| terminal.title()),
+        "text preflight",
+        "the Root Pane shows the shell's screen"
+    );
+
+    // The worker ended the channel after its screens through generation 2.
+    let pane = harness.panes.pane(ROOT_PANE);
+    let end = SessionEnd::Signaled;
+    pane.end_screens(crate::terminal::PresentationGeneration::from_counter(2));
+    pane.set_session_end(Some(end));
+    pane.set(CorePaneStatus::SessionEnded(end));
+    settle(&harness, cx);
+
+    assert!(
+        A11yTree::read(cx)
+            .find("Session Ended. A signal ended the shell.")
+            .is_some()
+    );
+    let title = || terminal.read_with(cx, |terminal, _| terminal.title());
+    assert_ne!(
+        title(),
+        "text preflight",
+        "the ended shell's screen and title leave with Session Ended"
+    );
+
+    // The ended channel's last screen reaches the Pane only after Session Ended did.
+    let screens = harness
+        .records
+        .last_event_sender()
+        .expect("the Root Pane's Terminal Session is open");
+    let send = |generation| {
+        screens
+            .try_send(crate::terminal::TerminalSessionEvent::Screen(
+                crate::terminal::testing::text_screen(generation, &["yes"]),
+            ))
+            .expect("the Root Pane receives its screen");
+    };
+    send(2);
+    cx.run_until_parked();
+    assert_ne!(
+        title(),
+        "text preflight",
+        "a screen of the ended channel stays out"
+    );
+    send(3);
+    cx.run_until_parked();
+    assert_eq!(title(), "text preflight", "the next channel's screens show");
 }
 
 /// A restart that ended the Pane's Terminal Session while the person typed says the text wasn't

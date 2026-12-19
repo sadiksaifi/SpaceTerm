@@ -3038,6 +3038,12 @@ impl TabView {
         removed
     }
 
+    /// The Focused Pane's terminal.
+    #[cfg(test)]
+    pub(crate) fn focused_terminal_for_test(&self) -> Option<Entity<TerminalPane>> {
+        self.tab.pane(self.tab.focused_pane_id()).cloned()
+    }
+
     /// Delivers the Focused Pane's exit, as its Terminal Session does when the server ends it.
     #[cfg(test)]
     pub(crate) fn exit_focused_pane_for_test(&mut self, cx: &mut Context<Self>) {
@@ -3050,16 +3056,15 @@ impl TabView {
     /// The server ended a Pane's Terminal Session.
     ///
     /// The Pane keeps its place until the server publishes an inventory without it, so a Tab this
-    /// client has not caught up with never closes from membership it no longer knows. Its screen
-    /// and title belonged to the shell that ended, so nothing of them paints meanwhile.
+    /// client has not caught up with never closes from membership it no longer knows. It keeps
+    /// the ended shell's last screen and title meanwhile, so it never paints blank, and takes no
+    /// input.
     fn release_pane(&mut self, pane_id: PaneId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(terminal) = self.tab.pane(pane_id).cloned() else {
             return;
         };
         terminal.update(cx, |terminal, cx| {
             terminal.set_machine_connection_interrupted(true, window, cx);
-            terminal.clear_core_presentation(cx);
-            terminal.present_core_metadata(None, cx);
         });
         cx.emit(TabViewEvent::PresentationChanged {
             tab_id: self.tab.id(),
@@ -3503,10 +3508,18 @@ impl TabView {
         // Pane already holds moves with it. A sidebar rename, the Workspace Switcher, and
         // Terminal Find keep the keys a person is typing, whatever the server publishes here.
         let pane_holds_focus = self.pane_holds_focus(pane_id, &terminal, window, cx);
+        let ended_screens = self
+            .binding
+            .view(pane_id)
+            .and_then(crate::ui::core_pane::CorePaneView::ended_screens);
         terminal.update(cx, |terminal, cx| {
             terminal.set_machine_connection_interrupted(sync.interrupted, window, cx);
             if sync.clear_presentation {
                 terminal.clear_core_presentation(cx);
+                // A screen the ended channel sent may still wait for this Pane.
+                if let Some(through) = ended_screens {
+                    terminal.refuse_screens_through(through);
+                }
             }
         });
         if !self.active || self.tab.focused_pane_id() != pane_id || !pane_holds_focus {

@@ -1206,3 +1206,104 @@ fn the_persons_typing_ends_a_starting_shells_quiet() {
     drop(core);
     let _ = std::fs::remove_dir_all(directory);
 }
+
+/// A shell killed in a Pane that stays shows Session Ended at once: the worker claims the Pane
+/// again without its one-second retry backoff, and sends no blank screen ahead of Session Ended.
+#[test]
+fn a_killed_shell_shows_session_ended_at_once_without_a_blank_screen() {
+    let core = ConnectedPane::new();
+    let state = Arc::clone(&core.factory.state);
+    let started = core
+        .factory
+        .start(
+            TerminalGeometry::from_viewport(
+                LogicalSize::new(640.0, 432.0),
+                LogicalCellSize::new(8.0, 18.0),
+                BackingScale::ONE,
+                CellGridSize::new(80, 24),
+            ),
+            TerminalAppearanceUpdate::builtin().unwrap(),
+        )
+        .unwrap();
+    let handle = &started.handle;
+    handle.set_presentable(true);
+    handle.interactive_focus(true, true);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while handle.interactive_input() != InteractiveInput::Accepted {
+        assert!(Instant::now() < deadline, "the server never admitted input");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let shows = |screen: &ScreenSnapshot, text: &str| {
+        screen.rows.iter().any(|row| {
+            row.iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>()
+                .contains(text)
+        })
+    };
+    let blank = |screen: &ScreenSnapshot| {
+        screen
+            .rows
+            .iter()
+            .all(|row| row.iter().all(|cell| cell.text.trim().is_empty()))
+    };
+
+    let run = |command: &str| {
+        handle.key(KeyInput::text_input(command));
+        handle.key(KeyInput {
+            physical_key: PhysicalKey::Enter,
+            logical_key: "enter".into(),
+            text: None,
+            ..KeyInput::text_input("")
+        });
+    };
+    let cleared = std::cell::Cell::new(false);
+    let printed = std::cell::Cell::new(false);
+    let last = std::cell::Cell::new(None);
+    let drain = || {
+        while let Ok(event) = started.events.try_recv() {
+            if let TerminalSessionEvent::Screen(screen) = event {
+                if shows(&screen, "LAST-OUTPUT") {
+                    printed.set(true);
+                } else if printed.get() && blank(&screen) {
+                    cleared.set(true);
+                }
+                last.set(Some(screen.generation));
+            }
+        }
+    };
+
+    run("printf 'LAST-%s\\n' OUTPUT");
+    let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        drain();
+        if printed.get() {
+            break;
+        }
+        assert!(Instant::now() < until, "the shell's output never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // The output is on screen. Timing starts as the shell is told to die.
+    let killed = Instant::now();
+    run("kill -KILL $$");
+    while !matches!(state.status(), CorePaneStatus::SessionEnded(_)) {
+        assert!(Instant::now() < until, "got {:?}", state.status());
+        drain();
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let took = killed.elapsed();
+    // Every screen sent before Session Ended is already queued.
+    drain();
+    assert!(
+        took < Duration::from_millis(900),
+        "Session Ended took {took:?} after the kill, past the retry backoff"
+    );
+    assert!(!cleared.get(), "a blank screen came ahead of Session Ended");
+    let last = last.get();
+    assert!(
+        state.ended_screens() >= last,
+        "the fence {:?} leaves the ended Session's screen {last:?} free to return",
+        state.ended_screens()
+    );
+    drop(started);
+}

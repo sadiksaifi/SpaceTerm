@@ -97,6 +97,9 @@ pub(crate) struct CorePaneState {
     admission: Mutex<Admission>,
     /// Why the Pane's Session ended, as the server last said, while nobody started a new one.
     session_end: Mutex<Option<pane::SessionEnd>>,
+    /// The presentation generation at or below which every screen belongs to a channel the Core
+    /// ended. A Pane that shows Session Ended takes none of them.
+    ended_screens: Mutex<Option<crate::terminal::PresentationGeneration>>,
     /// The Terminal Session the Pane is attached to, as its lease names it. None while the Pane
     /// presents no live Session.
     attached_session_id: Mutex<Option<[u8; 32]>>,
@@ -162,6 +165,7 @@ impl CorePaneState {
             retaining_input: Arc::default(),
             admission: Mutex::new(Admission::Pending),
             session_end: Mutex::default(),
+            ended_screens: Mutex::default(),
             attached_session_id: Mutex::default(),
             retry: AtomicBool::new(false),
             selected: Arc::default(),
@@ -246,6 +250,13 @@ impl CorePaneState {
     }
     fn set_session_end(&self, end: Option<pane::SessionEnd>) {
         *self.session_end.lock().unwrap_or_else(|e| e.into_inner()) = end;
+    }
+    /// The generation through which screens belong to a channel the Core ended.
+    pub(crate) fn ended_screens(&self) -> Option<crate::terminal::PresentationGeneration> {
+        *self.ended_screens.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn end_screens(&self, through: crate::terminal::PresentationGeneration) {
+        *self.ended_screens.lock().unwrap_or_else(|e| e.into_inner()) = Some(through);
     }
     /// Whether the current connection takes interactive terminal input yet.
     ///
