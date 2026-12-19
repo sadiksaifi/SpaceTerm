@@ -1206,3 +1206,80 @@ fn the_persons_typing_ends_a_starting_shells_quiet() {
     drop(core);
     let _ = std::fs::remove_dir_all(directory);
 }
+
+/// A shell killed in a Pane that stays shows Session Ended at once: the worker claims the Pane
+/// again without its one-second retry backoff, and sends no blank screen ahead of Session Ended.
+#[test]
+fn a_killed_shell_shows_session_ended_at_once_without_a_blank_screen() {
+    let core = ConnectedPane::new();
+    let state = Arc::clone(&core.factory.state);
+    let started = core
+        .factory
+        .start(
+            TerminalGeometry::from_viewport(
+                LogicalSize::new(640.0, 432.0),
+                LogicalCellSize::new(8.0, 18.0),
+                BackingScale::ONE,
+                CellGridSize::new(80, 24),
+            ),
+            TerminalAppearanceUpdate::builtin().unwrap(),
+        )
+        .unwrap();
+    let handle = &started.handle;
+    handle.set_presentable(true);
+    handle.interactive_focus(true, true);
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while handle.interactive_input() != InteractiveInput::Accepted {
+        assert!(Instant::now() < deadline, "the server never admitted input");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    let shows = |screen: &ScreenSnapshot, text: &str| {
+        screen.rows.iter().any(|row| {
+            row.iter()
+                .map(|cell| cell.text.as_str())
+                .collect::<String>()
+                .contains(text)
+        })
+    };
+    let blank = |screen: &ScreenSnapshot| {
+        screen
+            .rows
+            .iter()
+            .all(|row| row.iter().all(|cell| cell.text.trim().is_empty()))
+    };
+
+    handle.key(KeyInput::text_input(
+        "printf 'LAST-%s\\n' OUTPUT; sleep 0.3; kill -KILL $$",
+    ));
+    handle.key(KeyInput {
+        physical_key: PhysicalKey::Enter,
+        logical_key: "enter".into(),
+        text: None,
+        ..KeyInput::text_input("")
+    });
+    // The shell prints, then dies 0.3 s later.
+    let mut printed = None;
+    let mut cleared = false;
+    let until = Instant::now() + Duration::from_secs(10);
+    while !matches!(state.status(), CorePaneStatus::SessionEnded(_)) {
+        assert!(Instant::now() < until, "got {:?}", state.status());
+        while let Ok(event) = started.events.try_recv() {
+            if let TerminalSessionEvent::Screen(screen) = event {
+                if shows(&screen, "LAST-OUTPUT") {
+                    printed.get_or_insert_with(Instant::now);
+                } else if printed.is_some() && blank(&screen) {
+                    cleared = true;
+                }
+            }
+        }
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let printed = printed.expect("the shell's output arrived before it ended");
+    assert!(
+        printed.elapsed() < Duration::from_millis(1200),
+        "Session Ended took {:?} after the output, past the retry backoff",
+        printed.elapsed()
+    );
+    assert!(!cleared, "a blank screen came ahead of Session Ended");
+    drop(started);
+}

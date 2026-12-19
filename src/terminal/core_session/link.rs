@@ -1701,9 +1701,17 @@ pub(super) fn present(
                         })
                     })
                 },
-                || {
+                |ended| {
                     drain_input(&state, &input);
-                    clear_presentation(&events, &mut generation, &appearance);
+                    if ended {
+                        // The Session Ended view clears the screen. Every screen the ended
+                        // Session sent is older than this generation, so the Pane takes none
+                        // of them after it.
+                        generation = generation.next();
+                        state.end_screens(generation);
+                    } else {
+                        clear_presentation(&events, &mut generation, &appearance);
+                    }
                 },
             )?
             else {
@@ -2174,9 +2182,6 @@ pub(super) fn present(
                         // now means the Pane closed: the Pane keeps its screen until it leaves.
                         // Whether this worker attached before still decides a restart's start.
                         reconciling = true;
-                        // Every screen the ended channel sent is older than this generation.
-                        generation = generation.next();
-                        state.end_screens(generation);
                         continue;
                     }
                     clear_presentation(&events, &mut generation, &appearance);

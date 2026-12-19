@@ -204,7 +204,9 @@ impl ClaimWorker<'_> {
     pub fn run(
         self,
         mut exchange: impl FnMut(&Request) -> Result<Reply, CoreError>,
-        mut discard_presentation: impl FnMut(),
+        // Leaves the presentation of the Pane's former Session. `true` says that Session
+        // ended: its screen stays until the Pane shows Session Ended, which clears it.
+        mut leave_presentation: impl FnMut(bool),
     ) -> Result<Option<Granted>, CoreError> {
         let Self {
             state,
@@ -296,11 +298,7 @@ impl ClaimWorker<'_> {
                             .unwrap_or_else(|e| e.into_inner()) =
                             Some("Starting the shell was not confirmed.");
                     }
-                    // An ended Session's screen stays until the Pane shows Session Ended, whose
-                    // view clears it in the same update.
-                    if session_ended.is_none() {
-                        discard_presentation();
-                    }
+                    leave_presentation(session_ended.is_some());
                 }
                 *state.recovery.lock().unwrap_or_else(|e| e.into_inner()) = recovery.clone();
                 unavailable |= directory_unavailable;
@@ -566,7 +564,7 @@ mod tests {
         }
         .run(
             |request| exchange(state, [2; 32], request, &mut core),
-            || {},
+            |_| {},
         )
     }
 
@@ -1048,7 +1046,7 @@ mod tests {
                 }
                 exchange(&state, [2; 32], request, |_| Ok(restored(9)))
             },
-            || {},
+            |_| {},
         )
         .unwrap();
         assert!(grant.is_none());
@@ -1180,7 +1178,7 @@ mod tests {
                         Ok(host.request([1; 32], [1; 32], request.clone()))
                     })
                 },
-                || {},
+                |_| {},
             )
             .unwrap()
             .unwrap();
@@ -1249,7 +1247,7 @@ mod tests {
                     Ok(host.request([1; 32], [1; 32], request.clone()))
                 })
             },
-            || {},
+            |_| {},
         )
         .unwrap()
         .unwrap();
@@ -1385,7 +1383,7 @@ mod tests {
                     exchange(&state, pane, request, |request| {
                         Ok(host.request([1; 32], [1; 32], request.clone()))
                     })
-                }, || {}).unwrap().unwrap();
+                }, |_| {}).unwrap().unwrap();
                 assert_eq!(granted.lease.connection, [1; 32]);
                 host.shutdown().unwrap();
             }
@@ -1415,7 +1413,7 @@ mod tests {
         }
         .run(
             |request| exchange(state, [2; 32], request, &mut core),
-            || {},
+            |_| {},
         )
     }
 
@@ -2129,7 +2127,7 @@ mod tests {
             control: [4; 32],
             connection: [5; 32],
         };
-        let discarded = std::cell::RefCell::new(Vec::new());
+        let left = std::cell::RefCell::new(Vec::new());
         let mut phase = 0;
         let granted = ClaimWorker {
             state: &state,
@@ -2167,14 +2165,15 @@ mod tests {
                     _ => Reply::Attached { lease },
                 })
             },
-            || discarded.borrow_mut().push(state.status()),
+            |ended| left.borrow_mut().push((ended, state.status())),
         )
         .unwrap();
         assert!(granted.is_some());
         assert_eq!(
-            discarded.into_inner(),
-            Vec::<CorePaneStatus>::new(),
-            "the worker cleared the screen apart from the Session Ended view"
+            left.into_inner(),
+            vec![(true, CorePaneStatus::Connecting)],
+            "the claim leaves the ended Session's screen once, saying the Session ended, \
+             before the Pane shows Session Ended"
         );
     }
 
@@ -2257,7 +2256,7 @@ mod tests {
                 }
                 Ok(reply)
             },
-            || {},
+            |_| {},
         )
         .unwrap()
         .unwrap();
