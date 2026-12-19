@@ -1178,13 +1178,6 @@ impl PaneLink {
         }
     }
 
-    /// Whether the claimed channel ended because its Session ended while its Pane stays.
-    pub(super) fn session_ended(&self, wake: &super::inbox::Wake) -> bool {
-        self.pushed.as_ref().is_some_and(|pushed| {
-            pushed.session_ended_by(wake, std::time::Instant::now() + LAST_EVENT_WAIT)
-        })
-    }
-
     /// Releases the channel after its last event or once its Terminal Session is gone.
     pub(super) fn release(&mut self) {
         self.retire_channel(false);
@@ -1649,15 +1642,13 @@ pub(super) fn present(
     let mut attached_session = false;
     let mut generation = PresentationGeneration::default();
     let mut paste_unconfirmed = false;
+    let mut stale_reclaim = StaleReclaim::default();
     while alive.load(Ordering::Acquire) {
         if attachment.as_ref().is_some_and(|permit| !permit.active()) {
             return;
         }
         state.retry.store(false, Ordering::Release);
         let mut connected_link = None;
-        // The Core ended this Pane's Session and kept the Pane. Claiming it again at once says
-        // why, so the Pane shows Session Ended without a blank screen or the retry backoff.
-        let mut session_ended = false;
         state.begin_restart_wait();
         let connected = (|| {
             let link = if core.is_account_local() {
@@ -2111,11 +2102,6 @@ pub(super) fn present(
                     state.wake.wait(deadline);
                 }
             })();
-            // A send the connection refused can precede the channel's last event, so that event
-            // says whether the Session ended.
-            if attached == Err(CoreError::StaleControl) {
-                session_ended = connection.session_ended(&state.wake);
-            }
             // Whatever ended the attachment, the next one shows what it receives.
             state.set_startup_quiet(false);
             if alive.load(Ordering::Acquire) {
@@ -2170,14 +2156,15 @@ pub(super) fn present(
                     generation = generation.next();
                     let _ = events.force_send(TerminalSessionEvent::Screen(screen));
                 }
-                if session_ended && error == CoreError::StaleControl {
-                    // The claim replaces the last screen with Session Ended, or with the next
-                    // Session's screen.
-                    paste_unconfirmed = false;
-                    continue;
-                }
                 if error == CoreError::StaleControl {
                     paste_unconfirmed = false;
+                    // The Core ended this channel: its Session ended, its Pane closes, or another
+                    // grant replaced it. Claiming the Pane again says which, and that claim
+                    // replaces the screen, so the screen stays until then.
+                    if stale_reclaim.now(std::time::Instant::now()) {
+                        state.retaining_input.store(true, Ordering::Release);
+                        continue;
+                    }
                     clear_presentation(&events, &mut generation, &appearance);
                 }
                 let retryable = state.connection_failed(error);
@@ -2195,8 +2182,25 @@ pub(super) fn present(
     }
 }
 
-/// How long a worker whose send the connection refused waits for the channel's last event.
-const LAST_EVENT_WAIT: Duration = Duration::from_millis(100);
+/// Whether a worker whose channel went stale claims its Pane again at once. A Core that keeps
+/// ending each new channel would otherwise have the worker claim without pause, so a stale
+/// channel skips the retry backoff at most once per [`STALE_RECLAIM_INTERVAL`].
+#[derive(Default)]
+struct StaleReclaim(Option<std::time::Instant>);
+
+impl StaleReclaim {
+    fn now(&mut self, now: std::time::Instant) -> bool {
+        let due = self
+            .0
+            .is_none_or(|last| now.duration_since(last) >= STALE_RECLAIM_INTERVAL);
+        if due {
+            self.0 = Some(now);
+        }
+        due
+    }
+}
+
+const STALE_RECLAIM_INTERVAL: Duration = Duration::from_secs(1);
 
 /// How long a shell this client started may stay quiet without reaching its first prompt,
 /// naming itself or taking input.
@@ -2339,6 +2343,18 @@ pub(super) fn persons_input(request: &Request) -> bool {
 mod tests {
     use super::super::tests::Adapter;
     use super::*;
+
+    /// A stale channel is claimed again at once, but a Core that keeps ending new channels
+    /// sends the worker back to its backoff within the interval.
+    #[test]
+    fn a_stale_channel_skips_the_backoff_at_most_once_a_second() {
+        let mut reclaim = StaleReclaim::default();
+        let start = std::time::Instant::now();
+        assert!(reclaim.now(start));
+        assert!(!reclaim.now(start + Duration::from_millis(999)));
+        assert!(reclaim.now(start + Duration::from_secs(1)));
+        assert!(!reclaim.now(start + Duration::from_millis(1500)));
+    }
 
     /// A typed character: its press carries the text and its release carries none.
     fn typed(text: &str) -> [KeyInput; 2] {
