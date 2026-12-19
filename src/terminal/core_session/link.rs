@@ -714,6 +714,9 @@ pub(super) struct PaneLink {
     /// An error or refusal ended the bound channel, so what the link still holds of its input
     /// is kept for the person. A dismissed presentation keeps nothing.
     failed: std::cell::Cell<bool>,
+    /// The worker is sending, so it alone keeps what the link failed to send, even when the
+    /// link ends meanwhile. Otherwise both would keep the same text for the person to copy.
+    exchanging: Arc<AtomicBool>,
     bound_channel: Arc<std::sync::atomic::AtomicU32>,
     retaining_input: Arc<AtomicBool>,
 }
@@ -757,6 +760,7 @@ impl PaneLink {
             sending_hidden: Arc::default(),
             hidden_serials: Arc::default(),
             failed: std::cell::Cell::new(false),
+            exchanging: Arc::default(),
             bound_channel: Arc::default(),
             retaining_input: Arc::default(),
         }
@@ -825,6 +829,7 @@ impl PaneLink {
         let hidden_serials = Arc::clone(&self.hidden_serials);
         let bound_channel = Arc::clone(&self.bound_channel);
         let retaining_input = Arc::clone(&self.retaining_input);
+        let exchanging = Arc::clone(&self.exchanging);
         let notify = Arc::clone(&self.notify);
         Arc::new(move |event: ChannelEvent| {
             {
@@ -886,11 +891,13 @@ impl PaneLink {
                             &returned.take_unconfirmed_input(channel),
                             hidden,
                         );
-                        kept.keep(
-                            unsent::Delivery::NotSent,
-                            &returned.take_unsent_input(channel),
-                            hidden,
-                        );
+                        if !exchanging.load(Ordering::Acquire) {
+                            kept.keep(
+                                unsent::Delivery::NotSent,
+                                &returned.take_unsent_input(channel),
+                                hidden,
+                            );
+                        }
                         drop(kept);
                         received.closed.get_or_insert(error.into());
                     }
@@ -1104,6 +1111,7 @@ impl PaneLink {
             return Err(error);
         }
         let before = self.last_input();
+        self.exchanging.store(true, Ordering::Release);
         let result = self.command(request);
         if result.is_err() {
             self.failed.set(true);
@@ -1124,6 +1132,7 @@ impl PaneLink {
                 );
             }
         }
+        self.exchanging.store(false, Ordering::Release);
         // The Terminal Session is gone, so the channel is released and the server frees its slot.
         if matches!(result, Err(CoreError::SessionUnavailable)) {
             self.release();
@@ -2539,6 +2548,75 @@ mod tests {
             assert!(
                 link.next_frame().is_none(),
                 "retained bytes are never replayed"
+            );
+        }
+    }
+
+    /// A link that ends while the worker sends leaves what it failed to send for the worker to
+    /// keep, so Copy Typed Text offers the text once. With no send under way, the link's end
+    /// keeps it.
+    #[test]
+    fn a_link_ending_mid_send_leaves_the_failed_text_to_the_sender() {
+        use spaceterm_core::connection::link::{LinkError, LinkEvent};
+        for exchanging in [true, false] {
+            let now = std::time::Instant::now();
+            let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
+            let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+            let client = PaneLink::new(link.clone(), None, Arc::clone(&notify));
+            let channel = link
+                .open_channel(client.sink(super::super::inbox::Inbox::new(notify)))
+                .unwrap();
+            let _claim = channel
+                .claim(
+                    spaceterm_core::attachments::Attachment {
+                        workspace: [1; 32],
+                        generation: 1,
+                    },
+                    [2; 32],
+                    pane::AttachmentClaim::Select { explicit: true },
+                    pane::PaneSize {
+                        columns: 80,
+                        rows: 24,
+                        cell_width: 8,
+                        cell_height: 16,
+                    },
+                    None,
+                )
+                .unwrap();
+            client
+                .bound_channel
+                .store(channel.channel().unwrap().0, Ordering::Release);
+            client.exchanging.store(exchanging, Ordering::Release);
+            // The worker holds the reply inbox as the link ends, so the link's end waits for it.
+            let held = client.inbox.state.lock().unwrap();
+            let ending = std::thread::spawn({
+                let link = link.clone();
+                move || link.fail(LinkError::Closed)
+            });
+            let probe: Arc<dyn ChannelSink> = Arc::new(|_: ChannelEvent| {});
+            while link.open_channel(Arc::clone(&probe)).is_ok() {
+                std::thread::yield_now();
+            }
+            // Refused, so the link keeps the paste's text, which its end then takes.
+            assert!(channel.paste(1, "'/staging/a.txt'").is_err());
+            drop(held);
+            ending.join().unwrap();
+            let kept = client
+                .unsent
+                .lock()
+                .unwrap()
+                .input()
+                .is_some_and(|input| input.text.contains("staging"));
+            assert_eq!(
+                kept, !exchanging,
+                "the link's end keeps it only when no send is under way"
+            );
+            assert_eq!(
+                !link
+                    .take_unsent_input(channel.channel().unwrap())
+                    .is_empty(),
+                exchanging,
+                "a send under way still finds it to keep"
             );
         }
     }
