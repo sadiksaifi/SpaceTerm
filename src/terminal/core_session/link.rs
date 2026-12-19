@@ -1648,6 +1648,9 @@ pub(super) fn present(
         }
         state.retry.store(false, Ordering::Release);
         let mut connected_link = None;
+        // The Core ended this Pane's Session and kept the Pane. Claiming it again at once says
+        // why, so the Pane shows Session Ended without a blank screen or the retry backoff.
+        let mut session_ended = false;
         state.begin_restart_wait();
         let connected = (|| {
             let link = if core.is_account_local() {
@@ -1849,6 +1852,7 @@ pub(super) fn present(
                                 PaneEvent::Ended => ended = true,
                                 // The Session ended and its Pane stays; a new claim says why.
                                 PaneEvent::SessionEnded => {
+                                    session_ended = true;
                                     return Err(CoreError::StaleControl);
                                 }
                                 PaneEvent::DirectoryUnavailable => {
@@ -2154,6 +2158,12 @@ pub(super) fn present(
                 if let Some(screen) = withdrawn {
                     generation = generation.next();
                     let _ = events.force_send(TerminalSessionEvent::Screen(screen));
+                }
+                if session_ended && error == CoreError::StaleControl {
+                    // The claim replaces the last screen with Session Ended, or with the next
+                    // Session's screen.
+                    paste_unconfirmed = false;
+                    continue;
                 }
                 if error == CoreError::StaleControl {
                     paste_unconfirmed = false;
