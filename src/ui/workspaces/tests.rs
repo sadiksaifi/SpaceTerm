@@ -9,6 +9,7 @@ mod interaction_tests;
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 use spaceterm_core::hierarchy::{
@@ -415,6 +416,30 @@ fn a_pane_whose_shell_exits_should_keep_its_place_until_the_core_publishes(
 ) {
     let (harness, cx) = tab_manager(cx);
 
+    let terminal = harness.manager.read_with(cx, |manager, cx| {
+        manager
+            .active_tab_view()
+            .read(cx)
+            .focused_terminal_for_test()
+            .expect("the Root Pane presents a terminal")
+    });
+    let mut screen = crate::terminal::ScreenSnapshot::from_test_parts_at(
+        Arc::from([]),
+        crate::terminal::ScrollbarSnapshot::default(),
+        "build",
+        1,
+    );
+    Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata)
+        .directory
+        .path = Arc::from("/projects/build");
+    let run = crate::ui::terminal_pane::CoreSessionRun {
+        boot: [1; 32],
+        session: [2; 32],
+    };
+    terminal.update(cx, |terminal, cx| {
+        terminal.present_core_metadata(Some((run, Arc::clone(&screen.metadata))), cx);
+    });
+
     // The Terminal Session ends before the next reading of the inventory. The server may have
     // created a Pane this client has not seen, so membership waits for what the server publishes.
     harness.panes.pane(ROOT_PANE).set(CorePaneStatus::Ended);
@@ -431,6 +456,11 @@ fn a_pane_whose_shell_exits_should_keep_its_place_until_the_core_publishes(
         "an exit this client heard first must not close a Tab the server still has"
     );
     assert_eq!(pane_count(&harness, cx), 1);
+    assert_eq!(
+        terminal.read_with(cx, |terminal, _| terminal.caption().directory),
+        "/projects/build",
+        "the ended shell's Pane keeps what it last showed until the server removes it"
+    );
 
     publish(
         &harness,
