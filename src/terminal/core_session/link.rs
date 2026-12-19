@@ -1178,6 +1178,13 @@ impl PaneLink {
         }
     }
 
+    /// Whether the claimed channel ended because its Session ended while its Pane stays.
+    pub(super) fn session_ended(&self, wake: &super::inbox::Wake) -> bool {
+        self.pushed.as_ref().is_some_and(|pushed| {
+            pushed.session_ended_by(wake, std::time::Instant::now() + LAST_EVENT_WAIT)
+        })
+    }
+
     /// Releases the channel after its last event or once its Terminal Session is gone.
     pub(super) fn release(&mut self) {
         self.retire_channel(false);
@@ -1852,7 +1859,6 @@ pub(super) fn present(
                                 PaneEvent::Ended => ended = true,
                                 // The Session ended and its Pane stays; a new claim says why.
                                 PaneEvent::SessionEnded => {
-                                    session_ended = true;
                                     return Err(CoreError::StaleControl);
                                 }
                                 PaneEvent::DirectoryUnavailable => {
@@ -2105,6 +2111,11 @@ pub(super) fn present(
                     state.wake.wait(deadline);
                 }
             })();
+            // A send the connection refused can precede the channel's last event, so that event
+            // says whether the Session ended.
+            if attached == Err(CoreError::StaleControl) {
+                session_ended = connection.session_ended(&state.wake);
+            }
             // Whatever ended the attachment, the next one shows what it receives.
             state.set_startup_quiet(false);
             if alive.load(Ordering::Acquire) {
@@ -2183,6 +2194,9 @@ pub(super) fn present(
         }
     }
 }
+
+/// How long a worker whose send the connection refused waits for the channel's last event.
+const LAST_EVENT_WAIT: Duration = Duration::from_millis(100);
 
 /// How long a shell this client started may stay quiet without reaching its first prompt,
 /// naming itself or taking input.

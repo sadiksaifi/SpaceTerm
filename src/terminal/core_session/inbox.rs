@@ -81,6 +81,9 @@ struct Queue {
     semantic: usize,
     admission: Admission,
     overflowed: bool,
+    /// Whether the channel's last event arrived, and whether it said the Session ended while
+    /// its Pane stays. Draining never clears it.
+    ended: Option<bool>,
 }
 
 impl Queue {
@@ -245,6 +248,21 @@ impl Inbox {
         Ok(taken)
     }
 
+    /// Whether the channel's last event said its Session ended while its Pane stays. The
+    /// connection refuses sends on a channel once it reads that event, a moment before it
+    /// delivers it here, so this waits for it on `wake` until `deadline`.
+    pub(super) fn session_ended_by(&self, wake: &Wake, deadline: Instant) -> bool {
+        loop {
+            if let Some(ended) = self.queue.lock().unwrap_or_else(|e| e.into_inner()).ended {
+                return ended;
+            }
+            if Instant::now() >= deadline {
+                return false;
+            }
+            wake.wait(Some(deadline));
+        }
+    }
+
     /// When the oldest held event becomes due, if one waits.
     pub(super) fn due(&self) -> Option<Instant> {
         let queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
@@ -308,6 +326,11 @@ impl ChannelSink for Inbox {
     fn deliver(&self, event: ChannelEvent) {
         {
             let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            if let ChannelEvent::Pane(event) = &event
+                && event.last()
+            {
+                queue.ended = Some(matches!(event, PaneEvent::SessionEnded));
+            }
             let admitted = match &event {
                 ChannelEvent::Accessibility(update) => queue.admission.admit(update),
                 _ if queue.full() => Admit::Flood,
@@ -552,6 +575,44 @@ mod tests {
         std::thread::sleep(Duration::from_millis(10));
         wake.notify();
         assert!(waiter.join().unwrap() < Duration::from_secs(5));
+    }
+
+    /// The connection refuses a send once it reads the channel's last event, a moment before it
+    /// delivers that event, so the worker waits for it to learn why the channel ended.
+    #[test]
+    fn the_channels_last_event_says_whether_its_session_ended() {
+        let wake = Arc::new(Wake::default());
+        let notify = {
+            let wake = Arc::clone(&wake);
+            Arc::new(move || wake.notify())
+        };
+        let ending = Inbox::new(notify);
+        let delivering = {
+            let inbox = Arc::clone(&ending);
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(20));
+                inbox.deliver(frame(1, 1));
+                inbox.deliver(ChannelEvent::Pane(PaneEvent::SessionEnded));
+            })
+        };
+        let started = Instant::now();
+        assert!(ending.session_ended_by(&wake, started + Duration::from_secs(5)));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        delivering.join().unwrap();
+        let _ = drain(&ending);
+        assert!(
+            ending.session_ended_by(&wake, Instant::now()),
+            "draining the last event keeps why the channel ended"
+        );
+
+        let (closed, _) = inbox();
+        closed.deliver(ChannelEvent::Pane(PaneEvent::Ended));
+        assert!(!closed.session_ended_by(&wake, Instant::now() + Duration::from_secs(5)));
+
+        let (open, _) = inbox();
+        let started = Instant::now();
+        assert!(!open.session_ended_by(&wake, started + Duration::from_millis(20)));
+        assert!(started.elapsed() >= Duration::from_millis(20));
     }
 
     #[test]

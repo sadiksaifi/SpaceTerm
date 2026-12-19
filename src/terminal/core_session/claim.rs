@@ -270,6 +270,7 @@ impl ClaimWorker<'_> {
         }
         while matches!(reply, Reply::Restored { .. }) {
             let mut dormant = false;
+            let mut discard_after_status = false;
             while let Reply::Restored {
                 core: boot,
                 pane,
@@ -296,7 +297,12 @@ impl ClaimWorker<'_> {
                             .unwrap_or_else(|e| e.into_inner()) =
                             Some("Starting the shell was not confirmed.");
                     }
-                    discard_presentation();
+                    // An ended Session's screen stays until the Pane shows Session Ended.
+                    if session_ended.is_none() {
+                        discard_presentation();
+                    } else {
+                        discard_after_status = true;
+                    }
                 }
                 *state.recovery.lock().unwrap_or_else(|e| e.into_inner()) = recovery.clone();
                 unavailable |= directory_unavailable;
@@ -334,6 +340,9 @@ impl ClaimWorker<'_> {
                 } else {
                     CorePaneStatus::Restored
                 });
+                if std::mem::take(&mut discard_after_status) {
+                    discard_presentation();
+                }
                 if !alive.load(Ordering::Acquire)
                     || attachment.as_ref().is_some_and(|permit| !permit.active())
                 {
@@ -2111,6 +2120,67 @@ mod tests {
             assert_eq!(granted.lease.session, session);
             assert_eq!(selections.load(Ordering::SeqCst), after_health + 1);
         });
+    }
+
+    /// The ended shell's screen stays until the Pane shows Session Ended, so the Pane never
+    /// paints blank in between.
+    #[test]
+    fn an_ended_sessions_screen_is_discarded_only_once_the_pane_shows_session_ended() {
+        let state = CorePaneState::new();
+        let end = pane::SessionEnd::Signaled;
+        let lease = Lease {
+            core: [1; 32],
+            session: [9; 32],
+            control: [4; 32],
+            connection: [5; 32],
+        };
+        let discarded = std::cell::RefCell::new(Vec::new());
+        let mut phase = 0;
+        let granted = ClaimWorker {
+            state: &state,
+            pane_id: [2; 32],
+            alive: &AtomicBool::new(true),
+            attachment: &None,
+            size: &Mutex::new(PaneSize {
+                columns: 80,
+                rows: 24,
+                cell_width: 8,
+                cell_height: 16,
+            }),
+            appearance: &Mutex::new(TerminalAppearanceUpdate::builtin().unwrap()),
+            attached_session: &mut false,
+            paste_unconfirmed: &mut false,
+        }
+        .run(
+            |_| {
+                phase += 1;
+                Ok(match phase {
+                    1 => {
+                        // Start Session follows, so the claim goes on past Session Ended.
+                        state.start_restored();
+                        Reply::Restored {
+                            fresh: false,
+                            recovery: None,
+                            directory_unavailable: false,
+                            session_ended: Some(end),
+                            core: [1; 32],
+                            workspace: [6; 32],
+                            tab: [7; 32],
+                            pane: [2; 32],
+                        }
+                    }
+                    _ => Reply::Attached { lease },
+                })
+            },
+            || discarded.borrow_mut().push(state.status()),
+        )
+        .unwrap();
+        assert!(granted.is_some());
+        assert_eq!(
+            discarded.into_inner(),
+            vec![CorePaneStatus::SessionEnded(end)],
+            "the screen was discarded before the Pane showed Session Ended"
+        );
     }
 
     /// A selection queued before the claim learns that the Session ended starts nothing. The
