@@ -1223,63 +1223,6 @@ fn a_paste_bound_to_a_terminal_session_never_reaches_the_next() {
     );
 }
 
-/// A wait for this client's paste to settle ends once the Core answers it, and not before, so
-/// a paste refused behind it asks again exactly then.
-#[test]
-fn a_paste_settles_when_the_core_answers_it() {
-    let mut adapter = Adapter::new();
-    adapter.handle.interactive_focus(true, true);
-    let _first = adapter
-        .handle
-        .request_paste(super::super::PastePayload::from("one".to_owned()));
-    let settled = adapter.handle.paste_settled();
-    assert!(
-        settled.try_recv().is_err(),
-        "the paste is still with the Core"
-    );
-    adapter
-        .drain(|request| match request {
-            Request::Input {
-                input: pane::InteractiveInput::Paste { .. },
-                ..
-            } => Ok(Reply::Paste(pane::PasteOutcome::Written)),
-            _ => Ok(Reply::Unchanged),
-        })
-        .unwrap();
-    assert!(settled.try_recv().is_ok());
-    assert!(
-        adapter.handle.paste_settled().try_recv().is_ok(),
-        "with no paste held, a wait ends at once"
-    );
-}
-
-/// A confirmation the Pane cancels holds this client's paste until the Core answers the
-/// cancellation, then a wait for the paste to settle ends.
-#[test]
-fn a_cancelled_confirmation_settles_when_the_core_answers_it() {
-    let mut adapter = Adapter::new();
-    let confirmation = adapter.confirmation();
-    let settled = adapter.handle.paste_settled();
-    assert!(settled.try_recv().is_err(), "the confirmation is open");
-    let _cancelled = adapter
-        .handle
-        .resolve_paste(confirmation.id, super::super::PasteDecision::Cancel);
-    assert!(
-        settled.try_recv().is_err(),
-        "the cancellation is with the Core"
-    );
-    adapter
-        .drain(|request| match request {
-            Request::Input {
-                input: pane::InteractiveInput::ResolvePaste { confirm: false, .. },
-                ..
-            } => Ok(Reply::Paste(pane::PasteOutcome::Cancelled)),
-            _ => Ok(Reply::Unchanged),
-        })
-        .unwrap();
-    assert!(settled.try_recv().is_ok());
-}
-
 /// A paste behind this client's own earlier paste, still unanswered, is refused for that reason,
 /// not as one waiting on a confirmation the person could answer.
 #[test]
@@ -2403,10 +2346,11 @@ fn semantic_lines(
     messages
 }
 
-/// A bound paste, such as a dropped file's paths, returns the view to the screen only once its
-/// Session takes it. An automatic attempt the Core refuses leaves the person's scrolled view.
+/// A bound paste, such as a dropped file's paths, leaves the person's scrolled view alone,
+/// whether the Core refuses or writes it. Its caller returns the view to the screen once the
+/// paste is taken, so an automatic attempt refused for now moves nothing.
 #[test]
-fn a_refused_bound_paste_leaves_the_view_where_the_person_put_it() {
+fn a_bound_paste_leaves_the_view_to_its_caller() {
     let mut pane = PushedPane::new(40);
     pane.push_frame();
     pane.turn();
@@ -2426,12 +2370,9 @@ fn a_refused_bound_paste_leaves_the_view_where_the_person_put_it() {
             .following()
     };
     assert!(!following(&pane));
-    for (outcome, follows) in [
-        (
-            pane::PasteOutcome::Rejected(pane::PasteRejection::ConfirmationPending),
-            false,
-        ),
-        (pane::PasteOutcome::Written, true),
+    for outcome in [
+        pane::PasteOutcome::Rejected(pane::PasteRejection::ConfirmationPending),
+        pane::PasteOutcome::Written,
     ] {
         let _reply = pane.adapter.handle.request_paste_into(
             super::super::PastePayload::from("paths".to_owned()),
@@ -2447,8 +2388,10 @@ fn a_refused_bound_paste_leaves_the_view_where_the_person_put_it() {
                 _ => Ok(Reply::Unchanged),
             })
             .unwrap();
-        assert_eq!(following(&pane), follows);
+        assert!(!following(&pane), "the paste moves nothing");
     }
+    pane.adapter.handle.return_to_screen();
+    assert!(following(&pane), "its caller returns the view");
 }
 
 /// A bound paste whose confirmation the client withdraws unseen, because focus moved while the
