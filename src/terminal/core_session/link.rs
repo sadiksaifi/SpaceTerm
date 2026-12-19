@@ -1708,6 +1708,7 @@ pub(super) fn present(
             };
             state.set_session_end(None);
             attached_session = true;
+            stale_reclaim.attached(lease.session);
             // Authenticate and receive the authoritative screen before enabling input.
             let epoch = state.attach(&presenter)?;
             // Health is judged by time when the connection fails, so a hidden or idle Pane
@@ -2163,6 +2164,9 @@ pub(super) fn present(
                     // replaces the screen, so the screen stays until then.
                     if stale_reclaim.now(std::time::Instant::now()) {
                         state.retaining_input.store(true, Ordering::Release);
+                        // This claim is the reconciliation by Pane identity, so a missing Session
+                        // now means the Pane closed: the Pane keeps its screen until it leaves.
+                        attached_session = false;
                         continue;
                     }
                     clear_presentation(&events, &mut generation, &appearance);
@@ -2183,18 +2187,30 @@ pub(super) fn present(
 }
 
 /// Whether a worker whose channel went stale claims its Pane again at once. A Core that keeps
-/// ending each new channel would otherwise have the worker claim without pause, so a stale
-/// channel skips the retry backoff at most once per [`STALE_RECLAIM_INTERVAL`].
+/// ending each new channel of one Terminal Session would otherwise have the worker claim without
+/// pause, so within one Session a stale channel skips the retry backoff at most once per
+/// [`STALE_RECLAIM_INTERVAL`]. Each new Session starts afresh.
 #[derive(Default)]
-struct StaleReclaim(Option<std::time::Instant>);
+struct StaleReclaim {
+    last: Option<std::time::Instant>,
+    session: Option<spaceterm_core::hierarchy::Id>,
+}
 
 impl StaleReclaim {
+    /// A claim attached the worker to `session`.
+    fn attached(&mut self, session: spaceterm_core::hierarchy::Id) {
+        if self.session != Some(session) {
+            self.last = None;
+        }
+        self.session = Some(session);
+    }
+
     fn now(&mut self, now: std::time::Instant) -> bool {
         let due = self
-            .0
+            .last
             .is_none_or(|last| now.duration_since(last) >= STALE_RECLAIM_INTERVAL);
         if due {
-            self.0 = Some(now);
+            self.last = Some(now);
         }
         due
     }
@@ -2350,10 +2366,23 @@ mod tests {
     fn a_stale_channel_skips_the_backoff_at_most_once_a_second() {
         let mut reclaim = StaleReclaim::default();
         let start = std::time::Instant::now();
+        reclaim.attached([1; 32]);
         assert!(reclaim.now(start));
+        reclaim.attached([1; 32]);
         assert!(!reclaim.now(start + Duration::from_millis(999)));
         assert!(reclaim.now(start + Duration::from_secs(1)));
         assert!(!reclaim.now(start + Duration::from_millis(1500)));
+    }
+
+    /// A Session started after another ended within the second still shows its own end at once.
+    #[test]
+    fn a_new_session_skips_the_backoff_whatever_its_predecessor_used() {
+        let mut reclaim = StaleReclaim::default();
+        let start = std::time::Instant::now();
+        reclaim.attached([1; 32]);
+        assert!(reclaim.now(start));
+        reclaim.attached([2; 32]);
+        assert!(reclaim.now(start + Duration::from_millis(200)));
     }
 
     /// A typed character: its press carries the text and its release carries none.

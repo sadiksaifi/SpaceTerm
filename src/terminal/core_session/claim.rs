@@ -270,7 +270,6 @@ impl ClaimWorker<'_> {
         }
         while matches!(reply, Reply::Restored { .. }) {
             let mut dormant = false;
-            let mut discard_after_status = false;
             while let Reply::Restored {
                 core: boot,
                 pane,
@@ -297,11 +296,10 @@ impl ClaimWorker<'_> {
                             .unwrap_or_else(|e| e.into_inner()) =
                             Some("Starting the shell was not confirmed.");
                     }
-                    // An ended Session's screen stays until the Pane shows Session Ended.
+                    // An ended Session's screen stays until the Pane shows Session Ended, whose
+                    // view clears it in the same update.
                     if session_ended.is_none() {
                         discard_presentation();
-                    } else {
-                        discard_after_status = true;
                     }
                 }
                 *state.recovery.lock().unwrap_or_else(|e| e.into_inner()) = recovery.clone();
@@ -340,9 +338,6 @@ impl ClaimWorker<'_> {
                 } else {
                     CorePaneStatus::Restored
                 });
-                if std::mem::take(&mut discard_after_status) {
-                    discard_presentation();
-                }
                 if !alive.load(Ordering::Acquire)
                     || attachment.as_ref().is_some_and(|permit| !permit.active())
                 {
@@ -2122,10 +2117,10 @@ mod tests {
         });
     }
 
-    /// The ended shell's screen stays until the Pane shows Session Ended, so the Pane never
-    /// paints blank in between.
+    /// The ended shell's screen stays until the Pane shows Session Ended, whose view clears it in
+    /// the same update, so the Pane never paints blank in between.
     #[test]
-    fn an_ended_sessions_screen_is_discarded_only_once_the_pane_shows_session_ended() {
+    fn an_ended_sessions_screen_is_left_to_the_session_ended_view() {
         let state = CorePaneState::new();
         let end = pane::SessionEnd::Signaled;
         let lease = Lease {
@@ -2178,8 +2173,8 @@ mod tests {
         assert!(granted.is_some());
         assert_eq!(
             discarded.into_inner(),
-            vec![CorePaneStatus::SessionEnded(end)],
-            "the screen was discarded before the Pane showed Session Ended"
+            Vec::<CorePaneStatus>::new(),
+            "the worker cleared the screen apart from the Session Ended view"
         );
     }
 

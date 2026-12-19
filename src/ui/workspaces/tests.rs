@@ -679,6 +679,53 @@ fn an_ended_pane_should_show_session_ended_without_starting_one(cx: &mut TestApp
     );
 }
 
+/// The Session Ended view replaces the ended shell's screen in the update that shows it, so the
+/// worker sends no empty screen ahead of it and the Pane never paints blank in between.
+#[gpui::test]
+fn session_ended_replaces_the_last_screen_in_the_update_that_shows_it(cx: &mut TestAppContext) {
+    use spaceterm_core::pane::SessionEnd;
+    use spaceterm_ui::a11y_testing::A11yTree;
+
+    let (harness, cx) = tab_manager(cx);
+    let terminal = harness.manager.read_with(cx, |manager, cx| {
+        manager
+            .active_tab_view()
+            .read(cx)
+            .focused_terminal_for_test()
+            .expect("the Root Pane presents a terminal")
+    });
+    harness
+        .records
+        .last_event_sender()
+        .expect("the Root Pane's Terminal Session is open")
+        .try_send(crate::terminal::TerminalSessionEvent::Screen(
+            crate::terminal::testing::text_screen(1, &["yes", "yes"]),
+        ))
+        .expect("the Root Pane receives its screen");
+    cx.run_until_parked();
+    assert_eq!(
+        terminal.read_with(cx, |terminal, _| terminal.title()),
+        "text preflight",
+        "the Root Pane shows the shell's screen"
+    );
+
+    let pane = harness.panes.pane(ROOT_PANE);
+    let end = SessionEnd::Signaled;
+    pane.set_session_end(Some(end));
+    pane.set(CorePaneStatus::SessionEnded(end));
+    settle(&harness, cx);
+
+    assert!(
+        A11yTree::read(cx)
+            .find("Session Ended. A signal ended the shell.")
+            .is_some()
+    );
+    assert!(
+        terminal.read_with(cx, |terminal, _| terminal.title() != "text preflight"),
+        "the ended shell's screen and title leave with Session Ended"
+    );
+}
+
 /// A restart that ended the Pane's Terminal Session while the person typed says the text wasn't
 /// sent and offers it to copy. Copying puts it on the clipboard and sends or starts nothing,
 /// because the text can hold Return.
