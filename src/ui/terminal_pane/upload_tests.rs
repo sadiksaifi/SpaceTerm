@@ -812,6 +812,37 @@ fn returned_to_screen(records: &TestTerminalSessionRecords) -> bool {
         .any(|call| call.command == RecordedCommand::ReturnToScreen)
 }
 
+/// A drop's paste that may not have been sent is offered under Copy Typed Text, like any paste,
+/// so it is not asked for again, and since nothing may have reached the shell, the person's view
+/// and Selection stay where they were.
+#[gpui::test]
+fn an_unconfirmed_drop_leaves_the_view_and_is_not_asked_again(cx: &mut TestAppContext) {
+    let machine = Arc::new(Machine::default());
+    let (answer, answers) = async_channel::unbounded();
+    let (pane, cx, records) = remote_pane_with(cx, Some(&machine), |sessions| {
+        sessions.with_pending_paste_response(answers)
+    });
+    let (_files, paths) = Dropped::new(&["a.txt"]);
+    cx.update(|window, cx| {
+        pane.update(cx, |pane, cx| {
+            pane.upload_dropped_file_paths(&paths, window, cx)
+        });
+    });
+    until(cx, "the drop asks to paste", |_| {
+        !pastes(&records).is_empty()
+    });
+    answer
+        .try_send(Ok(PasteRequestOutcome::Unconfirmed))
+        .unwrap();
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(!returned_to_screen(&records), "the view stays put");
+    assert_eq!(pastes(&records).len(), 1, "it is not asked for again");
+    assert!(pane.read_with(cx, |pane, _| pane.pending_upload_pastes.is_empty()));
+}
+
 /// A drop's paste held for confirmation returns the view to the screen once the confirmation
 /// shows, as pasting does, and not before.
 #[gpui::test]

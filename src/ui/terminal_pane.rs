@@ -4094,11 +4094,25 @@ impl TerminalPane {
                         then(this, taken, cx);
                         return;
                     }
+                    // A bound paste returns the view to the screen only once it is written or its
+                    // confirmation shows, so an attempt that sent nothing leaves the person's view
+                    // and Selection alone. Any other paste returned it as it was asked for.
+                    let return_view = |this: &Self| {
+                        if bound.is_some()
+                            && let Some(session) = &this.terminal_session.session
+                        {
+                            session.return_to_screen();
+                        }
+                    };
                     match outcome {
-                        Ok(Ok(PasteRequestOutcome::Written)) => this.clear_attention(cx),
+                        Ok(Ok(PasteRequestOutcome::Written)) => {
+                            return_view(this);
+                            this.clear_attention(cx);
+                        }
                         Ok(Ok(PasteRequestOutcome::Unconfirmed)) => {}
                         Ok(Ok(PasteRequestOutcome::ConfirmationRequired(confirmation))) => {
                             this.present_paste_confirmation(confirmation, guard, window, cx);
+                            return_view(this);
                         }
                         Ok(Ok(PasteRequestOutcome::Rejected(_)))
                             if taken == PasteTaken::Later && bound.is_some() => {}

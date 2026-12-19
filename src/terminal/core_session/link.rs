@@ -1099,6 +1099,15 @@ impl PaneLink {
 
     /// Runs one worker command.
     pub(super) fn exchange(&mut self, request: &Request) -> Result<Reply, CoreError> {
+        // Before anything can fail, so a link that ends meanwhile leaves what this fails to
+        // send for this to keep.
+        self.exchanging.store(true, Ordering::Release);
+        let result = self.exchange_owned(request);
+        self.exchanging.store(false, Ordering::Release);
+        result
+    }
+
+    fn exchange_owned(&mut self, request: &Request) -> Result<Reply, CoreError> {
         let sending_hidden = self.sending_hidden.load(Ordering::Acquire);
         if let Err(error) = self.reported() {
             self.failed.set(true);
@@ -1111,7 +1120,6 @@ impl PaneLink {
             return Err(error);
         }
         let before = self.last_input();
-        self.exchanging.store(true, Ordering::Release);
         let result = self.command(request);
         if result.is_err() {
             self.failed.set(true);
@@ -1132,7 +1140,6 @@ impl PaneLink {
                 );
             }
         }
-        self.exchanging.store(false, Ordering::Release);
         // The Terminal Session is gone, so the channel is released and the server frees its slot.
         if matches!(result, Err(CoreError::SessionUnavailable)) {
             self.release();
@@ -2550,6 +2557,73 @@ mod tests {
                 "retained bytes are never replayed"
             );
         }
+    }
+
+    /// A dropped file's paste that the link refuses to queue, because its retained input is full,
+    /// is offered under Copy Typed Text once, like any paste, and its caller does not ask again.
+    #[test]
+    fn a_drop_the_link_cannot_queue_is_offered_to_copy_once() {
+        use spaceterm_core::connection::link::LinkEvent;
+        let mut adapter = Adapter::new();
+        let state = Arc::clone(&adapter.handle.state);
+        state.attached_to(adapter.active.lease.session);
+        let link = CoreLink::new(
+            Arc::new(|_: LinkEvent| {}),
+            Arc::new(|| {}),
+            std::time::Instant::now(),
+        );
+        let notify: Arc<dyn Fn() + Send + Sync> = Arc::new(|| {});
+        let mut connection = PaneLink::new(link.clone(), None, Arc::clone(&notify));
+        connection.unsent = Arc::clone(&state.unsent);
+        connection.retaining_input = Arc::clone(&state.retaining_input);
+        let channel = link
+            .open_channel(connection.sink(super::super::inbox::Inbox::new(notify)))
+            .unwrap();
+        let _claim = channel
+            .claim(
+                spaceterm_core::attachments::Attachment {
+                    workspace: [1; 32],
+                    generation: 1,
+                },
+                [2; 32],
+                pane::AttachmentClaim::Select { explicit: true },
+                *adapter.handle.size.lock().unwrap(),
+                None,
+            )
+            .unwrap();
+        connection
+            .bound_channel
+            .store(channel.channel().unwrap().0, Ordering::Release);
+        // Earlier pastes the Core has yet to acknowledge fill the link's retained input.
+        let full = "x".repeat(spaceterm_core::protocol::limits::MAX_PASTE_BYTES);
+        connection.channel = Some((channel, adapter.active.lease));
+        adapter
+            .active
+            .sync_focus(&state, &mut |request| connection.exchange(request))
+            .unwrap();
+        let bound = &connection.channel.as_ref().unwrap().0;
+        while bound.paste(1, &full).is_ok() {}
+        while bound.paste(1, "'/staging/other.txt'").is_ok() {}
+        // Only what this drop fails to send is of interest.
+        let _ = link.take_unsent_input(bound.channel().unwrap());
+        let reply = adapter.handle.request_paste_into(
+            super::super::super::PastePayload::from("'/staging/drop.txt'".to_owned()),
+            adapter.active.lease.session,
+        );
+        let result = adapter.drain_rounds(1, |request| connection.exchange(request));
+        assert!(result.is_err());
+        assert_eq!(
+            reply.try_recv().unwrap().unwrap(),
+            super::super::super::PasteRequestOutcome::Unconfirmed,
+            "the drop is not asked for again"
+        );
+        assert_eq!(
+            state
+                .unsent_input()
+                .map(|input| input.text.matches("drop.txt").count()),
+            Some(1),
+            "Copy Typed Text offers the paths once"
+        );
     }
 
     /// A link that ends while the worker sends leaves what it failed to send for the worker to

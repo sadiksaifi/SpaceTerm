@@ -283,17 +283,9 @@ impl TerminalPane {
             move |pane, taken, cx| {
                 pane.upload_paste_in_flight = false;
                 match taken {
-                    // Pasting returns the view to the screen, once the paste is taken, so an attempt
-                    // refused for now leaves the person's view and Selection alone.
-                    PasteTaken::Taken => {
-                        if let Some(session) = &pane.terminal_session.session {
-                            session.return_to_screen();
-                        }
-                        cx.notify();
-                    }
                     // The next paths go on the Pane's next redraw, which first reads where focus is
                     // and whether a Modal holds the window.
-                    PasteTaken::Never => cx.notify(),
+                    PasteTaken::Taken | PasteTaken::Never => cx.notify(),
                     PasteTaken::Later => {
                         pane.pending_upload_pastes.insert(0, (paste, session));
                         pane.retry_upload_paste_later(cx);
