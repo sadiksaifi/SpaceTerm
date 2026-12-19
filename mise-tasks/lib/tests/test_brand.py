@@ -14,14 +14,16 @@ def fake_renderers():
     """Deterministic stand-ins for resvg, ictool, tiffutil and fonttools."""
     return brand.Renderers(
         rasterize=lambda drawing, width, height: f"{width}x{height}:{drawing}".encode(),
-        icon_composer=lambda document, platform, rendition, size: (
-            (f"{platform}:{rendition}:{size}:").encode()
-            + b"".join(
-                (document / "Assets" / layer["image-name"]).read_bytes()
-                for group in json.loads((document / "icon.json").read_text())["groups"]
-                for layer in group["layers"]
-            )
-        ),
+        # The render records every artwork file Icon Composer was handed, not only the layers
+        # the document names, since ictool reads the whole document folder.
+        icon_composer=lambda document, platform, rendition, size: json.dumps(
+            {
+                "render": [platform, rendition, size],
+                "artwork": {
+                    path.name: path.read_text() for path in sorted((document / "Assets").iterdir())
+                },
+            }
+        ).encode(),
         hidpi_tiff=lambda standard, retina: standard + retina,
         outline=lambda root, palettes: "<svg/>",
     )
@@ -73,25 +75,47 @@ class BrandGenerationTests(unittest.TestCase):
         self.assertFalse(retired.parent.parent.exists())
         brand.check(self.root)
 
-    def test_icon_document_layers_are_generated_from_the_mark(self):
+    def test_icon_composer_renders_only_the_artwork_generation_wrote(self):
         document = self.root / brand.DOCUMENT
-        layers = b"".join(
-            (document / "Assets" / layer["image-name"]).read_bytes()
+        # A layer file an earlier design left behind, still on disk when generation runs.
+        (document / "Assets" / "Orbits.svg").write_text("<svg/>")
+
+        brand.generate(self.root, fake_renderers())
+
+        generated = {
+            layer["image-name"]: (document / "Assets" / layer["image-name"]).read_text()
             for group in json.loads((document / "icon.json").read_text())["groups"]
             for layer in group["layers"]
+        }
+        for appearance in ("macos/appearances/TintedDark.png", "watchos/AppIcon-1088.png"):
+            rendered = json.loads((self.root / brand.BRAND / appearance).read_bytes())
+            self.assertEqual(rendered["artwork"], generated)
+
+    def test_flat_surfaces_show_the_glow_where_the_icon_document_shows_it(self):
+        light_tile = self.root / brand.BRAND / "logo/spaceterm-icon.svg"
+        dark_tile = self.root / brand.BRAND / "logo/spaceterm-icon-dark.svg"
+        self.assertNotIn("radialGradient", light_tile.read_text())
+        self.assertIn("radialGradient", dark_tile.read_text())
+
+        # The document decides, not the appearance: show the glow in light and hide it in dark.
+        source = self.root / brand.DOCUMENT / "icon.json"
+        document = json.loads(source.read_text())
+        glow = next(
+            layer
+            for group in document["groups"]
+            for layer in group["layers"]
+            if layer["name"] == "Glow"
         )
-        appearance = (self.root / brand.BRAND / "macos/appearances/TintedDark.png").read_bytes()
-        # ictool renders the document with the artwork generation just wrote for every layer.
-        self.assertTrue(appearance.endswith(layers))
+        glow["hidden-specializations"] = [
+            {"value": False},
+            {"appearance": "dark", "value": True},
+        ]
+        source.write_text(json.dumps(document))
 
-    def test_the_glow_shows_only_where_the_icon_document_shows_it(self):
-        document = json.loads((self.root / brand.DOCUMENT / "icon.json").read_text())
-        light, dark = brand.palettes(document)
+        brand.generate(self.root, fake_renderers())
 
-        self.assertFalse(light.glow)
-        self.assertTrue(dark.glow)
-        self.assertNotIn("radialGradient", brand.tile(light))
-        self.assertIn("radialGradient", brand.tile(dark, brand.DARK_SURFACE))
+        self.assertIn("radialGradient", light_tile.read_text())
+        self.assertNotIn("radialGradient", dark_tile.read_text())
 
 
 class IcoTests(unittest.TestCase):
