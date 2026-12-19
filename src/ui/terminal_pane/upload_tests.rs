@@ -674,8 +674,21 @@ fn a_drop_refused_for_now_asks_again_quietly_after_a_moment(cx: &mut TestAppCont
 
     cx.executor().advance_clock(Duration::from_secs(1));
     until(cx, "the drop asks again", |_| pastes(&records).len() == 2);
+    assert!(
+        !returned_to_screen(&records),
+        "asking and being refused leave the view alone"
+    );
     answer.try_send(Ok(PasteRequestOutcome::Written)).unwrap();
     cx.run_until_parked();
+    assert_eq!(
+        records
+            .commands()
+            .iter()
+            .filter(|call| call.command == RecordedCommand::ReturnToScreen)
+            .count(),
+        1,
+        "the written paste returns the view once"
+    );
     assert_eq!(
         pane.read_with(cx, |pane, _| pane.authoritative_status()),
         None
