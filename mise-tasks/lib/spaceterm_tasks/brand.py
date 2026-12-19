@@ -121,16 +121,19 @@ def ring(radius, cuts):
     return "".join(pieces)
 
 
+def orbit_path(radius, planet, planet_radius, badge=False):
+    cuts = [(planet, planet_radius + PLANET_CLEARANCE)]
+    if badge and radius == ORBITS[-1][0]:
+        cuts.append((BADGE[0], BADGE[1] + BADGE_CLEARANCE))
+    return ring(radius, cuts)
+
+
 def orbits_path(badge=False):
-    paths = []
-    for radius, planet, planet_radius in ORBITS:
-        cuts = [(planet, planet_radius + PLANET_CLEARANCE)]
-        if badge and radius == ORBITS[-1][0]:
-            cuts.append((BADGE[0], BADGE[1] + BADGE_CLEARANCE))
-        paths.append(ring(radius, cuts))
-    return "".join(paths)
+    return "".join(orbit_path(*orbit, badge=badge) for orbit in ORBITS)
 
 
+INNER_ORBIT = orbit_path(*ORBITS[0])
+OUTER_ORBIT = orbit_path(*ORBITS[-1])
 SUN = disc(CENTER, SUN_RADIUS)
 PLANETS = "".join(disc(planet, radius) for _, planet, radius in ORBITS)
 
@@ -159,9 +162,16 @@ class Fill:
 @dataclass(frozen=True)
 class Palette:
     background: Fill
-    orbits: Fill
+    inner_orbit: Fill
+    outer_orbit: Fill
     sun: Fill
     planets: Fill
+    # Whether the glow behind the sun shows in this appearance.
+    glow: bool
+
+
+# The glow is light from the sun, drawn by generation rather than filled by the icon document.
+GLOW_COLOR = "#FF8A2B"
 
 
 def hex_color(value):
@@ -186,21 +196,31 @@ def fill(specializations, appearance):
     return Fill(top, bottom)
 
 
+def shown(layer, appearance):
+    """Whether a layer shows in an appearance. A plain `hidden` key overrides specializations."""
+    if "hidden" in layer:
+        return not layer["hidden"]
+    specializations = layer.get("hidden-specializations", [])
+    for wanted in (appearance, None):
+        for entry in specializations:
+            if entry.get("appearance") == wanted:
+                return not entry["value"]
+    return True
+
+
 def palettes(document):
     """The light and dark palettes of an icon document's parsed icon.json."""
     try:
-        layers = {
-            layer["name"]: layer["fill-specializations"]
-            for group in document["groups"]
-            for layer in group["layers"]
-        }
+        layers = {layer["name"]: layer for group in document["groups"] for layer in group["layers"]}
 
         def palette(appearance):
             return Palette(
                 fill(document["fill-specializations"], appearance),
-                fill(layers["Orbits"], appearance),
-                fill(layers["Sun"], appearance),
-                fill(layers["Planets"], appearance),
+                fill(layers["Inner Orbit"]["fill-specializations"], appearance),
+                fill(layers["Outer Orbit"]["fill-specializations"], appearance),
+                fill(layers["Sun"]["fill-specializations"], appearance),
+                fill(layers["Planets"]["fill-specializations"], appearance),
+                shown(layers["Glow"], appearance),
             )
 
         return palette(None), palette("dark")
@@ -226,20 +246,53 @@ def place(center_x, center_y, scale):
     )
 
 
-def mark(palette, transform, prefix="m"):
-    """The full-color mark. Gradients span each shape's own bounds, as in Icon Composer."""
+def glow(center_x, center_y, radius, stops, identifier):
+    """A radial wash of GLOW_COLOR, as (defs, body). `stops` are (offset, opacity) pairs."""
+    stop_elements = "".join(
+        f'<stop offset="{number(offset)}" stop-color="{GLOW_COLOR}" '
+        f'stop-opacity="{number(opacity)}"/>'
+        for offset, opacity in stops
+    )
     defs = (
-        palette.orbits.gradient(f"{prefix}o")
+        f'<radialGradient id="{identifier}" cx="{number(center_x)}" cy="{number(center_y)}" '
+        f'r="{number(radius)}" gradientUnits="userSpaceOnUse">{stop_elements}</radialGradient>'
+    )
+    body = (
+        f'<circle cx="{number(center_x)}" cy="{number(center_y)}" r="{number(radius)}" '
+        f'fill="url(#{identifier})"/>'
+    )
+    return defs, body
+
+
+# On flat surfaces the glow is drawn on the mark's grid, full strength to just past the sun.
+FLAT_GLOW_RADIUS = 33
+FLAT_GLOW_STOPS = ((0.36, 0.42), (0.6, 0.12), (1, 0))
+
+
+def mark_layers(palette, prefix):
+    """The mark's defs, then its glow and orbits, then its sun and planets, on the grid."""
+    defs = (
+        palette.inner_orbit.gradient(f"{prefix}i")
+        + palette.outer_orbit.gradient(f"{prefix}o")
         + palette.sun.gradient(f"{prefix}s")
         + palette.planets.gradient(f"{prefix}p")
     )
-    body = (
-        f'<g transform="{transform}">'
-        f'<path d="{orbits_path()}" fill="url(#{prefix}o)"/>'
-        f'<path d="{SUN}" fill="url(#{prefix}s)"/>'
-        f'<path d="{PLANETS}" fill="url(#{prefix}p)"/></g>'
+    back = ""
+    if palette.glow:
+        glow_defs, back = glow(*CENTER, FLAT_GLOW_RADIUS, FLAT_GLOW_STOPS, f"{prefix}g")
+        defs += glow_defs
+    back += (
+        f'<path d="{OUTER_ORBIT}" fill="url(#{prefix}o)"/>'
+        f'<path d="{INNER_ORBIT}" fill="url(#{prefix}i)"/>'
     )
-    return defs, body
+    front = f'<path d="{SUN}" fill="url(#{prefix}s)"/><path d="{PLANETS}" fill="url(#{prefix}p)"/>'
+    return defs, back, front
+
+
+def mark(palette, transform, prefix="m"):
+    """The full-color mark. Gradients span each shape's own bounds, as in Icon Composer."""
+    defs, back, front = mark_layers(palette, prefix)
+    return defs, f'<g transform="{transform}">{back}{front}</g>'
 
 
 # The Icon Composer layers place the grid at 80 % of a 1024-point canvas.
@@ -247,6 +300,9 @@ LAYER_CANVAS = 1024
 LAYER_SCALE = 8.192
 # The share of the canvas height the mark's grid takes on every full-bleed Apple surface.
 MARK_SHARE = LAYER_SCALE * 100 / LAYER_CANVAS
+# The Glow layer's wash on the layer canvas. The icon document sets where it shows and how strong.
+LAYER_GLOW_RADIUS = 330
+LAYER_GLOW_STOPS = ((0, 0.5), (0.36, 0.5), (0.6, 0.15), (1, 0))
 
 
 def layer_artwork(path):
@@ -256,6 +312,22 @@ def layer_artwork(path):
         LAYER_CANVAS,
         f'<path transform="{transform}" d="{path}" fill="#000000"/>',
     )
+
+
+def glow_artwork():
+    defs, body = glow(LAYER_CANVAS / 2, LAYER_CANVAS / 2, LAYER_GLOW_RADIUS, LAYER_GLOW_STOPS, "g")
+    return svg(LAYER_CANVAS, LAYER_CANVAS, body, defs)
+
+
+def document_layers():
+    """The icon document's layer artwork, by the file name each layer's image-name gives."""
+    return {
+        "Planets.svg": layer_artwork(PLANETS),
+        "Sun.svg": layer_artwork(SUN),
+        "InnerOrbit.svg": layer_artwork(INNER_ORBIT),
+        "OuterOrbit.svg": layer_artwork(OUTER_ORBIT),
+        "Glow.svg": glow_artwork(),
+    }
 
 
 def full_bleed(width, height, palette, mark_height=None):
@@ -274,9 +346,7 @@ def image_stack(width, height, palette):
     """Back, Middle and Front layers for a visionOS or tvOS image stack, with flat fills."""
     scale = height * MARK_SHARE / 100
     transform = place(width / 2, height / 2, scale)
-    gradients = (
-        palette.orbits.gradient("o") + palette.sun.gradient("s") + palette.planets.gradient("p")
-    )
+    defs, back, front = mark_layers(palette, "")
     return {
         "Back": svg(
             width,
@@ -284,19 +354,8 @@ def image_stack(width, height, palette):
             f'<rect width="{number(width)}" height="{number(height)}" fill="url(#bg)"/>',
             palette.background.gradient("bg"),
         ),
-        "Middle": svg(
-            width,
-            height,
-            f'<path transform="{transform}" d="{orbits_path()}" fill="url(#o)"/>',
-            gradients,
-        ),
-        "Front": svg(
-            width,
-            height,
-            f'<g transform="{transform}"><path d="{SUN}" fill="url(#s)"/>'
-            f'<path d="{PLANETS}" fill="url(#p)"/></g>',
-            gradients,
-        ),
+        "Middle": svg(width, height, f'<g transform="{transform}">{back}</g>', defs),
+        "Front": svg(width, height, f'<g transform="{transform}">{front}</g>', defs),
     }
 
 
@@ -316,8 +375,8 @@ class Surface:
     profile: str
 
 
-LIGHT_SURFACE = Surface("#EEF2FB", "#A7B3D8")
-DARK_SURFACE = Surface("#18204A", "#070A1C")
+LIGHT_SURFACE = Surface("#F7F7F8", "#B4B4B9")
+DARK_SURFACE = Surface("#222224", "#070708")
 
 
 def tile_body(palette, surface, prefix="t"):
@@ -494,14 +553,14 @@ def dmg_background(palette):
     # Finder draws the label below the icon, so each orbit's center sits below the icon's.
     rings = "".join(
         f'<circle cx="{x}" cy="{y + DMG_ORBIT_DROP}" r="{DMG_ORBIT_RADIUS}" fill="none" '
-        f'stroke="{palette.orbits.bottom}" stroke-width="{ORBIT_STROKE * 1.2}" opacity="0.16"/>'
+        f'stroke="{palette.outer_orbit.bottom}" stroke-width="{ORBIT_STROKE * 1.2}" opacity="0.16"/>'
         for x, y in (app, applications)
     )
     middle = (app[0] + applications[0]) / 2
     half = DMG_ARROW_LENGTH / 2
     arrow = (
         f'<path d="M{middle - half} {app[1]}h{DMG_ARROW_LENGTH}m-18-18l18 18l-18 18" '
-        f'fill="none" stroke="{palette.orbits.bottom}" stroke-width="7" '
+        f'fill="none" stroke="{palette.outer_orbit.bottom}" stroke-width="7" '
         'stroke-linecap="round" stroke-linejoin="round"/>'
     )
     return svg(
@@ -547,7 +606,7 @@ def social_preview(root, palettes):
         34,
         544,
         386,
-        dark.orbits.top,
+        dark.outer_orbit.top,
     )
     return svg(
         width,
@@ -556,7 +615,7 @@ def social_preview(root, palettes):
         f'<g transform="translate(120 {(height - side) / 2}) scale({side / TILE_CANVAS})">{body}</g>'
         + name
         + tagline,
-        defs + Fill("#121A40", "#05060D").gradient("bg"),
+        defs + dark.background.gradient("bg"),
     )
 
 
@@ -684,16 +743,17 @@ def outputs(root, renderers):
         files[path] = renderers.rasterize(drawing, width, height or width)
 
     # Apple: the icon document's layer artwork, then renders of the finished document.
-    text("apple/SpaceTerm.icon/Assets/Orbits.svg", layer_artwork(orbits_path()))
-    text("apple/SpaceTerm.icon/Assets/Sun.svg", layer_artwork(SUN))
-    text("apple/SpaceTerm.icon/Assets/Planets.svg", layer_artwork(PLANETS))
+    layers = document_layers()
+    for name, artwork in layers.items():
+        text(f"apple/SpaceTerm.icon/Assets/{name}", artwork)
     with tempfile.TemporaryDirectory() as directory:
+        # Only the handwritten document and the artwork just generated, so a retired layer's
+        # file never reaches the renders.
         staged = Path(directory) / "SpaceTerm.icon"
-        shutil.copytree(root / DOCUMENT, staged)
-        (staged / "Assets").mkdir(exist_ok=True)
-        for name in ("Orbits", "Sun", "Planets"):
-            path = f"apple/SpaceTerm.icon/Assets/{name}.svg"
-            (staged / "Assets" / f"{name}.svg").write_bytes(files[path])
+        (staged / "Assets").mkdir(parents=True)
+        shutil.copyfile(root / DOCUMENT / "icon.json", staged / "icon.json")
+        for name in layers:
+            (staged / "Assets" / name).write_bytes(files[f"apple/SpaceTerm.icon/Assets/{name}"])
         for platform, folder in (("macOS", "macos"), ("iOS", "ios")):
             for rendition in APPEARANCES:
                 files[f"{folder}/appearances/{rendition}.png"] = renderers.icon_composer(

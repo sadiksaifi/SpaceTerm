@@ -6,7 +6,7 @@ Everything SpaceTerm shows of itself comes from this folder: the app icon on eve
 
 ## Where things come from
 
-Two things are written by hand. `apple/SpaceTerm.icon/icon.json` holds the colors, the glass and the six appearances, and you edit it in Icon Composer. The mark's geometry lives in [`brand.py`](../../mise-tasks/lib/spaceterm_tasks/brand.py). Everything else here is generated:
+Two things are written by hand. `apple/SpaceTerm.icon/icon.json` holds the colors, the glass and the six appearances, and you edit it in Icon Composer. The mark's geometry, the glow's artwork and the flat tile colors live in [`brand.py`](../../mise-tasks/lib/spaceterm_tasks/brand.py). Everything else here is generated:
 
 ```sh
 mise run brand          # regenerate on macOS with Xcode installed
@@ -17,7 +17,7 @@ mise run brand --check  # verify on any host; part of mise run lint
 
 ## Apple
 
-`apple/SpaceTerm.icon` is the app icon for macOS, iOS, iPadOS and watchOS. Its three glass layers, back to front, are Orbits, Sun and Planets, and generation writes their artwork. Xcode's `actool` compiles the document into the app, every Release, Preflight and Development build uses it, and each macOS release draws its own Liquid Glass from the layers. In the Clear and Tinted appearances the layers turn opaque and full-bright, so the system tint has the whole mark to work with.
+`apple/SpaceTerm.icon` is the app icon for macOS, iOS, iPadOS and watchOS. Its layers, back to front, are Glow, Outer Orbit, Inner Orbit, Sun and Planets, and generation writes their artwork. All but Glow are glass. The icon is graphite: neutral grays with an orange sun. The inner orbit is the stronger of the two in every appearance: darker than the outer orbit in Default, and brighter than it in Dark, Clear and Tinted, as if lit by the sun. Glow is a soft orange light behind the sun that shows in Dark, stays hidden in Default, and shows faintly in Clear and Tinted. Xcode's `actool` compiles the document into the app, every Release, Preflight and Development build uses it, and each macOS release draws its own Liquid Glass from the layers. In Clear and Tinted each layer gets its own gray and translucency, so the system tint keeps the orbits apart from the sun and planets.
 
 - `macos/appearances/`, `ios/appearances/`: Icon Composer renders of the six appearances, for previews. iPadOS uses the iOS renders.
 - `watchos/AppIcon-1088.png`: the circular icon at watchOS's layout size.
@@ -31,7 +31,7 @@ Icon Composer does not build visionOS or tvOS icons, so generation draws their l
 
 ## Everywhere else
 
-Outside Apple platforms the mark sits on a tile drawn the way GNOME and Flathub ask: a rounded square on Flathub's 103 of 128 grid, a flat face, a darker profile along the bottom, and no baked shadows or glows. KDE, Xfce and the rest read the same files.
+Outside Apple platforms the mark sits on a tile drawn the way GNOME and Flathub ask: a rounded square on Flathub's 103 of 128 grid, a flat face, a darker profile along the bottom, and no baked shadows or glows. The one exception is the dark tile, for the dark favicon and logo, which keeps the sun's glow as the Dark appearance does. KDE, Xfce and the rest read the same files.
 
 - `linux/hicolor/`: PNGs from 16 to 512 px, the scalable SVG, and the symbolic SVG for small sizes and the status area, named for the app ID `com.peblon.spaceterm`.
 - `windows/`: `SpaceTerm.ico` and the MSIX logos.
