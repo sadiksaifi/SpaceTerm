@@ -728,3 +728,42 @@ impl TerminalSessionHandle for TestTerminalSessionHandle {
         self.record(RecordedCommand::UpdateAppearance(update));
     }
 }
+
+/// A screen showing `rows` of plain output text, titled "text preflight".
+pub(crate) fn text_screen(generation: u64, rows: &[&str]) -> std::sync::Arc<crate::terminal::ScreenSnapshot> {
+    let rows = rows
+        .iter()
+        .map(|row| {
+            row.chars()
+                .map(|character| crate::terminal::CellSnapshot {
+                    text: character.to_string().into(),
+                    foreground_source: crate::terminal::TerminalColor::Default,
+                    background_source: crate::terminal::TerminalColor::Default,
+                    inverse: false,
+                    bold: false,
+                    faint: false,
+                    italic: false,
+                    blinking: false,
+                    invisible: false,
+                    underline: crate::terminal::TerminalUnderlineSnapshot::None,
+                    underline_source: crate::terminal::TerminalColor::Default,
+                    strikethrough: false,
+                    overline: false,
+                    selected: false,
+                    spacer_tail: false,
+                    spacer_head: false,
+                    semantic_content: crate::terminal::CellSemanticSnapshot::Output,
+                    hyperlink: None,
+                })
+                .collect::<Vec<_>>()
+                .into()
+        })
+        .collect::<Vec<_>>()
+        .into();
+    crate::terminal::ScreenSnapshot::from_test_parts_at(
+        rows,
+        crate::terminal::ScrollbarSnapshot::default(),
+        "text preflight",
+        generation,
+    )
+}

@@ -115,17 +115,18 @@ struct WorkspaceHarness {
     manager: Entity<TabManager>,
     edits: Rc<ScriptedEdits>,
     panes: Rc<ScriptedPanes>,
+    /// The Terminal Sessions the Panes opened.
+    records: crate::terminal::testing::TestTerminalSessionRecords,
 }
 
 /// A Tab strip presenting one server Workspace's Root Tab, as the Workspace Window binds it.
 fn tab_manager(cx: &mut TestAppContext) -> (WorkspaceHarness, &mut VisualTestContext) {
     cx.update(crate::ui::init)
         .expect("UI initialization should succeed");
+    let records = crate::terminal::testing::TestTerminalSessionRecords::default();
     let session_factory: Rc<dyn TerminalSessionFactory> = Rc::new(
-        crate::terminal::testing::TestTerminalSessionFactory::new(
-            crate::terminal::testing::TestTerminalSessionRecords::default(),
-        )
-        .with_reading_available(true),
+        crate::terminal::testing::TestTerminalSessionFactory::new(records.clone())
+            .with_reading_available(true),
     );
     let session_factory = WorkspaceTerminalSessionFactory::new_core(session_factory);
     let panes = ScriptedPanes::new(session_factory.clone());
@@ -164,6 +165,7 @@ fn tab_manager(cx: &mut TestAppContext) -> (WorkspaceHarness, &mut VisualTestCon
             manager,
             edits,
             panes,
+            records,
         },
         cx,
     )
@@ -423,12 +425,7 @@ fn a_pane_whose_shell_exits_should_keep_its_place_until_the_core_publishes(
             .focused_terminal_for_test()
             .expect("the Root Pane presents a terminal")
     });
-    let mut screen = crate::terminal::ScreenSnapshot::from_test_parts_at(
-        Arc::from([]),
-        crate::terminal::ScrollbarSnapshot::default(),
-        "build",
-        1,
-    );
+    let mut screen = crate::terminal::testing::text_screen(1, &["cargo build", "Finished"]);
     Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata)
         .directory
         .path = Arc::from("/projects/build");
@@ -436,9 +433,23 @@ fn a_pane_whose_shell_exits_should_keep_its_place_until_the_core_publishes(
         boot: [1; 32],
         session: [2; 32],
     };
+    harness
+        .records
+        .last_event_sender()
+        .expect("the Root Pane's Terminal Session is open")
+        .try_send(crate::terminal::TerminalSessionEvent::Screen(Arc::clone(
+            &screen,
+        )))
+        .expect("the Root Pane receives its screen");
+    cx.run_until_parked();
     terminal.update(cx, |terminal, cx| {
         terminal.present_core_metadata(Some((run, Arc::clone(&screen.metadata))), cx);
     });
+    let shown = terminal.read_with(cx, |terminal, _| (terminal.snapshot(), terminal.title()));
+    assert_eq!(
+        shown.1, "text preflight",
+        "the Root Pane presents the shell's screen and title"
+    );
 
     // The Terminal Session ends before the next reading of the inventory. The server may have
     // created a Pane this client has not seen, so membership waits for what the server publishes.
@@ -457,9 +468,13 @@ fn a_pane_whose_shell_exits_should_keep_its_place_until_the_core_publishes(
     );
     assert_eq!(pane_count(&harness, cx), 1);
     assert_eq!(
-        terminal.read_with(cx, |terminal, _| terminal.caption().directory),
-        "/projects/build",
-        "the ended shell's Pane keeps what it last showed until the server removes it"
+        terminal.read_with(cx, |terminal, _| (
+            terminal.snapshot(),
+            terminal.title(),
+            terminal.caption().directory
+        )),
+        (shown.0, shown.1, "/projects/build".into()),
+        "the ended shell's Pane keeps its screen, title and directory until the server removes it"
     );
 
     publish(
