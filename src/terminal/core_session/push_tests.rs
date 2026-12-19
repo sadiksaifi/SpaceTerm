@@ -1248,47 +1248,58 @@ fn a_killed_shell_shows_session_ended_at_once_without_a_blank_screen() {
             .all(|row| row.iter().all(|cell| cell.text.trim().is_empty()))
     };
 
-    handle.key(KeyInput::text_input(
-        "printf 'LAST-%s\\n' OUTPUT; sleep 0.3; kill -KILL $$",
-    ));
-    handle.key(KeyInput {
-        physical_key: PhysicalKey::Enter,
-        logical_key: "enter".into(),
-        text: None,
-        ..KeyInput::text_input("")
-    });
-    // The shell prints, then dies 0.3 s later.
-    let mut printed = None;
-    let mut cleared = false;
-    let mut last = None;
-    let mut drain = || {
+    let run = |command: &str| {
+        handle.key(KeyInput::text_input(command));
+        handle.key(KeyInput {
+            physical_key: PhysicalKey::Enter,
+            logical_key: "enter".into(),
+            text: None,
+            ..KeyInput::text_input("")
+        });
+    };
+    let cleared = std::cell::Cell::new(false);
+    let printed = std::cell::Cell::new(false);
+    let last = std::cell::Cell::new(None);
+    let drain = || {
         while let Ok(event) = started.events.try_recv() {
             if let TerminalSessionEvent::Screen(screen) = event {
                 if shows(&screen, "LAST-OUTPUT") {
-                    printed.get_or_insert_with(Instant::now);
-                } else if printed.is_some() && blank(&screen) {
-                    cleared = true;
+                    printed.set(true);
+                } else if printed.get() && blank(&screen) {
+                    cleared.set(true);
                 }
-                last = Some(screen.generation);
+                last.set(Some(screen.generation));
             }
         }
     };
+
+    run("printf 'LAST-%s\\n' OUTPUT");
     let until = Instant::now() + Duration::from_secs(10);
+    loop {
+        drain();
+        if printed.get() {
+            break;
+        }
+        assert!(Instant::now() < until, "the shell's output never arrived");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    // The output is on screen. Timing starts as the shell is told to die.
+    let killed = Instant::now();
+    run("kill -KILL $$");
     while !matches!(state.status(), CorePaneStatus::SessionEnded(_)) {
         assert!(Instant::now() < until, "got {:?}", state.status());
         drain();
         std::thread::sleep(Duration::from_millis(2));
     }
-    let ended = Instant::now();
+    let took = killed.elapsed();
     // Every screen sent before Session Ended is already queued.
     drain();
-    let printed = printed.expect("the shell's output arrived before it ended");
     assert!(
-        ended - printed < Duration::from_millis(1200),
-        "Session Ended took {:?} after the output, past the retry backoff",
-        ended - printed
+        took < Duration::from_millis(900),
+        "Session Ended took {took:?} after the kill, past the retry backoff"
     );
-    assert!(!cleared, "a blank screen came ahead of Session Ended");
+    assert!(!cleared.get(), "a blank screen came ahead of Session Ended");
+    let last = last.get();
     assert!(
         state.ended_screens() >= last,
         "the fence {:?} leaves the ended Session's screen {last:?} free to return",
