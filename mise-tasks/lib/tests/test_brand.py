@@ -16,7 +16,11 @@ def fake_renderers():
         rasterize=lambda drawing, width, height: f"{width}x{height}:{drawing}".encode(),
         icon_composer=lambda document, platform, rendition, size: (
             (f"{platform}:{rendition}:{size}:").encode()
-            + (document / "Assets" / "Orbits.svg").read_bytes()
+            + b"".join(
+                (document / "Assets" / layer["image-name"]).read_bytes()
+                for group in json.loads((document / "icon.json").read_text())["groups"]
+                for layer in group["layers"]
+            )
         ),
         hidpi_tiff=lambda standard, retina: standard + retina,
         outline=lambda root, palettes: "<svg/>",
@@ -70,10 +74,24 @@ class BrandGenerationTests(unittest.TestCase):
         brand.check(self.root)
 
     def test_icon_document_layers_are_generated_from_the_mark(self):
-        orbits = (self.root / brand.DOCUMENT / "Assets/Orbits.svg").read_text()
+        document = self.root / brand.DOCUMENT
+        layers = b"".join(
+            (document / "Assets" / layer["image-name"]).read_bytes()
+            for group in json.loads((document / "icon.json").read_text())["groups"]
+            for layer in group["layers"]
+        )
         appearance = (self.root / brand.BRAND / "macos/appearances/TintedDark.png").read_bytes()
-        # ictool renders the document with the artwork generation just wrote.
-        self.assertTrue(appearance.endswith(orbits.encode()))
+        # ictool renders the document with the artwork generation just wrote for every layer.
+        self.assertTrue(appearance.endswith(layers))
+
+    def test_the_glow_shows_only_where_the_icon_document_shows_it(self):
+        document = json.loads((self.root / brand.DOCUMENT / "icon.json").read_text())
+        light, dark = brand.palettes(document)
+
+        self.assertFalse(light.glow)
+        self.assertTrue(dark.glow)
+        self.assertNotIn("radialGradient", brand.tile(light))
+        self.assertIn("radialGradient", brand.tile(dark, brand.DARK_SURFACE))
 
 
 class IcoTests(unittest.TestCase):
