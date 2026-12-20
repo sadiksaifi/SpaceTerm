@@ -177,6 +177,41 @@ impl Reading {
 }
 
 #[test]
+fn a_sole_missing_pin_returns_without_a_sibling_or_an_explicit_refresh() {
+    let git = GitFixture::new();
+    let tree = git.0.join("trees/linked");
+    let path = tree.to_str().unwrap();
+    git.git(&["worktree", "add", "-b", "feature", path]);
+    std::fs::remove_dir_all(git.0.join("trees")).unwrap();
+    let mut reading = Reading::start(
+        [tree.clone()].into(),
+        Arc::new(DeadlineRunner),
+        git.0.join("unused-home"),
+    );
+    reading.state.inventory.workspaces[0].pinned_directory = Some(tree.clone());
+    wait(
+        &mut reading,
+        "the sole pin was not reported missing",
+        |snapshot| {
+            snapshot
+                .facts(&tree)
+                .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+        },
+    );
+    std::fs::create_dir(git.0.join("trees")).unwrap();
+    git.git(&["worktree", "add", "-f", path, "feature"]);
+    wait(
+        &mut reading,
+        "the restored checkout was not discovered",
+        |snapshot| {
+            snapshot
+                .facts(&tree)
+                .is_some_and(|f| f.failure.is_none() && f.worktrees.is_some())
+        },
+    );
+}
+
+#[test]
 fn a_sibling_listing_rediscovers_a_checkout_missing_when_the_reader_started() {
     let git = GitFixture::new();
     let tree = git.0.join("linked");

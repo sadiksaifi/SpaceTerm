@@ -37,7 +37,7 @@ The desktop recognizes an exact root from the pin’s last listing or another ch
 - A visible sidebar row shows Worktree Missing, in the warning color, in place of the branch it last read when the Worktree its Pinned Directory was in is gone: the pin's read failed and a current listing of its repository names that Worktree missing or no longer names it, or the Core found the pin missing and the pin was that Worktree's root. It shows Directory Missing, in the same color, when the Core found the pin missing and nothing says its Worktree went with it, as for a directory inside a Worktree that remains, or after a Core restart. The row's accessible description and the collapsed title-bar chip say the same, and a Pane's screen reads the same rule for Worktree Missing.
 - Any other failed read changes nothing, because git can fail in a directory that still exists.
 
-The Core watches each linked Worktree's root and each Pinned Directory while it exists, as well as its git directories, so deleting one outside git, or replacing it by a file, which changes no git directory, rereads it and its repository at once. A directory made again at the same path is watched afresh.
+The Core watches each linked Worktree's root and each Pinned Directory while it exists, as well as its git directories, so deleting one outside git, or replacing it by a file, which changes no git directory, rereads it and its repository at once. While a pin is missing, the Core watches its nearest existing ancestor nonrecursively. It follows the path as directories return, even if no other checkout can report a change.
 
 ## Considered options
 
