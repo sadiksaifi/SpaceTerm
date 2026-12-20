@@ -137,6 +137,10 @@ impl State {
                 if presented.contains(root) {
                     if let Some((id, source_root)) = &source
                         && root != source_root
+                        && !unheld.contains(root)
+                        && facts
+                            .get(root)
+                            .is_some_and(|read| repository.confirms_root(read))
                     {
                         self.group_existing_root(*id, main, root, named_at);
                     }
@@ -385,6 +389,20 @@ impl Repository {
         }
     }
 
+    // A sibling can still list a path after another repository has taken it over.
+    // Only the pin's own successful read can confirm which checkout it presents.
+    fn confirms_root(&self, facts: &DirectoryFacts) -> bool {
+        let Some(list) = &facts.worktrees else {
+            return false;
+        };
+        facts.failure.is_none()
+            && list.main_root == self.main
+            && list
+                .current
+                .and_then(|i| list.worktrees.get(i))
+                .is_some_and(|tree| tree.root == facts.directory)
+    }
+
     fn names_present_anywhere(&self, root: &Path) -> bool {
         self.listings
             .iter()
@@ -525,6 +543,24 @@ mod tests {
                 assert!(state.workspace(target).unwrap().group.is_none());
             }
         }
+    }
+
+    #[test]
+    fn a_stale_worktree_path_does_not_group_the_repository_that_replaced_it() {
+        let mut state = presented();
+        let replacement = state
+            .add_pinned_worktree(None, None, FEATURE.as_ref(), FEATURE.into(), 1)
+            .unwrap();
+        // Git can still list a moved Worktree as present if another repository took its path.
+        let mut own = read(FEATURE, 0, vec![tree(FEATURE)]);
+        own.worktrees.as_mut().unwrap().main_root = FEATURE.into();
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)]), own],
+        );
+        assert!(adopt(&mut state, 2).is_empty());
+        assert!(state.workspace(replacement).unwrap().group.is_none());
+        assert!(state.inventory.workspaces[0].group.is_none());
     }
 
     #[test]
