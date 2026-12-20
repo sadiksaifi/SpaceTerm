@@ -91,6 +91,16 @@ class BrandGenerationTests(unittest.TestCase):
             rendered = json.loads((self.root / brand.BRAND / appearance).read_bytes())
             self.assertEqual(rendered["artwork"], generated)
 
+    def test_generation_rejects_an_icon_document_with_more_than_four_groups(self):
+        source = self.root / brand.DOCUMENT / "icon.json"
+        document = json.loads(source.read_text())
+        while len(document["groups"]) <= brand.ICON_GROUP_LIMIT:
+            document["groups"].append({"layers": []})
+        source.write_text(json.dumps(document))
+
+        with self.assertRaisesRegex(TaskError, "more than 4 groups"):
+            brand.generate(self.root, fake_renderers())
+
     def test_flat_surfaces_show_the_glow_where_the_icon_document_shows_it(self):
         light_tile = self.root / brand.BRAND / "logo/spaceterm-icon.svg"
         dark_tile = self.root / brand.BRAND / "logo/spaceterm-icon-dark.svg"

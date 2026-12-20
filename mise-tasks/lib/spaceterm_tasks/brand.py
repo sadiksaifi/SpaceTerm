@@ -27,6 +27,7 @@ MANIFEST = BRAND / "manifest.json"
 APPLICATION_ID = "com.peblon.spaceterm"
 # Files people write by hand. Every other file under assets/brand is generated.
 HANDWRITTEN = (BRAND / "README.md", DOCUMENT / "icon.json")
+ICON_GROUP_LIMIT = 4
 WORDMARK_FONT = Path("assets/fonts/inter/Inter-SemiBold.otf")
 TAGLINE_FONT = Path("assets/fonts/inter/Inter-Regular.otf")
 ICTOOL = Path(
@@ -211,6 +212,10 @@ def shown(layer, appearance):
 def palettes(document):
     """The light and dark palettes of an icon document's parsed icon.json."""
     try:
+        # actool refuses more than four visible groups, though ictool renders them. Counting every
+        # group keeps the check simple.
+        if len(document["groups"]) > ICON_GROUP_LIMIT:
+            raise TaskError(f"the icon document has more than {ICON_GROUP_LIMIT} groups")
         layers = {layer["name"]: layer for group in document["groups"] for layer in group["layers"]}
 
         def palette(appearance):
