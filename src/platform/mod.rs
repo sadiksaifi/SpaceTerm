@@ -102,6 +102,19 @@ pub(crate) fn launched_at_login() -> bool {
     }
 }
 
+/// Identifies a directory for watch replacement only. A watch follows the original
+/// directory even after another one takes its path.
+#[derive(PartialEq, Eq)]
+pub(crate) struct WatchedDirectoryId(u64, u64);
+
+pub(crate) fn watched_directory_id(path: &std::path::Path) -> Option<WatchedDirectoryId> {
+    use std::os::unix::fs::MetadataExt;
+    let metadata = path.metadata().ok()?;
+    metadata
+        .is_dir()
+        .then(|| WatchedDirectoryId(metadata.dev(), metadata.ino()))
+}
+
 /// The watch sets a server's Git facts reader uses: kqueue on macOS, which needs no FSEvents, and
 /// inotify through `notify` on Linux.
 pub(crate) fn core_watch_sets() -> std::sync::Arc<dyn crate::repository_status::WatchSets> {

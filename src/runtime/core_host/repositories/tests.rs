@@ -179,10 +179,11 @@ impl Reading {
 #[test]
 fn a_sole_missing_pin_returns_without_a_sibling_or_an_explicit_refresh() {
     let git = GitFixture::new();
-    let tree = git.0.join("trees/linked");
+    let parent = git.0.join("trees");
+    let tree = parent.join("nested/linked");
     let path = tree.to_str().unwrap();
     git.git(&["worktree", "add", "-b", "feature", path]);
-    std::fs::remove_dir_all(git.0.join("trees")).unwrap();
+    std::fs::remove_dir_all(parent.join("nested")).unwrap();
     let mut reading = Reading::start(
         [tree.clone()].into(),
         Arc::new(DeadlineRunner),
@@ -198,7 +199,12 @@ fn a_sole_missing_pin_returns_without_a_sibling_or_an_explicit_refresh() {
                 .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
         },
     );
-    std::fs::create_dir(git.0.join("trees")).unwrap();
+    // Atomically replace the empty watched ancestor. Let that event settle separately
+    // so the old descriptor cannot report the checkout's later recreation.
+    let replacement = git.0.join("replacement");
+    std::fs::create_dir(&replacement).unwrap();
+    std::fs::rename(replacement, &parent).unwrap();
+    std::thread::sleep(SETTLE + Duration::from_secs(1));
     git.git(&["worktree", "add", "-f", path, "feature"]);
     wait(
         &mut reading,

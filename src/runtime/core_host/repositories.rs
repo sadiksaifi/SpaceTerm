@@ -2,9 +2,9 @@
 //!
 //! A subscriber's first read covers every source. After that a directory is read again only when
 //! something can have changed its facts, including a Git directory change, a pin disappearing
-//! or returning, a command finishing in a Pane that shows it, or that Pane gaining focus. Nothing reads on a
-//! timer, so an idle server runs no git. The reader rings the host when it has results or ends,
-//! so the host never ticks to look for them.
+//! or returning, a command finishing in a Pane that shows it, or that Pane gaining focus.
+//! An idle server runs no git. The reader rings the host when it has results or ends, so the
+//! host never ticks to look for them.
 use crate::{
     cancellation::CancellationToken,
     repository_status::{
@@ -636,13 +636,24 @@ impl Changed {
 
 /// Watch just the nearest existing directory. A missing pin may have no readable sibling
 /// and no Git directories after a restart.
-fn pin_watch(pin: &Path) -> Option<&Path> {
-    pin.ancestors().find(|path| path.is_dir())
+#[derive(PartialEq, Eq)]
+struct PinWatch {
+    path: PathBuf,
+    identity: crate::platform::WatchedDirectoryId,
+}
+
+fn pin_watch(pin: &Path) -> Option<PinWatch> {
+    pin.ancestors().find_map(|path| {
+        Some(PinWatch {
+            identity: crate::platform::watched_directory_id(path)?,
+            path: path.to_owned(),
+        })
+    })
 }
 
 struct DirectoryRead {
-    /// The ancestor watched in place of a missing pin, if any.
-    ancestor: Option<PathBuf>,
+    /// The pin itself or its nearest existing ancestor.
+    pin_watch: Option<PinWatch>,
     facts: Option<DirectoryFacts>,
     active: Option<ActiveRead>,
     /// Since when this directory waits to be read. `None` while nothing asked for a read.
@@ -850,7 +861,7 @@ impl ReadSupervisor {
             self.directories
                 .entry(directory)
                 .or_insert_with(|| DirectoryRead {
-                    ancestor: None,
+                    pin_watch: None,
                     facts: None,
                     active: None,
                     next_read: Some(Instant::now()),
@@ -889,40 +900,41 @@ impl ReadSupervisor {
     /// again only once it has stopped being requested and is requested again.
     fn rewatch(&mut self) {
         let mut requested = BTreeMap::new();
-        for read in self.directories.values_mut() {
-            read.ancestor = None;
+        let mut replaced = BTreeSet::new();
+        for (directory, read) in &mut self.directories {
             if let Some(git) = &read.git {
                 git.watched(&mut requested);
             }
-        }
-        for pin in &self.pins {
-            let Some(read) = self.directories.get_mut(pin) else {
-                continue;
-            };
-            let Some(path) = pin_watch(pin) else { continue };
-            requested.entry(path.to_owned()).or_insert(false);
-            if path != pin {
-                read.ancestor = Some(path.to_owned());
+            let previous = read.pin_watch.take();
+            if !self.pins.contains(directory) {
                 continue;
             }
-            // A pin absent at startup has no Git directories to match a sibling's events.
-            // Rediscover it when rebuilding the watches first sees it back on disk.
-            if read.active.is_none()
-                && read
-                    .facts
-                    .as_ref()
-                    .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+            read.pin_watch = pin_watch(directory);
+            let Some(current) = &read.pin_watch else {
+                continue;
+            };
+            requested.entry(current.path.clone()).or_insert(false);
+            if let Some(old) = previous
+                && old != *current
             {
-                read.next_read.get_or_insert(Instant::now());
+                if old.path == current.path {
+                    replaced.insert(current.path.clone());
+                }
+                // A sibling can reveal a change before the pin's own event arrives.
+                // Moving between ancestors alone leaves the pin missing.
+                if old.path == *directory || current.path == *directory {
+                    read.next_read.get_or_insert(Instant::now() + SETTLE);
+                }
             }
         }
         let Some(watch) = &mut self.watch else {
             return;
         };
-        self.unwatchable
-            .retain(|path, recursive| requested.get(path) == Some(recursive));
+        self.unwatchable.retain(|path, recursive| {
+            !replaced.contains(path) && requested.get(path) == Some(recursive)
+        });
         self.watching.retain(|path, recursive| {
-            let keep = requested.get(path) == Some(recursive);
+            let keep = !replaced.contains(path) && requested.get(path) == Some(recursive);
             if !keep {
                 watch.unwatch(path);
             }
@@ -955,8 +967,8 @@ impl ReadSupervisor {
         let settled = Instant::now() + SETTLE;
         self.reread(
             |directory, read| {
-                read.ancestor.as_ref().is_some_and(|path| {
-                    started.contains(path) && pin_watch(directory) != Some(path.as_path())
+                read.pin_watch.as_ref().is_some_and(|pin| {
+                    started.contains(&pin.path) && pin_watch(directory).as_ref() != Some(pin)
                 }) || read.git.as_ref().is_some_and(|git| {
                     started
                         .iter()
@@ -1056,28 +1068,20 @@ impl ReadSupervisor {
                         .filter(|git| paths.iter().any(|path| git.vanished(path)))
                         .map(|git| git.common.clone())
                         .collect();
-                    // A Pinned Directory deleted, or replaced by a file, outside git.
-                    let gone: BTreeSet<PathBuf> = self
-                        .pins
-                        .iter()
-                        .filter(|pin| {
-                            paths.iter().any(|path| path.starts_with(pin)) && !pin.is_dir()
-                        })
-                        .cloned()
-                        .collect();
                     self.reread(
                         |directory, read| {
-                            gone.contains(directory)
-                                // kqueue names the watched parent, inotify can name the new child.
-                                || read.ancestor.as_ref().is_some_and(|ancestor| {
-                                    (unknown || paths.iter().any(|path| directory.starts_with(path)))
-                                        && pin_watch(directory) != Some(ancestor.as_path())
-                                })
-                                || read.git.as_ref().is_some_and(|git| {
-                                    unknown
-                                        || vanished.contains(&git.common)
-                                        || paths.iter().any(|path| git.concerns(path))
-                                })
+                            // kqueue names the watched directory, inotify can name its child.
+                            read.pin_watch.as_ref().is_some_and(|pin| {
+                                (unknown
+                                    || paths.iter().any(|path| {
+                                        directory.starts_with(path) || path.starts_with(directory)
+                                    }))
+                                    && pin_watch(directory).as_ref() != Some(pin)
+                            }) || read.git.as_ref().is_some_and(|git| {
+                                unknown
+                                    || vanished.contains(&git.common)
+                                    || paths.iter().any(|path| git.concerns(path))
+                            })
                         },
                         |finished| finished.map_or(now, |finished| (finished + SETTLE).max(now)),
                     );
