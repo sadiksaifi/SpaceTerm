@@ -2559,7 +2559,10 @@ mod core_workspaces {
                 return Err(WorkspaceAttachmentFailure::Unchanged);
             }
             match self.attachments.attach(core) {
-                Ok(true) => Ok(()),
+                Ok(true) => {
+                    self.repositories.reopen_checkout(core);
+                    Ok(())
+                }
                 Ok(false) => Err(WorkspaceAttachmentFailure::Unchanged),
                 Err(_) => Err(if self.attachments.changeable() {
                     WorkspaceAttachmentFailure::Unchanged
@@ -3583,14 +3586,20 @@ mod core_workspaces {
             // Git facts carry their own revision, so a new reading reaches every view even when
             // membership is unchanged. Facts kept from before a disconnection stay presented as
             // last known.
-            if let Some(inventory) = &snapshot.inventory
-                && self
-                    .repositories
-                    .accept(inventory.repositories.as_ref(), std::time::Instant::now())
-            {
-                poll.changed = true;
-            }
             if let Some(inventory) = snapshot.inventory {
+                let git_changed = self
+                    .repositories
+                    .accept(inventory.repositories.as_ref(), std::time::Instant::now());
+                if !standing_in
+                    && (git_changed
+                        || self
+                            .presentation
+                            .as_ref()
+                            .is_none_or(|last| last.revision != inventory.revision))
+                {
+                    self.repositories.reconcile_checkouts(&inventory.workspaces);
+                }
+                poll.changed |= git_changed;
                 let projected = self.edits.pending.borrow_mut().project(inventory);
                 if self.presentation.as_ref() != Some(&projected) {
                     self.presentation = Some(projected.clone());
@@ -3810,6 +3819,12 @@ mod core_workspaces {
                 if !self.attachments.is_attached(workspace.id)
                     && !self.edits.provisional(workspace.id)
                 {
+                    continue;
+                }
+                if self.repositories.hidden_checkout(workspace) {
+                    if let Some(local) = self.local(workspace.id) {
+                        plan.push(WorkspacePlan::Hide { local });
+                    }
                     continue;
                 }
                 let mut facts = WorkspaceFacts::from_core(workspace);
@@ -4384,6 +4399,9 @@ mod core_workspaces {
 
     /// One step of applying a server inventory to this client's own Workspaces.
     pub(crate) enum WorkspacePlan {
+        Hide {
+            local: WorkspaceId,
+        },
         Create {
             facts: WorkspaceFacts,
         },

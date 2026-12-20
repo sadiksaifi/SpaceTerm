@@ -3494,6 +3494,10 @@ impl WorkspaceManager {
         };
         for step in plan {
             match step {
+                WorkspacePlan::Hide { local } => {
+                    self.save_arrangements(cx);
+                    self.remove_workspace_presentation(local, window, cx);
+                }
                 WorkspacePlan::Create { facts } => {
                     let Some(workspace) = inventory
                         .workspaces
