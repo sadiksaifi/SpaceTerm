@@ -11448,6 +11448,7 @@ mod workspace_repositories {
     #[gpui::test]
     fn a_removed_linked_checkout_leaves_the_sidebar_and_can_be_reopened(cx: &mut TestAppContext) {
         use spaceterm_core::repository::RepositoryReadError;
+        use spaceterm_ui::a11y_testing::A11yTree;
         let present = |revision| pinned_to_feature(published(revision, "main", true));
         let removed = |revision, failure| {
             let mut inventory = present(revision);
@@ -11470,11 +11471,15 @@ mod workspace_repositories {
         assert_eq!(rows(cx), 2, "the checkout returned");
         harness.publish(removed(5, RepositoryReadError::DirectoryMissing), cx);
         assert_eq!(rows(cx), 1);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.attach_detached_workspace(MachineKey::LOCAL, WORKSPACE, window, cx);
-            });
-        });
+        open_workspace_switcher(cx);
+        let tree = A11yTree::read(cx);
+        let hidden = tree
+            .with_role("ListBoxOption")
+            .into_iter()
+            .find(|item| item["aria"]["label"] == "Build")
+            .expect("missing Workspace");
+        assert_eq!(hidden["aria"]["description"], "Worktree Missing");
+        click(DETACHED_BUILD_RESULT, cx);
         harness.publish(removed(6, RepositoryReadError::DirectoryMissing), cx);
         assert_eq!(rows(cx), 2, "the Switcher can reopen the missing Workspace");
     }

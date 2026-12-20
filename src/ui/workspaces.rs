@@ -2130,6 +2130,8 @@ mod core_workspaces {
         pub(crate) name: String,
         /// Whether the Workspace has a Pinned Directory.
         pub(crate) pinned: bool,
+        /// Still attached, but out of the sidebar while its linked checkout is missing.
+        pub(crate) hidden_checkout: bool,
         pub(crate) local: Option<WorkspaceId>,
     }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2460,6 +2462,8 @@ mod core_workspaces {
                         core: workspace.id,
                         name: workspace.name.clone(),
                         pinned: workspace.pinned_directory.is_some(),
+                        hidden_checkout: self.repositories.hidden_checkout(workspace)
+                            && self.attachments.is_attached(workspace.id),
                         local,
                     })
                 })
