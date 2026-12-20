@@ -281,25 +281,7 @@ impl State {
         }
         let new_id = || crate::protocol::random().map_err(|_| Refusal::Failed);
         let (id, tab, pane) = (new_id()?, new_id()?, new_id()?);
-        let group = match self
-            .inventory
-            .workspaces
-            .iter_mut()
-            .find(|w| Some(w.id) == source)
-        {
-            Some(source) => {
-                if source.group.is_none() {
-                    source.group = Some(Group {
-                        id: new_id()?,
-                        name: directory_name(name_directory(root)),
-                        named_at,
-                    });
-                    source.group_version += 1;
-                }
-                source.group.clone()
-            }
-            None => None,
-        };
+        let group = self.worktree_group(source, root, named_at)?;
         self.names.push(WorkspaceName {
             workspace: id,
             custom: None,
@@ -336,6 +318,32 @@ impl State {
         self.inventory.revision = self.inventory.revision.saturating_add(1);
         Ok(id)
     }
+    /// Reuses the source's Group or starts the repository Group with that Workspace.
+    fn worktree_group(
+        &mut self,
+        source: Option<Id>,
+        root: &Path,
+        named_at: u64,
+    ) -> Result<Option<Group>, Refusal> {
+        let Some(source) = self
+            .inventory
+            .workspaces
+            .iter_mut()
+            .find(|w| Some(w.id) == source)
+        else {
+            return Ok(None);
+        };
+        if source.group.is_none() {
+            source.group = Some(Group {
+                id: crate::protocol::random().map_err(|_| Refusal::Failed)?,
+                name: directory_name(name_directory(root)),
+                named_at,
+            });
+            source.group_version += 1;
+        }
+        Ok(source.group.clone())
+    }
+
     /// Whether this Core holds as many Workspaces, Tabs or Panes as it can.
     fn full(&self) -> bool {
         self.inventory.workspaces.len() >= MAX_WORKSPACES

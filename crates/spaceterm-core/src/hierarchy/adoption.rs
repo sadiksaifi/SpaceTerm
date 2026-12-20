@@ -57,6 +57,9 @@ impl State {
     /// a Group with the first, as New Worktree would, unless a Group gathered the repository's
     /// Worktrees before: the person then ungrouped it, and the new Workspace joins none.
     ///
+    /// If a Workspace already pins a different listed root, it joins the same Group unless
+    /// the person has already chosen its membership.
+    ///
     /// Nothing is adopted while a pin has no reading yet, since that pin may already present a
     /// Worktree through a symbolic link; past the Workspace bound; or while no room remains to
     /// remember another Worktree.
@@ -123,27 +126,35 @@ impl State {
         }
         for repository in &repositories {
             let main = &repository.main;
-            for root in repository.present_everywhere() {
-                if repository.bare.contains(root)
-                    || self.knows(main, root)
-                    || presented.contains(root)
-                {
+            let roots = repository.present_everywhere();
+            let source = self.group_source(repository, &roots, &facts);
+            for root in roots {
+                if repository.bare.contains(root) {
+                    continue;
+                }
+                // Opening a checkout can beat discovery. Reconcile the existing root pin even
+                // if an earlier read already remembered it. A Group edit always wins.
+                if presented.contains(root) {
+                    if let Some((id, source_root)) = &source
+                        && root != source_root
+                    {
+                        self.group_existing_root(*id, main, root, named_at);
+                    }
+                    continue;
+                }
+                if self.knows(main, root) {
                     continue;
                 }
                 if self.adoption.worktrees.len() >= MAX_KNOWN_WORKTREES - NEW_WORKTREE_RESERVE {
                     return adopted;
                 }
-                let grouped = repository
-                    .sources
-                    .iter()
-                    .copied()
-                    .find(|id| self.workspace(*id).is_some_and(|w| w.group.is_some()));
-                let source = match grouped {
-                    Some(source) => Some(source),
-                    None if self.adoption.grouped.contains(main) => None,
-                    None => Some(repository.sources[0]),
-                };
-                match self.add_pinned_worktree(None, source, main, root.to_owned(), named_at) {
+                match self.add_pinned_worktree(
+                    None,
+                    source.as_ref().map(|(id, _)| *id),
+                    main,
+                    root.to_owned(),
+                    named_at,
+                ) {
                     Ok(id) => {
                         self.remember(main, root, MAX_KNOWN_WORKTREES);
                         if source.is_some() {
@@ -157,6 +168,59 @@ impl State {
             }
         }
         adopted
+    }
+
+    /// The Group source and its own checkout. A sibling listing can still place a grouped
+    /// root when its own read failed. Never move two pins in the same checkout together.
+    fn group_source(
+        &self,
+        repository: &Repository,
+        roots: &[&Path],
+        facts: &BTreeMap<&Path, &DirectoryFacts>,
+    ) -> Option<(Id, PathBuf)> {
+        let grouped = self.inventory.workspaces.iter().find(|w| {
+            w.group.is_some()
+                && (repository.sources.contains(&w.id)
+                    || w.pinned_directory.as_deref().is_some_and(|pin| {
+                        roots.contains(&pin) && facts.get(pin).is_some_and(|f| f.failure.is_some())
+                    }))
+        });
+        let source = match grouped {
+            Some(w) => w,
+            None if self.adoption.grouped.contains(&repository.main) => return None,
+            None => self
+                .workspace(repository.sources[0])
+                .filter(|w| w.group_version == 0)?,
+        };
+        let pin = source.pinned_directory.as_deref()?;
+        let root = facts
+            .get(pin)
+            .and_then(|f| f.worktrees.as_ref())
+            .and_then(|list| list.worktrees.get(list.current?))
+            .map_or(pin, |tree| &tree.root);
+        Some((source.id, root.to_owned()))
+    }
+
+    fn group_existing_root(&mut self, source: Id, main: &Path, root: &Path, named_at: u64) {
+        let Some(index) = self
+            .inventory
+            .workspaces
+            .iter()
+            .position(|w| w.pinned_directory.as_deref() == Some(root))
+        else {
+            return;
+        };
+        let target = &self.inventory.workspaces[index];
+        if target.group.is_some() || target.group_version != 0 {
+            return;
+        }
+        if let Ok(Some(group)) = self.worktree_group(Some(source), main, named_at) {
+            let target = &mut self.inventory.workspaces[index];
+            target.group = Some(group);
+            target.group_version += 1;
+            self.grouped(main);
+            self.inventory.revision = self.inventory.revision.saturating_add(1);
+        }
     }
 
     /// Records the Worktree `root` that New Worktree made in the repository whose Main Worktree is
@@ -416,6 +480,79 @@ mod tests {
             .iter()
             .filter_map(|w| w.pinned_directory.as_deref())
             .collect()
+    }
+
+    #[test]
+    fn opening_a_linked_root_before_adoption_groups_it_once_and_respects_leaving() {
+        use super::super::{CreateControl, Mutation, Outcome};
+        let mut state = presented();
+        for root in [FEATURE, OTHER] {
+            let create = Mutation::CreateWorkspace {
+                name: String::new(),
+                directory: Some(root.into()),
+                group: None,
+                control: CreateControl::Creator,
+            };
+            let device = [2; 32];
+            let sequence = state.next_sequence(device);
+            let Ok(Outcome::Accepted { target }) =
+                state.apply(device, sequence, create, MAIN.as_ref(), |_| true)
+            else {
+                panic!("open the linked checkout")
+            };
+            let roots = pins(&state);
+            let trees: Vec<_> = roots.iter().map(|p| tree(p.to_str().unwrap())).collect();
+            let reads = roots
+                .iter()
+                .enumerate()
+                .map(|(i, p)| read(p.to_str().unwrap(), i, trees.clone()))
+                .collect();
+            observe(&mut state, reads);
+            let before = state.inventory.revision;
+            assert!(adopt(&mut state, 7).is_empty(), "no duplicate");
+            let group = state.inventory.workspaces[0]
+                .group
+                .as_ref()
+                .expect("repository Group");
+            let opened = state.workspace(target).unwrap();
+            assert_eq!(opened.group.as_ref(), Some(group));
+            assert!(state.inventory.revision > before);
+            if root == OTHER {
+                state
+                    .set_workspace_group(target, opened.group_version, None)
+                    .unwrap();
+                adopt(&mut state, 8);
+                assert!(state.workspace(target).unwrap().group.is_none());
+            }
+        }
+    }
+
+    #[test]
+    fn a_grouped_pin_with_a_failed_read_still_supplies_the_group_of_a_listed_root() {
+        let mut state = presented();
+        observe(
+            &mut state,
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)])],
+        );
+        let feature = adopt(&mut state, 1)[0];
+        let group = state.workspace(feature).unwrap().group.clone();
+        let main = &state.inventory.workspaces[0];
+        state
+            .set_workspace_group(main.id, main.group_version, None)
+            .unwrap();
+        let mut failed = read(FEATURE, 1, vec![]);
+        failed.worktrees = None;
+        failed.failure = Some(RepositoryReadError::Unavailable);
+        observe(
+            &mut state,
+            vec![
+                read(MAIN, 0, vec![tree(MAIN), tree(FEATURE), tree(OTHER)]),
+                failed,
+            ],
+        );
+        let other = adopt(&mut state, 2)[0];
+        assert_eq!(state.workspace(other).unwrap().group, group);
+        assert!(state.inventory.workspaces[0].group.is_none());
     }
 
     #[test]
