@@ -69,7 +69,7 @@ impl State {
         unheld: &BTreeSet<PathBuf>,
         named_at: u64,
     ) -> Vec<Id> {
-        let facts: BTreeMap<&Path, &DirectoryFacts> = snapshot
+        let mut facts: BTreeMap<&Path, &DirectoryFacts> = snapshot
             .directories
             .iter()
             .map(|facts| (facts.directory.as_path(), facts))
@@ -91,6 +91,8 @@ impl State {
             };
             presented.roots.insert(pin.to_owned());
         }
+        // A stale read can prevent a duplicate pin, but cannot decide Group membership.
+        facts.retain(|pin, _| !unheld.contains(*pin));
         let repositories: Vec<Repository> = self
             .presented_repositories(&facts)
             .into_iter()
@@ -137,10 +139,9 @@ impl State {
                 if presented.contains(root) {
                     if let Some((id, source_root)) = &source
                         && root != source_root
-                        && !unheld.contains(root)
-                        && facts
-                            .get(root)
-                            .is_some_and(|read| repository.confirms_root(read))
+                        && facts.get(root).is_some_and(|read| {
+                            read.failure.is_none() && repository.matches_root(read)
+                        })
                     {
                         self.group_existing_root(*id, main, root, named_at);
                     }
@@ -186,7 +187,11 @@ impl State {
             w.group.is_some()
                 && (repository.sources.contains(&w.id)
                     || w.pinned_directory.as_deref().is_some_and(|pin| {
-                        roots.contains(&pin) && facts.get(pin).is_some_and(|f| f.failure.is_some())
+                        roots.contains(&pin)
+                            && facts.get(pin).is_some_and(|read| {
+                                read.failure.is_some()
+                                    && (read.worktrees.is_none() || repository.matches_root(read))
+                            })
                     }))
         });
         let source = match grouped {
@@ -390,13 +395,12 @@ impl Repository {
     }
 
     // A sibling can still list a path after another repository has taken it over.
-    // Only the pin's own successful read can confirm which checkout it presents.
-    fn confirms_root(&self, facts: &DirectoryFacts) -> bool {
+    // Check the pin's own listing, including the last one retained across a failed read.
+    fn matches_root(&self, facts: &DirectoryFacts) -> bool {
         let Some(list) = &facts.worktrees else {
             return false;
         };
-        facts.failure.is_none()
-            && list.main_root == self.main
+        list.main_root == self.main
             && list
                 .current
                 .and_then(|i| list.worktrees.get(i))
@@ -556,11 +560,30 @@ mod tests {
         own.worktrees.as_mut().unwrap().main_root = FEATURE.into();
         observe(
             &mut state,
-            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)]), own],
+            vec![read(MAIN, 0, vec![tree(MAIN), tree(FEATURE)]), own.clone()],
         );
         assert!(adopt(&mut state, 2).is_empty());
         assert!(state.workspace(replacement).unwrap().group.is_none());
         assert!(state.inventory.workspaces[0].group.is_none());
+
+        // A failed read keeps the last listing. The replacement's Group must not become
+        // the source for another checkout of the original repository.
+        let unrelated = state
+            .worktree_group(Some(replacement), FEATURE.as_ref(), 3)
+            .unwrap();
+        own.failure = Some(RepositoryReadError::Unavailable);
+        observe(
+            &mut state,
+            vec![
+                read(MAIN, 0, vec![tree(MAIN), tree(FEATURE), tree(OTHER)]),
+                own,
+            ],
+        );
+        let other = adopt(&mut state, 4)[0];
+        let group = &state.inventory.workspaces[0].group;
+        assert!(group.is_some());
+        assert_ne!(group, &unrelated);
+        assert_eq!(&state.workspace(other).unwrap().group, group);
     }
 
     #[test]
