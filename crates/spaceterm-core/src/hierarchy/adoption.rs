@@ -42,8 +42,8 @@ impl State {
     /// Gives a Workspace to each Worktree of a presented repository that this Core has not
     /// presented before. A repository is presented while a Workspace is pinned in it and the latest
     /// read of that pin succeeded. `snapshot` is this Core's latest reading of git, and
-    /// `unheld` names the directories whose held reading may be older than git's. Returns the
-    /// Workspaces made.
+    /// `excluded` names stale readings and failed reads of directories last known to be
+    /// outside Git. Returns the Workspaces made.
     ///
     /// Every listing of the repository whose read succeeded and is held decides together,
     /// because a directory can report a listing older than another's. A Worktree is adopted only
@@ -66,7 +66,7 @@ impl State {
     pub fn adopt_worktrees(
         &mut self,
         snapshot: &Snapshot,
-        unheld: &BTreeSet<PathBuf>,
+        excluded: &BTreeSet<PathBuf>,
         named_at: u64,
     ) -> Vec<Id> {
         let mut facts: BTreeMap<&Path, &DirectoryFacts> = snapshot
@@ -92,11 +92,11 @@ impl State {
             presented.roots.insert(pin.to_owned());
         }
         // A stale read can prevent a duplicate pin, but cannot decide Group membership.
-        facts.retain(|pin, _| !unheld.contains(*pin));
+        facts.retain(|pin, _| !excluded.contains(*pin));
         let repositories: Vec<Repository> = self
             .presented_repositories(&facts)
             .into_iter()
-            .map(|(main, sources)| Repository::read(snapshot, unheld, main, sources))
+            .map(|(main, sources)| Repository::read(snapshot, excluded, main, sources))
             .collect();
         for repository in &repositories {
             let main = &repository.main;
@@ -114,7 +114,7 @@ impl State {
         }
         let unread = self.inventory.workspaces.iter().any(|workspace| {
             workspace.pinned_directory.as_deref().is_some_and(|pin| {
-                !unheld.contains(pin)
+                !excluded.contains(pin)
                     && !facts.get(pin).is_some_and(|facts| {
                         facts.failure.is_some()
                             || facts.repository.is_none()
@@ -129,7 +129,7 @@ impl State {
         for repository in &repositories {
             let main = &repository.main;
             let roots = repository.present_everywhere();
-            let source = self.group_source(repository, &roots, &facts);
+            let source = self.group_source(repository, &facts);
             for root in roots {
                 if repository.bare.contains(root) {
                     continue;
@@ -180,14 +180,13 @@ impl State {
     fn group_source(
         &self,
         repository: &Repository,
-        roots: &[&Path],
         facts: &BTreeMap<&Path, &DirectoryFacts>,
     ) -> Option<(Id, PathBuf)> {
         let grouped = self.inventory.workspaces.iter().find(|w| {
             w.group.is_some()
                 && (repository.sources.contains(&w.id)
                     || w.pinned_directory.as_deref().is_some_and(|pin| {
-                        roots.contains(&pin)
+                        repository.lists_root(pin)
                             && facts.get(pin).is_some_and(|read| {
                                 read.failure.is_some()
                                     && (read.worktrees.is_none() || repository.matches_root(read))
@@ -345,18 +344,17 @@ impl Presented {
 }
 
 /// A presented repository and what its held listings name.
-struct Repository {
+struct Repository<'a> {
     main: PathBuf,
     sources: Vec<Id>,
-    /// Each listing's Worktrees with their directory present, from every directory whose read
-    /// succeeded and is held, first by path.
-    listings: Vec<Vec<PathBuf>>,
+    /// Successful held listings, first by path. Missing entries still identify Group sources.
+    listings: Vec<&'a WorktreeInventory>,
     bare: BTreeSet<PathBuf>,
 }
 
-impl Repository {
+impl<'a> Repository<'a> {
     fn read(
-        snapshot: &Snapshot,
+        snapshot: &'a Snapshot,
         unheld: &BTreeSet<PathBuf>,
         main: PathBuf,
         sources: Vec<Id>,
@@ -375,17 +373,7 @@ impl Repository {
             .filter(|tree| tree.head == WorktreeHead::Bare)
             .map(|tree| tree.root.clone())
             .collect();
-        let listings = held
-            .into_iter()
-            .map(|(_, listing)| {
-                listing
-                    .worktrees
-                    .iter()
-                    .filter(|tree| !tree.missing)
-                    .map(|tree| tree.root.clone())
-                    .collect()
-            })
-            .collect();
+        let listings = held.into_iter().map(|(_, listing)| listing).collect();
         Self {
             main,
             sources,
@@ -407,18 +395,33 @@ impl Repository {
                 .is_some_and(|tree| tree.root == facts.directory)
     }
 
+    /// Each listing must agree on the identity, even when the directory is missing.
+    fn lists_root(&self, root: &Path) -> bool {
+        !self.listings.is_empty()
+            && self
+                .listings
+                .iter()
+                .all(|list| list.worktrees.iter().any(|tree| tree.root == root))
+    }
+
+    fn present(list: &WorktreeInventory) -> impl Iterator<Item = &Path> {
+        list.worktrees
+            .iter()
+            .filter(|tree| !tree.missing)
+            .map(|tree| tree.root.as_path())
+    }
+
     fn names_present_anywhere(&self, root: &Path) -> bool {
         self.listings
             .iter()
-            .any(|listing| listing.iter().any(|tree| tree == root))
+            .any(|list| Self::present(list).any(|path| path == root))
     }
 
     /// Each Worktree some listing names present, once.
     fn present_anywhere(&self) -> BTreeSet<&Path> {
         self.listings
             .iter()
-            .flatten()
-            .map(PathBuf::as_path)
+            .flat_map(|list| Self::present(list))
             .collect()
     }
 
@@ -429,11 +432,9 @@ impl Repository {
         };
         let rest: Vec<BTreeSet<&Path>> = rest
             .iter()
-            .map(|listing| listing.iter().map(PathBuf::as_path).collect())
+            .map(|list| Self::present(list).collect())
             .collect();
-        first
-            .iter()
-            .map(PathBuf::as_path)
+        Self::present(first)
             .filter(|root| rest.iter().all(|listing| listing.contains(root)))
             .collect()
     }
@@ -599,19 +600,27 @@ mod tests {
         state
             .set_workspace_group(main.id, main.group_version, None)
             .unwrap();
-        let mut failed = read(FEATURE, 1, vec![]);
-        failed.worktrees = None;
-        failed.failure = Some(RepositoryReadError::Unavailable);
-        observe(
-            &mut state,
-            vec![
-                read(MAIN, 0, vec![tree(MAIN), tree(FEATURE), tree(OTHER)]),
-                failed,
-            ],
-        );
-        let other = adopt(&mut state, 2)[0];
-        assert_eq!(state.workspace(other).unwrap().group, group);
-        assert!(state.inventory.workspaces[0].group.is_none());
+        for failure in [
+            RepositoryReadError::Unavailable,
+            RepositoryReadError::DirectoryMissing,
+        ] {
+            let mut state = state.clone();
+            let mut feature = tree(FEATURE);
+            feature.missing = failure == RepositoryReadError::DirectoryMissing;
+            let mut failed = read(FEATURE, 1, vec![]);
+            failed.worktrees = None;
+            failed.failure = Some(failure);
+            observe(
+                &mut state,
+                vec![
+                    read(MAIN, 0, vec![tree(MAIN), feature, tree(OTHER)]),
+                    failed,
+                ],
+            );
+            let other = adopt(&mut state, 2)[0];
+            assert_eq!(state.workspace(other).unwrap().group, group);
+            assert!(state.inventory.workspaces[0].group.is_none());
+        }
     }
 
     #[test]

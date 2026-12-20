@@ -177,6 +177,65 @@ impl Reading {
 }
 
 #[test]
+fn a_failed_read_of_an_ordinary_pin_cannot_supply_a_stale_checkouts_group() {
+    let git = GitFixture::new();
+    let elsewhere = GitFixture::new();
+    std::fs::rename(elsewhere.0.join(".git"), elsewhere.0.join("saved")).unwrap();
+    let ordinary = elsewhere.0.join("old");
+    git.git(&["worktree", "add", "-b", "old", ordinary.to_str().unwrap()]);
+    std::fs::rename(&ordinary, elsewhere.0.join("moved")).unwrap();
+    std::fs::create_dir(&ordinary).unwrap();
+    let sources = Sources::from([git.0.clone(), ordinary.clone()]);
+    let mut reading = Reading::watched(
+        sources.clone(),
+        Arc::new(DeadlineRunner),
+        git.0.join("unused-home"),
+        Arc::new(Unwatchable),
+    );
+    let unrelated = spaceterm_core::hierarchy::Group {
+        id: [7; 32],
+        name: "Notes".into(),
+        named_at: 1,
+    };
+    for workspace in &mut reading.state.inventory.workspaces {
+        let path = &workspace.tabs[0].panes[0].starting_directory;
+        workspace.pinned_directory = Some(path.clone());
+        if path == &ordinary {
+            workspace.group = Some(unrelated.clone());
+        }
+    }
+    let first = reading.finish();
+    assert!(first.facts(&ordinary).unwrap().repository.is_none());
+    std::fs::remove_dir(&ordinary).unwrap();
+    let new = git.0.join("new");
+    git.git(&["worktree", "add", "-b", "new", new.to_str().unwrap()]);
+    reading.repositories.reread(sources);
+    wait(
+        &mut reading,
+        "the new checkout and missing pin were not read",
+        |snapshot| {
+            snapshot
+                .facts(&ordinary)
+                .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+                && snapshot.directory_worktrees(&git.0).is_some_and(|list| {
+                    list.worktrees.iter().any(|w| w.root == new)
+                        && list.worktrees.iter().any(|w| w.root == ordinary)
+                })
+        },
+    );
+    reading.repositories.adopt_worktrees(&mut reading.state, 2);
+    let adopted = reading
+        .state
+        .inventory
+        .workspaces
+        .iter()
+        .find(|w| w.pinned_directory.as_ref() == Some(&new))
+        .unwrap();
+    assert!(adopted.group.is_some());
+    assert_ne!(adopted.group.as_ref(), Some(&unrelated));
+}
+
+#[test]
 fn a_sole_missing_pin_returns_without_a_sibling_or_an_explicit_refresh() {
     let git = GitFixture::new();
     let parent = git.0.join("trees");

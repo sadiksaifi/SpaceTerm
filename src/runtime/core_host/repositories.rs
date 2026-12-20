@@ -101,6 +101,9 @@ pub(super) struct CoreRepositories {
     /// write has made stale since, so what it shows for them may be older. Adoption decides
     /// nothing from them.
     unheld: BTreeSet<PathBuf>,
+    /// A failed read retains a listing but cannot otherwise distinguish a known ordinary
+    /// directory from one Git has never placed. Keep that distinction for each live source.
+    outside_git: Sources,
     /// The Pinned Directories among the sources.
     pins: Sources,
 }
@@ -121,6 +124,7 @@ impl CoreRepositories {
             ring: Ring::default(),
             watcher: crate::platform::core_watch_sets(),
             unheld: BTreeSet::new(),
+            outside_git: Sources::new(),
             pins: Sources::new(),
         }
     }
@@ -234,6 +238,19 @@ impl CoreRepositories {
     pub(super) fn unheld(&self) -> &BTreeSet<PathBuf> {
         &self.unheld
     }
+
+    pub(super) fn adopt_worktrees(&self, state: &mut State, named_at: u64) {
+        // A previous outside-Git reading rules out a failed source. A new discovery
+        // still in progress must wait for its own listing as usual.
+        let mut excluded = self.unheld.clone();
+        for facts in &self.snapshot.directories {
+            if facts.failure.is_some() && self.outside_git.contains(&facts.directory) {
+                excluded.insert(facts.directory.clone());
+            }
+        }
+        state.adopt_worktrees(&self.snapshot, &excluded, named_at);
+    }
+
     pub(super) fn update(&mut self, state: &mut State) {
         self.pins = state
             .inventory
@@ -275,6 +292,7 @@ impl CoreRepositories {
             self.sources = sources;
             self.unheld
                 .retain(|directory| self.sources.contains(directory));
+            self.outside_git.retain(|path| self.sources.contains(path));
             self.snapshot
                 .directories
                 .retain(|facts| self.sources.contains(&facts.directory));
@@ -301,6 +319,13 @@ impl CoreRepositories {
             for (git, mut facts) in worker.results.try_iter() {
                 if worker.cancellation.is_cancelled() || !self.sources.contains(&facts.directory) {
                     continue;
+                }
+                if facts.failure.is_none() {
+                    if facts.worktrees.is_some() {
+                        self.outside_git.remove(&facts.directory);
+                    } else if facts.repository.is_none() {
+                        self.outside_git.insert(facts.directory.clone());
+                    }
                 }
                 let old = self
                     .snapshot
