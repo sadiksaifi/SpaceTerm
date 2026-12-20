@@ -886,11 +886,23 @@ impl ReadSupervisor {
             }
         }
         // Only while it exists, as for a linked Worktree's root.
-        for pin in self
-            .pins
-            .iter()
-            .filter(|pin| self.directories.contains_key(*pin) && pin.is_dir())
-        {
+        for pin in &self.pins {
+            let Some(read) = self.directories.get_mut(pin) else {
+                continue;
+            };
+            if !pin.is_dir() {
+                continue;
+            }
+            // A pin absent at startup has no Git directories to match a sibling's events.
+            // Rediscover it when rebuilding the watches first sees it back on disk.
+            if read.active.is_none()
+                && read
+                    .facts
+                    .as_ref()
+                    .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+            {
+                read.next_read.get_or_insert(Instant::now());
+            }
             requested.entry(pin.clone()).or_insert(false);
         }
         let Some(watch) = &mut self.watch else {
