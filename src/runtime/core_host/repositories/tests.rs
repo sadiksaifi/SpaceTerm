@@ -218,6 +218,46 @@ fn a_sole_missing_pin_returns_without_a_sibling_or_an_explicit_refresh() {
 }
 
 #[test]
+fn a_recreated_checkout_follows_changes_in_its_new_git_directory() {
+    let git = GitFixture::new();
+    let tree = git.0.join("linked");
+    let path = tree.to_str().unwrap();
+    git.git(&["worktree", "add", "-b", "feature", path]);
+    let mut reading = Reading::start(
+        [tree.clone()].into(),
+        Arc::new(DeadlineRunner),
+        git.0.join("unused-home"),
+    );
+    reading.state.inventory.workspaces[0].pinned_directory = Some(tree.clone());
+    reading.finish();
+    git.git(&["worktree", "remove", path]);
+    wait(
+        &mut reading,
+        "the checkout was not reported missing",
+        |snapshot| {
+            snapshot
+                .facts(&tree)
+                .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+        },
+    );
+    git.git(&["worktree", "add", path, "feature"]);
+    reading.finish();
+
+    // Let the reads from recreation settle. Locking writes only in the new Git directory.
+    std::thread::sleep(SETTLE + Duration::from_secs(1));
+    git.git(&["worktree", "lock", path]);
+    wait(
+        &mut reading,
+        "the restored checkout missed its lock",
+        |snapshot| {
+            snapshot
+                .directory_worktrees(&tree)
+                .is_some_and(|list| list.worktrees.iter().any(|w| w.root == tree && w.locked))
+        },
+    );
+}
+
+#[test]
 fn a_sibling_listing_rediscovers_a_checkout_missing_when_the_reader_started() {
     let git = GitFixture::new();
     let tree = git.0.join("linked");

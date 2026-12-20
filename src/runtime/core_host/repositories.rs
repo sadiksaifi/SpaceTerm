@@ -7,6 +7,7 @@
 //! host never ticks to look for them.
 use crate::{
     cancellation::CancellationToken,
+    platform::{WatchedDirectoryId, watched_directory_id},
     repository_status::{
         self as policy, ProbeOutcome, ProgramError, ProgramExit, ProgramRequest,
         RepositoryProgramRunner, RepositoryRoot, RepositoryToolDiscovery, WatchDirectory, WatchSet,
@@ -544,7 +545,7 @@ impl GitDirectories {
             && self.own.is_dir()
             && std::fs::symlink_metadata(self.root.join(".git")).is_err()
     }
-    /// Adds what a repository's facts follow, and whether recursively: the Worktree's own git
+    /// Adds the directories a repository's facts follow: the Worktree's own git
     /// directory with its `HEAD`, `index` and operation state; the common directory with
     /// `packed-refs` and the main `HEAD` and `index`; each directory of the `refs/` tree; and
     /// the list of linked Worktrees. Never a work tree.
@@ -552,9 +553,9 @@ impl GitDirectories {
     /// Git writes each of these files by renaming a lock file into its directory, so a watch on
     /// the directory alone sees every write. Nothing is watched recursively, which keeps a
     /// kqueue watch to one descriptor per directory however many refs a repository holds.
-    fn watched(&self, into: &mut BTreeMap<PathBuf, bool>) {
-        into.insert(self.own.clone(), false);
-        into.insert(self.common.clone(), false);
+    fn watched(&self, into: &mut BTreeSet<PathBuf>) {
+        into.insert(self.own.clone());
+        into.insert(self.common.clone());
         let mut pending = vec![self.common.join("refs")];
         let mut directories = 0;
         while let Some(directory) = pending.pop() {
@@ -571,20 +572,20 @@ impl GitDirectories {
                     .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
                     .map(|entry| entry.path()),
             );
-            into.insert(directory, false);
+            into.insert(directory);
         }
         // A repository without linked Worktrees has no `worktrees/` yet. Creating it changes
         // the common directory, and the discovery that follows watches it.
         let worktrees = self.common.join("worktrees");
         if worktrees.is_dir() {
-            into.entry(worktrees).or_insert(false);
+            into.insert(worktrees);
         }
         // Deleting a linked Worktree's checkout outside git changes no git directory, so its
         // root itself is watched, alone. See [`Self::vanished`].
         // Only while it exists: a watch follows the directory it opened, so a checkout made
         // again at the same path is watched afresh once the watch of the deleted one ends.
         if self.own != self.common && self.root.is_dir() {
-            into.entry(self.root.clone()).or_insert(false);
+            into.insert(self.root.clone());
         }
     }
     /// Whether a change at `path` removed this linked Worktree's checkout. Every read of its
@@ -639,13 +640,13 @@ impl Changed {
 #[derive(PartialEq, Eq)]
 struct PinWatch {
     path: PathBuf,
-    identity: crate::platform::WatchedDirectoryId,
+    identity: WatchedDirectoryId,
 }
 
 fn pin_watch(pin: &Path) -> Option<PinWatch> {
     pin.ancestors().find_map(|path| {
         Some(PinWatch {
-            identity: crate::platform::watched_directory_id(path)?,
+            identity: watched_directory_id(path)?,
             path: path.to_owned(),
         })
     })
@@ -834,10 +835,10 @@ struct ReadSupervisor {
     ring: Ring,
     /// The one watch set for every repository, absent when it could not start.
     watch: Option<Box<dyn WatchSet>>,
-    /// Watched directories, and whether recursively.
-    watching: BTreeMap<PathBuf, bool>,
-    /// Directories whose watch failed. They are not tried again while they stay requested.
-    unwatchable: BTreeMap<PathBuf, bool>,
+    /// The identity a nonrecursive watch follows, even if its path is reused.
+    watching: BTreeMap<PathBuf, WatchedDirectoryId>,
+    /// A failed watch is retried when a different directory takes the path or demand lapses.
+    unwatchable: BTreeMap<PathBuf, WatchedDirectoryId>,
     changed: Arc<Mutex<Changed>>,
     /// The Pinned Directories among the sources, each watched nonrecursively.
     pins: Sources,
@@ -895,12 +896,10 @@ impl ReadSupervisor {
             false
         });
     }
-    /// Watches the git directories of each repository a source belongs to, and stops watching
-    /// the others. A directory whose watch fails is read on the other triggers, and is tried
-    /// again only once it has stopped being requested and is requested again.
+    /// Reconcile both pins and Git directories. Removing and recreating a checkout can
+    /// replace its administrative directory without changing its path.
     fn rewatch(&mut self) {
-        let mut requested = BTreeMap::new();
-        let mut replaced = BTreeSet::new();
+        let mut requested = BTreeSet::new();
         for (directory, read) in &mut self.directories {
             if let Some(git) = &read.git {
                 git.watched(&mut requested);
@@ -913,13 +912,10 @@ impl ReadSupervisor {
             let Some(current) = &read.pin_watch else {
                 continue;
             };
-            requested.entry(current.path.clone()).or_insert(false);
+            requested.insert(current.path.clone());
             if let Some(old) = previous
                 && old != *current
             {
-                if old.path == current.path {
-                    replaced.insert(current.path.clone());
-                }
                 // A sibling can reveal a change before the pin's own event arrives.
                 // Moving between ancestors alone leaves the pin missing.
                 if old.path == *directory || current.path == *directory {
@@ -930,32 +926,35 @@ impl ReadSupervisor {
         let Some(watch) = &mut self.watch else {
             return;
         };
-        self.unwatchable.retain(|path, recursive| {
-            !replaced.contains(path) && requested.get(path) == Some(recursive)
-        });
-        self.watching.retain(|path, recursive| {
-            let keep = !replaced.contains(path) && requested.get(path) == Some(recursive);
+        let requested: BTreeMap<_, _> = requested
+            .into_iter()
+            .filter_map(|path| watched_directory_id(&path).map(|id| (path, id)))
+            .collect();
+        self.unwatchable
+            .retain(|path, id| requested.get(path) == Some(id));
+        self.watching.retain(|path, id| {
+            let keep = requested.get(path) == Some(id);
             if !keep {
                 watch.unwatch(path);
             }
             keep
         });
         let mut started = Vec::new();
-        for (path, recursive) in requested {
+        for (path, id) in requested {
             if self.watching.contains_key(&path) || self.unwatchable.contains_key(&path) {
                 continue;
             }
             let directory = WatchDirectory {
                 path: path.clone(),
-                recursive,
+                recursive: false,
             };
             match watch.watch(&directory) {
                 Ok(()) => {
-                    self.watching.insert(path.clone(), recursive);
+                    self.watching.insert(path.clone(), id);
                     started.push(path);
                 }
                 Err(_) => {
-                    self.unwatchable.insert(path, recursive);
+                    self.unwatchable.insert(path, id);
                 }
             }
         }
