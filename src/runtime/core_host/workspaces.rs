@@ -398,7 +398,8 @@ impl WorkspaceHost {
             unheld.len(),
         );
         if self.adopted_on != Some(on) && next.pending_worktrees().is_empty() {
-            next.adopt_worktrees(facts, unheld, worktrees::unix_millis());
+            self.repositories
+                .adopt_worktrees(&mut next, worktrees::unix_millis());
             self.adopted_on = Some(on);
         }
         if next != self.state {

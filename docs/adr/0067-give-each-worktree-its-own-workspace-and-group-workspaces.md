@@ -18,7 +18,7 @@ A Workspace that listed several Worktrees took one sidebar row and one position 
 - Each name carries the time the person set it. Rename and Ungroup write to every member's Core the client reaches, and wait while any of those Machines is not connected. A client that reaches members with different names presents the newest and writes it to the others. Members on Machines the renaming client cannot reach keep the old name until another client copies it.
 - Each client keeps its own order. A Group sits at the position of its first member in the client's Workspace order ([ADR 0021](0021-present-workspaces-from-several-servers-together.md)), and its members follow in that order. Collapse state stays on the client.
 - Position shortcuts count Workspace rows top to bottom across the sidebar. Members of a collapsed Group keep their positions, and activating one expands its Group.
-- ⌘N and ⌘O never place a Workspace in a Group. New Workspace in Group and New Scratch Workspace in Group, which have no default shortcut, use the Active Workspace's Group.
+- ⌘N and ⌘O request no Group. A Workspace pinned at a Worktree root can join one through adoption under ADR 0068. New Workspace in Group and New Scratch Workspace in Group, which have no default shortcut, use the Active Workspace's Group.
 
 ## Compatibility
 

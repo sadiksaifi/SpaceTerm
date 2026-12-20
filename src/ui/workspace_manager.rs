@@ -3494,6 +3494,10 @@ impl WorkspaceManager {
         };
         for step in plan {
             match step {
+                WorkspacePlan::Hide { local } => {
+                    self.save_arrangements(cx);
+                    self.remove_workspace_presentation(local, window, cx);
+                }
                 WorkspacePlan::Create { facts } => {
                     let Some(workspace) = inventory
                         .workspaces
@@ -5234,16 +5238,16 @@ impl WorkspaceManager {
             .into_iter()
             .filter(|available| available.local.is_none())
             .map(|available| {
-                let state = if changeable {
-                    DETACHED_DESCRIPTION
-                } else {
-                    DETACHED_UNAVAILABLE_DESCRIPTION
+                let state = match (available.hidden_checkout, changeable) {
+                    (true, _) => crate::repository_status::presentation::WORKTREE_MISSING,
+                    (false, true) => DETACHED_DESCRIPTION,
+                    (false, false) => DETACHED_UNAVAILABLE_DESCRIPTION,
                 };
                 let description = match &destination {
                     Some(destination) => format!("{state} \u{b7} {destination}"),
                     None => state.to_owned(),
                 };
-                let keywords: Vec<String> = std::iter::once("Detached".to_owned())
+                let keywords: Vec<String> = std::iter::once(state.to_owned())
                     .chain(destination.clone())
                     .collect();
                 let icon = if available.pinned {

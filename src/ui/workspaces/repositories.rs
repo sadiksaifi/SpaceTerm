@@ -14,7 +14,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Instant;
 
-use spaceterm_core::hierarchy::{Pane, Workspace};
+use spaceterm_core::hierarchy::{Id, Pane, Workspace};
 use spaceterm_core::repository::{
     ChangeCounting, DirectoryFacts, RepositoryReadError, Snapshot, WorktreeInventory,
 };
@@ -36,6 +36,17 @@ pub(crate) struct CoreRepositories {
     /// A status reads this as its update time. It changes only when the facts do, so an unchanged
     /// reading presents an unchanged view.
     seen: HashMap<PathBuf, Instant>,
+    /// An exact linked root can disappear before its own first read, or across a Core restart.
+    /// Keep the classification for this pin until a successful read replaces it.
+    checkouts: HashMap<Id, (u64, Checkout)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Checkout {
+    NotLinkedRoot,
+    Present,
+    Hidden,
+    Reopened,
 }
 
 /// What this client adds to the server's facts when it presents them.
@@ -81,6 +92,77 @@ impl CoreRepositories {
         self.seen = seen;
         self.snapshot = snapshot.cloned();
         true
+    }
+
+    /// A missing directory alone cannot distinguish a removed checkout from an ordinary pin.
+    /// Only hide a known linked root, and never infer deletion from a failed Git command.
+    pub(super) fn reconcile_checkouts(&mut self, workspaces: &[Workspace]) {
+        let Some(snapshot) = &self.snapshot else {
+            return;
+        };
+        let listed: std::collections::HashSet<&Path> = snapshot
+            .directories
+            .iter()
+            .filter(|facts| facts.failure.is_none())
+            .filter_map(|facts| facts.worktrees.as_ref())
+            .flat_map(|list| {
+                list.worktrees
+                    .iter()
+                    .filter(move |tree| tree.root != list.main_root)
+            })
+            .map(|tree| tree.root.as_path())
+            .collect();
+        self.checkouts.retain(|id, (version, _)| {
+            workspaces
+                .iter()
+                .any(|w| w.id == *id && w.pin_version == *version)
+        });
+        for workspace in workspaces {
+            let Some(pin) = workspace.pinned_directory.as_deref() else {
+                continue;
+            };
+            let facts = snapshot.facts(pin);
+            let own_listing = facts.and_then(|f| f.worktrees.as_ref());
+            // Git can still list a moved checkout after another directory takes its path.
+            // Only use a sibling's listing when the pin has no classification of its own.
+            let linked = own_listing.is_some_and(|list| {
+                list.main_root != pin
+                    && list
+                        .current
+                        .and_then(|i| list.worktrees.get(i))
+                        .is_some_and(|tree| tree.root == pin)
+            });
+            if self.pin_classified(workspace) || (own_listing.is_some() && !linked) {
+                let state = if linked {
+                    Checkout::Present
+                } else {
+                    Checkout::NotLinkedRoot
+                };
+                self.checkouts
+                    .insert(workspace.id, (workspace.pin_version, state));
+                continue;
+            }
+            if linked || (own_listing.is_none() && listed.contains(pin)) {
+                self.checkouts
+                    .entry(workspace.id)
+                    .or_insert((workspace.pin_version, Checkout::Present));
+            }
+            if facts.is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+                && let Some((_, state @ Checkout::Present)) = self.checkouts.get_mut(&workspace.id)
+            {
+                *state = Checkout::Hidden;
+            }
+        }
+    }
+
+    pub(super) fn hidden_checkout(&self, workspace: &Workspace) -> bool {
+        self.checkouts.get(&workspace.id) == Some(&(workspace.pin_version, Checkout::Hidden))
+    }
+
+    pub(super) fn reopen_checkout(&mut self, id: Id) {
+        if let Some((_, state @ Checkout::Hidden)) = self.checkouts.get_mut(&id) {
+            *state = Checkout::Reopened;
+        }
     }
 
     /// The facts the server read for one directory it reported.
@@ -734,6 +816,76 @@ mod tests {
             !missing(vec![read, main(&["/srv/app"])]),
             "the pin still reads"
         );
+    }
+
+    #[test]
+    fn only_a_known_linked_root_hides_when_the_pin_disappears_before_its_first_listing() {
+        let main = "/srv/app";
+        let linked = "/srv/linked";
+        let mut repositories = CoreRepositories::default();
+        let mut pin = workspace_in(Some(linked));
+        let missing = |directory: &str| DirectoryFacts {
+            directory: directory.into(),
+            repository: None,
+            worktrees: None,
+            failure: Some(RepositoryReadError::DirectoryMissing),
+        };
+        let mut sibling = listing(main, main, &[main, linked]);
+        sibling.worktrees.as_mut().unwrap().worktrees[1].missing = true;
+        repositories.accept(
+            Some(&snapshot(1, vec![sibling, missing(linked)])),
+            Instant::now(),
+        );
+        repositories.reconcile_checkouts(std::slice::from_ref(&pin));
+        assert!(repositories.hidden_checkout(&pin));
+
+        for (revision, path) in [(2, main), (3, "/srv/linked/src"), (4, "/srv/notes")] {
+            pin.pin_version += 1;
+            pin.pinned_directory = Some(path.into());
+            let mut gone = listing(path, main, &[main, linked]);
+            gone.failure = Some(RepositoryReadError::DirectoryMissing);
+            repositories.accept(Some(&snapshot(revision, vec![gone])), Instant::now());
+            repositories.reconcile_checkouts(std::slice::from_ref(&pin));
+            assert!(!repositories.hidden_checkout(&pin));
+        }
+    }
+
+    #[test]
+    fn a_subdirectory_at_a_former_checkout_path_stays_visible_when_deleted() {
+        let main = "/srv/app";
+        let path = "/srv/app/old";
+        let pin = workspace_in(Some(path));
+        let mut repositories = CoreRepositories::default();
+        // Git still lists the moved checkout, but the pin belongs to the Main Worktree.
+        let mut own = listing(path, main, &[main, path]);
+        own.worktrees.as_mut().unwrap().current = Some(0);
+        repositories.accept(Some(&snapshot(1, vec![own.clone()])), Instant::now());
+        repositories.reconcile_checkouts(std::slice::from_ref(&pin));
+        own.failure = Some(RepositoryReadError::DirectoryMissing);
+        repositories.accept(Some(&snapshot(2, vec![own])), Instant::now());
+        repositories.reconcile_checkouts(std::slice::from_ref(&pin));
+        assert!(!repositories.hidden_checkout(&pin));
+    }
+
+    #[test]
+    fn an_ordinary_directory_at_a_former_checkout_path_stays_visible_when_deleted() {
+        let main = "/srv/app";
+        let path = "/srv/old";
+        let pin = workspace_in(Some(path));
+        let mut repositories = CoreRepositories::default();
+        let mut own = DirectoryFacts {
+            directory: path.into(),
+            repository: None,
+            worktrees: None,
+            failure: None,
+        };
+        repositories.accept(Some(&snapshot(1, vec![own.clone()])), Instant::now());
+        repositories.reconcile_checkouts(std::slice::from_ref(&pin));
+        own.failure = Some(RepositoryReadError::DirectoryMissing);
+        let sibling = listing(main, main, &[main, path]);
+        repositories.accept(Some(&snapshot(2, vec![sibling, own])), Instant::now());
+        repositories.reconcile_checkouts(std::slice::from_ref(&pin));
+        assert!(!repositories.hidden_checkout(&pin));
     }
 
     #[test]

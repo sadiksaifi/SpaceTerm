@@ -177,6 +177,188 @@ impl Reading {
 }
 
 #[test]
+fn a_failed_read_of_an_ordinary_pin_cannot_supply_a_stale_checkouts_group() {
+    let git = GitFixture::new();
+    let elsewhere = GitFixture::new();
+    std::fs::rename(elsewhere.0.join(".git"), elsewhere.0.join("saved")).unwrap();
+    let ordinary = elsewhere.0.join("old");
+    git.git(&["worktree", "add", "-b", "old", ordinary.to_str().unwrap()]);
+    std::fs::rename(&ordinary, elsewhere.0.join("moved")).unwrap();
+    std::fs::create_dir(&ordinary).unwrap();
+    let sources = Sources::from([git.0.clone(), ordinary.clone()]);
+    let mut reading = Reading::watched(
+        sources.clone(),
+        Arc::new(DeadlineRunner),
+        git.0.join("unused-home"),
+        Arc::new(Unwatchable),
+    );
+    let unrelated = spaceterm_core::hierarchy::Group {
+        id: [7; 32],
+        name: "Notes".into(),
+        named_at: 1,
+    };
+    for workspace in &mut reading.state.inventory.workspaces {
+        let path = &workspace.tabs[0].panes[0].starting_directory;
+        workspace.pinned_directory = Some(path.clone());
+        if path == &ordinary {
+            workspace.group = Some(unrelated.clone());
+        }
+    }
+    let first = reading.finish();
+    assert!(first.facts(&ordinary).unwrap().repository.is_none());
+    std::fs::remove_dir(&ordinary).unwrap();
+    let new = git.0.join("new");
+    git.git(&["worktree", "add", "-b", "new", new.to_str().unwrap()]);
+    reading.repositories.reread(sources);
+    wait(
+        &mut reading,
+        "the new checkout and missing pin were not read",
+        |snapshot| {
+            snapshot
+                .facts(&ordinary)
+                .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+                && snapshot.directory_worktrees(&git.0).is_some_and(|list| {
+                    list.worktrees.iter().any(|w| w.root == new)
+                        && list.worktrees.iter().any(|w| w.root == ordinary)
+                })
+        },
+    );
+    reading.repositories.adopt_worktrees(&mut reading.state, 2);
+    let adopted = reading
+        .state
+        .inventory
+        .workspaces
+        .iter()
+        .find(|w| w.pinned_directory.as_ref() == Some(&new))
+        .unwrap();
+    assert!(adopted.group.is_some());
+    assert_ne!(adopted.group.as_ref(), Some(&unrelated));
+}
+
+#[test]
+fn a_sole_missing_pin_returns_without_a_sibling_or_an_explicit_refresh() {
+    let git = GitFixture::new();
+    let parent = git.0.join("trees");
+    let tree = parent.join("nested/linked");
+    let path = tree.to_str().unwrap();
+    git.git(&["worktree", "add", "-b", "feature", path]);
+    std::fs::remove_dir_all(parent.join("nested")).unwrap();
+    let mut reading = Reading::start(
+        [tree.clone()].into(),
+        Arc::new(DeadlineRunner),
+        git.0.join("unused-home"),
+    );
+    reading.state.inventory.workspaces[0].pinned_directory = Some(tree.clone());
+    wait(
+        &mut reading,
+        "the sole pin was not reported missing",
+        |snapshot| {
+            snapshot
+                .facts(&tree)
+                .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+        },
+    );
+    // Atomically replace the empty watched ancestor. Let that event settle separately
+    // so the old descriptor cannot report the checkout's later recreation.
+    let replacement = git.0.join("replacement");
+    std::fs::create_dir(&replacement).unwrap();
+    std::fs::rename(replacement, &parent).unwrap();
+    std::thread::sleep(SETTLE + Duration::from_secs(1));
+    git.git(&["worktree", "add", "-f", path, "feature"]);
+    wait(
+        &mut reading,
+        "the restored checkout was not discovered",
+        |snapshot| {
+            snapshot
+                .facts(&tree)
+                .is_some_and(|f| f.failure.is_none() && f.worktrees.is_some())
+        },
+    );
+}
+
+#[test]
+fn a_recreated_checkout_follows_changes_in_its_new_git_directory() {
+    let git = GitFixture::new();
+    let tree = git.0.join("linked");
+    let path = tree.to_str().unwrap();
+    git.git(&["worktree", "add", "-b", "feature", path]);
+    let mut reading = Reading::start(
+        [tree.clone()].into(),
+        Arc::new(DeadlineRunner),
+        git.0.join("unused-home"),
+    );
+    reading.state.inventory.workspaces[0].pinned_directory = Some(tree.clone());
+    reading.finish();
+    git.git(&["worktree", "remove", path]);
+    wait(
+        &mut reading,
+        "the checkout was not reported missing",
+        |snapshot| {
+            snapshot
+                .facts(&tree)
+                .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+        },
+    );
+    git.git(&["worktree", "add", path, "feature"]);
+    reading.finish();
+
+    // Let the reads from recreation settle. Locking writes only in the new Git directory.
+    std::thread::sleep(SETTLE + Duration::from_secs(1));
+    git.git(&["worktree", "lock", path]);
+    wait(
+        &mut reading,
+        "the restored checkout missed its lock",
+        |snapshot| {
+            snapshot
+                .directory_worktrees(&tree)
+                .is_some_and(|list| list.worktrees.iter().any(|w| w.root == tree && w.locked))
+        },
+    );
+}
+
+#[test]
+fn a_sibling_listing_rediscovers_a_checkout_missing_when_the_reader_started() {
+    let git = GitFixture::new();
+    let tree = git.0.join("linked");
+    let path = tree.to_str().unwrap();
+    git.git(&["worktree", "add", "-b", "feature", path]);
+    std::fs::remove_dir_all(&tree).unwrap();
+    let mut reading = Reading::watched(
+        [git.0.clone(), tree.clone()].into(),
+        Arc::new(DeadlineRunner),
+        git.0.join("unused-home"),
+        Arc::new(Unwatchable),
+    );
+    for workspace in &mut reading.state.inventory.workspaces {
+        workspace.pinned_directory = Some(workspace.tabs[0].panes[0].starting_directory.clone());
+    }
+    wait(
+        &mut reading,
+        "the checkout was not reported missing",
+        |snapshot| {
+            snapshot
+                .facts(&tree)
+                .is_some_and(|f| f.failure == Some(RepositoryReadError::DirectoryMissing))
+                && snapshot
+                    .directory_worktrees(&git.0)
+                    .is_some_and(|list| list.worktrees.iter().any(|w| w.root == tree && w.missing))
+        },
+    );
+
+    git.git(&["worktree", "add", "-f", path, "feature"]);
+    reading.repositories.reread([git.0.clone()].into());
+    wait(
+        &mut reading,
+        "the restored pin was never read",
+        |snapshot| {
+            snapshot
+                .facts(&tree)
+                .is_some_and(|f| f.failure.is_none() && f.worktrees.is_some())
+        },
+    );
+}
+
+#[test]
 fn a_directory_deleted_during_discovery_reads_as_missing() {
     struct DeleteDuringDiscovery {
         directory: PathBuf,

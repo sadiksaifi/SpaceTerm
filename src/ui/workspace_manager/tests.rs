@@ -11445,6 +11445,45 @@ mod workspace_repositories {
         inventory
     }
 
+    #[gpui::test]
+    fn a_removed_linked_checkout_leaves_the_sidebar_and_can_be_reopened(cx: &mut TestAppContext) {
+        use spaceterm_core::repository::RepositoryReadError;
+        use spaceterm_ui::a11y_testing::A11yTree;
+        let present = |revision| pinned_to_feature(published(revision, "main", true));
+        let removed = |revision, failure| {
+            let mut inventory = present(revision);
+            let directories = &mut inventory.repositories.as_mut().unwrap().directories;
+            directories[0].worktrees.as_mut().unwrap().worktrees.pop();
+            directories[1].failure = Some(failure);
+            inventory
+        };
+        let (harness, cx) = harness(cx, present(1));
+        let rows = |cx: &mut VisualTestContext| {
+            harness
+                .manager
+                .read_with(cx, |manager, cx| manager.sidebar_rows(cx).len())
+        };
+        harness.publish(removed(2, RepositoryReadError::Unavailable), cx);
+        assert_eq!(rows(cx), 2, "a failed Git read does not hide a Workspace");
+        harness.publish(removed(3, RepositoryReadError::DirectoryMissing), cx);
+        assert_eq!(rows(cx), 1);
+        harness.publish(present(4), cx);
+        assert_eq!(rows(cx), 2, "the checkout returned");
+        harness.publish(removed(5, RepositoryReadError::DirectoryMissing), cx);
+        assert_eq!(rows(cx), 1);
+        open_workspace_switcher(cx);
+        let tree = A11yTree::read(cx);
+        let hidden = tree
+            .with_role("ListBoxOption")
+            .into_iter()
+            .find(|item| item["aria"]["label"] == "Build")
+            .expect("missing Workspace");
+        assert_eq!(hidden["aria"]["description"], "Worktree Missing");
+        click(DETACHED_BUILD_RESULT, cx);
+        harness.publish(removed(6, RepositoryReadError::DirectoryMissing), cx);
+        assert_eq!(rows(cx), 2, "the Switcher can reopen the missing Workspace");
+    }
+
     /// A Reveal moves the view only from the Focused Pane, and only while nothing newer was
     /// selected.
     mod reveal {
