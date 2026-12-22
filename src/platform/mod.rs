@@ -125,9 +125,6 @@ pub(crate) fn core_watch_sets() -> std::sync::Arc<dyn crate::repository_status::
 }
 #[cfg(feature = "desktop")]
 mod account_launcher_files;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_file_viewer;
 #[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_file_viewer;
@@ -342,24 +339,6 @@ pub(crate) mod window_movement;
 #[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 pub(crate) use macos_composition::main;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_composition;
-#[cfg(all(target_os = "linux", not(test)))]
-#[cfg(feature = "desktop")]
-mod linux_fonts;
-#[cfg(all(target_os = "linux", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod linux_fonts;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_status_host;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_status_menu;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-pub(crate) use linux_composition::main;
 /// Runs a helper role this process was started for, returning its exit code.
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 #[cfg(feature = "desktop")]
@@ -521,60 +500,9 @@ mod macos_peer_credentials;
 mod macos_pty_host;
 
 // Linux host adapters.
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_appearance;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_application;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_application_menu;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_application_quit;
 
 #[cfg(target_os = "linux")]
 mod linux_atomic_rename;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_attention;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_clipboard;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_default_keymap;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_file_preview;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_keyboard;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_keycodes;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_keyboard_layout;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_locale;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_notification;
 
 #[cfg(target_os = "linux")]
 #[cfg_attr(
@@ -601,49 +529,6 @@ mod bounded_path;
 )]
 pub(crate) mod linux_repository_tools;
 
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_reserved_shortcuts;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_scroll;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_shortcut_text;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_window_drag;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_window_style;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_window_visibility;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_application_instance;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_desktop_events;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_session_bus;
-
-#[cfg(any(target_os = "linux", test))]
-#[cfg(feature = "desktop")]
-mod linux_ssh_executable;
-
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_clock_changes;
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_service_watch;
 #[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_service_watch;
@@ -661,9 +546,6 @@ pub(crate) fn service_watch(
     #[cfg(target_os = "linux")]
     linux_service_watch::start(directories, process, stop)
 }
-#[cfg(target_os = "linux")]
-#[cfg(feature = "desktop")]
-mod linux_updates;
 #[cfg(feature = "desktop")]
 #[cfg_attr(
     not(any(target_os = "linux", spaceterm_sparkle)),

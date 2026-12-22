@@ -1,6 +1,3 @@
-#[cfg(all(test, target_os = "linux", feature = "native-tests"))]
-#[path = "../platform/linux_adapter_tests/repository_caption.rs"]
-mod linux_adapter_tests;
 
 use super::chrome_geometry::concentric_outset;
 use super::chrome_icons::{IconRole, InteractiveIconRole};

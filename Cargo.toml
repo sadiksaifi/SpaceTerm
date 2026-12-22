@@ -39,7 +39,6 @@ desktop-tests = [
     "dep:accesskit_consumer",
     "dep:jsonschema",
     "gpui_platform_macos/test-support",
-    "dep:gpui_renderer_wgpu",
 ]
 desktop = [
     "dep:spaceterm-client",
@@ -59,9 +58,6 @@ desktop = [
     "dep:ring",
     "dep:base64",
     "dep:qrcodegen",
-    "dep:fontconfig_sys",
-    "dep:zbus",
-    "dep:roxmltree",
     "dep:block2",
     "dep:dispatch2",
     "dep:objc2",
@@ -142,10 +138,6 @@ spaceterm-core = { path = "crates/spaceterm-core", features = ["test-support", "
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify = { version = "=8.2.0", default-features = false }
-fontconfig_sys = { package = "yeslogic-fontconfig-sys", version = "=6.0.1", optional = true }
-zbus = { version = "=5.19.0", features = ["blocking-api"], optional = true }
-roxmltree = { version = "=0.21.1", optional = true }
-gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", features = ["wayland", "x11"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = { version = "=0.10.1", optional = true }
@@ -162,11 +154,6 @@ raw-window-handle = { version = "=0.6.2", optional = true }
 git = "https://github.com/sadiksaifi/gpui"
 rev = "eacf4c793ad3be8b1e378f85be47617fbccab400"
 features = ["font-kit"]
-optional = true
-
-[target.'cfg(target_os = "linux")'.dependencies.gpui_renderer_wgpu]
-git = "https://github.com/sadiksaifi/gpui"
-rev = "eacf4c793ad3be8b1e378f85be47617fbccab400"
 optional = true
 
 # Keep local feature-matrix builds compact. SpaceTerm retains line tables for its

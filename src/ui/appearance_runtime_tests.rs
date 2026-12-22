@@ -943,9 +943,6 @@ fn traffic_light_positions_should_track_density_growth_to_stay_centered(cx: &mut
 mod macos_adapter_tests {
     include!("../platform/macos_adapter_tests/appearance_runtime.rs");
 }
-#[cfg(all(test, target_os = "linux", feature = "native-tests"))]
-#[path = "../platform/linux_adapter_tests/fonts.rs"]
-mod linux_adapter_tests;
 
 /// Only a Workspace window presents the Background Image, and only while its window shows what
 /// lies behind it.
