@@ -2,8 +2,8 @@
   "sources": {
     "assets/brand/apple/SpaceTerm.icon/icon.json": "ad500cb7838de65b438e45c3af73c4045a1965b6d5021a30260e2283d6016e8a",
     "mise-tasks/lib/spaceterm_tasks/brand.py": "8be352c7a3a605ecaaa01d044cde1f34dcc61b067b2f18129093cd294f19b4fd",
-    "assets/fonts/inter/Inter-SemiBold.otf": "029868c162537553aa637ac5aed54644269146ef71f573804ccea023bdcb1a87",
-    "assets/fonts/inter/Inter-Regular.otf": "6b4a361c5380bb30eb58e004bfbe65abc033c6c7a7e35df414748b2182db4189"
+    "assets/fonts/inter/Inter-SemiBold.otf": "0a4d30778fa2dc239368d90fd854b88b27e7ede737450da72686a90eca66f02c",
+    "assets/fonts/inter/Inter-Regular.otf": "d4f2b9e148059a15f014cb0f0b8fea8cd11bfa447dd483bedf1b0adc0e2ba799"
   },
   "outputs": {
     "android/play-store-512.png": "a070491cfa822d1bc889d90cb36e0818044836dc23227c885e527c5283657ac2",

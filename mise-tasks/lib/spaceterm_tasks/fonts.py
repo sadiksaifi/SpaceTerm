@@ -1,6 +1,7 @@
-"""Rename bundled font identities while preserving every glyph and metric table.
+"""Extract the committed fonts from their pinned upstream archives.
 
-Requires fonttools; the fonts tasks provide it through spaceterm_tasks.venv.
+The terminal faces get private names while every glyph and metric table stays unchanged. That
+needs fonttools, which fonts:terminal provides through spaceterm_tasks.venv.
 """
 
 import hashlib
@@ -16,8 +17,6 @@ from spaceterm_tasks import ROOT, TaskError
 # Family, unique, full, PostScript, typographic family, compatible full, WWS family, and
 # variations PostScript name prefix records.
 RENAMED_NAME_IDS = (1, 3, 4, 6, 16, 18, 21, 25)
-# Unique and PostScript identities cannot contain family-name spaces.
-COMPACT_NAME_IDS = (3, 6, 25)
 
 
 @dataclass(frozen=True)
@@ -25,13 +24,11 @@ class FontSet:
     description: str
     archive_sha256: str
     destination: Path
-    # Maps (name ID, original value) to the private value.
-    rename: Callable[[int, str], str]
     # Reads the archive and returns {output file name: font or license bytes}.
     extract: Callable[[bytes], dict[str, bytes]]
 
 
-def rename_terminal(_name_id, value):
+def private_name(value):
     for old, new in (
         ("JetBrainsMono Nerd Font", "SpaceTerm Default"),
         ("JetBrainsMono NF", "SpaceTerm Default"),
@@ -39,10 +36,6 @@ def rename_terminal(_name_id, value):
     ):
         value = value.replace(old, new)
     return value
-
-
-def rename_ui(name_id, value):
-    return value.replace("Inter", "SpaceTermUI" if name_id in COMPACT_NAME_IDS else "SpaceTerm UI")
 
 
 def extract_terminal(source):
@@ -56,7 +49,7 @@ def extract_terminal(source):
             return file.read()
 
         return {
-            name: read(name)
+            name: private_font(read(name))
             for name in (
                 f"JetBrainsMonoNerdFont-{style}.ttf"
                 for style in ("Regular", "Bold", "Italic", "BoldItalic")
@@ -77,26 +70,24 @@ TERMINAL = FontSet(
     "the unmodified Nerd Fonts 3.5.1 JetBrainsMono.tar.xz",
     "04d5e8f903693f9dd13e16f867e994834e681eb3c72c0d337a770dcda09010cf",
     ROOT / "assets/fonts/jetbrains-mono",
-    rename_terminal,
     extract_terminal,
 )
 UI = FontSet(
     "the unmodified official Inter 4.1 Inter-4.1.zip",
     "9883fdd4a49d4fb66bd8177ba6625ef9a64aa45899767dde3d36aa425756b11e",
     ROOT / "assets/fonts/inter",
-    rename_ui,
     extract_ui,
 )
 
 
-def private_font(source, rename):
+def private_font(source):
     from fontTools.ttLib import TTFont
 
     font = TTFont(io.BytesIO(source), recalcTimestamp=False)
     original_tables = {tag: font.getTableData(tag) for tag in font.reader.keys()}
     for name in font["name"].names:
         if name.nameID in RENAMED_NAME_IDS:
-            name.string = rename(name.nameID, name.toUnicode()).encode(name.getEncoding())
+            name.string = private_name(name.toUnicode()).encode(name.getEncoding())
     output = io.BytesIO()
     font.save(output, reorderTables=False)
     result = output.getvalue()
@@ -117,14 +108,11 @@ def private_font(source, rename):
 
 
 def prepare(fonts, archive, check=False):
-    """Write, or with check verify, the committed private fonts and their checksums."""
+    """Write, or with check verify, the committed fonts and their checksums."""
     source = Path(archive).read_bytes()
     if hashlib.sha256(source).hexdigest() != fonts.archive_sha256:
         raise TaskError(f"expected {fonts.description}")
-    outputs = {
-        name: data if not name.endswith((".ttf", ".otf")) else private_font(data, fonts.rename)
-        for name, data in fonts.extract(source).items()
-    }
+    outputs = fonts.extract(source)
     outputs["SHA256SUMS"] = "".join(
         f"{hashlib.sha256(data).hexdigest()}  {name}\n" for name, data in sorted(outputs.items())
     ).encode()
@@ -137,4 +125,4 @@ def prepare(fonts, archive, check=False):
                 raise TaskError(f"committed font artifact differs: {name}")
         else:
             path.write_bytes(data)
-    print("Bundled font identities and unchanged glyph and metric tables verified.")
+    print(f"The committed fonts match {fonts.description}.")
