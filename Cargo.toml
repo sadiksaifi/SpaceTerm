@@ -19,9 +19,9 @@ default-members = [".", "crates/spaceterm-directories", "crates/spaceterm-core",
 resolver = "2"
 
 [patch.crates-io]
-accesskit = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
-accesskit_consumer = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
-accesskit_macos = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
+accesskit = { git = "https://github.com/sadiksaifi/accesskit", rev = "ef96cacbce3abb7051026c1a1a964fa822f3e598" }
+accesskit_consumer = { git = "https://github.com/sadiksaifi/accesskit", rev = "ef96cacbce3abb7051026c1a1a964fa822f3e598" }
+accesskit_macos = { git = "https://github.com/sadiksaifi/accesskit", rev = "ef96cacbce3abb7051026c1a1a964fa822f3e598" }
 
 [features]
 # Every build outside the packaging script is SpaceTerm Development and carries its developer tools.
@@ -96,8 +96,8 @@ anyhow = "1.0.100"
 async-channel = "2.5.0"
 futures-lite = { version = "=2.6.1", optional = true }
 getrandom = "=0.4.3"
-gpui = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", optional = true }
-gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", features = ["font-kit"], optional = true }
+gpui = { git = "https://github.com/sadiksaifi/gpui", rev = "7729e911314ea7490e2141cd929ab25ceefbb489", optional = true }
+gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "7729e911314ea7490e2141cd929ab25ceefbb489", features = ["font-kit"], optional = true }
 image = { version = "=0.25.10", default-features = false, optional = true }
 libghostty-vt = { path = "third_party/libghostty-vt", default-features = false, features = ["kitty-graphics", "png"] }
 libc = "=0.2.189"
@@ -146,7 +146,7 @@ raw-window-handle = { version = "=0.6.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies.gpui_platform_macos]
 git = "https://github.com/sadiksaifi/gpui"
-rev = "eacf4c793ad3be8b1e378f85be47617fbccab400"
+rev = "7729e911314ea7490e2141cd929ab25ceefbb489"
 features = ["font-kit"]
 optional = true
 
