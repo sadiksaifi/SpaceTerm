@@ -35,4 +35,4 @@ These grants are set up only on the Machine itself, through that computer's desk
 
 As [ADR 0027](0027-trust-paired-clients-equally.md) says of every action that runs only on the Machine itself, this is not a security boundary. It keeps setup where System Settings and the prompts appear.
 
-Linux has no TCC. Its SpaceTerm Core answers these requests with `unsupported`, and its desktop composes no permission rows.
+Linux has no TCC. Its SpaceTerm Core answers these requests with `unsupported`.

@@ -22,4 +22,4 @@ A new connection starts without a store. After the client claims the Pane again,
 
 Both processes retain each row's text once. They derive cell references on demand from the row identity, row revision and column. A UTF-16 index exists only for a row with non-ASCII text. Retained rows stay under 3 MiB per 10,000 rows of 80 ASCII characters in each process.
 
-[The wire types](../../crates/spaceterm-core/src/pane/accessibility.rs) own the message layout, its bounds and how a revision is split into messages.
+[The wire types](../../crates/spaceterm-protocol/src/pane/accessibility.rs) own the message layout, its bounds and how a revision is split into messages.

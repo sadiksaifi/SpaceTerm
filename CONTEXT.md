@@ -37,7 +37,7 @@ _Avoid_: Window, Terminal Session
 
 **Operating-System Window**: A native window that presents SpaceTerm.
 
-**Window Controls**: The host's close, minimize, and maximize controls for an Operating-System Window.
+**Window Controls**: The close, minimize, and zoom controls of an Operating-System Window.
 
 ## Core architecture vocabulary
 
@@ -49,7 +49,7 @@ _Avoid_: server
 **Machine**: One account's SpaceTerm Core on one computer, as a SpaceTerm Client reaches it: This Mac or This Computer over the Account-local Connection, or a paired Machine through one or more Saved Connections.
 _Avoid_: server, host
 
-**This Mac** / **This Computer**: The local Machine's name: This Mac on macOS, This Computer on Linux.
+**This Mac** / **This Computer**: The local Machine's name: This Mac on macOS, This Computer in the CLI on Linux.
 
 **Machine ID**: The pinned identity of one SpaceTerm Core, which every Saved Connection to that Machine carries.
 
@@ -215,7 +215,7 @@ _Avoid_: Hotkey, key equivalent
 **No Work Going On**: A Terminal Session whose shell owns the foreground at an empty prompt, with no other process in its terminal session and no input or output for the idle period. Anything SpaceTerm Core cannot read counts as work. This release allows the Core to restart from Ask into a nonbreaking Pending Version after every live session meets these conditions for an hour, at most once per version and boot. ADR 0065 owns the native freeze, exact process acknowledgement and thaw, unchanged CPU and shell-image checks, final Stop recheck, retained input and the three accepted limits.
 _Avoid_ in the interface: idle
 
-**Update Floor**: The oldest release version allowed to update directly to a release. Every release publishes one for SpaceTerm Core and one for the desktops.
+**Update Floor**: The oldest release version allowed to update directly to a release. Every release publishes one for SpaceTerm Core and one for the desktop.
 
 **Stepping Stone**: A release that an updater installs because it is the Update Floor of a newer release.
 
@@ -303,8 +303,6 @@ _Avoid_: local echo, speculative echo
 **File Preview**: A host preview of a local file.
 
 **Paste Payload**: Text waiting for insertion until accepted or cancelled.
-
-**Paste Selection**: The Linux operation inserting PRIMARY Selection as a Paste Payload.
 
 **Paste Confirmation**: Authorization for one unsafe Paste Payload.
 

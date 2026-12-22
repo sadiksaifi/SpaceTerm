@@ -1,6 +1,6 @@
 # SpaceTerm
 
-A native desktop terminal multiplexer for macOS and Linux, coming soon for Windows.
+A native terminal multiplexer for macOS. SpaceTerm Core and the `spaceterm` CLI also run on Linux, and the app connects to those Machines.
 
 ## Sources of truth
 
@@ -31,7 +31,7 @@ A native desktop terminal multiplexer for macOS and Linux, coming soon for Windo
 - Run scoped tests, then required acceptance checks; reuse evidence only while relevant code, artifacts, configuration and environment still match.
 - Before any user-requested commit, push, or PR merge into main, disclose any known pre-existing test or check failures unrelated to your changes.
 - For SpaceTerm Core setup on This Mac or This Computer, follow [the local workflow](docs/local-server.md).
-- For Linux native verification/work, check `fleet` for `ssh`/`remora` for `penguin` linux machine.
+- Verify SpaceTerm Core and the CLI on Linux over SSH to `penguin`, through its `fleet` alias.
 - On either host in the fleet, repositories are located under `~/Projects/spaceterm/`. Clone missing repositories with the following local directory, remote repository, and primary branch mappings:
 
 | Local directory     | GitHub repository      | Primary branch |

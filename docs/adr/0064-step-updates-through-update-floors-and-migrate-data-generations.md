@@ -1,20 +1,20 @@
 # Step updates through Update Floors and migrate data by Data Generation
 
-SpaceTerm Core with its CLI, the macOS desktop and the Linux desktop each update themselves from a remote. A person may skip many releases. Every release therefore names the oldest version allowed to update to it directly, and each updater reaches a newer release through the releases it requires. When a release changes a retained on-disk format, it migrates the person's data. Reset is the last resort. A migration step stays in the code only until the floor of a release passes it.
+SpaceTerm Core with its CLI and the desktop each update themselves from a remote. A person may skip many releases. Every release therefore names the oldest version allowed to update to it directly, and each updater reaches a newer release through the releases it requires. When a release changes a retained on-disk format, it migrates the person's data. Reset is the last resort. A migration step stays in the code only until the floor of a release passes it.
 
 ## Update Floor
 
-Every release publishes one Update Floor per product: one for SpaceTerm Core with its CLI, one for the desktops. The floor is a release version at or below the release's own version. The first release with this system, 0.11.0, is its own floor.
+Every release publishes one Update Floor per product: one for SpaceTerm Core with its CLI, one for the desktop. The floor is a release version at or below the release's own version. The first release with this system, 0.11.0, is its own floor.
 
-- The Core feeds and the Linux desktop feed carry it as `floor`. The feed schema lives in [feed.rs](../../crates/spaceterm-core/src/update/feed.rs), and [the feed module](../../mise-tasks/lib/spaceterm_tasks/release_feed.py) writes it.
+- The Core feeds carry it as `floor`. The feed schema lives in [feed.rs](../../crates/spaceterm-core/src/update/feed.rs), and [the feed module](../../mise-tasks/lib/spaceterm_tasks/release_feed.py) writes it.
 - A Core archive's `build.json` carries the Core floor as `floor`, so desktop pushes, local archives and `install.sh` see it without a feed. A Development or Preflight build names a commit and has no order, so its `floor` is null and no floor applies to it.
-- The macOS appcast carries the desktop floor as `sparkle:minimumUpdateVersion` on the release's item. The release's item is followed by every item of the floor release's own signed appcast, so the appcast holds one item per step back to the first release. Sparkle installs the newest item whose floor the installed version meets. [The release module](../../mise-tasks/lib/spaceterm_tasks/release.py) writes and verifies that chain.
+- The Sparkle appcast carries the desktop floor as `sparkle:minimumUpdateVersion` on the release's item. The release's item is followed by every item of the floor release's own signed appcast, so the appcast holds one item per step back to the first release. Sparkle installs the newest item whose floor the installed version meets. [The release module](../../mise-tasks/lib/spaceterm_tasks/release.py) writes and verifies that chain.
 
 No catalog or server serves the chain. Every release already uploads its own feeds and appcast, so `download/v<floor>/` reaches the floor release's. A GitHub release is never deleted, because the chain downloads from old releases.
 
 ## Updaters follow the floor
 
-The Core and the Linux desktop fetch the latest feed as before. While the running version is below that release's floor, they fetch the floor release's feed from `download/v<floor>/` and repeat. They install the first release whose floor the running version meets. A release installed this way is a Stepping Stone. After restarting into a Stepping Stone, the updater checks again at once instead of waiting for its next scheduled check.
+The Core fetches the latest feed. While the running version is below that release's floor, it fetches the floor release's feed from `download/v<floor>/` and repeats. It installs the first release whose floor the running version meets. Sparkle follows the chain in the appcast. A release installed this way is a Stepping Stone. After restarting into a Stepping Stone, the updater checks again at once instead of waiting for its next scheduled check.
 
 Every source refuses a candidate whose floor is above the running version: the feed, a desktop push, `spaceterm update --archive`, the `build.json` check after an upload, and `install.sh`, which names the floor version. [ordering.rs](../../crates/spaceterm-core/src/update/ordering.rs) owns the refusal for the Core, beside the version order of [ADR 0040](0040-install-core-versions-from-the-feed-a-push-or-a-local-archive.md). A desktop offers no push to a Core below the embedded build's floor. It offers that Core's own feed update instead, and the CLI reports the floor version an offline Machine needs as `details.floor`. A restart into a Stepping Stone is silent only under the rule of [ADR 0034](0034-confirm-server-update-restarts-and-explain-incompatibility.md).
 
@@ -41,7 +41,7 @@ The order is: migrate, then stay on the previous version, then reset. Data below
 
 ## Computing the floor
 
-The release computes each product's floor with no manual step: the oldest published release, not withdrawn, whose `current` generation in every root of that product is at least the root's `oldest` today. Core uses Core data and CLI state, and the desktops use desktop config and desktop state. A release is published when GitHub lists it as a published, non-draft release. A tag alone does not count, so a release that failed before publication is never a floor. A release before 0.10.0 is not eligible, even when it declares `generations.rs`. A release whose roots no eligible release reaches is refused, because no update could reach it. [The floor module](../../mise-tasks/lib/spaceterm_tasks/release_floor.py) lists the published releases with the GitHub CLI and reads their declarations with `git show v<release>:<file>`.
+The release computes each product's floor with no manual step: the oldest published release, not withdrawn, whose `current` generation in every root of that product is at least the root's `oldest` today. Core uses Core data and CLI state, and the desktop uses desktop config and desktop state. A release is published when GitHub lists it as a published, non-draft release. A tag alone does not count, so a release that failed before publication is never a floor. A release before 0.10.0 is not eligible, even when it declares `generations.rs`. A release whose roots no eligible release reaches is refused, because no update could reach it. [The floor module](../../mise-tasks/lib/spaceterm_tasks/release_floor.py) lists the published releases with the GitHub CLI and reads their declarations with `git show v<release>:<file>`.
 
 A broken Stepping Stone is replaced in two steps. First, publish a patch release on its line at the same Data Generations, such as 1.1.1 for a broken 1.1.0. Then list the broken release in [the withdrawn release list](../../packaging/withdrawn-releases.toml). The floor computation skips a withdrawn release, so the next floor is the repair. An ordinary patch release changes no floor, so updates gain no step. A withdrawn release stays published, because people still run it and its feed still leads them on, and it still counts as the previous release below.
 
@@ -52,7 +52,7 @@ To retire old steps, delete them and their fixtures and raise `oldest`. The next
 - No root's `oldest` or `current` decreases against the previous published release.
 - Every generation from `oldest` to `current` has a fixture under `fixtures/migrations/<root>/gen-<N>/`, and every fixture migrates and parses with the strict readers.
 - The floor release's Core, with Workspace organization and a pairing, installs the release's Core archive, restarts into it and still answers `status`, `list` and the pairing. A release that is its own floor installs its Core archive fresh instead, and that Core answers `status` and `list` at the release's version.
-- The macOS updater test installs from below a floor and lands on the Stepping Stone.
+- The updater test installs from below a floor and lands on the Stepping Stone.
 
 The feed format freezes at the first release. A field added later needs a new feed file name.
 

@@ -10,4 +10,4 @@ Workspace Inventory reports the Machine's last observation of each Pane's foregr
 
 At admission, Core also checks for unanswered input and native processes that the close would end. This includes running, suspended, and disowned work in the terminal session. Core can skip confirmation for a verified helper launched exclusively from the owning zsh's automatic prompt hooks.
 
-Closing the last Pane closes its Tab. Closing the final Tab removes its Workspace and uses Workspace-level confirmation. The client activates another attached Workspace when one exists; otherwise it closes the Workspace Window and remains available in its menu bar or status area. Explicit Detach preserves Core-owned work and may leave an empty attachment view.
+Closing the last Pane closes its Tab. Closing the final Tab removes its Workspace and uses Workspace-level confirmation. The client activates another attached Workspace when one exists; otherwise it closes the Workspace Window and remains available in the menu bar. Explicit Detach preserves Core-owned work and may leave an empty attachment view.

@@ -8,9 +8,9 @@ Installed Preflight and Release desktop launch connects to the account-local Spa
 
 Run `mise run development` to build and start the client and a foreground Development SpaceTerm Core from the current source, including uncommitted edits. This workflow needs no production signing credentials, signed SpaceTerm Core package, prior SpaceTerm Core installation or service registration. It uses the current protocol and Core-owned Workspaces. [ADR 0030](adr/0030-start-servers-at-boot-independently-of-clients.md) owns this lifetime exception.
 
-The command owns the run through a private connection to the client and an input pipe to its foreground SpaceTerm Core; it does not recover process ownership from saved PIDs. Ctrl+C, termination or complete client exit ends its client, SpaceTerm Core and Terminal Sessions and removes its runtime resources. Closing client windows leaves the run available in the status area. Development Settings and Workspace organization remain for the next run; retained Panes start fresh shells under [ADR 0043](adr/0043-start-restored-shells-on-first-use.md). A conflicting SpaceTerm Core remains untouched. End its owning run or explicitly manage its installed service before retrying; never delete a socket or signal a saved PID to bypass ownership checks.
+The command owns the run through a private connection to the client and an input pipe to its foreground SpaceTerm Core; it does not recover process ownership from saved PIDs. Ctrl+C, termination or complete client exit ends its client, SpaceTerm Core and Terminal Sessions and removes its runtime resources. Closing client windows leaves the run available in the menu bar. Development Settings and Workspace organization remain for the next run; retained Panes start fresh shells under [ADR 0043](adr/0043-start-restored-shells-on-first-use.md). A conflicting SpaceTerm Core remains untouched. End its owning run or explicitly manage its installed service before retrying; never delete a socket or signal a saved PID to bypass ownership checks.
 
-Installed Preflight exercises the persistent service lifecycle. `mise run preflight:install:macos` or `mise run preflight:install:linux` builds, verifies and installs it without production signing credentials. Preflight SpaceTerm Core packages use separate nonproduction trust; Release rejects those signatures. Production release trust and service policy remain separate from the foreground Development workflow.
+Installed Preflight exercises the persistent service lifecycle. `mise run preflight:install:macos` builds, verifies and installs it without production signing credentials. Preflight SpaceTerm Core packages use separate nonproduction trust; Release rejects those signatures. Production release trust and service policy remain separate from the foreground Development workflow.
 
 ## Controls without the desktop
 
@@ -76,7 +76,7 @@ With all interfaces, add the Machine once per route, for example once by its LAN
 
 ## Install SpaceTerm Core
 
-The desktop executable is `spaceterm-desktop` on Linux. SpaceTerm Core's `spaceterm` executable runs its account service and controls it. A SpaceTerm Core installation needs no desktop, graphics driver or credential store to run its local commands.
+SpaceTerm Core's `spaceterm` executable runs its account service and controls it. A SpaceTerm Core installation needs no desktop, graphics driver or credential store to run its local commands.
 
 On Linux:
 
@@ -85,7 +85,7 @@ curl -fsSL https://github.com/sadiksaifi/SpaceTerm/releases/latest/download/inst
 spaceterm setup --network off
 ```
 
-The installer installs the Release build of SpaceTerm Core beside any version already installed and creates `~/.local/bin/spaceterm`. It does not register or start a service. `--desktop` also installs the desktop app. [The installer](../packaging/install.sh) lists its options and owns its verification. On a Mac, install the desktop app from its disk image or Homebrew cask; there is no macOS installer script. On a computer with the desktop, Settings > Machines > Command Line Tool creates the same launcher, also for Preflight and Development. [ADR 0054](adr/0054-use-one-headless-executable.md) owns launcher selection and replacement.
+The installer installs the Release build of SpaceTerm Core beside any version already installed and creates `~/.local/bin/spaceterm`. It does not register or start a service. [The installer](../packaging/install.sh) lists its options and owns its verification. On a Mac, install the desktop app from its disk image or Homebrew cask. Settings > Machines > Command Line Tool creates the same launcher, also for Preflight and Development. [ADR 0054](adr/0054-use-one-headless-executable.md) owns launcher selection and replacement.
 
 ```sh
 spaceterm uninstall
@@ -96,7 +96,7 @@ Uninstall previews any Terminal Sessions it would end and changes nothing until 
 
 ## Cross-target artifact catalogs
 
-Standard Development and Preflight commands prepare signed SpaceTerm Core packages for both supported targets from the current working tree, including uncommitted edits. macOS builds natively on a Mac so the CLI can use Security.framework. Cargo and Zig cross-build Linux locally. A Linux host needs `SPACETERM_CLI_ARTIFACTS` pointing at a Mac-built catalog. Its macOS artifact must carry the same signed source digest as the Linux checkout. The pinned tools and Rust targets live in [.mise.toml](../.mise.toml) and [rust-toolchain.toml](../rust-toolchain.toml).
+Standard Development and Preflight commands prepare signed SpaceTerm Core packages for both supported targets from the current working tree, including uncommitted edits. macOS builds natively on a Mac so the CLI can use Security.framework. Cargo and Zig cross-build Linux locally. The pinned tools and Rust targets live in [.mise.toml](../.mise.toml) and [rust-toolchain.toml](../rust-toolchain.toml).
 
 Catalog preparation refuses source changes during preparation and keeps separate Cargo outputs under `$CARGO_TARGET_DIR/core`, or `target/core` when no target directory is set. `mise run core:catalog --help` describes standalone preparation. Matching-host packages receive native executable, signature and PTY checks. Foreign packages receive signature, static target, dependency and resource checks; acceptance also requires native verification on their own targets. Release packaging retains native production signing.
 
