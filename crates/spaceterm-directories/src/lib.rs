@@ -96,7 +96,7 @@ impl AppDirectories {
             app_name,
             &environment,
             os_temporary_directory,
-            &temporary_runtime_name(app_name),
+            temporary_runtime_name(app_name),
         )
     }
 
@@ -231,26 +231,16 @@ fn absolute_environment_path(value: Option<&OsStr>) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-/// The runtime directory name inside the temporary root. macOS temporary roots are already
-/// per-user. Linux `/tmp` is shared, so an effective UID suffix separates account namespaces.
-/// Ownership and permissions are checked when creating or opening the runtime directory.
-#[cfg(target_os = "macos")]
-fn temporary_runtime_name(app_name: &str) -> String {
-    // Native socket paths include this root and the account's temporary directory.
+/// The runtime directory name inside the account's temporary directory. Native socket paths
+/// include both, so SpaceTerm's own names are short. Ownership and permissions are checked when
+/// creating or opening the runtime directory.
+fn temporary_runtime_name(app_name: &str) -> &str {
     match app_name {
         "spaceterm" => "st",
         "spaceterm-preflight" => "st-p",
         "spaceterm-development" => "st-d",
         other => other,
     }
-    .to_owned()
-}
-
-#[cfg(target_os = "linux")]
-fn temporary_runtime_name(app_name: &str) -> String {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let user = unsafe { libc::geteuid() };
-    format!("{app_name}-{user}")
 }
 
 fn os_temporary_directory() -> Option<PathBuf> {
@@ -456,7 +446,7 @@ mod tests {
                 fallback_consulted.set(true);
                 None
             },
-            &runtime_name,
+            runtime_name,
         )
         .unwrap();
 
@@ -489,28 +479,6 @@ mod tests {
             AppDirectories::resolve_xdg_for_host(APP_DIR_NAME, &environment, || None, APP_DIR_NAME)
                 .unwrap();
         assert_eq!(directories.runtime, None);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_temporary_runtime_should_be_private_to_the_effective_user() {
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let user = unsafe { libc::geteuid() };
-        assert_eq!(
-            temporary_runtime_name(APP_DIR_NAME),
-            format!("{APP_DIR_NAME}-{user}")
-        );
-        let directories = AppDirectories::resolve_xdg_for_host(
-            APP_DIR_NAME,
-            &environment(),
-            || Some(PathBuf::from("/tmp")),
-            &temporary_runtime_name(APP_DIR_NAME),
-        )
-        .unwrap();
-        let expected = std::fs::canonicalize("/tmp")
-            .unwrap()
-            .join(format!("{APP_DIR_NAME}-{user}"));
-        assert_eq!(directories.runtime.as_deref(), Some(expected.as_path()));
     }
 
     #[test]

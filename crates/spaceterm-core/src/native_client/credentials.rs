@@ -105,11 +105,25 @@ fn private_files(identity: &str) -> Result<Arc<dyn CredentialStore>, CredentialE
     ) {
         return Err(CredentialError::Unavailable);
     }
-    let directories = spaceterm_directories::AppDirectories::resolve(identity)
-        .map_err(|_| CredentialError::Unavailable)?;
-    Ok(Arc::new(file::PrivateFiles(
-        directories.data.join("cli-credentials"),
-    )))
+    let directory = private_directory(
+        &spaceterm_directories::AppDirectoryEnvironment::capture(),
+        identity,
+    )
+    .ok_or(CredentialError::Unavailable)?;
+    Ok(Arc::new(file::PrivateFiles(directory)))
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn private_directory(
+    environment: &spaceterm_directories::AppDirectoryEnvironment,
+    identity: &str,
+) -> Option<std::path::PathBuf> {
+    Some(
+        environment
+            .data_home()?
+            .join(identity)
+            .join("cli-credentials"),
+    )
 }
 
 #[cfg(any(target_os = "linux", test))]

@@ -235,3 +235,44 @@ fn refuses_nonregular_entries_without_blocking_or_deleting_them() {
     );
     assert!(path.exists());
 }
+
+#[test]
+fn private_files_live_in_the_identitys_data_directory() {
+    let environment = |data_home: Option<&str>| spaceterm_directories::AppDirectoryEnvironment {
+        home: Some("/home/owner".into()),
+        xdg_data_home: data_home.map(Into::into),
+        ..Default::default()
+    };
+    for (identity, data_home, expected) in [
+        (
+            "spaceterm",
+            None,
+            "/home/owner/.local/share/spaceterm/cli-credentials",
+        ),
+        (
+            "spaceterm-preflight",
+            Some(""),
+            "/home/owner/.local/share/spaceterm-preflight/cli-credentials",
+        ),
+        (
+            "spaceterm-development",
+            Some("relative"),
+            "/home/owner/.local/share/spaceterm-development/cli-credentials",
+        ),
+        (
+            "spaceterm",
+            Some("/data/../xdg"),
+            "/data/../xdg/spaceterm/cli-credentials",
+        ),
+    ] {
+        let environment = environment(data_home);
+        assert_eq!(
+            super::super::private_directory(&environment, identity),
+            Some(expected.into())
+        );
+    }
+    assert_eq!(
+        super::super::private_directory(&Default::default(), "spaceterm"),
+        None
+    );
+}
