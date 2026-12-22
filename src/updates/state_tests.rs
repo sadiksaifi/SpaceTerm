@@ -175,9 +175,6 @@ pub(crate) fn app_states() -> Vec<(UpdateState, Option<&'static str>, bool, bool
         UpdateState::Failed {
             error: UpdateError::ReadOnly,
         },
-        UpdateState::Failed {
-            error: UpdateError::SystemTooOld,
-        },
     ] {
         states.push((state, Some("0.11.5"), false, false, false));
     }
@@ -814,45 +811,6 @@ fn restart_core_has_an_ellipsis_only_when_a_confirmation_follows() {
         }
     });
     assert_eq!(seen, [true, true], "both kinds of restart are generated");
-}
-
-/// A flat menu lists Machine actions away from their rows, so each one names SpaceTerm Core and
-/// its Machine, never the computer alone.
-#[test]
-fn every_flat_menu_action_names_spaceterm_core_and_its_machine() {
-    use crate::status_menu::model::{FlatRow, Menu};
-    scenes(|view, fleet| {
-        let menu = Menu::new(view, fleet);
-        for machine in &menu.machines {
-            for item in &machine.items {
-                let title = menu
-                    .flat()
-                    .into_iter()
-                    .find_map(|row| match row {
-                        FlatRow::Action { title, command } if command == item.command => {
-                            Some(title)
-                        }
-                        _ => None,
-                    })
-                    .expect("every Machine action is in the flat menu");
-                assert!(
-                    title.contains("SpaceTerm Core") && title.contains(machine.name.as_ref()),
-                    "{title}"
-                );
-                if let crate::status_menu::model::Command::Update(Command::Machine(
-                    _,
-                    MachineAction::CheckAgain,
-                )) = item.command
-                {
-                    assert_eq!(
-                        title,
-                        format!("Check for SpaceTerm Core Updates on {}", machine.name),
-                        "it says what it checks, as its failure alert does"
-                    );
-                }
-            }
-        }
-    });
 }
 
 /// L1: presence, emphasis and cadence follow the stage only, and no label or row status

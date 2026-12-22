@@ -1827,11 +1827,7 @@ fn validate_discovery(discovery: &AccountDiscovery) -> Result<(), SetupFailure> 
     Ok(())
 }
 
-#[cfg(all(
-    test,
-    any(target_os = "macos", target_os = "linux"),
-    feature = "native-tests"
-))]
+#[cfg(all(test, feature = "native-tests"))]
 #[path = "../platform/unix_adapter_tests/core_setup.rs"]
 mod unix_adapter_tests;
 

@@ -8,24 +8,10 @@
 pub(crate) enum ApplicationQuitRequest {
     /// The person asked to quit, such as from the Dock. Close windows when the status item
     /// remains available; otherwise confirm exiting the client.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "Linux commands invoke dismissal directly; only macOS reports Dock requests"
-        )
-    )]
     Dismissal,
     /// The client chose to exit, such as from its status item or an installed update.
     Exit,
     /// The operating system is logging out, restarting, or shutting down. Never prompt.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "Linux session shutdown terminates the process outside application Quit"
-        )
-    )]
     SessionEnd,
     /// A termination signal: the person or the system ends the process, such as `brew
     /// uninstall`. Never prompt; save and quit.
@@ -198,10 +184,6 @@ const QUIT_APPLICATION_EVENT: u32 = u32::from_be_bytes(*b"quit");
 /// Quit, and from Sparkle when an approved update relaunches the client. One with a reason means
 /// the session is logging out, restarting, or shutting down. A termination outside any Apple
 /// Event comes from the client itself, such as Command-Q or a confirmed quit.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "only macOS reports Apple Events")
-)]
 pub(crate) fn quit_request(event: Option<(u32, u32, bool)>) -> ApplicationQuitRequest {
     match event {
         Some((CORE_EVENT_CLASS, QUIT_APPLICATION_EVENT, false)) => {

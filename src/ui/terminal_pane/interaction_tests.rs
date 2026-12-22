@@ -10,9 +10,11 @@ fn accepted_pending_pane_starts_its_presentation_at_unchanged_bounds(cx: &mut Te
         TerminalPane::with_adapters(
             pending,
             crate::terminal::testing::test_terminal_key_input_adapter(),
-            &crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory,
+            &crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory,
             crate::terminal::native_services::testing::adapters(),
-            PaneLifecycleDependencies::testing(), window, cx,
+            PaneLifecycleDependencies::testing(),
+            window,
+            cx,
         )
     });
     cx.update(|window, cx| {

@@ -3,7 +3,7 @@ use gpui::SharedString;
 use spaceterm_core::protocol::capability::Unavailable;
 use spaceterm_core::update::facts::{CheckFailure, StartFailure};
 
-use super::{Platform, list_and, this_ends};
+use super::{list_and, this_ends};
 use crate::updates::UpdateError;
 use crate::updates::confirm::{Explanation, Previewed};
 use crate::updates::machines::{
@@ -117,7 +117,6 @@ pub(crate) fn app_failure(app: &AppRow) -> Option<Explanation> {
         AppStage::DownloadFailed { version, error, .. } => Explanation {
             title: format!("Couldn\u{2019}t Download {}", release(version)).into(),
             message: match error {
-                UpdateError::DiskFull => "Free some disk space, then try again.",
                 UpdateError::Verification => {
                     "The download didn\u{2019}t pass verification. Try again."
                 }
@@ -132,8 +131,8 @@ pub(crate) fn app_failure(app: &AppRow) -> Option<Explanation> {
             relaunch_failure(version.as_deref(), *error == UpdateError::SettingsUnsaved)
         }
         AppStage::CantReplace => Explanation {
-            title: cant_replace_title(Platform::HOST).into(),
-            message: cant_replace_message(Platform::HOST).into(),
+            title: CANT_REPLACE_TITLE.into(),
+            message: CANT_REPLACE_MESSAGE.into(),
             then: None,
             proceed: None,
             dismiss,
@@ -161,20 +160,10 @@ pub(crate) fn relaunch_failure(version: Option<&str>, unsaved: bool) -> Explanat
 }
 
 /// D8's title.
-pub(crate) fn cant_replace_title(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Mac => "Move SpaceTerm to Applications to Update",
-        Platform::Linux => "Reinstall SpaceTerm to Update",
-    }
-}
+pub(crate) const CANT_REPLACE_TITLE: &str = "Move SpaceTerm to Applications to Update";
 
 /// D8's body.
-pub(crate) fn cant_replace_message(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Mac => "SpaceTerm can\u{2019}t replace itself where it is.",
-        Platform::Linux => "Run the SpaceTerm install script to update.",
-    }
-}
+pub(crate) const CANT_REPLACE_MESSAGE: &str = "SpaceTerm can\u{2019}t replace itself where it is.";
 
 /// The alert `Update Failed` opens for a Machine's failure: D3a to D3f.
 pub(crate) fn machine_failure(row: &MachineRow) -> Option<Explanation> {

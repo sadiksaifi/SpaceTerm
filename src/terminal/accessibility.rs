@@ -275,7 +275,7 @@ impl AccessibilityNotification {
 pub(crate) struct AccessibilityNotifications(u8);
 
 #[cfg_attr(
-    any(not(target_os = "macos"), not(feature = "desktop")),
+    not(feature = "desktop"),
     allow(
         dead_code,
         reason = "only a native accessibility Adapter posts notifications"
@@ -695,13 +695,6 @@ impl AccessibilityRowBlock {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native accessibility Adapter materializes document text"
-    )
-)]
 #[derive(Debug)]
 struct AccessibilityDocument {
     topology: Arc<[AccessibilityRowId]>,
@@ -855,13 +848,6 @@ impl AccessibilityDocument {
         Some(text)
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter materializes document text"
-        )
-    )]
     fn text(&self) -> &str {
         self.materialized
             .get_or_init(|| self.text_for_range(0..self.len_utf16).unwrap_or_default())
@@ -1305,13 +1291,6 @@ impl TerminalAccessibilityModel {
         self.data.selection_refs
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter answers text queries"
-        )
-    )]
     pub fn text(&self) -> &str {
         self.data.document.text()
     }
@@ -1352,13 +1331,6 @@ impl TerminalAccessibilityModel {
         self.data.document.row_for_id(id).map(|(line, _)| line)
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter answers text queries"
-        )
-    )]
     pub fn range_for_index(&self, index: usize) -> Option<Range<usize>> {
         if index >= self.len_utf16() {
             return None;
@@ -1517,13 +1489,6 @@ impl TerminalAccessibilityModel {
             .map(|cell| row_start + cell.utf16.start)
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter answers text queries"
-        )
-    )]
     pub fn range_for_point(
         &self,
         x: f32,

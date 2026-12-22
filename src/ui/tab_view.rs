@@ -984,13 +984,6 @@ impl TabView {
         terminal.update(cx, |terminal, cx| terminal.focus(window, cx));
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_status(
         &mut self,
         workspace_id: WorkspaceId,
@@ -1016,13 +1009,6 @@ impl TabView {
         })
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_target(
         &self,
         origin: NativeServiceOrigin,
@@ -3257,7 +3243,6 @@ impl TabView {
         &mut self,
         core: spaceterm_core::hierarchy::Id,
         prepared: crate::terminal::native_services::PreparedFilePreview,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(terminal) = self
@@ -3269,7 +3254,7 @@ impl TabView {
             return false;
         };
         terminal.update(cx, |terminal, cx| {
-            terminal.preview_prepared_local_file(prepared, window, cx)
+            terminal.preview_prepared_local_file(prepared, cx)
         })
     }
 
@@ -7546,7 +7531,7 @@ mod tests {
         );
         let construction = PaneConstruction::new(
             Rc::new(crate::terminal::GpuiTerminalKeyInputAdapterFactory::default()),
-            Rc::new(crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory),
+            Rc::new(crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory),
             crate::terminal::native_services::testing::adapters(),
             crate::ui::pane_lifecycle::PaneLifecycleDependencies::testing(),
         );

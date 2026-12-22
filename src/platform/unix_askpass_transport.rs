@@ -3,9 +3,6 @@
 use super::app_paths::{
     ASKPASS_RUNTIME_OWNER_KIND, ASKPASS_RUNTIME_SOCKET_NAME, AppPaths, RuntimeOwner,
 };
-#[cfg(target_os = "linux")]
-use super::linux_peer_credentials as peer_credentials;
-#[cfg(target_os = "macos")]
 use super::macos_peer_credentials as peer_credentials;
 use crate::ssh::askpass::{
     AskPassHelperConnector, AskPassLocalAccept, AskPassLocalIpc, AskPassLocalListener,

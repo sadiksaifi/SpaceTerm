@@ -6,27 +6,18 @@ use gpui::{App, ClipboardItem};
 use super::NativeServiceAdapters;
 use super::clipboard::{
     ClipboardError, ClipboardRead, FileClipboard, SelectionClipboard, TextClipboard,
-    TextClipboardTarget,
 };
 use super::file_preview::{FilePreviewError, FilePreviewFactory, FilePreviewPanel};
 use crate::terminal::SelectionCopy;
 
 struct TestTextClipboard;
 impl TextClipboard for TestTextClipboard {
-    fn resolve(&self, _: super::osc52::Osc52Target) -> TextClipboardTarget {
-        TextClipboardTarget::Clipboard
-    }
-    fn read(&self, _: TextClipboardTarget, cx: &mut App) -> ClipboardRead<Option<String>> {
+    fn read(&self, cx: &mut App) -> ClipboardRead<Option<String>> {
         Box::pin(std::future::ready(Ok(cx
             .read_from_clipboard()
             .and_then(|item| item.text()))))
     }
-    fn write(
-        &self,
-        _: TextClipboardTarget,
-        text: &str,
-        cx: &mut App,
-    ) -> Result<(), ClipboardError> {
+    fn write(&self, text: &str, cx: &mut App) -> Result<(), ClipboardError> {
         cx.write_to_clipboard(ClipboardItem::new_string(text.to_owned()));
         Ok(())
     }
@@ -63,7 +54,6 @@ impl FilePreviewFactory for UnavailablePreview {
 pub(crate) fn adapters() -> NativeServiceAdapters {
     NativeServiceAdapters {
         text_clipboard: Rc::new(TestTextClipboard),
-        primary_selection: None,
         selection_clipboard: Rc::new(TestSelectionClipboard),
         file_insertion:
             crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),

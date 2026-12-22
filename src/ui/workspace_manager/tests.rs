@@ -1755,7 +1755,7 @@ fn native_application_quit_should_not_compete_with_an_in_app_close_confirmation(
 }
 
 #[gpui::test]
-fn command_q_without_a_status_area_confirms_actual_exit(cx: &mut TestAppContext) {
+fn command_q_confirms_actual_exit(cx: &mut TestAppContext) {
     let (_, records, application_quit, cx) = workspace_manager_with_application_actions(cx);
     redraw(cx);
     cx.simulate_keystrokes("cmd-q");
@@ -1764,8 +1764,10 @@ fn command_q_without_a_status_area_confirms_actual_exit(cx: &mut TestAppContext)
     let (title, detail) = cx.pending_prompt().expect("actual exit always asks");
     assert_eq!(title, format!("Quit {name}?"));
     assert_eq!(
-        detail, "Your Terminal Sessions keep running, so everything is where you left it.",
-        "with no status area, the quit prompt names only what keeps running"
+        detail,
+        format!(
+            "{name} leaves the menu bar. Your Terminal Sessions keep running, so everything is where you left it."
+        )
     );
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
@@ -3574,42 +3576,6 @@ fn top_workspace_chooser_should_remain_available_with_the_sidebar_collapsed(
         .debug_bounds("combo-box-panel")
         .expect("Workspace chooser popup");
     assert_eq!(panel.top(), chooser.bottom() + px(4.0));
-}
-
-#[gpui::test]
-fn the_sidebar_offers_application_commands_when_the_desktop_has_no_menu_bar(
-    cx: &mut TestAppContext,
-) {
-    use crate::desktop_profile::{DesktopPresentation, HostFeature, testing_presentation};
-
-    let (_, _, cx) = workspace_manager(cx);
-    assert!(cx.debug_bounds("application-menu").is_none());
-    cx.update(|window, cx| {
-        cx.set_global(
-            testing_presentation(cx).without_features(&[HostFeature::ApplicationMenuBar]),
-        );
-        window.refresh();
-    });
-    cx.run_until_parked();
-    click("application-menu", cx);
-    for selector in [
-        "application-menu-command-palette",
-        "application-menu-add-server",
-        "application-menu-keyboard-shortcuts",
-        "application-menu-about",
-    ] {
-        assert!(
-            cx.debug_bounds(selector).is_some(),
-            "{selector} must remain reachable"
-        );
-    }
-    cx.simulate_keystrokes("escape");
-    cx.update(|window, cx| {
-        cx.set_global::<DesktopPresentation>(testing_presentation(cx));
-        window.refresh();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("application-menu").is_none());
 }
 
 #[gpui::test]
@@ -5756,11 +5722,7 @@ fn activating_another_workspace_should_cancel_the_previous_inline_rename(cx: &mu
     );
 }
 
-#[cfg(all(
-    test,
-    any(target_os = "macos", target_os = "linux"),
-    feature = "native-tests"
-))]
+#[cfg(all(test, feature = "native-tests"))]
 mod unix_adapter_tests {
     include!("../../platform/unix_adapter_tests/workspace_manager.rs");
 }
@@ -6947,7 +6909,7 @@ fn workspace_manager_with_terminal_nodes(
     TestTerminalSessionRecords,
     &mut VisualTestContext,
 ) {
-    use crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory;
+    use crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory;
 
     cx.update(crate::ui::init)
         .expect("UI initialization should succeed");
@@ -6959,7 +6921,7 @@ fn workspace_manager_with_terminal_nodes(
             session_factory,
             std::env::temp_dir(),
             WorkspaceManagerAdapters {
-                accessibility: Rc::new(AccessKitTerminalAccessibilityAdapterFactory),
+                accessibility: Rc::new(TreeAccessibilityFactory),
                 ..workspace_adapters()
             },
             SidebarState::Expanded,
@@ -7074,12 +7036,10 @@ fn pane_split_accessibility_scopes_contents_to_its_two_sides(cx: &mut TestAppCon
                     .iter()
                     .map(|node| node["aria"]["role"].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                [
-                    "Group", "Group", "Terminal", "Splitter", "Group", "Group", "Terminal"
-                ],
+                ["Group", "Terminal", "Splitter", "Group", "Terminal"],
                 "{shortcut}, hidden sidebar: {hidden_sidebar}"
             );
-            for caption in [children[0], children[4]] {
+            for caption in [children[0], children[3]] {
                 assert!(
                     caption["aria"]["label"]
                         .as_str()
@@ -7087,7 +7047,8 @@ fn pane_split_accessibility_scopes_contents_to_its_two_sides(cx: &mut TestAppCon
                         .starts_with("Pane Caption, ")
                 );
             }
-            for context in [children[1], children[5]] {
+            for pane in [children[1], children[4]] {
+                let context = platform_children(&tree, pane)[0];
                 assert_eq!(context["aria"]["label"], "Context actions");
             }
         }
@@ -7156,18 +7117,13 @@ fn pane_split_accessibility_keeps_nested_splitters_between_their_own_sides(
                 .unwrap();
             let mut expected = vec![
                 node_id(captions[index]),
-                node_id(contexts[index]),
                 node_id(terminals[index]),
                 node_id(splitter),
             ];
             if index < 2 {
                 expected.push(node_id(groups[index + 1]));
             } else {
-                expected.extend([
-                    node_id(captions[3]),
-                    node_id(contexts[3]),
-                    node_id(terminals[3]),
-                ]);
+                expected.extend([node_id(captions[3]), node_id(terminals[3])]);
             }
             assert_eq!(
                 children.into_iter().map(node_id).collect::<Vec<_>>(),

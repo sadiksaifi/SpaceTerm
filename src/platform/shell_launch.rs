@@ -217,8 +217,8 @@ pub struct PreparedShellLaunch {
     arguments: Vec<OsString>,
     working_directory: PathBuf,
     inherit_environment: bool,
-    environment_removals: Vec<OsString>,
-    environment: Vec<(OsString, OsString)>,
+    pub(super) environment_removals: Vec<OsString>,
+    pub(super) environment: Vec<(OsString, OsString)>,
     integration: Option<ShellIntegrationStatus>,
     terminal_name: &'static str,
     /// The PATH the shell inherits, kept so a Session can put its own CLI in front of it.
@@ -259,19 +259,6 @@ impl PreparedShellLaunch {
             self.inherited_path.as_deref()?,
             self.path_list_separator,
         )
-    }
-
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "only the Linux service PTY removes inherited variables"
-        )
-    )]
-    pub(crate) fn without_environment_value(mut self, name: &str) -> Self {
-        self.environment.retain(|(key, _)| key != name);
-        self.environment_removals.push(name.into());
-        self
     }
 
     pub fn terminal_name(&self) -> &'static str {

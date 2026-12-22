@@ -23,51 +23,20 @@ impl Default for ClipboardPreferences {
     }
 }
 
-/// The independently owned text selection chosen by the host.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TextClipboardTarget {
-    Clipboard,
-    #[cfg_attr(
-        target_os = "macos",
-        allow(dead_code, reason = "macOS has no PRIMARY selection")
-    )]
-    Primary,
-}
-
 /// A native clipboard read that completes when the selection owner answers or the host's read
 /// deadline passes, without blocking the UI thread. Dropping it discards the result.
 pub(crate) type ClipboardRead<T> = Pin<Box<dyn Future<Output = Result<T, ClipboardError>>>>;
 
-/// Plain text only. Target resolution follows the Terminal Session's focus and Settings checks.
-/// This Interface carries no local file authority and never falls back to another selection.
+/// Plain text only. Access follows the Terminal Session's focus and Settings checks. This
+/// Interface carries no local file authority.
 pub(crate) trait TextClipboard {
-    fn resolve(&self, target: super::osc52::Osc52Target) -> TextClipboardTarget;
-    fn read(&self, target: TextClipboardTarget, cx: &mut App) -> ClipboardRead<Option<String>>;
-    fn write(
-        &self,
-        target: TextClipboardTarget,
-        text: &str,
-        cx: &mut App,
-    ) -> Result<(), ClipboardError>;
+    fn read(&self, cx: &mut App) -> ClipboardRead<Option<String>>;
+    fn write(&self, text: &str, cx: &mut App) -> Result<(), ClipboardError>;
 }
 
 pub(crate) const PLAIN_TEXT_MIME: &str = "text/plain;charset=utf-8";
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native pasteboard Adapter publishes typed representations"
-    )
-)]
 pub(crate) const HTML_MIME: &str = "text/html;charset=utf-8";
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native pasteboard Adapter publishes typed representations"
-    )
-)]
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct PasteboardRepresentation<'a> {
     pub(crate) mime: &'static str,
@@ -82,13 +51,6 @@ impl std::fmt::Debug for PasteboardRepresentation<'_> {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native pasteboard Adapter publishes typed representations"
-    )
-)]
 pub(crate) fn selection_representations<'a>(
     plain_text: &'a str,
     html: Option<&'a str>,
@@ -106,13 +68,6 @@ pub(crate) fn selection_representations<'a>(
     representations
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native pasteboard Adapter reports clipboard failures"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ClipboardError {
     Unavailable,
@@ -128,12 +83,6 @@ pub(crate) trait SelectionClipboard {
 /// Discovers ordered file paths without granting authority to insert them.
 pub(crate) trait FileClipboard {
     fn read_files(&self, cx: &mut App) -> ClipboardRead<Vec<PathBuf>>;
-}
-
-/// The host's optional PRIMARY selection, independent of explicit Copy.
-pub(crate) trait PrimarySelection {
-    fn publish(&self, copy: &SelectionCopy, cx: &mut App);
-    fn read(&self, cx: &mut App) -> ClipboardRead<Option<String>>;
 }
 
 pub(crate) struct SelectionPublication {

@@ -603,14 +603,9 @@ fn machine(
     }
 }
 
-/// This Mac or This Computer, penguin and build-box, as `scenario` begins.
+/// This Mac, penguin and build-box, as `scenario` begins.
 fn machines(scenario: Scenario, now: u64) -> Vec<MachineUpdate> {
-    let (local_name, local_platform) = if cfg!(target_os = "macos") {
-        ("This Mac", Platform::MacosArm64)
-    } else {
-        ("This Computer", Platform::LinuxX86_64)
-    };
-    let mut this = machine(THIS_MACHINE, local_name, true, local_platform, 3, now);
+    let mut this = machine(THIS_MACHINE, "This Mac", true, Platform::MacosArm64, 3, now);
     let mut penguin = machine(PENGUIN, "penguin", false, Platform::LinuxX86_64, 0, now);
     let mut build_box = machine(BUILD_BOX, "build-box", false, Platform::LinuxX86_64, 4, now);
     let waiting = |update: &mut MachineUpdate, installed_at: u64| {

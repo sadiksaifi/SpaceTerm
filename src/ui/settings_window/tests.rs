@@ -3,7 +3,6 @@ use std::{rc::Rc, sync::Arc};
 use gpui::{Entity, Modifiers, MouseButton, TestAppContext, VisualTestContext, point, px};
 
 use crate::appearance::{Appearance, AppearanceMode, ChromeDensity, builtin_fallback_theme};
-use crate::desktop_profile::HostFeature;
 use crate::platform::appearance::testing::RecordingAppearancePlatform;
 use crate::platform::window_movement::{
     OperatingSystemWindowDragPlatform, RecordingOperatingSystemWindowDragPlatform,
@@ -4363,88 +4362,7 @@ fn terminal_attention_notifications_switch_saves_resets_and_remains_searchable(
 }
 
 #[gpui::test]
-fn a_desktop_without_host_features_omits_their_surfaces_but_keeps_clipboard_privacy(
-    cx: &mut TestAppContext,
-) {
-    cx.update(|cx| {
-        appearance_runtime::install(
-            crate::settings::Settings::load(MemoryStorage::with_document(
-                &SettingsDocument::default(),
-            )),
-            Rc::new(RecordingAppearancePlatform::default()),
-            cx,
-        )
-        .expect("appearance runtime should install");
-        crate::ui::init(cx).expect("UI initialization should succeed");
-        let presentation = crate::desktop_profile::DesktopPresentation::get(cx)
-            .clone()
-            .without_features(&[
-                HostFeature::Updates,
-                HostFeature::CaptureAccess,
-                HostFeature::SystemPermissions,
-            ]);
-        cx.set_global(presentation);
-    });
-    let (window, cx) = cx.add_window_view(new_settings);
-    cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-
-    window.read_with(cx, |settings, _| {
-        assert!(
-            settings
-                .navigable_sections()
-                .contains(&SettingsSectionId::Privacy)
-        );
-        assert!(
-            !settings
-                .navigable_sections()
-                .contains(&SettingsSectionId::Updates)
-        );
-    });
-    assert!(
-        cx.debug_bounds("settings-navigation-settings-section-privacy")
-            .is_some()
-    );
-    assert!(
-        cx.debug_bounds("settings-navigation-settings-section-updates")
-            .is_none()
-    );
-    select_section(SettingsSectionId::Privacy, cx);
-    for omitted in [
-        "settings-row-microphone-access",
-        "settings-row-screen-recording-access",
-        "settings-row-accessibility-access",
-    ] {
-        assert!(cx.debug_bounds(omitted).is_none(), "{omitted} rendered");
-    }
-    assert!(cx.debug_bounds("settings-row-clipboard-reads").is_some());
-    assert!(cx.debug_bounds("settings-row-clipboard-writes").is_some());
-    assert!(
-        cx.debug_bounds("settings-row-notifications-access")
-            .is_some()
-    );
-    assert!(
-        cx.debug_bounds("settings-row-terminal-attention-notifications")
-            .is_some()
-    );
-    for query in [
-        "microphone",
-        "updates",
-        "screen recording",
-        "device control",
-        "accessibility",
-    ] {
-        set_query(&window, query, cx);
-        window.read_with(cx, |settings, _| {
-            assert!(settings.matching_rows().is_empty(), "{query} matched");
-            assert!(settings.navigable_sections().is_empty());
-            assert_eq!(settings.revealed, None);
-        });
-    }
-}
-
-#[gpui::test]
-fn a_desktop_with_every_feature_presents_unavailable_host_features(cx: &mut TestAppContext) {
+fn unavailable_host_features_keep_their_surfaces(cx: &mut TestAppContext) {
     let (window, _harness, cx) = open_settings(cx);
 
     assert!(

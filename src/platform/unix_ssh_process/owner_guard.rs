@@ -83,40 +83,25 @@ fn descriptor_ceiling() -> io::Result<libc::c_int> {
     // RLIMIT_NOFILE can be unlimited, or lower than an already-open descriptor. Use the
     // kernel's allocation ceiling and include existing higher descriptors if it was lowered.
     // Compute this before fork: the guard must neither allocate nor traverse directories.
-    #[cfg(target_os = "macos")]
-    let (directory, maximum) = {
-        let mut key = [libc::CTL_KERN, libc::KERN_MAXFILESPERPROC];
-        let mut maximum = 0 as libc::c_int;
-        let mut size = std::mem::size_of_val(&maximum);
-        // SAFETY: the key and output buffer have the lengths supplied to sysctl.
-        if unsafe {
-            libc::sysctl(
-                key.as_mut_ptr(),
-                2,
-                (&mut maximum as *mut libc::c_int).cast(),
-                &mut size,
-                std::ptr::null_mut(),
-                0,
-            )
-        } == -1
-            || maximum <= 0
-        {
-            return Err(io::Error::last_os_error());
-        }
-        ("/dev/fd", maximum)
-    };
-    #[cfg(target_os = "linux")]
-    let (directory, maximum) = {
-        // close_range normally makes this bound unnecessary. Retain a complete close-loop
-        // fallback for older kernels without requiring a finite hard resource limit.
-        let maximum = std::fs::read_to_string("/proc/sys/fs/nr_open")
-            .ok()
-            .and_then(|text| text.trim().parse::<libc::c_int>().ok())
-            .filter(|maximum| *maximum > 0)
-            .unwrap_or(libc::c_int::MAX);
-        ("/proc/self/fd", maximum)
-    };
-    let highest = std::fs::read_dir(directory)?.try_fold(maximum, |maximum, entry| {
+    let mut key = [libc::CTL_KERN, libc::KERN_MAXFILESPERPROC];
+    let mut maximum = 0 as libc::c_int;
+    let mut size = std::mem::size_of_val(&maximum);
+    // SAFETY: the key and output buffer have the lengths supplied to sysctl.
+    if unsafe {
+        libc::sysctl(
+            key.as_mut_ptr(),
+            2,
+            (&mut maximum as *mut libc::c_int).cast(),
+            &mut size,
+            std::ptr::null_mut(),
+            0,
+        )
+    } == -1
+        || maximum <= 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let highest = std::fs::read_dir("/dev/fd")?.try_fold(maximum, |maximum, entry| {
         let entry = entry?;
         let descriptor = entry
             .file_name()
@@ -170,12 +155,6 @@ unsafe fn watch_owner(watch: RawFd, ceiling: libc::c_int) -> ! {
 }
 
 unsafe fn close_inherited_descriptors(ceiling: libc::c_int) {
-    #[cfg(target_os = "linux")]
-    // SAFETY: close_range operates only on this fork's private descriptor table. Use the raw
-    // syscall so older glibc versions remain supported; older kernels take the close loop.
-    if unsafe { libc::syscall(libc::SYS_close_range, 1_u32, u32::MAX, 0_u32) } == 0 {
-        return;
-    }
     for descriptor in 1..ceiling {
         // SAFETY: close is async-signal-safe, including for unused descriptors.
         unsafe {

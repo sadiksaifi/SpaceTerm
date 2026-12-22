@@ -22,24 +22,24 @@ impl ClipboardRequest {
             self.complete(ClipboardCompletion::Denied);
             return gpui::Task::ready(());
         };
-        let target = match self.operation() {
-            Osc52Operation::Write { target, text } if preferences.allow_write => {
+        match self.operation() {
+            Osc52Operation::Write { text, .. } if preferences.allow_write => {
                 let completion = clipboard
-                    .write(clipboard.resolve(*target), text, cx)
+                    .write(text, cx)
                     .map_or(ClipboardCompletion::Denied, |()| {
                         ClipboardCompletion::Written
                     });
                 self.complete(completion);
                 return gpui::Task::ready(());
             }
-            Osc52Operation::Read { target, .. } if preferences.allow_read => *target,
+            Osc52Operation::Read { .. } if preferences.allow_read => {}
             _ => {
                 self.complete(ClipboardCompletion::Denied);
                 return gpui::Task::ready(());
             }
-        };
+        }
         let read = clipboard
-            .read(clipboard.resolve(target), cx)
+            .read(cx)
             .with_timeout(remaining, cx.background_executor());
         cx.foreground_executor().spawn(async move {
             let completion = match read.await {

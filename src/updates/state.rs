@@ -230,16 +230,13 @@ pub(crate) enum AppStage {
     },
     /// The installation can't be replaced.
     CantReplace,
-    NeedsNewerSystem {
-        version: Option<SharedString>,
-    },
 }
 
 /// One Machine's update.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct MachineRow {
     pub(crate) id: MachineId,
-    /// "This Mac", "This Computer" or the paired name.
+    /// "This Mac" or the paired name.
     pub(crate) name: SharedString,
     pub(crate) local: bool,
     pub(crate) running: Option<Version>,
@@ -687,9 +684,6 @@ impl AppRow {
                 version: version(v),
             },
             UpdateState::Failed {
-                error: UpdateError::SystemTooOld,
-            } => AppStage::NeedsNewerSystem { version: pending },
-            UpdateState::Failed {
                 error: UpdateError::ReadOnly,
             } => AppStage::CantReplace,
             UpdateState::Failed {
@@ -703,8 +697,7 @@ impl AppRow {
                 held: facts.relaunch_held,
             },
             UpdateState::Failed {
-                error:
-                    error @ (UpdateError::Download | UpdateError::Verification | UpdateError::DiskFull),
+                error: error @ (UpdateError::Download | UpdateError::Verification),
             } => AppStage::DownloadFailed {
                 version: pending,
                 error: *error,
@@ -796,7 +789,7 @@ impl AppRow {
         }
         match &self.stage {
             AppStage::Current { whats_new: true } => Some(Step::WhatsNew),
-            AppStage::Current { whats_new: false } | AppStage::NeedsNewerSystem { .. } => None,
+            AppStage::Current { whats_new: false } => None,
             AppStage::Available { .. } => Some(act(ActKind::Download)),
             AppStage::Downloading { here: true, .. } => Some(Step::Downloading(Target::App)),
             AppStage::Downloading { here: false, .. } => None,

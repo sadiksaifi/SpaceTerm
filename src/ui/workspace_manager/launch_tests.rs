@@ -2237,11 +2237,7 @@ fn new_workspace_takes_the_switcher_query_as_its_name(cx: &mut TestAppContext) {
     std::fs::remove_dir_all(project).unwrap();
 }
 
-#[cfg(all(
-    test,
-    any(target_os = "macos", target_os = "linux"),
-    feature = "native-tests"
-))]
+#[cfg(all(test, feature = "native-tests"))]
 mod unix_adapter_tests {
     include!("../../platform/unix_adapter_tests/workspace_manager_launch.rs");
 }

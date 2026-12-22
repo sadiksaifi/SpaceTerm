@@ -14,13 +14,6 @@ pub(crate) struct TrafficLightPlacement {
     leading_clearance: Pixels,
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only desktops with native window controls place them"
-    )
-)]
 impl TrafficLightPlacement {
     pub(crate) const fn new(
         compact_position: Point<Pixels>,
@@ -69,25 +62,11 @@ impl WindowFrameGeometry {
     }
 
     /// Records the edge the window paints over the outermost points of its own content.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only desktops with native window controls describe frame placement"
-        )
-    )]
     pub(crate) const fn with_outer_edge_width(mut self, width: f32) -> Self {
         self.outer_edge_width = width;
         self
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only desktops with native window controls place them"
-        )
-    )]
     pub(crate) const fn with_traffic_lights(
         mut self,
         workspace: TrafficLightPlacement,

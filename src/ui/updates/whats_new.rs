@@ -31,10 +31,6 @@ use crate::updates::release_notes::{self, NotesBlock, ReleaseNotes};
 actions!(spaceterm, [OpenWhatsNew]);
 
 /// The Help menu command, present only in a build that carries release notes.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "only the native application menu names it")
-)]
 pub(crate) const WHATS_NEW_TITLE: &str = "What\u{2019}s New in SpaceTerm";
 const MODAL_ID: &str = "whats-new";
 /// The link below the notes that opens this version's release on GitHub.

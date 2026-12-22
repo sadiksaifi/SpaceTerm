@@ -49,39 +49,6 @@ pub(crate) fn uppercase_shortcut_key(key: &str) -> String {
     }
 }
 
-/// Which installed binding a desktop presents for an action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ShortcutSelection {
-    /// The binding GPUI's native application menu shows, so hints agree with the menu bar.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop with a native menu bar composes this selection"
-        )
-    )]
-    NativeMenu,
-    /// The binding that reaches the terminal first, for a desktop without a native menu whose
-    /// text fields use other chords than the terminal.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "only the Linux desktop, which has no native menu bar, composes this selection"
-        )
-    )]
-    TerminalSurface,
-}
-
-/// A desktop capability supplied by host composition.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum HostFeature {
-    ApplicationMenuBar,
-    Updates,
-    CaptureAccess,
-    SystemPermissions,
-}
-
 /// A local calendar time: year, month from 0, day of the month, hour and minute.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LocalTime {
@@ -96,12 +63,8 @@ pub(crate) struct LocalTime {
 pub(crate) struct DesktopPresentation {
     wording: DesktopWording,
     formatter: Rc<dyn ShortcutFormatter>,
-    selection: ShortcutSelection,
     shortcuts: Vec<PresentedShortcut>,
     layout: KeyboardLayout,
-    /// Features this desktop has no equivalent for; their surfaces are omitted rather than shown
-    /// as unavailable.
-    absent_features: &'static [HostFeature],
     local_time: fn(u64) -> Option<LocalTime>,
 }
 
@@ -123,32 +86,15 @@ impl DesktopPresentation {
     pub(crate) fn new(
         wording: DesktopWording,
         formatter: Rc<dyn ShortcutFormatter>,
-        selection: ShortcutSelection,
-        absent_features: &'static [HostFeature],
         local_time: fn(u64) -> Option<LocalTime>,
     ) -> Self {
         Self {
             wording,
             formatter,
-            selection,
             shortcuts: Vec::new(),
             layout: KeyboardLayout::default(),
-            absent_features,
             local_time,
         }
-    }
-
-    /// Replaces the features this desktop has no equivalent for.
-    #[cfg(test)]
-    pub(crate) const fn without_features(mut self, absent: &'static [HostFeature]) -> Self {
-        self.absent_features = absent;
-        self
-    }
-
-    /// Whether this desktop has `feature`. A present feature keeps its surfaces even while its
-    /// capability is unavailable, so they can explain why.
-    pub(crate) fn has_feature(&self, feature: HostFeature) -> bool {
-        !self.absent_features.contains(&feature)
     }
 
     pub(crate) fn get(cx: &App) -> &Self {
@@ -208,13 +154,7 @@ impl DesktopPresentation {
             {
                 continue;
             }
-            let shortcut = match self.selection {
-                ShortcutSelection::NativeMenu => installed_shortcut(keymap, action, os),
-                ShortcutSelection::TerminalSurface => {
-                    selected_shortcut(keymap, action, Some(crate::ui::TERMINAL_KEY_CONTEXT), os)
-                }
-            };
-            if let Some(shortcut) = shortcut {
+            if let Some(shortcut) = installed_shortcut(keymap, action, os) {
                 self.shortcuts.push(PresentedShortcut {
                     action: action.boxed_clone(),
                     display: self.format(&shortcut),
@@ -233,18 +173,8 @@ pub(crate) fn installed_shortcut(
     action: &dyn Action,
     os: OperatingSystem,
 ) -> Option<Shortcut> {
-    selected_shortcut(keymap, action, None, os)
-}
-
-/// The native menu selection with `surface` joining GPUI's default contexts.
-fn selected_shortcut(
-    keymap: &Keymap,
-    action: &dyn Action,
-    surface: Option<&str>,
-    os: OperatingSystem,
-) -> Option<Shortcut> {
     let mut context = KeyContext::new_with_defaults(os);
-    for name in ["Workspace", "Pane", "Editor"].into_iter().chain(surface) {
+    for name in ["Workspace", "Pane", "Editor"] {
         context.add(name);
     }
     let contexts = [context];
@@ -254,7 +184,7 @@ fn selected_shortcut(
         };
         let shortcut = Shortcut::from_keystroke(keystroke.inner()).ok()?;
         (binding.meta() == Some(crate::keybindings::FIXED_BINDINGS)
-            || crate::keybindings::is_presentable(&shortcut))
+            || crate::keybindings::terminal_reservation(&shortcut).is_none())
         .then_some((binding, shortcut))
     });
     let first = bindings.next()?;
@@ -348,14 +278,7 @@ impl DesktopProfile {
         cx.set_global(presentation);
         spaceterm_ui::install_pointer_conventions(
             cx,
-            match keymap.terminal_conventions() {
-                crate::keybindings::TerminalConventions::CommandShortcuts => {
-                    spaceterm_ui::PointerConventions::ControlClickSecondary
-                }
-                crate::keybindings::TerminalConventions::ControlShiftShortcuts => {
-                    spaceterm_ui::PointerConventions::SecondaryButton
-                }
-            },
+            spaceterm_ui::PointerConventions::ControlClickSecondary,
         );
         spaceterm_ui::install_modal_policy(
             cx,
@@ -441,13 +364,9 @@ pub(crate) fn testing_wording() -> DesktopWording {
 /// The test desktop's presentation before it reads any installed binding, as a host composes it.
 #[cfg(test)]
 fn unrefreshed_testing_presentation() -> DesktopPresentation {
-    DesktopPresentation::new(
-        testing_wording(),
-        Rc::new(TestingShortcutFormatter),
-        ShortcutSelection::NativeMenu,
-        &[],
-        |_| None,
-    )
+    DesktopPresentation::new(testing_wording(), Rc::new(TestingShortcutFormatter), |_| {
+        None
+    })
 }
 
 /// The test desktop's presentation of its default bindings.
@@ -645,44 +564,6 @@ mod tests {
                 .shortcuts(Command::NewScratchWorkspace)
                 .contains(&workbench)
         );
-    }
-
-    #[gpui::test]
-    fn terminal_surface_selection_presents_the_terminal_binding_over_text_field_chords(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            cx.bind_keys([
-                KeyBinding::new(
-                    "ctrl-insert",
-                    NewScratchWorkspace,
-                    Some("SpaceTermTextInput"),
-                ),
-                KeyBinding::new(
-                    "ctrl-shift-y",
-                    NewScratchWorkspace,
-                    Some(crate::ui::TERMINAL_KEY_CONTEXT),
-                ),
-            ]);
-            let mut native = testing_presentation(cx);
-            native.refresh(cx);
-            assert_eq!(
-                native.shortcut(&NewScratchWorkspace).as_deref(),
-                Some("Ctrl+INSERT")
-            );
-            let mut terminal = DesktopPresentation::new(
-                native.wording(),
-                Rc::new(TestingShortcutFormatter),
-                ShortcutSelection::TerminalSurface,
-                &[],
-                |_| None,
-            );
-            terminal.refresh(cx);
-            assert_eq!(
-                terminal.shortcut(&NewScratchWorkspace).as_deref(),
-                Some("Ctrl+Shift+Y")
-            );
-        });
     }
 
     #[gpui::test]

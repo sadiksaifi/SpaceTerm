@@ -141,16 +141,6 @@ impl NotificationAccessRow {
                 "Alerts and Notification Center are both off, so notifications don\u{2019}t appear.",
             ),
             Status::State(State::Denied) => (open_settings, CaptionKind::Guidance, PURPOSE),
-            Status::State(State::ServiceAvailable) => (
-                status("Available", true),
-                CaptionKind::Guidance,
-                "This desktop\u{2019}s notification service shows SpaceTerm\u{2019}s notifications.",
-            ),
-            Status::State(State::ServiceUnavailable) => (
-                check_again,
-                CaptionKind::Error,
-                "No notification service is running on this desktop.",
-            ),
             Status::Failed(error) => (
                 check_again,
                 CaptionKind::Error,

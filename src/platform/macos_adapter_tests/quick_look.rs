@@ -15,9 +15,8 @@ fn native_link(
     )
 }
 
-#[gpui::test]
-fn presenter_rejects_a_replaced_file_before_calling_the_platform(cx: &mut gpui::TestAppContext) {
-    let window = cx.add_window(|_, _| gpui::EmptyView);
+#[test]
+fn presenter_rejects_a_replaced_file_before_calling_the_platform() {
     let directory = std::env::temp_dir().join(format!(
         "spaceterm-file-preview-platform-replaced-{}",
         std::process::id()
@@ -32,13 +31,10 @@ fn presenter_rejects_a_replaced_file_before_calling_the_platform(cx: &mut gpui::
     fs::rename(replacement, &file).unwrap();
     let mut presenter = FilePreviewPresenter::new(RecordingPanel::default());
 
-    let result = window
-        .update(cx, |_, window, cx| {
-            presenter.preview_in_window(&target, window, cx)
-        })
-        .unwrap();
-
-    assert_eq!(result.err(), Some(FilePreviewError::StaleTarget));
+    assert_eq!(
+        presenter.preview(&target),
+        Err(FilePreviewError::StaleTarget)
+    );
     assert_eq!(
         (presenter.panel.previews.len(), presenter.panel.dismissals),
         (0, 1)

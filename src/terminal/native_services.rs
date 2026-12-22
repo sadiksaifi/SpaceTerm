@@ -32,7 +32,6 @@ pub(crate) mod testing;
 #[derive(Clone)]
 pub(crate) struct NativeServiceAdapters {
     pub(crate) text_clipboard: std::rc::Rc<dyn clipboard::TextClipboard>,
-    pub(crate) primary_selection: Option<std::rc::Rc<dyn clipboard::PrimarySelection>>,
     pub(crate) selection_clipboard: std::rc::Rc<dyn clipboard::SelectionClipboard>,
     pub(crate) file_insertion: file_insertion::FileInsertionPolicy,
     pub(crate) file_clipboard: std::rc::Rc<dyn clipboard::FileClipboard>,
@@ -86,26 +85,12 @@ impl TerminalContextMenuState {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a desktop Services Adapter reads Services state"
-    )
-)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct NativeServiceCapabilities {
     pub(crate) send_text: bool,
     pub(crate) return_text: bool,
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a desktop Services Adapter reads Services state"
-    )
-)]
 impl NativeServiceCapabilities {
     pub(crate) const fn new(send_text: bool, return_text: bool) -> Self {
         Self {
@@ -115,13 +100,6 @@ impl NativeServiceCapabilities {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a desktop Services Adapter reads Services state"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct NativeServiceOrigin {
     workspace_id: WorkspaceId,
@@ -132,13 +110,6 @@ pub(crate) struct NativeServiceOrigin {
     hierarchy_generation: u64,
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a desktop Services Adapter reads Services state"
-    )
-)]
 impl NativeServiceOrigin {
     pub(crate) const fn new(
         workspace_id: WorkspaceId,
@@ -183,26 +154,12 @@ impl NativeServiceOrigin {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a desktop Services Adapter reads Services state"
-    )
-)]
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct NativeServiceStatus {
     pub(crate) capabilities: NativeServiceCapabilities,
     pub(crate) origin: Option<NativeServiceOrigin>,
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a desktop Services Adapter reads Services state"
-    )
-)]
 impl NativeServiceStatus {
     pub(crate) const fn new(
         capabilities: NativeServiceCapabilities,
@@ -277,8 +234,7 @@ impl FilePreviewTarget {
 
 /// A File Preview target already revalidated, with the canonical path it resolved to. Presenting
 /// its path does no filesystem work on the window's thread. However it ends, the target and its
-/// open file handle go back to the thread that prepared it, unless a deferred adapter takes the
-/// target to revalidate at its own final handoff.
+/// open file handle go back to the thread that prepared it.
 #[cfg(feature = "desktop")]
 pub(crate) struct PreparedFilePreview {
     target: Option<FilePreviewTarget>,
@@ -298,19 +254,6 @@ impl PreparedFilePreview {
     /// The canonical path to present.
     pub(crate) fn path(&self) -> &std::path::Path {
         &self.path
-    }
-
-    /// The authorized target, for a deferred adapter that revalidates and owns it on its own
-    /// thread.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "only the Linux preview adapter defers and takes the target"
-        )
-    )]
-    pub(crate) fn into_target(mut self) -> Option<FilePreviewTarget> {
-        self.target.take()
     }
 }
 
@@ -516,11 +459,7 @@ mod tests {
         );
         fs::remove_dir_all(directory).unwrap();
     }
-    #[cfg(all(
-        test,
-        any(target_os = "macos", target_os = "linux"),
-        feature = "native-tests"
-    ))]
+    #[cfg(all(test, feature = "native-tests"))]
     mod unix_adapter_tests {
         include!("../platform/unix_adapter_tests/native_services.rs");
     }

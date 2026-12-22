@@ -16,11 +16,6 @@ pub(crate) trait TerminalAccessibilityAdapter {
     fn decorate(&self, pane: Stateful<Div>) -> Stateful<Div> {
         pane
     }
-    /// Describes the element that presents this Pane's terminal text, inside the Pane's element.
-    /// Its descendants publish no accessibility nodes, so adapters may replace its children.
-    fn decorate_text(&self, text: Stateful<Div>) -> Stateful<Div> {
-        text
-    }
 }
 
 /// Selected by application composition and invoked once per Pane.
@@ -42,13 +37,6 @@ pub(crate) struct TerminalAccessibilityUpdate<'a> {
     pub(crate) line_height: Pixels,
     pub(crate) font: &'a crate::appearance::ResolvedFontDescriptor,
     pub(crate) font_size: Pixels,
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "portable accessibility uses GPUI's tracked focus handle"
-        )
-    )]
     pub(crate) focused: bool,
     pub(crate) notifications: AccessibilityNotifications,
     pub(crate) selection_sender: Option<AccessibilitySelectionSender>,
@@ -94,7 +82,80 @@ impl AccessibilityFocusSender {
 pub(crate) mod testing {
     use super::*;
     use crate::terminal::AccessibilityNotification;
+    use gpui::{
+        StatefulInteractiveElement,
+        accesskit::{Action, Node, Role},
+    };
     use std::{cell::RefCell, rc::Rc};
+
+    /// Publishes each presented Pane in GPUI's tree as a Terminal whose one child carries its
+    /// text, because test windows present no native text area.
+    pub(crate) struct TreeAccessibilityFactory;
+
+    impl TerminalAccessibilityAdapterFactory for TreeAccessibilityFactory {
+        fn create(
+            &self,
+            _: &Window,
+            model: TerminalAccessibilityModel,
+            _: &crate::appearance::ResolvedFontDescriptor,
+            _: Pixels,
+        ) -> Box<dyn TerminalAccessibilityAdapter> {
+            Box::new(TreeAccessibilityAdapter(Rc::new(RefCell::new(TreePane {
+                presented: false,
+                model,
+                focus_sender: None,
+            }))))
+        }
+    }
+
+    struct TreePane {
+        presented: bool,
+        model: TerminalAccessibilityModel,
+        focus_sender: Option<AccessibilityFocusSender>,
+    }
+
+    struct TreeAccessibilityAdapter(Rc<RefCell<TreePane>>);
+
+    impl TerminalAccessibilityAdapter for TreeAccessibilityAdapter {
+        fn set_hierarchy(&mut self, presented: bool) {
+            let mut pane = self.0.borrow_mut();
+            pane.presented = presented;
+            pane.focus_sender = None;
+        }
+
+        fn update(
+            &mut self,
+            update: TerminalAccessibilityUpdate<'_>,
+        ) -> AccessibilityNotifications {
+            let mut pane = self.0.borrow_mut();
+            pane.model = update.model.clone();
+            pane.focus_sender = update.focus_sender.filter(|_| pane.presented);
+            if let Some(demand) = update.demand_sender.filter(|_| pane.presented) {
+                demand.request();
+            }
+            AccessibilityNotifications::default()
+        }
+
+        fn decorate(&self, pane: Stateful<Div>) -> Stateful<Div> {
+            if !self.0.borrow().presented {
+                return pane;
+            }
+            let text = Rc::clone(&self.0);
+            let focus = Rc::clone(&self.0);
+            pane.role(Role::Terminal)
+                .aria_label("Terminal Pane")
+                .a11y_synthetic_children(move |builder| {
+                    let mut run = Node::new(Role::TextRun);
+                    run.set_value(text.borrow().model.text());
+                    builder.push_child(builder.synthetic_node_id(()), run);
+                })
+                .on_a11y_action(Action::Focus, move |_, _, _| {
+                    if let Some(sender) = &focus.borrow().focus_sender {
+                        sender.request();
+                    }
+                })
+        }
+    }
 
     #[derive(Clone, Default)]
     pub(crate) struct RecordingAccessibilityFactory {

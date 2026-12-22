@@ -10,27 +10,6 @@ pub(crate) enum ApplicationQuitDecision {
 
 pub(crate) use super::quit_policy::ApplicationQuitRequest;
 
-/// The host's name for the place a windowless client stays reachable.
-#[cfg_attr(
-    target_os = "macos",
-    allow(dead_code, reason = "only Linux desktops present a status area")
-)]
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum StatusAreaName {
-    MenuBar,
-    StatusArea,
-}
-
-impl StatusAreaName {
-    /// The name inside a sentence, such as "menu bar".
-    pub(crate) const fn phrase(self) -> &'static str {
-        match self {
-            Self::MenuBar => "menu bar",
-            Self::StatusArea => "status area",
-        }
-    }
-}
-
 /// The warning for an actual client exit, or the notice that it can't be checked.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct QuitPrompt {
@@ -104,13 +83,6 @@ pub(crate) fn present_window_quit(
     cx.spawn(async move |_| answers.get(answer.await.ok()?).copied())
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "desktops without an application delegate report only installation failures"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum ApplicationQuitError {
     #[error("the application quit handler is already installed")]
@@ -123,13 +95,6 @@ pub(crate) enum ApplicationQuitError {
     DelegateConflict,
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only an application delegate re-enters the quit handler from native callbacks"
-    )
-)]
 #[derive(Clone)]
 pub(crate) struct ApplicationQuitHandler {
     app: AsyncApp,
@@ -157,7 +122,6 @@ impl ApplicationQuitHandler {
 
     /// Hands each termination signal from `signals` to the quit policy as
     /// [`ApplicationQuitRequest::Terminate`], on the main thread.
-    #[cfg(unix)]
     pub(crate) fn follow_termination(&self, signals: async_channel::Receiver<()>) {
         let handler = self.clone();
         self.app
@@ -169,34 +133,13 @@ impl ApplicationQuitHandler {
             .detach();
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only an application delegate re-enters the quit handler from native callbacks"
-        )
-    )]
     pub(crate) fn handle_native(&self, request: ApplicationQuitRequest) -> ApplicationQuitDecision {
         self.app.update(|cx| self.handle(request, cx))
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum LastWindowPolicy {
-    KeepRunning,
-    Quit,
-}
-
 /// Connects native application termination requests to portable quit policy.
 pub(crate) trait ApplicationQuitAdapter {
-    fn last_window_policy(&self) -> LastWindowPolicy {
-        LastWindowPolicy::KeepRunning
-    }
-
-    fn status_area_name(&self) -> StatusAreaName {
-        StatusAreaName::MenuBar
-    }
-
     fn install(&self, handler: ApplicationQuitHandler) -> Result<(), ApplicationQuitError>;
 
     /// Takes the keyboard from the app in front before a warning appears on one of the client's
@@ -217,15 +160,12 @@ pub(crate) trait ApplicationQuitAdapter {
 
     /// Asks the quit warning by itself while the client has no window, with the same answers
     /// and keys as [`Self::present_confirmation`]. Any answer but Quit hides the client,
-    /// returning focus to the app the person was using. Returns `None` when this host shows the
-    /// warning only in a window.
+    /// returning focus to the app the person was using.
     fn present_windowless_confirmation(
         &self,
-        _prompt: &QuitPrompt,
-        _cx: &mut App,
-    ) -> Option<Task<Option<QuitAnswer>>> {
-        None
-    }
+        prompt: &QuitPrompt,
+        cx: &mut App,
+    ) -> Task<Option<QuitAnswer>>;
 
     /// Delivers each termination signal the process receives to `handler` as
     /// [`ApplicationQuitRequest::Terminate`], so the signal saves and quits instead of killing
@@ -246,13 +186,11 @@ pub(crate) mod testing {
 
     #[derive(Default)]
     pub(crate) struct RecordingApplicationQuitAdapter {
-        last_window: Option<LastWindowPolicy>,
         handler: RefCell<Option<ApplicationQuitHandler>>,
         requests: Rc<Cell<usize>>,
         confirmations: Rc<Cell<usize>>,
         /// Warnings asked by themselves, oldest first, each with the channel that answers it.
-        /// `None` for a host that shows the warning only in a window.
-        windowless: Option<RefCell<Vec<WindowlessPrompt>>>,
+        windowless: RefCell<Vec<WindowlessPrompt>>,
         /// Each step of asking on a window, oldest first.
         on_window: RefCell<Vec<AskingOnWindow>>,
     }
@@ -267,41 +205,18 @@ pub(crate) mod testing {
     }
 
     impl RecordingApplicationQuitAdapter {
-        pub(crate) fn with_last_window_policy(policy: LastWindowPolicy) -> Self {
-            Self {
-                last_window: Some(policy),
-                ..Self::default()
-            }
-        }
-
-        /// A host that asks the warning by itself while the client has no window.
-        pub(crate) fn presenting_windowless(policy: LastWindowPolicy) -> Self {
-            Self {
-                last_window: Some(policy),
-                windowless: Some(RefCell::default()),
-                ..Self::default()
-            }
-        }
-
         /// The warnings asked by themselves that remain unanswered.
         pub(crate) fn windowless_prompts(&self) -> Vec<QuitPrompt> {
-            self.windowless.as_ref().map_or_else(Vec::new, |prompts| {
-                prompts
-                    .borrow()
-                    .iter()
-                    .map(|(prompt, _)| prompt.clone())
-                    .collect()
-            })
+            self.windowless
+                .borrow()
+                .iter()
+                .map(|(prompt, _)| prompt.clone())
+                .collect()
         }
 
         /// Answers the oldest warning asked by itself. `None` ends it without an answer.
         pub(crate) fn answer_windowless(&self, answer: Option<QuitAnswer>) {
-            let (_, answered) = self
-                .windowless
-                .as_ref()
-                .expect("this host asks only in a window")
-                .borrow_mut()
-                .remove(0);
+            let (_, answered) = self.windowless.borrow_mut().remove(0);
             if let Some(answer) = answer {
                 answered.try_send(answer).unwrap();
             }
@@ -349,10 +264,6 @@ pub(crate) mod testing {
     }
 
     impl ApplicationQuitAdapter for RecordingApplicationQuitAdapter {
-        fn last_window_policy(&self) -> LastWindowPolicy {
-            self.last_window.unwrap_or(LastWindowPolicy::KeepRunning)
-        }
-
         fn install(&self, handler: ApplicationQuitHandler) -> Result<(), ApplicationQuitError> {
             let mut installed = self.handler.borrow_mut();
             if installed.is_some() {
@@ -382,13 +293,12 @@ pub(crate) mod testing {
             &self,
             prompt: &QuitPrompt,
             cx: &mut App,
-        ) -> Option<Task<Option<QuitAnswer>>> {
+        ) -> Task<Option<QuitAnswer>> {
             let (answered, answer) = async_channel::bounded(1);
             self.windowless
-                .as_ref()?
                 .borrow_mut()
                 .push((prompt.clone(), answered));
-            Some(cx.spawn(async move |_| answer.recv().await.ok()))
+            cx.spawn(async move |_| answer.recv().await.ok())
         }
 
         fn request_quit(&self, cx: &mut App) {

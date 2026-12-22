@@ -323,13 +323,6 @@ pub(crate) type CoreAccessibilitySelection =
 #[cfg(feature = "desktop")]
 pub(crate) type CoreAccessibilityDemand = Arc<dyn Fn() + Send + Sync>;
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native accessibility Adapter requests accessibility work"
-    )
-)]
 #[derive(Clone)]
 #[cfg(feature = "desktop")]
 pub struct AccessibilitySelectionSender {
@@ -343,30 +336,8 @@ impl fmt::Debug for AccessibilitySelectionSender {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native accessibility Adapter requests accessibility work"
-    )
-)]
 #[cfg(feature = "desktop")]
 impl AccessibilitySelectionSender {
-    #[cfg(all(test, feature = "desktop"))]
-    pub fn recording_channel() -> (Self, RecordingAccessibilitySelectionReceiver) {
-        let (requests, receiver) = mpsc::channel();
-        let requests = Mutex::new(requests);
-        (
-            Self::core(Arc::new(move |request| {
-                let _ = requests
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .send(request);
-            })),
-            RecordingAccessibilitySelectionReceiver(receiver),
-        )
-    }
-
     #[cfg(feature = "desktop")]
     pub(crate) fn core(deliver: CoreAccessibilitySelection) -> Self {
         Self { deliver }
@@ -387,13 +358,6 @@ enum AccessibilityDemandTarget {
     Core(CoreAccessibilityDemand),
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native accessibility Adapter requests accessibility work"
-    )
-)]
 #[derive(Clone)]
 pub struct AccessibilityDemandSender {
     target: AccessibilityDemandTarget,
@@ -405,13 +369,6 @@ impl fmt::Debug for AccessibilityDemandSender {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native accessibility Adapter requests accessibility work"
-    )
-)]
 impl AccessibilityDemandSender {
     #[cfg(feature = "desktop")]
     pub(crate) fn core(demand: CoreAccessibilityDemand) -> Self {
@@ -441,16 +398,6 @@ impl AccessibilityDemandSender {
             #[cfg(feature = "desktop")]
             AccessibilityDemandTarget::Core(demand) => demand(),
         }
-    }
-}
-
-#[cfg(all(test, feature = "desktop"))]
-pub struct RecordingAccessibilitySelectionReceiver(mpsc::Receiver<AccessibilitySelectionRequest>);
-
-#[cfg(all(test, feature = "desktop"))]
-impl RecordingAccessibilitySelectionReceiver {
-    pub fn drain(&self) -> Vec<AccessibilitySelectionRequest> {
-        self.0.try_iter().collect()
     }
 }
 
@@ -1159,13 +1106,6 @@ enum Command {
         async_channel::Sender<Result<PasteResolution, String>>,
     ),
     PasteConfirmationExpired,
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter requests accessibility work"
-        )
-    )]
     AccessibilityDemand,
     AccessibilityContinue,
     PublishAccessibility,
@@ -2939,10 +2879,6 @@ fn join_worker(worker: JoinHandle<()>) {
 #[path = "session/tests.rs"]
 pub(super) mod tests;
 
-#[cfg(all(
-    test,
-    any(target_os = "macos", target_os = "linux"),
-    feature = "native-tests"
-))]
+#[cfg(all(test, feature = "native-tests"))]
 #[path = "../platform/unix_adapter_tests/session.rs"]
 mod unix_adapter_tests;

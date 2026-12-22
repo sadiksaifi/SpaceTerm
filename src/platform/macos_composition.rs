@@ -81,8 +81,6 @@ fn desktop_profile(
                 uninstall_app_remedy: "move SpaceTerm to the Trash",
             },
             Rc::new(super::macos_shortcut_glyphs::MacosShortcutFormatter),
-            crate::desktop_profile::ShortcutSelection::NativeMenu,
-            &[],
             super::unix_local_time::local_time,
         ),
         locale,
@@ -97,7 +95,6 @@ fn desktop_profile(
             "JetBrains Mono",
         ],
         emoji_family: "Apple Color Emoji".into(),
-        bundled_ui_faces: &[],
     }))
 }
 
@@ -187,7 +184,6 @@ fn compose(
             ),
             native_services: crate::terminal::native_services::NativeServiceAdapters {
                 text_clipboard: Rc::new(super::macos_pasteboard::MacosTextClipboard),
-        primary_selection: None,
                 selection_clipboard: Rc::new(super::macos_pasteboard::MacosSelectionClipboard),
                 file_insertion: crate::terminal::native_services::file_insertion::FileInsertionPolicy {
                     paths,
@@ -235,8 +231,7 @@ fn compose(
         })),
     })
     .map(|host| {
-        host.with_modal_prompts(false)
-            .with_appearance(
+        host.with_appearance(
                 settings_storage,
                 Rc::new(super::macos_appearance::MacosAppearancePlatform),
             )
@@ -461,7 +456,6 @@ mod tests {
                 ]
             );
             assert_eq!(fonts.emoji_family, "Apple Color Emoji");
-            assert!(fonts.bundled_ui_faces.is_empty());
             gpui::BorrowAppContext::update_global::<DesktopPresentation, _>(
                 cx,
                 |presentation, cx| presentation.refresh(cx),

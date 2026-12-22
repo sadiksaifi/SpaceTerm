@@ -77,14 +77,10 @@ pub(crate) mod testing;
 pub(crate) mod workspace_terminal_session_factory;
 
 #[cfg(test)]
-pub(crate) use accessibility::{
-    AccessibilityCell, AccessibilityCellRef, AccessibilityLine, AccessibilityRowUpdate,
-    AccessibilityScreen, AccessibilitySelectionRefs, AccessibilityUpdate,
-    TerminalAccessibilityState,
-};
+pub(crate) use accessibility::{AccessibilityCell, AccessibilityLine};
 pub(crate) use accessibility::{
     AccessibilityGeometry, AccessibilityNotification, AccessibilityNotifications,
-    AccessibilityRowId, AccessibilityRowView, TerminalAccessibilityModel,
+    TerminalAccessibilityModel,
 };
 pub(crate) use attention::AttentionFacts;
 #[cfg(test)]

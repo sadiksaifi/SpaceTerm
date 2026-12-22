@@ -24,7 +24,7 @@ pub(crate) enum Command {
 /// The kind of computer a Machine row's symbol shows.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MachineKind {
-    /// This Mac or This Computer.
+    /// This Mac.
     Local,
     Mac,
     Linux,
@@ -70,18 +70,6 @@ pub(crate) struct Menu {
     /// SpaceTerm's row action, such as Relaunch to Update, Download Update or Try Again.
     pub(crate) step: Option<Item>,
     pub(crate) machines: Vec<MachineRow>,
-}
-
-/// One row of a flat menu, for status areas whose menus have no subtitles or custom rows.
-#[cfg_attr(
-    not(any(target_os = "linux", test)),
-    allow(dead_code, reason = "only the Linux status area shows a flat menu")
-)]
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum FlatRow {
-    Text(String),
-    Separator,
-    Action { title: String, command: Command },
 }
 
 impl Menu {
@@ -142,65 +130,6 @@ impl Menu {
     pub(crate) fn offers(&self, command: &Command) -> bool {
         self.commands().any(|offered| offered == *command)
     }
-
-    /// The same menu without submenus or subtitles: SpaceTerm's line and step, the `SpaceTerm
-    /// Core` heading with one short line per Machine, then every Machine action, naming its
-    /// Machine, then Settings and Quit.
-    #[cfg_attr(
-        not(any(target_os = "linux", test)),
-        allow(dead_code, reason = "only the Linux status area shows a flat menu")
-    )]
-    pub(crate) fn flat(&self) -> Vec<FlatRow> {
-        let mut rows = vec![FlatRow::Text(format!(
-            "{} \u{b7} {}",
-            copy::SPACETERM,
-            self.header
-        ))];
-        rows.extend(self.step.iter().map(|step| FlatRow::Action {
-            title: step.title.to_string(),
-            command: step.command.clone(),
-        }));
-        if !self.machines.is_empty() {
-            rows.push(FlatRow::Separator);
-            rows.push(FlatRow::Text(copy::CORE_HEADING.to_owned()));
-        }
-        for machine in &self.machines {
-            rows.push(FlatRow::Text(format!(
-                "{} \u{b7} {}",
-                machine.name, machine.line
-            )));
-        }
-        let actions: Vec<FlatRow> = self
-            .machines
-            .iter()
-            .flat_map(|machine| {
-                machine.items.iter().map(|item| FlatRow::Action {
-                    title: copy::flat_action(
-                        &item.title,
-                        &machine.name,
-                        machine_action(&item.command),
-                    ),
-                    command: item.command.clone(),
-                })
-            })
-            .collect();
-        if !actions.is_empty() {
-            rows.push(FlatRow::Separator);
-            rows.extend(actions);
-        }
-        rows.extend([
-            FlatRow::Separator,
-            FlatRow::Action {
-                title: copy::SETTINGS.to_owned(),
-                command: Command::Settings,
-            },
-            FlatRow::Action {
-                title: copy::QUIT.to_owned(),
-                command: Command::Quit,
-            },
-        ]);
-        rows
-    }
 }
 
 /// `approved` says an approved Stop or Restart of this Machine has not finished, so the row
@@ -250,14 +179,6 @@ fn machine_row(update: &MachineUpdate, row: RowView, approved: bool) -> MachineR
         details: row.details,
         offline: matches!(update.link, MachineLink::Offline { .. }),
         items,
-    }
-}
-
-/// The Machine action `command` performs, if it performs one.
-fn machine_action(command: &Command) -> Option<&MachineAction> {
-    match command {
-        Command::Update(state::Command::Machine(_, action)) => Some(action),
-        _ => None,
     }
 }
 

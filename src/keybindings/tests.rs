@@ -16,7 +16,6 @@ fn preferences(source: &str) -> KeybindingPreferences {
 fn profile() -> KeymapProfile {
     KeymapProfile::new(
         crate::platform::keyboard_layout::testing::us(),
-        crate::keybindings::TerminalConventions::CommandShortcuts,
         [
             (
                 Command::NewScratchWorkspace,
@@ -185,7 +184,6 @@ fn profile_rejects_invalid_duplicate_and_system_reserved_defaults() {
     let build = |defaults| {
         KeymapProfile::new(
             crate::platform::keyboard_layout::testing::us(),
-            crate::keybindings::TerminalConventions::CommandShortcuts,
             defaults,
             vec![SystemReserved {
                 shortcut: shortcut("cmd-q"),
@@ -263,7 +261,6 @@ fn profile_rejects_invalid_duplicate_and_system_reserved_defaults() {
     assert_eq!(
         KeymapProfile::new(
             crate::platform::keyboard_layout::testing::us(),
-            crate::keybindings::TerminalConventions::CommandShortcuts,
             [],
             vec![reserved.clone(), reserved],
             vec![],
@@ -411,7 +408,6 @@ fn every_system_reason_blocks_hand_edits_and_rejects_assign_without_mutation() {
     ] {
         let profile = KeymapProfile::new(
             crate::platform::keyboard_layout::testing::us(),
-            crate::keybindings::TerminalConventions::CommandShortcuts,
             [],
             vec![SystemReserved {
                 shortcut: shortcut("cmd-q"),
@@ -764,15 +760,8 @@ fn deterministic_assign_reset_clear_sequence_preserves_unique_ownership() {
 fn layout_collisions_have_one_owner_and_recording_reassigns_the_resolved_chord() {
     let mut layout = crate::platform::keyboard_layout::KeyboardLayout::default();
     layout.insert(true, "7", "/");
-    let mut profile = KeymapProfile::new(
-        std::rc::Rc::new(layout),
-        crate::keybindings::TerminalConventions::CommandShortcuts,
-        [],
-        vec![],
-        vec![],
-        vec![],
-    )
-    .unwrap();
+    let mut profile =
+        KeymapProfile::new(std::rc::Rc::new(layout), [], vec![], vec![], vec![]).unwrap();
     profile
         .refresh_layout(&crate::platform::keyboard_layout::testing::UnknownLayout)
         .unwrap();
@@ -818,15 +807,8 @@ fn layout_collisions_have_one_owner_and_recording_reassigns_the_resolved_chord()
 fn layout_derived_terminal_controls_cannot_be_installed_or_recorded() {
     let mut layout = crate::platform::keyboard_layout::KeyboardLayout::default();
     layout.insert(false, "7", "/");
-    let mut profile = KeymapProfile::new(
-        std::rc::Rc::new(layout),
-        crate::keybindings::TerminalConventions::CommandShortcuts,
-        [],
-        vec![],
-        vec![],
-        vec![],
-    )
-    .unwrap();
+    let mut profile =
+        KeymapProfile::new(std::rc::Rc::new(layout), [], vec![], vec![], vec![]).unwrap();
     profile
         .refresh_layout(&crate::platform::keyboard_layout::testing::UnknownLayout)
         .unwrap();
@@ -851,7 +833,6 @@ fn resetting_a_default_reclaims_it_from_every_layout_conflict() {
     layout.insert(true, "7", "/");
     let mut profile = KeymapProfile::new(
         std::rc::Rc::new(layout),
-        crate::keybindings::TerminalConventions::CommandShortcuts,
         [(Command::CloseTab, Some(DefaultBinding::new("cmd-/", &[])))],
         vec![],
         vec![],
@@ -874,15 +855,8 @@ fn resetting_a_default_reclaims_it_from_every_layout_conflict() {
 fn shifted_ascii_outputs_keep_native_identity_when_bindings_are_installed() {
     let mut layout = crate::platform::keyboard_layout::KeyboardLayout::default();
     layout.insert(true, "ı", "I");
-    let mut profile = KeymapProfile::new(
-        std::rc::Rc::new(layout),
-        crate::keybindings::TerminalConventions::CommandShortcuts,
-        [],
-        vec![],
-        vec![],
-        vec![],
-    )
-    .unwrap();
+    let mut profile =
+        KeymapProfile::new(std::rc::Rc::new(layout), [], vec![], vec![], vec![]).unwrap();
     profile
         .refresh_layout(&crate::platform::keyboard_layout::testing::UnknownLayout)
         .unwrap();
@@ -925,7 +899,6 @@ fn control_shift_reservations_are_resolved_after_the_settings_document_is_read()
     let document = crate::settings::parse_settings(&serde_json::to_vec(&json).unwrap()).unwrap();
     let us = KeymapProfile::new(
         crate::platform::keyboard_layout::testing::us(),
-        crate::keybindings::TerminalConventions::CommandShortcuts,
         [],
         vec![],
         vec![],
@@ -945,15 +918,8 @@ fn control_shift_reservations_are_resolved_after_the_settings_document_is_read()
 
     let mut layout = crate::platform::keyboard_layout::KeyboardLayout::default();
     layout.insert(false, "2", "\"");
-    let mut norwegian = KeymapProfile::new(
-        std::rc::Rc::new(layout),
-        crate::keybindings::TerminalConventions::CommandShortcuts,
-        [],
-        vec![],
-        vec![],
-        vec![],
-    )
-    .unwrap();
+    let mut norwegian =
+        KeymapProfile::new(std::rc::Rc::new(layout), [], vec![], vec![], vec![]).unwrap();
     norwegian
         .refresh_layout(&crate::platform::keyboard_layout::testing::UnknownLayout)
         .unwrap();
@@ -982,27 +948,20 @@ fn control_shift_reservations_are_resolved_after_the_settings_document_is_read()
 fn an_inactive_override_keeps_its_reason_when_another_override_owns_its_default() {
     let profile = KeymapProfile::new(
         crate::platform::keyboard_layout::testing::us(),
-        TerminalConventions::ControlShiftShortcuts,
         [
-            (
-                Command::NewTab,
-                Some(DefaultBinding::new("ctrl-shift-t", &[])),
-            ),
-            (
-                Command::SplitRight,
-                Some(DefaultBinding::new("ctrl-shift-d", &[])),
-            ),
+            (Command::NewTab, Some(DefaultBinding::new("cmd-t", &[]))),
+            (Command::SplitRight, Some(DefaultBinding::new("cmd-d", &[]))),
         ],
-        vec![],
+        vec![SystemReserved {
+            shortcut: shortcut("cmd-q"),
+            reason: SystemReservation::Quit,
+        }],
         vec![],
         vec![],
     )
     .unwrap();
     for (retained, reason) in [
-        (
-            "cmd-t",
-            Reservation::System(SystemReservation::DesktopShortcut),
-        ),
+        ("cmd-q", Reservation::System(SystemReservation::Quit)),
         (
             "ctrl-c",
             Reservation::Terminal(TerminalConvention::ControlCharacter),
@@ -1010,7 +969,7 @@ fn an_inactive_override_keeps_its_reason_when_another_override_owns_its_default(
     ] {
         let mut prefs = KeybindingPreferences::default();
         prefs.set(Command::NewTab, Some(shortcut(retained)));
-        prefs.set(Command::SplitRight, Some(shortcut("ctrl-shift-t")));
+        prefs.set(Command::SplitRight, Some(shortcut("cmd-t")));
         let original = prefs.clone();
         assert_eq!(prefs.validate(), Ok(()));
 
@@ -1025,12 +984,12 @@ fn an_inactive_override_keeps_its_reason_when_another_override_owns_its_default(
         );
         assert_eq!(resolved.shortcut(Command::NewTab), None);
         assert_eq!(
-            resolved.owner(&shortcut("ctrl-shift-t")),
+            resolved.owner(&shortcut("cmd-t")),
             Some(Command::SplitRight)
         );
         assert_eq!(
             resolved.shortcut(Command::SplitRight),
-            Some(&shortcut("ctrl-shift-t"))
+            Some(&shortcut("cmd-t"))
         );
         assert_eq!(
             resolved.state(Command::SplitRight),

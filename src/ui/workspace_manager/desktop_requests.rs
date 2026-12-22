@@ -316,7 +316,7 @@ impl WorkspaceManager {
                 // The worker prepared the target, so presenting it touches no file here.
                 manager
                     .update(cx, |manager, cx| {
-                        manager.preview_local_file(session.pane, prepared, window, cx)
+                        manager.preview_local_file(session.pane, prepared, cx)
                     })
                     .then_some(())
                     .ok_or(Refusal::PreviewUnavailable)

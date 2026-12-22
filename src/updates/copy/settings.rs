@@ -1,12 +1,11 @@
 //! Text of the surfaces that render the update rows on demand: Settings > Updates, the Machine
-//! card in Settings > Machines, the menu bar extra on macOS and the status item on Linux. The
+//! card in Settings > Machines, and the menu bar extra. The
 //! rows' own statuses and actions come from [`super::rows`] through
 //! [`crate::updates::state::RowView`]; this module only frames them.
 
 use gpui::SharedString;
 use spaceterm_core::update::facts::CheckFailure;
 
-use crate::updates::machines::MachineAction;
 use crate::updates::state::{
     AppRow, AppStage, AskedCheck, CheckFailed, ItemCommand, LastCheck, MachineRow, MachineStage,
     RowView, Target,
@@ -93,27 +92,6 @@ pub(crate) fn ends(n: u32) -> Option<String> {
         0 => None,
         1 => Some("Ends 1 Terminal Session".to_owned()),
         n => Some(format!("Ends {n} Terminal Sessions")),
-    }
-}
-
-/// A flat menu's item, which has no submenu or row to name its subject, so it names SpaceTerm
-/// Core and the Machine: "Restart SpaceTerm Core on This Computer…", "Download SpaceTerm Core to
-/// penguin", "Check for SpaceTerm Core Updates on penguin", "How to Update SpaceTerm Core on
-/// penguin…".
-/// `action` is the item's Machine action, if it performs one.
-pub(crate) fn flat_action(label: &str, machine: &str, action: Option<&MachineAction>) -> String {
-    let (label, asks) = match label.strip_suffix('\u{2026}') {
-        Some(label) => (label, "\u{2026}"),
-        None => (label, ""),
-    };
-    match action {
-        Some(MachineAction::Restart) => format!("Restart SpaceTerm Core on {machine}{asks}"),
-        Some(MachineAction::Install) => format!("Download SpaceTerm Core to {machine}{asks}"),
-        Some(MachineAction::CheckAgain) => {
-            format!("Check for SpaceTerm Core Updates on {machine}{asks}")
-        }
-        _ if label.contains("SpaceTerm Core") => format!("{label} on {machine}{asks}"),
-        _ => format!("{label} SpaceTerm Core on {machine}{asks}"),
     }
 }
 
@@ -292,9 +270,9 @@ pub(crate) fn app_menu(
         | AppStage::Downloading { version, .. }
         | AppStage::Downloaded { version }
         | AppStage::Relaunching { version } => Some(version.to_string()),
-        AppStage::DownloadFailed { version, .. }
-        | AppStage::RelaunchFailed { version, .. }
-        | AppStage::NeedsNewerSystem { version } => version.as_ref().map(ToString::to_string),
+        AppStage::DownloadFailed { version, .. } | AppStage::RelaunchFailed { version, .. } => {
+            version.as_ref().map(ToString::to_string)
+        }
         AppStage::Current { .. } | AppStage::CantReplace => None,
     };
     let notes = [

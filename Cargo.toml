@@ -35,7 +35,6 @@ desktop-tests = [
     "desktop",
     "gpui/test-support",
     "spaceterm-ui/test-support",
-    "dep:accesskit_consumer",
     "dep:jsonschema",
     "gpui_platform_macos/test-support",
 ]
@@ -54,7 +53,6 @@ desktop = [
     "dep:ureq",
     "dep:tar",
     "dep:flate2",
-    "dep:ring",
     "dep:base64",
     "dep:qrcodegen",
     "dep:block2",
@@ -124,15 +122,14 @@ socket2 = "=0.6.5"
 ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
 tar = { version = "=0.4.46", default-features = false, optional = true }
 flate2 = { version = "=1.1.10", optional = true }
-ring = { version = "=0.17.14", optional = true }
 base64 = { version = "=0.22.1", optional = true }
 qrcodegen = { version = "=1.8.0", optional = true }
 serde_json_lenient = "=0.2.4"
 
-accesskit_consumer = { version = "=0.39.3", optional = true }
 jsonschema = { version = "=0.56.0", default-features = false, optional = true }
 
 [dev-dependencies]
+ring = "=0.17.14"
 spaceterm-core = { path = "crates/spaceterm-core", features = ["test-support", "developer-tools"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

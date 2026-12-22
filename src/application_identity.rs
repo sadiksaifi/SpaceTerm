@@ -56,7 +56,7 @@ impl ApplicationIdentity {
         self.directory_name
     }
 
-    /// The shared desktop identity used by Wayland, X11, D-Bus, and the desktop entry.
+    /// The application bundle's identifier.
     pub(crate) const fn application_id(self) -> &'static str {
         self.application_id
     }

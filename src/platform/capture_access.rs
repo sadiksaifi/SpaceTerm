@@ -9,13 +9,6 @@ pub(crate) enum CaptureDevice {
 }
 
 /// The server's current Operating-System authorization of one capture device.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "desktops without capture authorization construct only the denied states"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum CaptureAuthorization {
     NotDetermined,
@@ -25,16 +18,9 @@ pub(crate) enum CaptureAuthorization {
 }
 
 /// Content-free failures from capture authorization and recovery operations.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "desktops without capture authorization construct only the denied states"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum CaptureAccessError {
-    #[error("capture access is unavailable on this platform")]
+    #[error("capture access is unavailable")]
     PlatformUnavailable,
     #[error("the platform rejected capture permission recovery")]
     PlatformRejected,
