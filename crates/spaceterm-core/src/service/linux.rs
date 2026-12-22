@@ -420,13 +420,6 @@ impl Supervisor for UserService {
         self.check(candidate, false)
     }
     /// At boot with linger, otherwise from login to logout.
-    fn startup(&self) -> ServiceStartup {
-        if self.linger().is_ok() {
-            ServiceStartup::AtBoot
-        } else {
-            ServiceStartup::AtLogin
-        }
-    }
     fn check(&self, runtime: &Path, removing: bool) -> Result<(), CoreError> {
         self.registration()
             .check(&self.contents(runtime)?, removing)?;

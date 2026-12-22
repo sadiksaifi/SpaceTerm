@@ -1,6 +1,6 @@
 //! Shared policy for local control surfaces. Preparing a confirmation never changes service state.
 
-use super::{Service, ServiceStartup, ServiceStatus};
+use super::{Service, ServiceStatus};
 use crate::CoreError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -54,16 +54,11 @@ impl Confirmation {
 pub struct Wording {
     action: Action,
     running: bool,
-    startup: ServiceStartup,
 }
 
 impl Wording {
-    pub fn local(action: Action, running: bool, startup: ServiceStartup) -> Self {
-        Self {
-            action,
-            running,
-            startup,
-        }
+    pub fn local(action: Action, running: bool) -> Self {
+        Self { action, running }
     }
 
     pub fn title(&self) -> &'static str {
@@ -102,13 +97,7 @@ impl Wording {
             Action::Uninstall if self.running => {
                 format!("{ENDS} Workspaces are kept, so you can install it again later.")
             }
-            Action::Uninstall => {
-                let startup = match self.startup {
-                    ServiceStartup::AtLogin => "It no longer starts when you log in.",
-                    ServiceStartup::AtBoot => "It no longer starts when the computer starts.",
-                };
-                format!("{startup} Workspaces are kept, so you can install it again later.")
-            }
+            Action::Uninstall => "It no longer starts when you log in. Workspaces are kept, so you can install it again later.".into(),
         }
     }
 }
@@ -136,10 +125,6 @@ impl Controller {
 
     pub fn display_name(&self) -> &str {
         display_name(&self.service.identity)
-    }
-
-    pub fn startup(&self) -> ServiceStartup {
-        self.service.startup()
     }
 
     /// Read existing service policy without setup, startup, or credential access.
@@ -205,7 +190,7 @@ impl Controller {
             service: self.service.clone(),
             action,
             running,
-            wording: Wording::local(action, running, self.startup()),
+            wording: Wording::local(action, running),
         })
     }
 
@@ -228,7 +213,7 @@ mod tests {
 
     #[test]
     fn a_stop_confirmation_names_this_mac_and_says_what_is_kept() {
-        let local = Wording::local(Action::Stop, true, ServiceStartup::AtLogin);
+        let local = Wording::local(Action::Stop, true);
         assert_eq!(local.message(), "Stop SpaceTerm Core on This Mac?");
         assert_eq!(
             local.detail(),
@@ -239,7 +224,7 @@ mod tests {
 
     #[test]
     fn a_restart_confirmation_says_each_pane_starts_a_new_shell() {
-        let restart = Wording::local(Action::Restart, true, ServiceStartup::AtLogin);
+        let restart = Wording::local(Action::Restart, true);
         assert_eq!(restart.message(), "Restart SpaceTerm Core on This Mac?");
         assert_eq!(
             restart.detail(),
@@ -253,26 +238,20 @@ mod tests {
         // Uninstalling asks the same question whether or not Terminal Sessions would end.
         for running in [false, true] {
             assert_eq!(
-                Wording::local(Action::Uninstall, running, ServiceStartup::AtLogin).message(),
+                Wording::local(Action::Uninstall, running).message(),
                 "Uninstall SpaceTerm Core on This Mac?"
             );
         }
-        let uninstall =
-            |running, startup| Wording::local(Action::Uninstall, running, startup).detail();
+        let uninstall = |running| Wording::local(Action::Uninstall, running).detail();
         assert_eq!(
-            uninstall(true, ServiceStartup::AtLogin),
+            uninstall(true),
             "All Terminal Sessions on it end for every client. Workspaces are kept, so you can \
              install it again later."
         );
         assert_eq!(
-            uninstall(false, ServiceStartup::AtLogin),
+            uninstall(false),
             "It no longer starts when you log in. Workspaces are kept, so you can install it \
              again later."
-        );
-        assert_eq!(
-            uninstall(false, ServiceStartup::AtBoot),
-            "It no longer starts when the computer starts. Workspaces are kept, so you can \
-             install it again later."
         );
     }
 }

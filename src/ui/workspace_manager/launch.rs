@@ -161,11 +161,11 @@ impl LocalLaunch for AccountLaunch {
         starting: &(dyn Fn() + Sync),
         cancelled: &(dyn Fn() -> bool + Sync),
     ) -> Result<LaunchOutcome, CoreError> {
-        crate::local_startup::run(intent, starting, cancelled).and_then(launch_outcome)
+        crate::local_startup::run(intent, starting, cancelled).map(launch_outcome)
     }
 
     fn connect(&self, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<LaunchOutcome, CoreError> {
-        crate::local_startup::connect(cancelled).and_then(launch_outcome)
+        crate::local_startup::connect(cancelled).map(launch_outcome)
     }
 
     fn background_item_off(&self) -> bool {
@@ -189,15 +189,14 @@ impl LocalLaunch for AccountLaunch {
 }
 
 /// What the window presents of one startup outcome.
-fn launch_outcome(outcome: spaceterm_core::StartupOutcome) -> Result<LaunchOutcome, CoreError> {
+fn launch_outcome(outcome: spaceterm_core::StartupOutcome) -> LaunchOutcome {
     use spaceterm_core::StartupOutcome;
-    Ok(match outcome {
+    match outcome {
         StartupOutcome::Ready { .. } => LaunchOutcome::Ready,
         StartupOutcome::Stopped => LaunchOutcome::Stopped,
-        StartupOutcome::AuthorizationRequired => return Err(CoreError::AuthorizationRequired),
         StartupOutcome::ServiceBusy => LaunchOutcome::ServiceBusy,
         StartupOutcome::Cancelled => LaunchOutcome::Cancelled,
-    })
+    }
 }
 
 struct AccountConnector;

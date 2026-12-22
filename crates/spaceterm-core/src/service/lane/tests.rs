@@ -1,6 +1,6 @@
 use super::*;
+use crate::service::Supervisor;
 use crate::service::runtime::test_support::{COMMIT, VERSION, target, with_artifact};
-use crate::service::{ServiceStartup, Supervisor};
 
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
@@ -8,9 +8,6 @@ use std::sync::atomic::AtomicUsize;
 /// A running server whose service manager only answers observations.
 struct Running;
 impl Supervisor for Running {
-    fn startup(&self) -> ServiceStartup {
-        ServiceStartup::AtLogin
-    }
     fn check(&self, _: &Path, _: bool) -> Result<(), CoreError> {
         Ok(())
     }

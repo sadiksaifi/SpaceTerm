@@ -15,8 +15,8 @@ use super::{
     LocalCorePresentation, LocalCoreStatus, OPEN_LOGIN_ITEMS_SELECTOR, OfferedLocalMachine,
     OfferedMachine, SERVICE_CHECK_SELECTOR, START_SERVICE_SELECTOR, STOP_CANCEL_SELECTOR,
     STOP_CONFIRM_SELECTOR, STOP_SELECTOR, ServiceAction, ServiceConfirmation, ServicePresentation,
-    ServiceStartup, ServiceState, UNINSTALL_CANCEL_SELECTOR, UNINSTALL_CONFIRM_SELECTOR,
-    UNINSTALL_SELECTOR, present, present_service,
+    ServiceState, UNINSTALL_CANCEL_SELECTOR, UNINSTALL_CONFIRM_SELECTOR, UNINSTALL_SELECTOR,
+    present, present_service,
 };
 use crate::appearance::Appearance;
 use crate::machine_connection::CoreError;
@@ -844,7 +844,7 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         (ServiceAction::Restart, Action::Restart),
     ] {
         let confirmation = ServiceConfirmation::for_action(action, true).expect("confirmation");
-        let wording = Wording::local(control, true, ServiceStartup::AtLogin);
+        let wording = Wording::local(control, true);
         assert_eq!(
             confirmation.message.as_ref(),
             wording.message(),
@@ -861,7 +861,7 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
     let idle = ServiceConfirmation::for_action(ServiceAction::Uninstall, false).expect("idle");
     let live = ServiceConfirmation::for_action(ServiceAction::Uninstall, true).expect("live");
     for (confirmation, running) in [(idle, false), (live, true)] {
-        let wording = Wording::local(Action::Uninstall, running, ServiceStartup::AtLogin);
+        let wording = Wording::local(Action::Uninstall, running);
         assert_eq!(
             confirmation.message.as_ref(),
             wording.message(),

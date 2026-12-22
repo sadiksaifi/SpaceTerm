@@ -14,9 +14,7 @@ use spaceterm_ui::{
 use super::SettingsWindow;
 use super::core_update::CoreUpdateControl;
 use crate::application_identity::ApplicationIdentity;
-use crate::machine_connection::service::{
-    RetainedInstallation, Service, ServiceStartup, ServiceStatus, control,
-};
+use crate::machine_connection::service::{RetainedInstallation, Service, ServiceStatus, control};
 use crate::machine_connection::{AuthenticatedStatus, CoreError, MachineConnection};
 use crate::ui::direct_access::DirectAccessControl;
 use crate::ui::sidebar_window::form::CaptionTone;
@@ -715,7 +713,7 @@ impl ServiceConfirmation {
             | ServiceAction::Start
             | ServiceAction::OpenLoginItems => return None,
         };
-        let wording = control::Wording::local(control, running, ServiceStartup::AtLogin);
+        let wording = control::Wording::local(control, running);
         Some(Self {
             id,
             title: wording.title(),

@@ -50,17 +50,6 @@ use std::{
     process::Command,
 };
 
-/// When the owning account's service manager can automatically start this server.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ServiceStartup {
-    /// Starts at account login and stops at logout.
-    #[default]
-    AtLogin,
-    /// Starts at boot and survives logout after account startup authorization.
-    AtBoot,
-}
-
 /// The retained policy and the service manager's current process observation.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -154,7 +143,6 @@ pub struct Service {
 }
 
 trait Supervisor: Send + Sync {
-    fn startup(&self) -> ServiceStartup;
     fn check(&self, runtime: &Path, removing: bool) -> Result<(), CoreError>;
     fn install(&self, runtime: &Path) -> Result<(), CoreError>;
     fn prepare_start(&self) -> Result<(), CoreError>;
@@ -258,10 +246,6 @@ trait Supervisor: Send + Sync {
 }
 
 impl Service {
-    /// The startup policy of the selected service manager; reads no service or credentials.
-    pub fn startup(&self) -> ServiceStartup {
-        self.supervisor.startup()
-    }
     pub fn for_identity(identity: &str) -> Result<Self, CoreError> {
         Self::for_paths(Paths::for_identity(identity)?)
     }
@@ -1554,9 +1538,6 @@ mod tests {
         login_item_off: bool,
     }
     impl Supervisor for TestSupervisor {
-        fn startup(&self) -> ServiceStartup {
-            ServiceStartup::AtLogin
-        }
         fn login_item_off(&self) -> bool {
             self.login_item_off
         }
@@ -2353,9 +2334,6 @@ mod tests {
             }
         }
         impl Supervisor for AccountSupervisor {
-            fn startup(&self) -> ServiceStartup {
-                ServiceStartup::AtBoot
-            }
             fn check(&self, runtime: &Path, _: bool) -> Result<(), CoreError> {
                 if self.registered.lock().unwrap().as_deref() == Some(runtime) {
                     Ok(())
@@ -3161,7 +3139,7 @@ mod tests {
                     for _ in 0..2 {
                         assert!(matches!(
                             startup.run(|| provision(&service, archive, signature), || false),
-                            Ok(StartupOutcome::AuthorizationRequired)
+                            Err(CoreError::AuthorizationRequired)
                         ));
                     }
                     assert_eq!(supervisor.authorizations.load(Ordering::Relaxed), 0);

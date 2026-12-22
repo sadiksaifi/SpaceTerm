@@ -42,12 +42,7 @@ pub(crate) fn core_artifact_catalog() -> Option<PathBuf> {
 /// `SpaceTerm.app/Contents/MacOS/spaceterm` reads `SpaceTerm.app/Contents/Resources`.
 #[cfg(target_os = "macos")]
 fn installed_resource_root(executable: &Path) -> Option<PathBuf> {
-    let macos = executable.parent()?;
-    match macos.file_name()?.to_str()? {
-        "MacOS" => Some(macos.parent()?.join("Resources")),
-        "bin" => Some(macos.parent()?.join("share/spaceterm")),
-        _ => None,
-    }
+    Some(executable.parent()?.parent()?.join("Resources"))
 }
 
 /// `<prefix>/bin/spaceterm` reads `<prefix>/share/spaceterm`.
@@ -260,10 +255,6 @@ mod tests {
             Some(PathBuf::from(
                 "/Applications/SpaceTerm.app/Contents/Resources"
             ))
-        );
-        assert_eq!(
-            installed_resource_root(Path::new("/usr/local/bin/spaceterm")),
-            Some(PathBuf::from("/usr/local/share/spaceterm"))
         );
         assert!(legacy_bash(Path::new("/bin/bash")));
     }

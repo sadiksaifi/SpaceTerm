@@ -1,18 +1,15 @@
 use super::*;
 use crate::protocol::version::ProtocolVersion;
+use crate::service::Supervisor;
 use crate::service::runtime::test_support::{
     no_floor, with_artifact, with_build, with_fixture_trust, with_floor,
 };
 use crate::service::tests::Fixture;
-use crate::service::{ServiceStartup, Supervisor};
 use std::path::PathBuf;
 
 /// A service manager no update step may reach: install and facts never touch the service.
 struct Untouched;
 impl Supervisor for Untouched {
-    fn startup(&self) -> ServiceStartup {
-        ServiceStartup::AtLogin
-    }
     fn check(&self, _: &Path, _: bool) -> Result<(), CoreError> {
         panic!("an install never reaches the service manager")
     }
