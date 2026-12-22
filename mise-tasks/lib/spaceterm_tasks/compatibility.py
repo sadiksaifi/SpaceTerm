@@ -69,7 +69,7 @@ def matrix(paired):
 
 def published_work_major(tag):
     """The work protocol major of published release `tag`, from its signed Linux Core feed."""
-    name = release_feed.feed_name("core", "linux-x86_64")
+    name = release_feed.feed_name("linux-x86_64")
     with tempfile.TemporaryDirectory(prefix="spaceterm-compatibility-") as temporary:
         download = Path(temporary)
         _checked(
@@ -89,7 +89,7 @@ def published_work_major(tag):
         )
         feed, signature = download / name, download / f"{name}.sig"
         update_signing.verify(artifact_trust("spaceterm"), feed, signature)
-        document = release_feed.check(feed.read_bytes(), "core", "linux-x86_64")
+        document = release_feed.check(feed.read_bytes(), "linux-x86_64")
     if document["version"] != tag[1:]:
         raise TaskError(f"the Core feed of {tag} names another release")
     return document["protocols"]["work"]["major"]
@@ -282,7 +282,7 @@ def build_candidate(tag, destination):
 def fetch(tag, destination):
     """Release `tag`'s authenticated Linux Core archive, unpacked as the installer stages it,
     and its protocol versions."""
-    name = release_feed.archive_name("core", tag[1:], "linux-x86_64")
+    name = release_feed.archive_name(tag[1:], "linux-x86_64")
     destination.mkdir()
     download = destination / "download"
     _checked(

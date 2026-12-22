@@ -86,7 +86,7 @@ class ReleaseNotesTests(unittest.TestCase):
             self.assertNotIn(markup, text)
 
     def assert_release_body(self, text, tag):
-        """The GitHub release body opens with both download buttons for `tag`, then the notes."""
+        """The GitHub release body opens with the download button for `tag`, then the notes."""
         notes_file = self.root / "release-notes.md"
         notes_file.write_text(text)
         body = release_publish.release_body(tag, notes_file)
@@ -296,18 +296,17 @@ class FeedTests(unittest.TestCase):
             update_signing.derived_public_key(BACKUP),
         )
 
-    def signed_archive(self, product, platform, version="1.4.0", seed=CURRENT):
-        archive = self.root / release_feed.archive_name(product, version, platform)
+    def signed_archive(self, platform, version="1.4.0", seed=CURRENT):
+        archive = self.root / release_feed.archive_name(version, platform)
         archive.write_bytes(os.urandom(1000))
         update_signing.sign(seed, archive, archive.with_name(f"{archive.name}.sig"))
         return archive
 
-    def write(self, product, platform, archive):
+    def write(self, platform, archive):
         return release_feed.write(
             CURRENT,
             self.keys,
             self.root,
-            product=product,
             platform=platform,
             version="1.4.0",
             published_at=1793750400,
@@ -317,22 +316,22 @@ class FeedTests(unittest.TestCase):
         )
 
     def test_each_feed_names_its_signed_archive_and_verifies_before_parsing(self):
-        for product, platform in release_feed.FEEDS:
-            with self.subTest(product=product, platform=platform):
-                archive = self.signed_archive(product, platform)
-                feed, signature = self.write(product, platform, archive)
-                self.assertEqual(feed.name, f"spaceterm-{product}-{platform}.json")
+        for platform in ("macos-arm64", "linux-x86_64"):
+            with self.subTest(platform=platform):
+                archive = self.signed_archive(platform)
+                feed, signature = self.write(platform, archive)
+                self.assertEqual(feed.name, f"spaceterm-core-{platform}.json")
                 self.assertEqual(signature.stat().st_size, 64)
                 update_signing.verify(self.keys, feed, signature)
                 data = feed.read_bytes()
                 self.assertLessEqual(len(data), 4096)
                 self.assertFalse(data.endswith(b"\n"))
-                document = release_feed.check(data, product, platform)
+                document = release_feed.check(data, platform)
                 self.assertEqual(
                     document,
                     {
                         "schema": 1,
-                        "product": product,
+                        "product": "core",
                         "platform": platform,
                         "version": "1.4.0",
                         "floor": "1.2.0",
@@ -341,7 +340,7 @@ class FeedTests(unittest.TestCase):
                         "minimum_system": {"macos-arm64": "26.0", "linux-x86_64": "2.35"}[platform],
                         "notes": f"{RELEASES}/tag/v1.4.0",
                         "archive": {
-                            "name": f"spaceterm-{product}-1.4.0-{platform}.tar.gz",
+                            "name": f"spaceterm-core-1.4.0-{platform}.tar.gz",
                             "size": 1000,
                             "sha256": update_signing.sha256(archive),
                             "signature": base64.b64encode(
@@ -352,14 +351,14 @@ class FeedTests(unittest.TestCase):
                 )
 
     def test_an_archive_signed_outside_the_trust_gets_no_feed(self):
-        archive = self.signed_archive("core", "linux-x86_64", seed=bytes(32))
+        archive = self.signed_archive("linux-x86_64", seed=bytes(32))
         with self.assertRaises(TaskError):
-            self.write("core", "linux-x86_64", archive)
+            self.write("linux-x86_64", archive)
         self.assertFalse((self.root / "spaceterm-core-linux-x86_64.json").exists())
 
     def test_the_checker_refuses_every_broken_field_rule(self):
-        archive = self.signed_archive("core", "macos-arm64")
-        feed, _ = self.write("core", "macos-arm64", archive)
+        archive = self.signed_archive("macos-arm64")
+        feed, _ = self.write("macos-arm64", archive)
         document = json.loads(feed.read_bytes())
 
         def compact(value):
@@ -386,9 +385,9 @@ class FeedTests(unittest.TestCase):
         for data in broken:
             with self.subTest(data=data[:60]):
                 with self.assertRaises(TaskError):
-                    release_feed.check(data, "core", "macos-arm64")
+                    release_feed.check(data, "macos-arm64")
         with self.assertRaises(TaskError):
-            release_feed.check(feed.read_bytes(), "desktop", "macos-arm64")
+            release_feed.check(feed.read_bytes(), "linux-x86_64")
 
     def test_protocols_come_from_the_protocol_version_source(self):
         source = self.root / release_feed.PROTOCOL_SOURCE

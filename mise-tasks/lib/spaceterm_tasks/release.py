@@ -480,14 +480,13 @@ def assemble(
             archive, signature = verified_core(
                 entry, target, version, floors["core"], verified, execute=False
             )
-            name = archive_name("core", version, platform)
+            name = archive_name(version, platform)
             shutil.copyfile(archive, directory / name)
             shutil.copyfile(signature, directory / f"{name}.sig")
             release_feed.write(
                 seed,
                 keys,
                 directory,
-                product="core",
                 platform=platform,
                 version=version,
                 floor=floors["core"],
