@@ -21,9 +21,7 @@ resolver = "2"
 [patch.crates-io]
 accesskit = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
 accesskit_consumer = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
-accesskit_atspi_common = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
 accesskit_macos = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
-accesskit_unix = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
 
 [features]
 # Every build outside the packaging script is SpaceTerm Development and carries its developer tools.

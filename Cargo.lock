@@ -8120,13 +8120,3 @@ dependencies = [
  "syn 3.0.6",
  "winnow 1.0.4",
 ]
-
-[[patch.unused]]
-name = "accesskit_atspi_common"
-version = "0.21.2"
-source = "git+https://github.com/sadiksaifi/accesskit?rev=6cd2324ac683c5cb329e62378183daf2a8f7e1bc#6cd2324ac683c5cb329e62378183daf2a8f7e1bc"
-
-[[patch.unused]]
-name = "accesskit_unix"
-version = "0.24.2"
-source = "git+https://github.com/sadiksaifi/accesskit?rev=6cd2324ac683c5cb329e62378183daf2a8f7e1bc#6cd2324ac683c5cb329e62378183daf2a8f7e1bc"
