@@ -103,7 +103,7 @@ fn main() {
         identity.bundle_version
     );
     release_notes::emit(&root, release_tag.as_deref()).unwrap_or_else(|error| panic!("{error}"));
-    // The desktops' Update Floor: the Stepping Stone a person installs first when this build
+    // The desktop's Update Floor: the Stepping Stone a person installs first when this build
     // can't read their data. Only a release has one.
     println!("cargo:rerun-if-env-changed=SPACETERM_DESKTOP_FLOOR");
     let floor = env::var("SPACETERM_DESKTOP_FLOOR").ok();
@@ -131,9 +131,7 @@ fn main() {
         println!("cargo:rustc-cfg=spaceterm_release");
     }
 
-    if env::var_os("CARGO_FEATURE_DESKTOP").is_none()
-        || env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("macos")
-    {
+    if env::var_os("CARGO_FEATURE_DESKTOP").is_none() {
         return;
     }
     assert_eq!(

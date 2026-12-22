@@ -7,8 +7,12 @@ lockfile = true
 [env]
 # Shared task code; see mise-tasks/lib.
 PYTHONPATH = "{{config_root}}/mise-tasks/lib"
-SPACETERM_LINUX_PACKAGE_TARGET = "x86_64-unknown-linux-gnu.2.35"
-SPACETERM_LINUX_PACKAGE_SYSROOT = "{{config_root}}/target/linux-sysroots"
+
+[vars]
+# What a workspace build selects: everything on macOS, and all but the desktop on Linux.
+workspace = "{% if os() == 'linux' %}--workspace --exclude spaceterm-ui --exclude libghostty-vt --exclude libghostty-vt-sys{% endif %}"
+features = "{% if os() == 'linux' %}--no-default-features{% else %}--all-features{% endif %}"
+native_tests = "{% if os() == 'linux' %}--no-default-features {% endif %}--features native-tests"
 
 [tools]
 python = "3.13.15"
@@ -41,68 +45,18 @@ description = "The terminfo compiler"
 run = "python -m spaceterm_tasks.doctor tools tic infocmp"
 hint = "Install ncurses (ncurses-bin on Debian or Ubuntu)"
 
-[doctor.checks.linux-libraries]
-description = "Linux window system and font libraries"
-run = "pkg-config --exists xkbcommon xkbcommon-x11 wayland-client xcb x11-xcb fontconfig freetype2"
-os = ["linux"]
-hint = "Run mise run setup:packages"
-
-[doctor.checks.vulkan]
-description = "A Vulkan loader for GPUI"
-run = "python -m spaceterm_tasks.doctor vulkan"
-os = ["linux"]
-hint = "Run mise run setup:packages, then install the Vulkan driver for your GPU"
-
 [doctor.checks.linux-tools]
-description = "Desktop entry, D-Bus, SSH, zsh, and vim tools that Linux tests run"
-run = "python -m spaceterm_tasks.doctor tools desktop-file-validate dbus-daemon dbus-run-session ssh zsh vim"
-os = ["linux"]
-hint = "Run mise run setup:packages"
-
-[doctor.checks.gio]
-description = "System Python GIO bindings for desktop entry tests"
-run = "python -m spaceterm_tasks.doctor gio"
+description = "The zsh and vim that Linux tests and benchmarks run"
+run = "python -m spaceterm_tasks.doctor tools zsh vim"
 os = ["linux"]
 hint = "Run mise run setup:packages"
 
 # Debian and Ubuntu packages for building and testing on Linux.
 [bootstrap.packages]
 "apt:build-essential" = { os = "linux" }
-"apt:pkg-config" = { os = "linux" }
-"apt:libxkbcommon-dev" = { os = "linux" }
-"apt:libxkbcommon-x11-dev" = { os = "linux" }
-"apt:libwayland-dev" = { os = "linux" }
-"apt:libxcb1-dev" = { os = "linux" }
-"apt:libx11-xcb-dev" = { os = "linux" }
-"apt:libfontconfig-dev" = { os = "linux" }
-"apt:libfreetype-dev" = { os = "linux" }
-"apt:libvulkan1" = { os = "linux" }
-"apt:mesa-vulkan-drivers" = { os = "linux" }
 "apt:ncurses-bin" = { os = "linux" }
-"apt:openssh-client" = { os = "linux" }
-"apt:dbus" = { os = "linux" }
-"apt:desktop-file-utils" = { os = "linux" }
 "apt:zsh" = { os = "linux" }
 "apt:vim" = { os = "linux" }
-"apt:python3-gi" = { os = "linux" }
-"apt:gir1.2-glib-2.0" = { os = "linux" }
-"apt:python3-pyatspi" = { os = "linux" }
-"apt:python3-dbus" = { os = "linux" }
-"apt:python3-speechd" = { os = "linux" }
-"apt:at-spi2-core" = { os = "linux" }
-"apt:dconf-service" = { os = "linux" }
-"apt:libglib2.0-bin" = { os = "linux" }
-"apt:gsettings-desktop-schemas" = { os = "linux" }
-"apt:gir1.2-gtk-3.0" = { os = "linux" }
-"apt:xvfb" = { os = "linux" }
-"apt:x11-utils" = { os = "linux" }
-"apt:x11-xkb-utils" = { os = "linux" }
-"apt:xdotool" = { os = "linux" }
-"apt:imagemagick" = { os = "linux" }
-"apt:gnome-shell" = { os = "linux" }
-"apt:orca" = { os = "linux" }
-"apt:speech-dispatcher" = { os = "linux" }
-"apt:alsa-utils" = { os = "linux" }
 
 # Task conventions:
 # - Name tasks <entry>[:<narrowing>...][:<platform>] from CONTEXT.md terms or the wrapped tool's
@@ -156,14 +110,6 @@ run = ["skills experimental_install", "python -m spaceterm_tasks.agent_skills"]
 description = "Install the Xcode Metal toolchain for native GPUI builds"
 run = "xcodebuild -downloadComponent MetalToolchain"
 
-[tasks."setup:linux-toolchain"]
-description = "Prepare the pinned Ubuntu 22.04 native libraries without installing host packages"
-run = "python -m spaceterm_tasks.linux_toolchain"
-
-[tasks.development]
-description = "Run SpaceTerm Development from source"
-run = [{ task = "development:{{ os() }}" }]
-
 [tasks."development:workbench"]
 description = "Open the Developer Workbench in SpaceTerm Development"
 usage = '''
@@ -171,7 +117,7 @@ arg "[section]" help="Workbench section" default="appearance" {
   choices "appearance" "controls" "floating-surfaces" "modals" "terminal" "document"
 }
 '''
-run = [{ task = "development:{{ os() }}", env = { SPACETERM_DEVELOPER_WORKBENCH = "{{usage.section}}" } }]
+run = [{ task = "development:macos", env = { SPACETERM_DEVELOPER_WORKBENCH = "{{usage.section}}" } }]
 
 [tasks."development:updates"]
 description = "Preview the real update UI in SpaceTerm Development with a simulated updater"
@@ -180,12 +126,12 @@ arg "[scenario]" help="Simulated updater state" default="available" {
   choices "available" "warning" "overdue" "offline" "up-to-date" "check-error" "download-error" "verification-error" "install-error" "relaunch-error"
 }
 '''
-run = [{ task = "development:{{ os() }}", env = { SPACETERM_UPDATE_PREVIEW = "{{usage.scenario}}" } }]
+run = [{ task = "development:macos", env = { SPACETERM_UPDATE_PREVIEW = "{{usage.scenario}}" } }]
 
 [tasks."development:latency"]
 description = "Run SpaceTerm Development with each Pane's pushed events held back, to show Predictive Echo on a local Pane"
 usage = 'arg "[milliseconds]" help="How long each pushed event waits" default="80"'
-run = [{ task = "development:{{ os() }}", env = { SPACETERM_DEVELOPER_PUSH_DELAY_MS = "{{usage.milliseconds}}" } }]
+run = [{ task = "development:macos", env = { SPACETERM_DEVELOPER_PUSH_DELAY_MS = "{{usage.milliseconds}}" } }]
 
 [tasks."fmt:check"]
 description = "Check Rust and Python formatting"
@@ -202,6 +148,10 @@ run = [
 ]
 
 [tasks."lint:rust"]
+description = "Lint every workspace target this host builds"
+run = [{ task = "lint:rust:{{ os() }}" }]
+
+[tasks."lint:rust:macos"]
 description = "Lint workspace targets with desktop, headless and desktop-test features"
 # The vendored safe wrapper retains upstream pedantic lint debt. Its owned patches run through
 # engine:test and engine:test:no-graphics. The sys crate and its build script remain in this check.
@@ -211,9 +161,9 @@ run = [
   "cargo clippy --workspace --exclude libghostty-vt --all-targets --no-default-features --features desktop-tests --locked --no-deps -- -D warnings",
 ]
 
-[tasks."lint:rust:portable"]
-description = "Lint shared targets without native features"
-run = "cargo clippy --package spaceterm --package spaceterm-directories --package spaceterm-core --package spaceterm-cli --all-targets --no-default-features --locked --no-deps -- -D warnings"
+[tasks."lint:rust:linux"]
+description = "Lint SpaceTerm Core, the SpaceTerm CLI and their shared crates"
+run = "cargo clippy {{vars.workspace}} --all-targets {{vars.features}} --locked --no-deps -- -D warnings"
 
 [tasks."lint:python"]
 description = "Lint and type-check the Python task code"
@@ -241,21 +191,17 @@ usage = 'arg "<file>" help="Commit message file"'
 run = "cog verify --ignore-merge-commits --file {{usage.file | quote}}"
 
 [tasks.check]
-description = "Check every target and feature"
-run = "cargo check --all-targets --all-features --locked"
+description = "Check every target this host builds"
+run = "cargo check {{vars.workspace}} --all-targets {{vars.features}} --locked"
 
 [tasks."check:desktop"]
 description = "Check the desktop without Development tools"
 run = "cargo check --package spaceterm --lib --bins --no-default-features --features desktop --locked"
 
-[tasks."check:portable"]
-description = "Check shared targets without native features"
-run = "cargo check --package spaceterm --package spaceterm-directories --package spaceterm-core --package spaceterm-cli --all-targets --no-default-features --locked"
-
 [tasks.test]
-description = "Run tests with every feature for the current platform"
+description = "Run every test this host builds"
 usage = 'arg "[filter]" help="Run only tests whose names contain this filter"'
-run = "cargo test --all-targets --all-features --locked --no-fail-fast {{usage.filter | quote}}"
+run = "cargo test {{vars.workspace}} --all-targets {{vars.features}} --locked --no-fail-fast {{usage.filter | quote}}"
 
 [tasks."test:portable"]
 description = "Run shared tests without native features"
@@ -275,12 +221,12 @@ run = "cargo test --package spaceterm-ui --lib --all-features --locked {{usage.f
 [tasks."test:migrations"]
 description = "Migrate every Data Generation fixture and parse it with the strict readers"
 # The fixture tests carry `migration` in their module paths. Both validation gates run them in test.
-run = "cargo test --all-targets --all-features --locked migration"
+run = "cargo test {{vars.workspace}} --all-targets {{vars.features}} --locked migration"
 
 [tasks."test:rustdoc"]
 description = "Compile and test Rust documentation examples"
 # Explicit --doc selects generated C-header prose even when the sys crate has doctest = false.
-run = "cargo test --workspace --exclude libghostty-vt-sys --doc --all-features --locked --no-fail-fast"
+run = "cargo test {% if os() == 'linux' %}{{vars.workspace}}{% else %}--workspace --exclude libghostty-vt-sys{% endif %} --doc {{vars.features}} --locked --no-fail-fast"
 
 [tasks."test:conformance"]
 description = "Run terminal protocol conformance tests"
@@ -299,8 +245,8 @@ run = [
 ]
 
 [tasks."test:native:linux"]
-description = "Run native Linux and shared Unix Adapter tests"
-run = "cargo test --package spaceterm --all-targets --features native-tests --locked --no-fail-fast -- linux unix"
+description = "Run SpaceTerm Core's native Linux and shared Unix Adapter tests"
+run = "cargo test --package spaceterm --lib {{vars.native_tests}} --locked --no-fail-fast -- linux unix"
 
 [tasks."test:native:ssh"]
 description = "Run native Unix SSH process Adapter tests"
@@ -336,38 +282,19 @@ run = [
 ]
 
 [tasks."validate:linux"]
-description = "Run the full Linux validation gate"
+description = "Run the full Linux validation gate for SpaceTerm Core and the SpaceTerm CLI"
 run = [
   { task = "test:tools" },
   { task = "fmt:check" },
   { task = "lint" },
   { task = "check" },
-  { task = "test:accessibility:linux", args = ["--backend", "both"] },
-  { task = "test:accessibility:regressions:linux" },
   { task = "test" },
-  { task = "test:portable" },
   { task = "test:runtime" },
   { task = "test:rustdoc" },
   { task = "test:native:linux" },
   { task = "engine:test" },
   { task = "engine:test:no-graphics" },
-  { task = "test:package:linux" },
   { task = "test:install:linux" },
-  { task = "test:updater:linux" },
-]
-
-[tasks."validate:portable"]
-description = "Run checks that need no native platform tooling"
-run = [
-  { task = "test:tools" },
-  { task = "fmt:check" },
-  { task = "lint:rust:portable" },
-  { task = "lint:python" },
-  { task = "lint:shell" },
-  { task = "lint:diff" },
-  { task = "check:portable" },
-  { task = "test:portable" },
-  { task = "test:runtime" },
 ]
 
 [tasks."engine:build"]
@@ -422,13 +349,6 @@ run = "cargo clean"
 [tasks."release:targets"]
 description = "Validate the Tagsmith release configuration"
 run = "tagsmith targets --json"
-
-[tasks."release:setup-linux-verification"]
-description = "Install only the native commands and shared libraries used by package verification"
-run = [
-  "sudo apt-get update",
-  "sudo apt-get install --no-install-recommends -y binutils ncurses-bin desktop-file-utils libxkbcommon0 libxkbcommon-x11-0 libwayland-client0 libxcb1 libx11-xcb1 libfontconfig1 libfreetype6 libvulkan1",
-]
 
 [tasks."release:preview"]
 description = "Preview an annotated release tag without creating it"
@@ -489,8 +409,8 @@ description = "Test CLI identities, creation control and journals, then exercise
 run = [
     "cargo test -p spaceterm-cli --lib --locked -- state:: journal::",
     "cargo test -p spaceterm-core --features client --lib --locked -- admission:: control:: hierarchy:: a_cli_agent revocation_closes",
-    "cargo test -p spaceterm --lib --all-features --locked -- create_control_tests workspace_repositories::reveal shell_launch::",
-    "cargo test -p spaceterm --lib --features native-tests --locked -- each_shell_puts_the_session_cli_first",
+    "cargo test -p spaceterm --lib {{vars.features}} --locked -- create_control_tests workspace_repositories::reveal shell_launch::",
+    "cargo test -p spaceterm --lib {{vars.native_tests}} --locked -- each_shell_puts_the_session_cli_first",
     "cargo run -p spaceterm-cli --example cli_identity --locked",
 ]
 
@@ -501,14 +421,14 @@ run = [
     "cargo test -p spaceterm-cli --test io_concurrency --locked -- --ignored --test-threads=1",
     "cargo test -p spaceterm-cli --test interrupt --locked -- --ignored --test-threads=1",
     "cargo test -p spaceterm-core --features client --lib --locked -- pane::run pane::keys",
-    "cargo test -p spaceterm --lib --all-features --locked -- agent_io_tests::observing agent_io_tests::named_keys terminal::metadata terminal::session::subscriptions",
+    "cargo test -p spaceterm --lib {{vars.features}} --locked -- agent_io_tests::observing agent_io_tests::named_keys terminal::metadata terminal::session::subscriptions",
 ]
 
 [tasks."cli:shells:native"]
 description = "Run pane run and shell exits in every installed shell with SpaceTerm integration. SPACETERM_TEST_<SHELL> names a shell's path"
 run = [
-    "cargo test -p spaceterm --lib --features native-tests --locked -- agent_io_tests:: shell_exit_tests:: --test-threads=1 --nocapture",
-    "cargo test -p spaceterm --lib --features native-tests --locked -- shell_integration::",
+    "cargo test -p spaceterm --lib {{vars.native_tests}} --locked -- agent_io_tests:: shell_exit_tests:: --test-threads=1 --nocapture",
+    "cargo test -p spaceterm --lib {{vars.native_tests}} --locked -- shell_integration::",
 ]
 
 [tasks."cli:scope:test"]
@@ -624,12 +544,12 @@ run = "cargo test --package spaceterm --lib --all-features --locked -- workspace
 [tasks."core:setup:test"]
 description = "Test temporary SSH provisioning and paired QUIC setup admission"
 usage = 'arg "[filter]" help="Run one setup regression by its full name"'
-run = "cargo test --package spaceterm --lib --no-default-features --features native-tests --locked -- {% if usage.filter %}{{usage.filter | quote}}{% else %}ssh::provisioning direct_connections::setup{% endif %}"
+run = "cargo test --package spaceterm --lib --no-default-features --features desktop-tests,native-tests --locked -- {% if usage.filter %}{{usage.filter | quote}}{% else %}ssh::provisioning direct_connections::setup{% endif %}"
 
 [tasks."core:setup:native:test"]
 description = "Verify temporary provisioning and QUIC admission in an owner-confirmed native account"
 usage = 'arg "[test]" default="native_core_setup_acceptance" help="Exact function name in the native setup fixture; see docs/local-server.md for scope and opt-ins"'
-run = "cargo test --package spaceterm --lib --no-default-features --features native-tests --locked -- ssh::provisioning::unix_adapter_tests::{{usage.test | quote}} --ignored --exact --nocapture"
+run = "cargo test --package spaceterm --lib --no-default-features --features desktop-tests,native-tests --locked -- ssh::provisioning::unix_adapter_tests::{{usage.test | quote}} --ignored --exact --nocapture"
 
 [tasks."core:worktree:smoke"]
 description = "Exercise owning-Machine Worktree writes and interrupted originals"

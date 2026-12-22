@@ -15,7 +15,6 @@ def build_executable(
     binary="spaceterm-desktop",
     example=False,
     env=None,
-    portable_linux=False,
     target=None,
     metadata=None,
 ):
@@ -25,13 +24,6 @@ def build_executable(
     """
     build = ["build"]
     if target is not None:
-        if portable_linux:
-            raise TaskError("select either a headless target or the desktop Linux toolchain")
-        build = ["zigbuild", "--target", target]
-    if portable_linux:
-        from spaceterm_tasks.linux_toolchain import build_environment
-
-        target, env = build_environment(env if env is not None else os.environ)
         build = ["zigbuild", "--target", target]
     command = [
         "cargo",
