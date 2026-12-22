@@ -16,7 +16,7 @@ use crate::contract::{
 };
 use spaceterm_core::direct::{NetworkPolicy, default_port};
 use spaceterm_core::service::lane::Offline;
-use spaceterm_core::service::{LingerAuthorization, Service, ServiceStatus};
+use spaceterm_core::service::{Service, ServiceStatus};
 use std::path::{Path, PathBuf};
 
 const COMMAND: &str = "setup";
@@ -199,8 +199,7 @@ fn serviced(
         None => StepResult::Skipped,
         Some(true) => StepResult::AlreadyDone,
         Some(false) => {
-            let authorized = context.interactive()
-                && service.enable_linger(LingerAuthorization::Terminal).is_ok();
+            let authorized = context.interactive() && service.enable_linger().is_ok();
             if authorized {
                 StepResult::Done
             } else if opens {

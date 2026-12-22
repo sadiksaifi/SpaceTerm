@@ -33,71 +33,35 @@ pub fn notes(version: &Version) -> String {
     format!("{RELEASES}/tag/v{version}")
 }
 
-/// A product with release assets. JSON: `"core"`, `"desktop"`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The product every feed names. JSON: `"core"`.
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Product {
+enum Product {
     Core,
-    Desktop,
 }
 
-/// A product and platform that publish a JSON feed. The macOS desktop publishes [`APPCAST`]
-/// instead, so no target names it.
+/// The SpaceTerm Core feed of one platform. The macOS desktop publishes [`APPCAST`] instead.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct FeedTarget {
-    product: Product,
     platform: Platform,
 }
 
 impl FeedTarget {
-    pub const CORE_MACOS: Self = Self {
-        product: Product::Core,
-        platform: Platform::MacosArm64,
-    };
-    pub const CORE_LINUX: Self = Self {
-        product: Product::Core,
-        platform: Platform::LinuxX86_64,
-    };
-    pub const DESKTOP_LINUX: Self = Self {
-        product: Product::Desktop,
-        platform: Platform::LinuxX86_64,
-    };
-
-    /// None for the macOS desktop, which has no JSON feed.
-    pub const fn new(product: Product, platform: Platform) -> Option<Self> {
-        match (product, platform) {
-            (Product::Desktop, Platform::MacosArm64) => None,
-            _ => Some(Self { product, platform }),
-        }
-    }
+    pub const CORE_MACOS: Self = Self::core(Platform::MacosArm64);
+    pub const CORE_LINUX: Self = Self::core(Platform::LinuxX86_64);
 
     /// The SpaceTerm Core feed of `platform`.
     pub const fn core(platform: Platform) -> Self {
-        Self {
-            product: Product::Core,
-            platform,
-        }
-    }
-
-    pub const fn product(self) -> Product {
-        self.product
+        Self { platform }
     }
 
     pub const fn platform(self) -> Platform {
         self.platform
     }
 
-    fn stem(self) -> String {
-        let product = match self.product {
-            Product::Core => "core",
-            Product::Desktop => "desktop",
-        };
-        format!("spaceterm-{product}")
-    }
-
-    /// `spaceterm-<product>-<platform>.json`.
+    /// `spaceterm-core-<platform>.json`.
     pub fn feed(self) -> String {
-        format!("{}-{}.json", self.stem(), self.platform.name())
+        format!("spaceterm-core-{}.json", self.platform.name())
     }
 
     /// The feed's detached signature.
@@ -105,9 +69,9 @@ impl FeedTarget {
         format!("{}.sig", self.feed())
     }
 
-    /// `spaceterm-<product>-<version>-<platform>.tar.gz`.
+    /// `spaceterm-core-<version>-<platform>.tar.gz`.
     pub fn archive(self, version: &Version) -> String {
-        format!("{}-{version}-{}.tar.gz", self.stem(), self.platform.name())
+        format!("spaceterm-core-{version}-{}.tar.gz", self.platform.name())
     }
 
     /// The archive's detached signature.
@@ -239,7 +203,7 @@ pub enum FeedError {
     Malformed,
     #[error("the feed's schema is unknown")]
     Schema,
-    #[error("the feed names another product or platform")]
+    #[error("the feed names another platform")]
     Target,
     #[error("the feed's version is not a release version")]
     Version,
@@ -307,7 +271,7 @@ pub fn read(
     if document.schema != SCHEMA {
         return Err(FeedError::Schema);
     }
-    if FeedTarget::new(document.product, document.platform) != Some(target) {
+    if document.platform != target.platform {
         return Err(FeedError::Target);
     }
     let version = Version::parse(&document.version)
@@ -376,7 +340,7 @@ impl Feed {
             .collect();
         let document = Document {
             schema: SCHEMA,
-            product: self.target.product,
+            product: Product::Core,
             platform: self.target.platform,
             version: self.version.to_string(),
             floor: self.floor.to_string(),
@@ -679,7 +643,7 @@ mod tests {
             (|f| f["floor"] = "dev.0123456789ab".into(), FeedError::Floor),
             (|f| f["floor"] = "1.4.1".into(), FeedError::Floor),
             (|f| f["schema"] = 2.into(), FeedError::Schema),
-            (|f| f["product"] = "desktop".into(), FeedError::Target),
+            (|f| f["product"] = "desktop".into(), FeedError::Malformed),
             (
                 |f| f["version"] = "dev.0123456789ab".into(),
                 FeedError::Version,
@@ -749,19 +713,6 @@ mod tests {
             signer.read(FeedTarget::CORE_MACOS, &example()),
             Err(FeedError::Target)
         );
-        let desktop = edited(|f| {
-            f["product"] = "desktop".into();
-            f["archive"]["name"] = "spaceterm-desktop-1.4.0-linux-x86_64.tar.gz".into();
-        });
-        assert!(signer.read(FeedTarget::DESKTOP_LINUX, &desktop).is_ok());
-        let macos_desktop = edited(|f| {
-            f["product"] = "desktop".into();
-            f["platform"] = "macos-arm64".into();
-        });
-        assert_eq!(
-            signer.read(FeedTarget::CORE_MACOS, &macos_desktop),
-            Err(FeedError::Target)
-        );
     }
 
     #[test]
@@ -777,11 +728,6 @@ mod tests {
                 FeedTarget::CORE_LINUX,
                 "spaceterm-core-linux-x86_64.json",
                 "spaceterm-core-1.4.0-linux-x86_64.tar.gz",
-            ),
-            (
-                FeedTarget::DESKTOP_LINUX,
-                "spaceterm-desktop-linux-x86_64.json",
-                "spaceterm-desktop-1.4.0-linux-x86_64.tar.gz",
             ),
         ];
         for (target, feed, archive) in expected {
@@ -806,10 +752,6 @@ mod tests {
                 )
             );
         }
-        assert_eq!(
-            FeedTarget::new(Product::Desktop, Platform::MacosArm64),
-            None
-        );
         assert_eq!(desktop_dmg(&v), "SpaceTerm-1.4.0-macos-arm64.dmg");
     }
 }

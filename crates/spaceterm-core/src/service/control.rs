@@ -1,6 +1,6 @@
 //! Shared policy for local control surfaces. Preparing a confirmation never changes service state.
 
-use super::{LingerAuthorization, Service, ServiceStartup, ServiceStatus};
+use super::{Service, ServiceStartup, ServiceStatus};
 use crate::CoreError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -41,7 +41,7 @@ impl Confirmation {
         self.wording.confirm_label()
     }
 
-    pub fn message(&self) -> String {
+    pub fn message(&self) -> &'static str {
         self.wording.message()
     }
 
@@ -50,8 +50,7 @@ impl Confirmation {
     }
 }
 
-/// Shared destructive-action copy, without service access or an authority grant. It names this
-/// computer: This Mac on macOS, This Computer elsewhere.
+/// Shared destructive-action copy, without service access or an authority grant.
 pub struct Wording {
     action: Action,
     running: bool,
@@ -82,12 +81,11 @@ impl Wording {
         }
     }
 
-    pub fn message(&self) -> String {
-        let machine = this_computer();
+    pub fn message(&self) -> &'static str {
         match self.action {
-            Action::Stop => format!("Stop SpaceTerm Core on {machine}?"),
-            Action::Restart => format!("Restart SpaceTerm Core on {machine}?"),
-            Action::Uninstall => format!("Uninstall SpaceTerm Core on {machine}?"),
+            Action::Stop => "Stop SpaceTerm Core on This Mac?",
+            Action::Restart => "Restart SpaceTerm Core on This Mac?",
+            Action::Uninstall => "Uninstall SpaceTerm Core on This Mac?",
         }
     }
 
@@ -112,15 +110,6 @@ impl Wording {
                 format!("{startup} Workspaces are kept, so you can install it again later.")
             }
         }
-    }
-}
-
-/// How confirmations name the computer this process runs on.
-pub fn this_computer() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "This Mac"
-    } else {
-        "This Computer"
     }
 }
 
@@ -176,11 +165,6 @@ impl Controller {
     /// Change automatic startup without changing the running server or deliberate Stop.
     pub fn set_automatic_start(&self, enabled: bool) -> Result<ServiceStatus, CoreError> {
         self.service.set_automatic_start(enabled)
-    }
-
-    /// Request the platform authorization selected by the person's explicit action.
-    pub fn enable_linger(&self, authorization: LingerAuthorization) -> Result<(), CoreError> {
-        self.service.enable_linger(authorization)
     }
 
     /// Observe the selected service and describe an action without changing it.
@@ -243,17 +227,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stop_confirmation_names_this_computer_and_says_what_is_kept() {
+    fn a_stop_confirmation_names_this_mac_and_says_what_is_kept() {
         let local = Wording::local(Action::Stop, true, ServiceStartup::AtLogin);
-        let computer = if cfg!(target_os = "macos") {
-            "This Mac"
-        } else {
-            "This Computer"
-        };
-        assert_eq!(
-            local.message(),
-            format!("Stop SpaceTerm Core on {computer}?")
-        );
+        assert_eq!(local.message(), "Stop SpaceTerm Core on This Mac?");
         assert_eq!(
             local.detail(),
             "All Terminal Sessions on it end for every client. Workspaces are kept, and SpaceTerm \
@@ -264,15 +240,7 @@ mod tests {
     #[test]
     fn a_restart_confirmation_says_each_pane_starts_a_new_shell() {
         let restart = Wording::local(Action::Restart, true, ServiceStartup::AtLogin);
-        let computer = if cfg!(target_os = "macos") {
-            "This Mac"
-        } else {
-            "This Computer"
-        };
-        assert_eq!(
-            restart.message(),
-            format!("Restart SpaceTerm Core on {computer}?")
-        );
+        assert_eq!(restart.message(), "Restart SpaceTerm Core on This Mac?");
         assert_eq!(
             restart.detail(),
             "All Terminal Sessions on it end for every client. Workspaces are kept, and each Pane \
@@ -282,16 +250,11 @@ mod tests {
 
     #[test]
     fn an_uninstall_confirmation_says_what_is_kept_whether_or_not_the_core_runs() {
-        let computer = if cfg!(target_os = "macos") {
-            "This Mac"
-        } else {
-            "This Computer"
-        };
         // Uninstalling asks the same question whether or not Terminal Sessions would end.
         for running in [false, true] {
             assert_eq!(
                 Wording::local(Action::Uninstall, running, ServiceStartup::AtLogin).message(),
-                format!("Uninstall SpaceTerm Core on {computer}?")
+                "Uninstall SpaceTerm Core on This Mac?"
             );
         }
         let uninstall =

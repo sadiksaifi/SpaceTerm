@@ -56,7 +56,7 @@ impl LocalStartup {
     /// without rolling it back. A cancelled provisioning callback may leave a staged artifact.
     ///
     /// AuthorizationRequired never opens an authorization prompt. Resume by explicitly calling
-    /// Service::enable_linger with the chosen authorization surface, then running launch again.
+    /// Service::enable_linger, then running launch again.
     pub fn run(
         &self,
         provision: impl FnOnce() -> Result<PathBuf, CoreError>,

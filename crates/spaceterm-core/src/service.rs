@@ -44,20 +44,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-#[cfg(target_os = "linux")]
-use std::process::Stdio;
 use std::{
     ffi::OsString,
     io::{Read, Write},
     process::Command,
 };
-
-/// The OS authorization surface selected by an explicit local action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum LingerAuthorization {
-    Terminal,
-    Desktop,
-}
 
 /// When the owning account's service manager can automatically start this server.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
@@ -252,7 +243,7 @@ trait Supervisor: Send + Sync {
         self.check(runtime, removing)?;
         self.running()
     }
-    fn enable_linger(&self, _authorization: LingerAuthorization) -> Result<(), CoreError> {
+    fn enable_linger(&self) -> Result<(), CoreError> {
         Err(CoreError::Unsupported)
     }
     /// Whether boot startup is authorized, where the service manager has that notion.
@@ -310,9 +301,10 @@ impl Service {
     pub fn linger(&self) -> Result<Option<bool>, CoreError> {
         self.supervisor.linger_authorized()
     }
-    /// Explicitly authorize Linux boot startup for this account. This does not start a server.
-    pub fn enable_linger(&self, authorization: LingerAuthorization) -> Result<(), CoreError> {
-        self.supervisor.enable_linger(authorization)
+    /// Explicitly authorize Linux boot startup for this account through sudo on the terminal. This
+    /// does not start a server.
+    pub fn enable_linger(&self) -> Result<(), CoreError> {
+        self.supervisor.enable_linger()
     }
     /// Change only automatic startup using owning-account host authority.
     /// A deliberate Stop remains in force until explicit Start, regardless of this preference.
@@ -2421,7 +2413,7 @@ mod tests {
                     .as_ref()
                     .is_some_and(|v| !v.is_finished()))
             }
-            fn enable_linger(&self, _: LingerAuthorization) -> Result<(), CoreError> {
+            fn enable_linger(&self) -> Result<(), CoreError> {
                 self.authorizations.fetch_add(1, Ordering::Relaxed);
                 self.authorized.store(true, Ordering::Relaxed);
                 Ok(())
@@ -3175,7 +3167,7 @@ mod tests {
                     assert_eq!(supervisor.authorizations.load(Ordering::Relaxed), 0);
                     assert_eq!(supervisor.installs.load(Ordering::Relaxed), 0);
                     assert!(!fixture.paths.data.join("service.json").exists());
-                    service.enable_linger(LingerAuthorization::Desktop).unwrap();
+                    service.enable_linger().unwrap();
                     ready(
                         startup
                             .run(|| provision(&service, archive, signature), || false)

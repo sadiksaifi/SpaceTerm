@@ -72,7 +72,6 @@ pub fn background_item_off() -> bool {
 /// Opens System Settings at Login Items & Extensions, where the person turns SpaceTerm Core on.
 /// Call it on the event thread, so macOS brings System Settings forward.
 pub fn open_login_items() {
-    #[cfg(all(target_os = "macos", feature = "desktop"))]
     crate::platform::macos_system_settings::open(crate::platform::macos_login_items::LOGIN_ITEMS);
 }
 
@@ -80,12 +79,7 @@ pub fn open_login_items() {
 /// window opens, since only an installed SpaceTerm installs SpaceTerm Core. Returns whether
 /// SpaceTerm must quit now. Call it on the event thread.
 pub fn leave_disk_image() -> bool {
-    #[cfg(all(target_os = "macos", feature = "desktop"))]
-    {
-        cfg!(spaceterm_packaged) && crate::platform::macos_app_location::leave_disk_image()
-    }
-    #[cfg(not(all(target_os = "macos", feature = "desktop")))]
-    false
+    cfg!(spaceterm_packaged) && crate::platform::macos_app_location::leave_disk_image()
 }
 
 /// Only source Development launch may bypass the retained service lifecycle.
@@ -193,7 +187,6 @@ impl From<CandidateError> for CoreError {
 pub fn discover_candidate() -> Result<Candidate, CandidateError> {
     let paths = artifact_paths(
         cfg!(spaceterm_packaged),
-        env!("SPACETERM_TARGET") == "aarch64-apple-darwin",
         &std::env::current_exe().map_err(|_| CandidateError::Unavailable)?,
         std::env::var_os("SPACETERM_CLI_ARCHIVE").map(PathBuf::from),
         std::env::var_os("SPACETERM_CLI_SIGNATURE").map(PathBuf::from),
@@ -262,21 +255,16 @@ impl ArtifactPaths {
 
 fn artifact_paths(
     packaged: bool,
-    macos: bool,
     executable: &Path,
     archive: Option<PathBuf>,
     signature: Option<PathBuf>,
 ) -> Result<ArtifactPaths, CandidateError> {
     if packaged {
-        let root = executable
+        let resources = executable
             .parent()
             .and_then(Path::parent)
-            .ok_or(CandidateError::Unavailable)?;
-        let resources = if macos {
-            root.join("Resources/core-artifact")
-        } else {
-            root.join("share/spaceterm/core-artifact")
-        };
+            .ok_or(CandidateError::Unavailable)?
+            .join("Resources/core-artifact");
         return Ok(ArtifactPaths {
             archive: resources.join("artifact.tar.gz"),
             signature: resources.join("artifact.sig"),
@@ -404,22 +392,6 @@ mod tests {
                 .env("SPACETERM_CLI_SIGNATURE", &signature)
                 .stdout(Stdio::null())
                 .stderr(Stdio::piped());
-            // Limit a regressed /dev/zero reader without risking the test host's memory.
-            #[cfg(target_os = "linux")]
-            // SAFETY: only setrlimit runs after fork.
-            unsafe {
-                use std::os::unix::process::CommandExt;
-                command.pre_exec(|| {
-                    let limit = libc::rlimit {
-                        rlim_cur: 256 * 1024 * 1024,
-                        rlim_max: 256 * 1024 * 1024,
-                    };
-                    if libc::setrlimit(libc::RLIMIT_DATA, &limit) != 0 {
-                        return Err(std::io::Error::last_os_error());
-                    }
-                    Ok(())
-                });
-            }
             let mut child = command.spawn().unwrap();
             let deadline = Instant::now() + Duration::from_secs(5);
             loop {
@@ -432,27 +404,24 @@ mod tests {
                     );
                     break;
                 }
-                #[cfg(target_os = "macos")]
-                {
-                    // macOS does not support the data limit. Bound the live child's resident
-                    // memory instead. proc_taskinfo is plain integer storage for this syscall.
-                    let mut memory: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
-                    let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
-                    // SAFETY: the buffer holds exactly size writable bytes for this child query.
-                    let read = unsafe {
-                        libc::proc_pidinfo(
-                            child.id() as i32,
-                            libc::PROC_PIDTASKINFO,
-                            0,
-                            (&mut memory as *mut libc::proc_taskinfo).cast(),
-                            size,
-                        )
-                    };
-                    if read == size && memory.pti_resident_size > 512 * 1024 * 1024 {
-                        child.kill().unwrap();
-                        child.wait().unwrap();
-                        panic!("candidate discovery exceeded the memory budget");
-                    }
+                // Bound the child's resident memory, so a regressed /dev/zero reader does not
+                // risk the test host's. proc_taskinfo is plain integer storage for this syscall.
+                let mut memory: libc::proc_taskinfo = unsafe { std::mem::zeroed() };
+                let size = std::mem::size_of::<libc::proc_taskinfo>() as i32;
+                // SAFETY: the buffer holds exactly size writable bytes for this child query.
+                let read = unsafe {
+                    libc::proc_pidinfo(
+                        child.id() as i32,
+                        libc::PROC_PIDTASKINFO,
+                        0,
+                        (&mut memory as *mut libc::proc_taskinfo).cast(),
+                        size,
+                    )
+                };
+                if read == size && memory.pti_resident_size > 512 * 1024 * 1024 {
+                    child.kill().unwrap();
+                    child.wait().unwrap();
+                    panic!("candidate discovery exceeded the memory budget");
                 }
                 if Instant::now() >= deadline {
                     child.kill().unwrap();
@@ -469,7 +438,6 @@ mod tests {
     #[test]
     fn packaged_build_ignores_source_artifact_overrides() {
         let paths = artifact_paths(
-            true,
             true,
             Path::new("/Applications/SpaceTerm.app/Contents/MacOS/spaceterm"),
             Some("/tmp/substituted.tar.gz".into()),
@@ -494,18 +462,11 @@ mod tests {
             (None, Some("/tmp/server.sig".into())),
         ] {
             assert!(matches!(
-                artifact_paths(
-                    false,
-                    false,
-                    Path::new("/tmp/spaceterm"),
-                    archive,
-                    signature
-                ),
+                artifact_paths(false, Path::new("/tmp/spaceterm"), archive, signature),
                 Err(CandidateError::Unavailable)
             ));
         }
         let paths = artifact_paths(
-            false,
             false,
             Path::new("/tmp/spaceterm"),
             Some("/approved/server.tar.gz".into()),
@@ -557,25 +518,6 @@ mod tests {
         assert_eq!(
             CoreError::from(CandidateError::ClientRestartRequired),
             CoreError::CandidateChanged
-        );
-    }
-
-    #[test]
-    fn linux_package_uses_its_independent_core_archive() {
-        let paths = artifact_paths(
-            true,
-            false,
-            Path::new("/opt/spaceterm/bin/spaceterm"),
-            None,
-            None,
-        )
-        .unwrap();
-        assert_eq!(
-            (paths.archive, paths.signature),
-            (
-                "/opt/spaceterm/share/spaceterm/core-artifact/artifact.tar.gz".into(),
-                "/opt/spaceterm/share/spaceterm/core-artifact/artifact.sig".into(),
-            )
         );
     }
 }
