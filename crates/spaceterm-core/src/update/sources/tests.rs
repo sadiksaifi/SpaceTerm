@@ -340,9 +340,9 @@ fn floored_release(
 ) -> Release {
     let version = Version::parse(version).unwrap();
     let feed = Feed {
-        target: FeedTarget::CORE_LINUX,
+        platform: Platform::LinuxX86_64,
         archive: FeedArchive {
-            name: FeedTarget::CORE_LINUX.archive(&version),
+            name: feed::archive_name(Platform::LinuxX86_64, &version),
             size: archive.len() as u64,
             sha256: ring::digest::digest(&ring::digest::SHA256, archive)
                 .as_ref()
@@ -420,8 +420,8 @@ impl Host {
 }
 
 impl FeedSource for Host {
-    fn feed(&self, target: FeedTarget, release: Option<&Version>) -> Result<Signed, FetchError> {
-        assert_eq!(target, FeedTarget::CORE_LINUX);
+    fn feed(&self, platform: Platform, release: Option<&Version>) -> Result<Signed, FetchError> {
+        assert_eq!(platform, Platform::LinuxX86_64);
         match release {
             None => self.feed.clone(),
             Some(version) => self
@@ -435,7 +435,7 @@ impl FeedSource for Host {
     }
     fn archive(
         &self,
-        _: FeedTarget,
+        _: Platform,
         version: &Version,
         size: u64,
         into: &mut dyn Write,
@@ -464,7 +464,7 @@ fn feed_check(
     let seen = proxies.clone();
     Check {
         check: FeedCheck {
-            target: FeedTarget::CORE_LINUX,
+            platform: Platform::LinuxX86_64,
             trust,
             sources: Box::new(move |proxy| {
                 seen.lock().unwrap().push(proxy.cloned());

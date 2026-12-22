@@ -1154,14 +1154,14 @@ struct Unreachable;
 impl crate::update::fetch::FeedSource for Unreachable {
     fn feed(
         &self,
-        _: crate::update::feed::FeedTarget,
+        _: crate::update::facts::Platform,
         _: Option<&crate::update::facts::Version>,
     ) -> Result<crate::update::fetch::Signed, crate::update::fetch::FetchError> {
         Err(crate::update::fetch::FetchError::Network)
     }
     fn archive(
         &self,
-        _: crate::update::feed::FeedTarget,
+        _: crate::update::facts::Platform,
         _: &crate::update::facts::Version,
         _: u64,
         _: &mut dyn std::io::Write,

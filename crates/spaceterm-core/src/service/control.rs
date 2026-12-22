@@ -16,37 +16,12 @@ pub struct Confirmation {
     service: Service,
     action: Action,
     running: bool,
-    wording: Wording,
 }
 
 impl Confirmation {
-    pub fn action(&self) -> Action {
-        self.action
-    }
-
     /// Whether the server ran when this confirmation was prepared.
     pub fn running(&self) -> bool {
         self.running
-    }
-
-    pub fn wording(&self) -> &Wording {
-        &self.wording
-    }
-
-    pub fn title(&self) -> &'static str {
-        self.wording.title()
-    }
-
-    pub fn confirm_label(&self) -> &'static str {
-        self.wording.confirm_label()
-    }
-
-    pub fn message(&self) -> &'static str {
-        self.wording.message()
-    }
-
-    pub fn detail(&self) -> String {
-        self.wording.detail()
     }
 }
 
@@ -123,10 +98,6 @@ impl Controller {
         Self { service }
     }
 
-    pub fn display_name(&self) -> &str {
-        display_name(&self.service.identity)
-    }
-
     /// Read existing service policy without setup, startup, or credential access.
     pub fn status(&self) -> Result<ServiceStatus, CoreError> {
         self.service.status()
@@ -190,7 +161,6 @@ impl Controller {
             service: self.service.clone(),
             action,
             running,
-            wording: Wording::local(action, running),
         })
     }
 
