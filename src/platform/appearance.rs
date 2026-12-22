@@ -32,12 +32,6 @@ pub(crate) enum WindowBackdrop {
     Frosted(ChromeTone),
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) struct NativeWindowComposition {
-    pub(crate) opacity: bool,
-    pub(crate) blur: bool,
-}
-
 /// Selected at startup; only this Adapter queries or changes native appearance.
 pub(crate) trait AppearancePlatform {
     fn system_appearance(&self) -> Option<Appearance>;
@@ -46,13 +40,6 @@ pub(crate) trait AppearancePlatform {
     }
     fn supports_native_window_opacity(&self) -> bool {
         false
-    }
-    fn native_window_composition(&self, _: &gpui::App) -> NativeWindowComposition {
-        let supported = self.supports_native_window_opacity();
-        NativeWindowComposition {
-            opacity: supported,
-            blur: supported,
-        }
     }
     /// Accessibility display choices apply to both native and in-window materials.
     fn accessibility_display_options(&self) -> AccessibilityDisplayOptions {
@@ -92,7 +79,6 @@ pub(crate) mod testing {
         fact: Rc<Cell<Option<Appearance>>>,
         reduced_motion: Rc<Cell<bool>>,
         native_window_opacity: Rc<Cell<bool>>,
-        native_window_blur: Rc<Cell<Option<bool>>>,
         accessibility: Rc<Cell<AccessibilityDisplayOptions>>,
         pub(crate) backdrops: Rc<RefCell<Vec<WindowBackdrop>>>,
         pub(crate) background_images: Rc<RefCell<Vec<Option<Vec<u8>>>>>,
@@ -113,10 +99,6 @@ pub(crate) mod testing {
 
         pub(crate) fn set_native_window_opacity_supported(&self, supported: bool) {
             self.native_window_opacity.set(supported);
-            self.set_system_appearance(self.fact.get());
-        }
-        pub(crate) fn set_native_window_blur_supported(&self, supported: bool) {
-            self.native_window_blur.set(Some(supported));
             self.set_system_appearance(self.fact.get());
         }
         pub(crate) fn set_require_opaque_surfaces(&self, required: bool) {
@@ -167,15 +149,6 @@ pub(crate) mod testing {
         }
         fn supports_native_window_opacity(&self) -> bool {
             self.native_window_opacity.get()
-        }
-        fn native_window_composition(&self, _: &gpui::App) -> NativeWindowComposition {
-            NativeWindowComposition {
-                opacity: self.native_window_opacity.get(),
-                blur: self
-                    .native_window_blur
-                    .get()
-                    .unwrap_or(self.native_window_opacity.get()),
-            }
         }
         fn accessibility_display_options(&self) -> AccessibilityDisplayOptions {
             self.accessibility.get()

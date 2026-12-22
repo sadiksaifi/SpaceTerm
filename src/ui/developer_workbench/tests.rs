@@ -58,75 +58,13 @@ fn status(workbench: &Entity<DeveloperWorkbench>, cx: &mut VisualTestContext) ->
 }
 
 #[gpui::test]
-fn unavailable_window_effects_show_defaults_and_refuse_preview_edits(cx: &mut TestAppContext) {
-    let (_, platform, _) = install(cx);
+fn opacity_and_blur_present_and_edit_the_preview(cx: &mut TestAppContext) {
+    install(cx);
     let (workbench, cx) = open_workbench_window(cx);
     workbench.update(cx, |workbench, cx| {
         workbench.apply(|preview| preview.set_opacity(0.2), "Fixture opacity", cx);
         workbench.apply(|preview| preview.set_blur(false), "Fixture blur", cx);
     });
-    cx.run_until_parked();
-    for show_borders in [false, true] {
-        platform.set_show_borders(show_borders);
-        cx.run_until_parked();
-        for (opacity, blur) in [(false, false), (true, false), (false, true)] {
-            platform.set_native_window_opacity_supported(opacity);
-            platform.set_native_window_blur_supported(blur);
-            cx.run_until_parked();
-            let before = workbench.read_with(cx, |workbench, _| workbench.preview.document());
-            let before_status = status(&workbench, cx);
-            let track = cx.debug_bounds("workbench-blur-indicator").unwrap();
-            let thumb = cx.debug_bounds("workbench-blur-thumb").unwrap();
-            assert!(
-                thumb.center().x > track.center().x,
-                "Blur must show its effective default"
-            );
-            // The disabled selected segment still presents the effective Default stop.
-            let default_bounds = cx.debug_bounds("workbench-opacity-default").unwrap();
-            let minimum_bounds = cx.debug_bounds("workbench-opacity-minimum").unwrap();
-            cx.update(|window, cx| {
-                let surface = crate::ui::appearance::settings::shared(cx);
-                let appearance = &surface.chrome;
-                let theme = crate::ui::control_theme::segmented_control::prepared(
-                    &appearance.card_controls.segmented,
-                    &appearance.typography,
-                    crate::ui::control_theme::segmented_control::SegmentedPolicy::prepared(
-                        appearance,
-                    ),
-                );
-                let fill = |bounds: gpui::Bounds<gpui::Pixels>| {
-                    window
-                        .painted_quads()
-                        .iter()
-                        .find(|quad| quad.bounds == bounds.scale(window.scale_factor()))
-                        .map(|quad| quad.background)
-                };
-                assert_eq!(
-                    fill(default_bounds).expect("the selected segment must paint"),
-                    theme.paint(true, false, false, false).background().into()
-                );
-                assert_eq!(
-                    fill(minimum_bounds).map(|fill| gpui::Rgba::from(fill.as_solid().unwrap()).a),
-                    show_borders.then(|| theme.paint(false, false, false, false).background().a)
-                );
-            });
-            for selector in [
-                "workbench-opacity-opaque",
-                "workbench-opacity-minimum",
-                "workbench-blur",
-            ] {
-                click(selector, cx);
-            }
-            assert_eq!(
-                workbench.read_with(cx, |workbench, _| workbench.preview.document()),
-                before
-            );
-            assert_eq!(status(&workbench, cx), before_status);
-        }
-    }
-    // Once both effects return, the controls present and edit the retained choices again.
-    platform.set_native_window_opacity_supported(true);
-    platform.set_native_window_blur_supported(true);
     cx.run_until_parked();
     let track = cx.debug_bounds("workbench-blur-indicator").unwrap();
     let thumb = cx.debug_bounds("workbench-blur-thumb").unwrap();

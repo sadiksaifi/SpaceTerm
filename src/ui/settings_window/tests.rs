@@ -70,275 +70,6 @@ fn distinct_appearance_document() -> SettingsDocument {
     document
 }
 
-/// Configures the desktop's window-effect capabilities and lets Settings observe them.
-fn set_window_effects(harness: &Harness, opacity: bool, blur: bool, cx: &mut VisualTestContext) {
-    harness
-        .platform
-        .set_native_window_opacity_supported(opacity);
-    harness.platform.set_native_window_blur_supported(blur);
-    cx.run_until_parked();
-}
-
-fn window_background_rows(
-    window: &Entity<SettingsWindow>,
-    cx: &mut VisualTestContext,
-) -> crate::appearance::WindowBackgroundChoices {
-    window.read_with(cx, |settings, cx| settings.window_background(cx))
-}
-
-/// Whether the Blur switch presents itself as on, read from where its thumb rests.
-fn blur_switch_shows_on(cx: &mut VisualTestContext) -> bool {
-    let track = cx
-        .debug_bounds("settings-blur-indicator")
-        .expect("the Blur switch should render");
-    let thumb = cx
-        .debug_bounds("settings-blur-thumb")
-        .expect("the Blur switch thumb should render");
-    thumb.center().x > track.center().x
-}
-
-/// Whether the element at `selector` paints exactly this fill, and this border where one is
-/// given.
-fn paints_frame(
-    selector: &'static str,
-    (fill, border): (crate::appearance::Color, Option<crate::appearance::Color>),
-    cx: &mut VisualTestContext,
-) -> bool {
-    let bounds = cx
-        .debug_bounds(selector)
-        .unwrap_or_else(|| panic!("{selector} was not rendered"));
-    cx.update(|window, _| {
-        let bounds = bounds.scale(window.scale_factor());
-        let fill = gpui::Background::from(crate::ui::appearance::gpui_color(fill));
-        let border =
-            border.map(|border| gpui::Hsla::from(crate::ui::appearance::gpui_color(border)));
-        // A frame paints its fill and its border as separate quads over the same bounds.
-        let quads = window.painted_quads();
-        let framed = quads.iter().filter(|quad| quad.bounds == bounds);
-        framed.clone().any(|quad| quad.background == fill)
-            && border.is_none_or(|border| framed.clone().any(|quad| quad.border_color == border))
-    })
-}
-
-/// The number of distinct keyboard stops Tab visits on the way once around the window.
-fn keyboard_stops(cx: &mut VisualTestContext) -> usize {
-    cx.update(|window, cx| {
-        let mut visited: Vec<gpui::FocusHandle> = Vec::new();
-        for _ in 0..512 {
-            window.focus_next(cx);
-            let Some(focused) = window.focused(cx) else {
-                break;
-            };
-            if visited.contains(&focused) {
-                break;
-            }
-            visited.push(focused);
-        }
-        visited.len()
-    })
-}
-
-#[gpui::test]
-fn missing_desktop_opacity_shows_disabled_window_effect_defaults(cx: &mut TestAppContext) {
-    assert_unavailable_window_effects_show_disabled_defaults(
-        false,
-        crate::appearance::UnavailableWindowEffect::Opacity,
-        [
-            "Window transparency is unavailable on this system.",
-            "Window transparency is unavailable on this system.",
-        ],
-        cx,
-    );
-}
-
-#[gpui::test]
-fn missing_desktop_blur_shows_disabled_window_effect_defaults(cx: &mut TestAppContext) {
-    assert_unavailable_window_effects_show_disabled_defaults(
-        true,
-        crate::appearance::UnavailableWindowEffect::Blur,
-        [
-            "Desktop blur is unavailable on this system.",
-            "Desktop blur is unavailable on this system.",
-        ],
-        cx,
-    );
-}
-
-/// Where the desktop cannot present a window effect, both rows show their disabled defaults and the
-/// retained choices return once the desktop can present them.
-fn assert_unavailable_window_effects_show_disabled_defaults(
-    opacity: bool,
-    unavailable: crate::appearance::UnavailableWindowEffect,
-    guidance: [&'static str; 2],
-    cx: &mut TestAppContext,
-) {
-    use crate::appearance::{ChromeTone, ResolvedWindowComposition, WindowBackgroundAppearance};
-
-    let blur = false;
-    {
-        let retained = retained_window_effects();
-        let (window, harness, cx) = open_settings_with(cx, MemoryStorage::with_document(&retained));
-        set_window_effects(&harness, opacity, blur, cx);
-        harness.platform.set_require_opaque_surfaces(true);
-        cx.run_until_parked();
-        let case = format!("opacity={opacity} blur={blur}");
-
-        // The rows show the defaults, not the retained choices.
-        let defaults = crate::appearance::AppearancePreferences::default().window;
-        let rows = window_background_rows(&window, cx);
-        assert_eq!(rows.unavailable, Some(unavailable), "{case}");
-        assert_eq!(
-            (rows.opacity, rows.blur),
-            (defaults.opacity, defaults.blur),
-            "{case}"
-        );
-        assert!(blur_switch_shows_on(cx), "{case}: Blur shows its default");
-        let description = |row, cx: &mut VisualTestContext| {
-            window.read_with(cx, |settings, cx| settings.row_description(row, cx))
-        };
-        assert_eq!(
-            [
-                description(SettingsRowId::Opacity, cx),
-                description(SettingsRowId::Blur, cx),
-            ],
-            guidance.map(Some),
-            "{case}"
-        );
-
-        harness.platform.set_require_opaque_surfaces(false);
-        cx.run_until_parked();
-        // What renders is the defaults, floating surfaces included.
-        let composition = cx.update(|_, cx| {
-            let chrome = &appearance_runtime::current(cx).chrome;
-            (
-                chrome.composition,
-                ResolvedWindowComposition::resolve(
-                    &defaults,
-                    chrome.composition.capabilities,
-                    ChromeTone::of(chrome.colors.background),
-                ),
-            )
-        });
-        assert_eq!(composition.0, composition.1, "{case}");
-        assert_eq!(composition.0.effective, WindowBackgroundAppearance::Opaque);
-        assert!(!composition.0.floating_materials.is_opaque(), "{case}");
-        assert!(composition.0.floating_blur, "{case}");
-
-        // Both controls paint the shared disabled state rather than the enabled one.
-        let card = cx.update(|_, cx| {
-            crate::ui::appearance::settings::shared(cx)
-                .chrome
-                .host_colors(spaceterm_ui::ControlHost::Card)
-                .clone()
-        });
-        // The switch track's border is a shared control-library treatment in every state, so
-        // only its fill tells the states apart.
-        for (selector, disabled, enabled) in [
-            (
-                "settings-blur-indicator",
-                (card.toggle_on_disabled_background, None),
-                (card.toggle_on_background, None),
-            ),
-            (
-                "settings-opacity-buttons",
-                (
-                    card.input_disabled_background,
-                    Some(card.input_disabled_border),
-                ),
-                (card.input_background, Some(card.input_border)),
-            ),
-        ] {
-            assert!(
-                paints_frame(selector, disabled, cx),
-                "{case}: {selector} paints the disabled state"
-            );
-            assert!(
-                !paints_frame(selector, enabled, cx),
-                "{case}: {selector} does not paint the enabled state"
-            );
-        }
-
-        // Neither pointer nor reset reaches the retained choices, and nothing is written.
-        assert!(
-            !window.read_with(cx, |settings, cx| {
-                settings.pending_reset(SettingsRowId::Opacity, cx).is_some()
-                    || settings.pending_reset(SettingsRowId::Blur, cx).is_some()
-            }),
-            "{case}: a row showing its default offers no reset"
-        );
-        click("settings-opacity-increase", cx);
-        click("settings-opacity-decrease", cx);
-        click("settings-blur", cx);
-        settle(cx);
-        assert_eq!(
-            document_of(&window, cx).appearance.window,
-            retained.appearance.window,
-            "{case}"
-        );
-        assert_eq!(harness.storage.writes(), 0, "{case}");
-        assert!(blur_switch_shows_on(cx), "{case}");
-
-        let locked_stops = keyboard_stops(cx);
-        set_window_effects(&harness, true, true, cx);
-        assert_eq!(keyboard_stops(cx), locked_stops + 5, "{case}");
-        assert!(
-            window.read_with(cx, |settings, cx| {
-                settings.pending_reset(SettingsRowId::Opacity, cx).is_some()
-                    && settings.pending_reset(SettingsRowId::Blur, cx).is_some()
-            }),
-            "{case}"
-        );
-
-        // A desktop that presents both effects restores the retained choices, editable again.
-        let rows = window_background_rows(&window, cx);
-        assert_eq!(rows.unavailable, None, "{case}");
-        assert_eq!((rows.opacity, rows.blur), (0.2, false), "{case}");
-        assert!(!blur_switch_shows_on(cx), "{case}");
-        assert_eq!(
-            cx.update(|_, cx| appearance_runtime::current(cx).chrome.composition.effective),
-            WindowBackgroundAppearance::Transparent,
-            "{case}"
-        );
-        let guidance = window.read_with(cx, |settings, cx| {
-            (
-                settings.row_description(SettingsRowId::Opacity, cx),
-                settings.row_description(SettingsRowId::Blur, cx),
-            )
-        });
-        assert!(
-            guidance
-                .0
-                .unwrap()
-                .contains("0 is transparent; 1 is opaque")
-        );
-        assert_eq!(guidance.1, Some("Soften content behind windows."));
-        set_window_effects(&harness, false, true, cx);
-        assert_eq!(
-            document_of(&window, cx).appearance.window,
-            retained.appearance.window
-        );
-        assert_eq!(
-            harness.storage.document().unwrap().appearance.window,
-            retained.appearance.window
-        );
-        assert_eq!(harness.storage.writes(), 0);
-        set_window_effects(&harness, true, true, cx);
-        click("settings-blur", cx);
-        settle(cx);
-        assert!(harness.storage.document().unwrap().appearance.window.blur);
-        assert_eq!(
-            harness
-                .storage
-                .document()
-                .unwrap()
-                .appearance
-                .window
-                .opacity,
-            0.2
-        );
-    }
-}
-
 pub(super) fn open_settings(
     cx: &mut TestAppContext,
 ) -> (Entity<SettingsWindow>, Harness, &mut VisualTestContext) {
@@ -1311,7 +1042,8 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
             crate::theme_registry::testing::offline(),
             Some(store),
         );
-        set_window_effects(&harness, true, true, cx);
+        harness.platform.set_native_window_opacity_supported(true);
+        cx.run_until_parked();
 
         // The Dark slot differs only for the theme row.
         let slot_rows = rows
@@ -2208,34 +1940,24 @@ fn backdrop_guidance_identifies_full_opacity_without_claiming_a_system_override(
     let mut document = SettingsDocument::default();
     document.appearance.window.opacity = 1.0;
     let (window, harness, cx) = open_settings_with(cx, MemoryStorage::with_document(&document));
-    for supported in [false, true] {
-        harness
-            .platform
-            .set_native_window_opacity_supported(supported);
-        cx.run_until_parked();
-        let (opacity, blur) = window.read_with(cx, |settings, cx| {
-            (
-                settings
-                    .row_description(SettingsRowId::Opacity, cx)
-                    .unwrap(),
-                settings.row_description(SettingsRowId::Blur, cx).unwrap(),
-            )
-        });
-        if supported {
-            assert!(opacity.contains("Decrease below 1 to see through windows."));
-            assert!(blur.contains("Decrease Opacity below 1"));
-        } else {
-            // Without window opacity adjustment the rows show the default rather than the retained 1.
-            assert!(opacity.starts_with("Window transparency is unavailable on this system."));
-            assert!(blur.starts_with("Window transparency is unavailable on this system."));
-        }
-        assert!(!opacity.contains("ccessibility"));
-        assert!(!blur.contains("ccessibility"));
-        assert_eq!(
-            document_of(&window, cx).appearance.window,
-            document.appearance.window
-        );
-    }
+    harness.platform.set_native_window_opacity_supported(true);
+    cx.run_until_parked();
+    let (opacity, blur) = window.read_with(cx, |settings, cx| {
+        (
+            settings
+                .row_description(SettingsRowId::Opacity, cx)
+                .unwrap(),
+            settings.row_description(SettingsRowId::Blur, cx).unwrap(),
+        )
+    });
+    assert!(opacity.contains("Decrease below 1 to see through windows."));
+    assert!(blur.contains("Decrease Opacity below 1"));
+    assert!(!opacity.contains("ccessibility"));
+    assert!(!blur.contains("ccessibility"));
+    assert_eq!(
+        document_of(&window, cx).appearance.window,
+        document.appearance.window
+    );
 }
 
 fn set_opacity(window: &Entity<SettingsWindow>, opacity: f32, cx: &mut VisualTestContext) {
@@ -2251,7 +1973,8 @@ fn set_opacity(window: &Entity<SettingsWindow>, opacity: f32, cx: &mut VisualTes
 #[gpui::test]
 fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
     let (window, harness, cx) = open_settings(cx);
-    set_window_effects(&harness, true, true, cx);
+    harness.platform.set_native_window_opacity_supported(true);
+    cx.run_until_parked();
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.65);
     let initial_alpha = cx.update(|_, cx| {
         appearance_runtime::current(cx)

@@ -66,7 +66,6 @@ use spaceterm_ui::{
 use crate::appearance::{
     Appearance, AppearanceGeneration, AppearanceMode, AvailableFonts, ChromeDensity, Color,
     FontClass, ResetTarget, SystemAppearance, TerminalFontFamily, ThemeCatalog, ThemeId,
-    UnavailableWindowEffect, WindowBackgroundChoices,
 };
 use crate::platform::capture_access::{CaptureAccess, CaptureDevice};
 use crate::platform::permission_access::{PermissionAccess, SystemPermission};
@@ -1107,12 +1106,6 @@ impl SettingsWindow {
         if let Some(differs) = self.tab_preference_differs(row) {
             return differs.then_some(RowReset::Tabs);
         }
-        if matches!(row, SettingsRowId::Opacity | SettingsRowId::Blur)
-            && !self.window_background(cx).adjustable()
-        {
-            // The row already shows its default and cannot change, so there is nothing to offer.
-            return None;
-        }
         let target = row.reset_target(self.fixed_appearance())?;
         // Only preferences are copied, because cloning the document every frame would copy the
         // installed theme catalog.
@@ -1395,10 +1388,7 @@ impl SettingsWindow {
         // A search that matches nothing names no section: its result is the canvas's only
         // content, under a heading band that keeps only window movement.
         let (heading, bare_heading) = if empty {
-            (
-                None,
-                Some(self.render_bare_detail_heading(settings)),
-            )
+            (None, Some(self.render_bare_detail_heading(settings)))
         } else {
             (Some(self.render_detail_heading(settings, cx)), None)
         };
@@ -1999,24 +1989,12 @@ impl SettingsWindow {
         .into_any_element()
     }
 
-    /// Opacity and Blur as the window presents them on this desktop. Where a window effect is
-    /// unavailable, both rows show the rendering defaults and the retained choices wait in the
-    /// document.
-    fn window_background(&self, cx: &App) -> WindowBackgroundChoices {
-        super::appearance_runtime::current(cx)
-            .chrome
-            .composition
-            .capabilities
-            .window_background(&self.editor.document().appearance.window)
-    }
-
     fn render_opacity(
         &mut self,
         appearance: &ChromeAppearance,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let background = self.window_background(cx);
-        let value = background.opacity;
+        let value = self.editor.document().appearance.window.opacity;
         let owner = cx.weak_entity();
         Stepper::new(
             "settings-opacity",
@@ -2024,7 +2002,7 @@ impl SettingsWindow {
             format!("{value:.2}"),
         )
         .bounds(value > 0.0, value < 1.0)
-        .enabled(self.editor.editable() && background.adjustable())
+        .enabled(self.editor.editable())
         .on_step(move |delta, _, cx| {
             let _ = owner.update(cx, |settings, cx| {
                 settings.edit(
@@ -2041,12 +2019,12 @@ impl SettingsWindow {
     }
 
     fn render_blur(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let background = self.window_background(cx);
+        let blur = self.editor.document().appearance.window.blur;
         let owner = cx.weak_entity();
-        Switch::new("settings-blur", "Blur background", background.blur)
+        Switch::new("settings-blur", "Blur background", blur)
             .size(ToggleSize::Regular)
             .label_hidden(true)
-            .disabled(!self.editor.editable() || !background.adjustable())
+            .disabled(!self.editor.editable())
             .debug_selector("settings-blur")
             .on_change(move |change, _, cx| {
                 let blur = change.requested();
@@ -2657,48 +2635,19 @@ impl SettingsWindow {
         match row {
             SettingsRowId::AppearanceMode => Some("Auto matches the system appearance."),
             SettingsRowId::Opacity | SettingsRowId::Blur => {
-                let background = self.window_background(cx);
-                let fully_opaque = background.opacity == 1.0;
+                let fully_opaque = self.editor.document().appearance.window.opacity == 1.0;
                 let composition = super::appearance_runtime::current(cx).chrome.composition;
                 let accessibility_forced_opaque =
                     !fully_opaque && composition.floating_materials.is_opaque();
                 let opacity = row == SettingsRowId::Opacity;
-                Some(
-                    match (background.unavailable, accessibility_forced_opaque) {
-                        (Some(UnavailableWindowEffect::Opacity), false) if opacity => {
-                            "Window transparency is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Opacity), false) => {
-                            "Window transparency is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Opacity), true) if opacity => {
-                            "Window transparency is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Opacity), true) => {
-                            "Window transparency is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Blur), false) if opacity => {
-                            "Desktop blur is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Blur), false) => {
-                            "Desktop blur is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Blur), true) if opacity => {
-                            "Desktop blur is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Blur), true) => {
-                            "Desktop blur is unavailable on this system."
-                        }
-                        (None, _) if opacity && fully_opaque => {
-                            "Decrease below 1 to see through windows."
-                        }
-                        (None, true) if opacity => "Accessibility settings keep windows opaque.",
-                        (None, _) if opacity => "0 is transparent; 1 is opaque.",
-                        (None, _) if fully_opaque => "Decrease Opacity below 1 to see blur.",
-                        (None, true) => "Accessibility settings turn off blur.",
-                        (None, false) => "Soften content behind windows.",
-                    },
-                )
+                Some(match (opacity, fully_opaque, accessibility_forced_opaque) {
+                    (true, true, _) => "Decrease below 1 to see through windows.",
+                    (true, _, true) => "Accessibility settings keep windows opaque.",
+                    (true, _, false) => "0 is transparent; 1 is opaque.",
+                    (false, true, _) => "Decrease Opacity below 1 to see blur.",
+                    (false, _, true) => "Accessibility settings turn off blur.",
+                    (false, _, false) => "Soften content behind windows.",
+                })
             }
             SettingsRowId::BackgroundImage => Some(
                 if super::appearance_runtime::current(cx)

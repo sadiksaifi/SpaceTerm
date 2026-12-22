@@ -2974,7 +2974,13 @@ fn native_window_support_does_not_disable_floating_translucency() {
             defaults.blur,
             true,
         );
-        let (_, unsupported) = resolve_case(appearance, ChromeDensity::Compact, 0.0, false, false);
+        let (_, unsupported) = resolve_case(
+            appearance,
+            ChromeDensity::Compact,
+            defaults.opacity,
+            defaults.blur,
+            false,
+        );
 
         for role in FLOATING_ROLES {
             let supported_shell = supported.floating_surfaces().shell(role);
@@ -3004,8 +3010,7 @@ fn native_window_support_does_not_disable_floating_translucency() {
 
 #[test]
 fn floating_material_tracks_opacity_and_blur_only_changes_filter() {
-    let defaults = AppearancePreferences::default().window;
-    let default_opacity = defaults.opacity;
+    let default_opacity = AppearancePreferences::default().window.opacity;
     for appearance in [Appearance::Light, Appearance::Dark] {
         for density in [ChromeDensity::Compact, ChromeDensity::Comfortable] {
             let (opaque, opaque_prepared) = resolve_case(appearance, density, 1.0, false, true);
@@ -3016,13 +3021,6 @@ fn floating_material_tracks_opacity_and_blur_only_changes_filter() {
                     for blur in [false, true] {
                         let (resolved, prepared) =
                             resolve_case(appearance, density, opacity, blur, supported);
-                        // Without native window support the retained choices cannot take
-                        // effect, so every material follows the defaults instead.
-                        let (opacity, blur) = if supported {
-                            (opacity, blur)
-                        } else {
-                            (defaults.opacity, defaults.blur)
-                        };
                         assert_eq!(resolved.terminal, opaque.terminal);
                         assert_eq!(resolved.chrome.colors, opaque.chrome.colors);
                         assert_eq!(prepared.colors.text, opaque_prepared.colors.text);

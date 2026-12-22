@@ -201,7 +201,7 @@ pub(crate) use color::Color;
 pub(crate) use compiler::{CaptionPaint, PullRequestPaint, SemanticPaint, StatusPaint};
 pub(crate) use composition::{
     ChromeTone, CompositionCapabilities, ResolvedWindowComposition, SurfaceMaterials, SurfaceRole,
-    UnavailableWindowEffect, WindowBackgroundAppearance, WindowBackgroundChoices,
+    WindowBackgroundAppearance,
 };
 pub(crate) use preferences::{
     AppearanceMode, AppearancePreferences, ChromeDensity, ResetTarget, TerminalFontFamily,

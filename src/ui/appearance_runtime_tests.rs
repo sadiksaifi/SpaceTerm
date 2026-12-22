@@ -407,9 +407,7 @@ fn opacity_updates_surfaces_and_capability_fallback_without_terminal_protocol_ch
     cx.update(|cx| {
         let current = current(cx);
         assert!(current.chrome.composition.materials.is_opaque());
-        // Without window opacity adjustment the retained choices cannot take effect, so floating
-        // surfaces follow the defaults the Settings rows then show.
-        assert_eq!(floating(&current), floating(&before));
+        assert_eq!(floating(&current), preview_floating);
         assert_eq!(
             window_background(cx),
             gpui::WindowBackgroundAppearance::Opaque
