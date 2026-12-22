@@ -20,7 +20,7 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 from spaceterm_tasks import ROOT, overrides
-from spaceterm_tasks.processes import OWN_GROUP, stop_group
+from spaceterm_tasks.processes import stop_group
 
 
 @dataclass(frozen=True)
@@ -494,7 +494,7 @@ def cargo_update(root: Path, packages: list[str]) -> None:
             cwd=root,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=OWN_GROUP,
+            start_new_session=True,
         )
     except OSError as error:
         raise BumpError(Failure.UPDATE_FAILED) from error

@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 from spaceterm_tasks import TaskError, developer_environment
-from spaceterm_tasks.processes import OWN_GROUP, stop_group, terminating_signals_raise
+from spaceterm_tasks.processes import stop_group, terminating_signals_raise
 
 READY = b"spaceterm-development-ready-v1\n"
 
@@ -137,14 +137,14 @@ def supervise(core_command, client_command, environment):
                 env=environment,
                 stdin=subprocess.PIPE,
                 stdout=subprocess.PIPE,
-                start_new_session=OWN_GROUP,
+                start_new_session=True,
             )
             client = None
             connection = None
             try:
                 _ready(core)
                 client = subprocess.Popen(
-                    client_command, env=client_environment, start_new_session=OWN_GROUP
+                    client_command, env=client_environment, start_new_session=True
                 )
                 deadline = time.monotonic() + 30
                 while connection is None:

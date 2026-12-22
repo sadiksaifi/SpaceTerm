@@ -6,12 +6,8 @@ import subprocess
 import time
 from contextlib import contextmanager
 
-# Popen start_new_session value that puts a child and its descendants in their own group.
-OWN_GROUP = os.name == "posix"
 # Signals that end a task; SIGINT already raises KeyboardInterrupt.
-TERMINATING_SIGNALS = tuple(
-    getattr(signal, name) for name in ("SIGHUP", "SIGTERM") if hasattr(signal, name)
-)
+TERMINATING_SIGNALS = (signal.SIGHUP, signal.SIGTERM)
 
 
 def _exit(signum, _frame):
@@ -43,19 +39,10 @@ def group_alive(pgid: int) -> bool:
 
 
 def stop_group(process: subprocess.Popen, timeout: float = 5) -> None:
-    """Terminate a child started with OWN_GROUP and every descendant, then reap the child.
+    """Terminate a child started in a new session and every descendant, then reap the child.
 
     The leader can exit before its descendants, so completion waits for the whole group.
     """
-    if os.name != "posix":
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=timeout)
-            except subprocess.TimeoutExpired:
-                process.kill()
-        process.wait()
-        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
     except ProcessLookupError:

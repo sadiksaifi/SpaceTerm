@@ -21,7 +21,7 @@ def python(requirements, env=None):
     """
     requirements = Path(requirements)
     environment = ROOT / "target" / "task-venvs" / requirements.parent.name
-    python = environment / ("Scripts/python.exe" if os.name == "nt" else "bin/python")
+    python = environment / "bin/python"
     marker = environment / "requirements.sha256"
     digest = hashlib.sha256(requirements.read_bytes()).hexdigest()
     if not marker.is_file() or marker.read_text() != digest:

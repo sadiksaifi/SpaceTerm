@@ -540,7 +540,6 @@ class GpuiBumpTests(unittest.TestCase):
             self.bump()
         self.assertEqual(self.snapshot(), original)
 
-    @unittest.skipUnless(os.name == "posix", "requires POSIX signals")
     def test_sigterm_during_update_rolls_back(self):
         original = self.snapshot()
 
@@ -650,7 +649,7 @@ class GpuiBumpTests(unittest.TestCase):
             cwd=self.root,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=os.name == "posix",
+            start_new_session=True,
         )
 
     def test_cargo_child_is_stopped_after_interruption(self):
@@ -665,16 +664,11 @@ class GpuiBumpTests(unittest.TestCase):
                 if signum == 0:
                     raise ProcessLookupError
 
-            with patch.object(os, "killpg", side_effect=killpg, create=True) as signals:
+            with patch.object(os, "killpg", side_effect=killpg) as signals:
                 with self.assertRaises(KeyboardInterrupt):
                     MODULE.cargo_update(self.root, list(GPUI_PACKAGES))
-        if os.name == "posix":
-            self.assertEqual(signals.call_args_list[0].args, (12345, signal.SIGTERM))
-            self.assertNotIn(
-                (12345, signal.SIGKILL), [call.args for call in signals.call_args_list]
-            )
-        else:
-            process.terminate.assert_called_once_with()
+        self.assertEqual(signals.call_args_list[0].args, (12345, signal.SIGTERM))
+        self.assertNotIn((12345, signal.SIGKILL), [call.args for call in signals.call_args_list])
 
 
 class ForkRemoteTests(unittest.TestCase):

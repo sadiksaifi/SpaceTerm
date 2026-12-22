@@ -57,7 +57,6 @@ class TaskFailureTests(unittest.TestCase):
         )
 
 
-@unittest.skipUnless(os.name == "posix", "POSIX signals")
 class TaskTerminationTests(unittest.TestCase):
     def test_terminated_task_runs_its_cleanup(self):
         for signum in (signal.SIGTERM, signal.SIGHUP, signal.SIGINT):
@@ -85,7 +84,6 @@ class TaskTerminationTests(unittest.TestCase):
                 self.assertEqual(error, "")
 
 
-@unittest.skipUnless(os.name == "posix", "POSIX process groups")
 class CargoProcessGroupTests(unittest.TestCase):
     def test_terminated_build_stops_cargo_descendants(self):
         with tempfile.TemporaryDirectory() as directory:
