@@ -173,9 +173,9 @@ fn compose(
                 as Rc<dyn crate::platform::capture_access::CaptureAccess>,
             permission_access: core_permissions,
             // The desktop posts notifications under its own authorization, not the server's.
-            notification_access: Rc::new(
-                super::macos_notification::MacosNotificationAccess::new(identity),
-            ),
+            notification_access: Rc::new(super::macos_notification::MacosNotificationAccess::new(
+                identity,
+            )),
             setup_guide: Arc::new(super::macos_setup_guide_host::MacosSetupGuideHost),
             theme_registry: Arc::new(super::https_transport::HttpsTransport::new()),
             repository_status: Some(repository_status),
