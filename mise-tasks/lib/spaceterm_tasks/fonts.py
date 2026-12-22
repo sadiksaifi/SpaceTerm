@@ -68,9 +68,7 @@ def extract_ui(source):
     with zipfile.ZipFile(io.BytesIO(source)) as archive:
         fonts = {
             name: archive.read(f"extras/otf/{name}")
-            for name in (
-                f"Inter-{style}.otf" for style in ("Regular", "Medium", "SemiBold", "Bold")
-            )
+            for name in ("Inter-Regular.otf", "Inter-SemiBold.otf")
         }
         return {**fonts, "OFL.txt": archive.read("LICENSE.txt")}
 
