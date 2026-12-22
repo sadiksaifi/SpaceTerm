@@ -1,4 +1,4 @@
-//! The status menu's behavior, shared by every platform's status item: it follows the desktop's
+//! The status menu's behavior, apart from its native status item: it follows the desktop's
 //! update service and the shared Machine updates, renders the one update view after each change,
 //! and performs each command, asking first wherever a command asks.
 use std::cell::RefCell;
@@ -36,7 +36,7 @@ pub(crate) enum AlertButtons {
     FollowUp(String),
 }
 
-/// The platform's status item.
+/// The native status item.
 pub(crate) trait StatusHost {
     fn render(&self, menu: &Menu);
     /// Shows `alert` and passes `answered` whether the person chose its destructive or follow-up

@@ -41,7 +41,7 @@ pub(crate) enum PermissionAuthorization {
 /// Content-free failures from native permission authorization and recovery operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum PermissionAccessError {
-    #[error("permission access is unavailable on this platform")]
+    #[error("permission access is unavailable")]
     PlatformUnavailable,
     #[error("the platform rejected the permission operation")]
     PlatformRejected,

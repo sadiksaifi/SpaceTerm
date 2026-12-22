@@ -1410,8 +1410,7 @@ impl crate::terminal::native_services::services::ServiceEndpoint for WorkspaceSe
     }
 }
 
-/// The desktop application identifier every Operating-System Window carries, which Wayland
-/// and X11 desktop shells match against the installed desktop entry.
+/// The application identifier every Operating-System Window carries.
 pub(crate) fn window_application_id() -> Option<String> {
     Some(
         crate::application_identity::ApplicationIdentity::current()
@@ -1495,10 +1494,8 @@ pub(crate) struct HostCompositionParts {
     pub(crate) window_frame: crate::platform::window_frame::WindowFrameGeometry,
     pub(crate) window_chrome: crate::platform::window_chrome::WindowChrome,
 }
-/// Installs the host's native status item once the application runs. Window movement serves any
-/// window the status item opens.
-pub(crate) type StatusMenuInstaller =
-    fn(&mut App, Rc<dyn crate::platform::window_movement::WindowMovementFactory>);
+/// Installs the host's native status item once the application runs.
+pub(crate) type StatusMenuInstaller = fn(&mut App);
 
 pub(crate) struct HostComposition {
     profile: crate::desktop_profile::DesktopProfile,
@@ -1512,7 +1509,7 @@ pub(crate) struct HostComposition {
         Arc<dyn crate::settings::storage::SettingsStorage>,
         Rc<dyn crate::platform::appearance::AppearancePlatform>,
     )>,
-    /// Shows the native status item beside the client's windows, where the host has one.
+    /// Shows the native status item beside the client's windows. Tests compose none.
     status_menu: Option<StatusMenuInstaller>,
     /// The application's one Permission Setup, created once the application runs when the host
     /// composes permission access and a Setup Guide.
@@ -1654,7 +1651,7 @@ pub(crate) fn run(host: HostComposition) -> Result<(), RuntimeError> {
             }
             install_headless_window_actions(cx, Rc::clone(&host));
             if let Some(install) = host.status_menu {
-                install(cx, Rc::clone(&host.window_movement));
+                install(cx);
             }
             // Workspaces open at once. The update service checks in the background and installs
             // nothing until the person chooses Relaunch.
@@ -1782,13 +1779,8 @@ fn install_launch_menu(cx: &mut App, application_menu: &Rc<dyn ApplicationMenuAd
     cx.set_global(LaunchMenu);
     let about = Rc::clone(application_menu);
     cx.on_action(move |_: &ShowAboutApplication, cx| {
-        if !cx.has_global::<LaunchMenu>() {
-            return;
-        }
-        if let Err(error) = about.perform(ApplicationMenuCommand::ShowAbout, cx)
-            && error != ApplicationMenuError::Unavailable
-        {
-            eprintln!("failed to perform an application menu command: {error}");
+        if cx.has_global::<LaunchMenu>() {
+            perform_application_menu_command(about.as_ref(), ApplicationMenuCommand::ShowAbout, cx);
         }
     });
     cx.on_action(|_: &DismissApplication, cx| {
@@ -3300,12 +3292,23 @@ mod runtime_tests {
                 Ok(())
             }
 
+            fn install_launch(&self, _: &mut App) -> Result<(), ApplicationMenuError> {
+                Ok(())
+            }
+
             fn perform(
                 &self,
                 _: ApplicationMenuCommand,
                 _: &mut App,
             ) -> Result<(), ApplicationMenuError> {
                 Err(ApplicationMenuError::Unavailable)
+            }
+
+            fn follow_chosen_commands(
+                &self,
+                _: crate::platform::application_menu::MenuCommandHandler,
+                _: &mut App,
+            ) {
             }
         }
 
@@ -3582,7 +3585,7 @@ mod runtime_tests {
         };
         start_application(cx, &host);
         cx.run_until_parked();
-        cx.update(|cx| crate::status_menu::set_available(cx));
+        cx.update(crate::status_menu::set_available);
         for dock in [false, true] {
             if dock {
                 open_workspace_window(cx, &host);
@@ -3671,7 +3674,7 @@ mod runtime_tests {
         assert_eq!(quit.confirmations(), 2);
     }
 
-    /// On macOS the updater asks to quit only once SpaceTerm has saved Settings and released the
+    /// The updater asks to quit only once SpaceTerm has saved Settings and released the
     /// relaunch. SpaceTerm quits once on that request and on no earlier one.
     #[gpui::test]
     fn a_released_relaunch_quits_on_the_updater_request(cx: &mut gpui::TestAppContext) {
@@ -4084,7 +4087,7 @@ mod runtime_tests {
         };
         start_application(cx, &host);
         cx.run_until_parked();
-        cx.update(|cx| crate::status_menu::set_available(cx));
+        cx.update(crate::status_menu::set_available);
         cx.update(|cx| cx.dispatch_action(&DismissApplication));
         cx.run_until_parked();
         assert!(cx.update(|cx| cx.windows().is_empty()));

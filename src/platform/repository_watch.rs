@@ -192,7 +192,6 @@ mod tests {
     }
 
     // inotify reports access events; FSEvents only reports changes and can deliver setup late.
-    #[cfg(target_os = "linux")]
     #[test]
     fn linux_repository_watch_ignores_reads_of_watched_files() {
         let fixture = Fixture::new();

@@ -75,7 +75,7 @@ enum Phase {
 pub(crate) enum Surface {
     /// The title-bar control, its alerts and notifications.
     Window,
-    /// The menu bar extra or the Linux status item.
+    /// The menu bar extra.
     StatusMenu,
     /// The Settings window owns its confirmation and failure alerts.
     Settings,

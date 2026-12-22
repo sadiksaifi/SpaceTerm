@@ -45,10 +45,7 @@ thread_local! {
 }
 
 /// Shows this build's menu bar extra for as long as the client runs.
-pub(crate) fn install(
-    cx: &mut App,
-    _: Rc<dyn crate::platform::window_movement::WindowMovementFactory>,
-) {
+pub(crate) fn install(cx: &mut App) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
     };

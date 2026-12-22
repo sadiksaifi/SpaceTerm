@@ -1,5 +1,5 @@
 //! Text of the surfaces that render the update rows on demand: Settings > Updates, the Machine
-//! card in Settings > Machines, the menu bar extra on macOS and the status item on Linux. The
+//! card in Settings > Machines, and the menu bar extra. The
 //! rows' own statuses and actions come from [`super::rows`] through
 //! [`crate::updates::state::RowView`]; this module only frames them.
 

@@ -20,7 +20,7 @@ pub(crate) enum CaptureAuthorization {
 /// Content-free failures from capture authorization and recovery operations.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum CaptureAccessError {
-    #[error("capture access is unavailable on this platform")]
+    #[error("capture access is unavailable")]
     PlatformUnavailable,
     #[error("the platform rejected capture permission recovery")]
     PlatformRejected,

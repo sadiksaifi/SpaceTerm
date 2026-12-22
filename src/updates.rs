@@ -468,8 +468,8 @@ pub(crate) trait Presence {
     /// counts as presenting.
     fn presenting(&self, cx: &mut App) -> bool;
     /// A count that grows with every keyboard, input-method and pointer event SpaceTerm
-    /// receives, counted before any view can handle it. `None` where the platform can't observe
-    /// all of them: SpaceTerm then never counts as unused.
+    /// receives, counted before any view can handle it. `None` when it can't observe all of
+    /// them: SpaceTerm then never counts as unused.
     fn input(&self, cx: &mut App) -> Option<u64>;
 }
 
@@ -485,9 +485,9 @@ pub(crate) fn portable_presenting(cx: &mut App) -> bool {
     })
 }
 
-/// [`Presence`] where SpaceTerm can read only its portable alerts and menus. GPUI dispatch can't
-/// show every key and pointer event (a view may consume one, an input method may bypass
-/// dispatch), so input is unobservable and SpaceTerm never relaunches by itself. Linux uses it.
+/// [`Presence`] off the main thread, where SpaceTerm can read only its portable alerts and menus.
+/// GPUI dispatch can't show every key and pointer event (a view may consume one, an input method
+/// may bypass dispatch), so input is unobservable and SpaceTerm never relaunches by itself.
 pub(crate) struct PortablePresence;
 
 impl Presence for PortablePresence {

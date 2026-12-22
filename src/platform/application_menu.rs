@@ -30,19 +30,18 @@ pub(crate) enum ApplicationMenuError {
 pub(crate) trait ApplicationMenuAdapter {
     fn install(&self, cx: &mut App) -> Result<(), ApplicationMenuError>;
 
-    /// Installs the launch window's menu bar: About, Hide and Quit. A host without a native
-    /// menu bar installs nothing.
-    fn install_launch(&self, _: &mut App) -> Result<(), ApplicationMenuError> {
-        Ok(())
-    }
+    /// Installs the launch window's menu bar: About, Hide and Quit.
+    fn install_launch(&self, cx: &mut App) -> Result<(), ApplicationMenuError>;
 
-    fn perform(&self, _: ApplicationMenuCommand, _: &mut App) -> Result<(), ApplicationMenuError> {
-        Err(ApplicationMenuError::Unavailable)
-    }
+    fn perform(
+        &self,
+        command: ApplicationMenuCommand,
+        cx: &mut App,
+    ) -> Result<(), ApplicationMenuError>;
 
     /// Reports a menu-bar command with the window active before its action. The callback may run
-    /// after the action activates another window. A host without a native menu bar never calls it.
-    fn follow_chosen_commands(&self, _chosen: MenuCommandHandler, _cx: &mut App) {}
+    /// after the action activates another window.
+    fn follow_chosen_commands(&self, chosen: MenuCommandHandler, cx: &mut App);
 }
 
 #[cfg(test)]
@@ -93,5 +92,7 @@ pub(crate) mod testing {
             self.commands.borrow_mut().push(command);
             Ok(())
         }
+
+        fn follow_chosen_commands(&self, _: MenuCommandHandler, _: &mut App) {}
     }
 }

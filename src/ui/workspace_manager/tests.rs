@@ -1755,7 +1755,7 @@ fn native_application_quit_should_not_compete_with_an_in_app_close_confirmation(
 }
 
 #[gpui::test]
-fn command_q_without_a_status_area_confirms_actual_exit(cx: &mut TestAppContext) {
+fn command_q_confirms_actual_exit(cx: &mut TestAppContext) {
     let (_, records, application_quit, cx) = workspace_manager_with_application_actions(cx);
     redraw(cx);
     cx.simulate_keystrokes("cmd-q");
@@ -1764,8 +1764,10 @@ fn command_q_without_a_status_area_confirms_actual_exit(cx: &mut TestAppContext)
     let (title, detail) = cx.pending_prompt().expect("actual exit always asks");
     assert_eq!(title, format!("Quit {name}?"));
     assert_eq!(
-        detail, "Your Terminal Sessions keep running, so everything is where you left it.",
-        "with no status area, the quit prompt names only what keeps running"
+        detail,
+        format!(
+            "{name} leaves the menu bar. Your Terminal Sessions keep running, so everything is where you left it."
+        )
     );
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
@@ -7115,18 +7117,13 @@ fn pane_split_accessibility_keeps_nested_splitters_between_their_own_sides(
                 .unwrap();
             let mut expected = vec![
                 node_id(captions[index]),
-                node_id(contexts[index]),
                 node_id(terminals[index]),
                 node_id(splitter),
             ];
             if index < 2 {
                 expected.push(node_id(groups[index + 1]));
             } else {
-                expected.extend([
-                    node_id(captions[3]),
-                    node_id(contexts[3]),
-                    node_id(terminals[3]),
-                ]);
+                expected.extend([node_id(captions[3]), node_id(terminals[3])]);
             }
             assert_eq!(
                 children.into_iter().map(node_id).collect::<Vec<_>>(),

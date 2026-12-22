@@ -346,7 +346,7 @@ pub(crate) fn app_row(app: &AppRow) -> RowView {
             let details = dialogs::app_failure(app).unwrap_or_else(|| {
                 Explanation::ok(dialogs::CANT_REPLACE_TITLE, dialogs::CANT_REPLACE_MESSAGE)
             });
-            Shape::new(format!("{}.", dialogs::CANT_REPLACE_MESSAGE)).failure(CANT_REPLACE, details)
+            Shape::new(dialogs::CANT_REPLACE_MESSAGE.to_owned()).failure(CANT_REPLACE, details)
         }
     };
     // Joining a scheduled retry makes its check visible without ending the quiet download
