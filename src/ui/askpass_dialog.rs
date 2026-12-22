@@ -118,9 +118,7 @@ impl GpuiAskPassPresenter {
         }
         self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
-        if let Some(presentation) =
-            request.secret_presentation(crate::desktop_profile::THIS_MAC_PHRASE)
-        {
+        if let Some(presentation) = request.secret_presentation() {
             self.present_secret(owner, generation, presentation, completion, window, cx)
         } else if let Some(presentation) = request.confirmation_presentation() {
             self.present_confirmation(owner, generation, presentation, completion, window, cx)

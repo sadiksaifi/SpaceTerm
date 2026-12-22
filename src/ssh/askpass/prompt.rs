@@ -61,7 +61,7 @@ impl AskPassRequest {
 
     pub(crate) fn confirmation_presentation(&self) -> Option<AskPassConfirmationPresentation> {
         // A confirmation never asks for the remote sudo password, so it names no computer.
-        let presentation = self.presentation("");
+        let presentation = self.presentation();
         if presentation.kind.uses_secret_entry() {
             return None;
         }
@@ -80,13 +80,8 @@ impl AskPassRequest {
         })
     }
 
-    /// `this_computer` names this computer inside a sentence, such as "this Mac", so the remote
-    /// sudo prompt can tell it apart from the remote one.
-    pub(crate) fn secret_presentation(
-        &self,
-        this_computer: &str,
-    ) -> Option<AskPassSecretPresentation> {
-        let presentation = self.presentation(this_computer);
+    pub(crate) fn secret_presentation(&self) -> Option<AskPassSecretPresentation> {
+        let presentation = self.presentation();
         if !presentation.kind.uses_secret_entry() {
             return None;
         }
@@ -105,7 +100,7 @@ impl AskPassRequest {
         classify_prompt(&self.prompt, self.kind)
     }
 
-    fn presentation(&self, this_computer: &str) -> AskPassPresentation {
+    fn presentation(&self) -> AskPassPresentation {
         match self.classification() {
             AskPassPromptClassification::FirstContact(first_contact) => {
                 AskPassPresentation::first_contact(first_contact)
@@ -118,7 +113,7 @@ impl AskPassRequest {
                 AskPassPresentation::key_passphrase(self, key_passphrase)
             }
             AskPassPromptClassification::RemoteAdministrator => {
-                AskPassPresentation::remote_administrator(this_computer)
+                AskPassPresentation::remote_administrator()
             }
             AskPassPromptClassification::Secret => AskPassPresentation::secret(self),
         }
@@ -267,13 +262,11 @@ struct AskPassPresentation {
 }
 
 impl AskPassPresentation {
-    fn remote_administrator(this_computer: &str) -> Self {
+    fn remote_administrator() -> Self {
         Self {
             kind: AskPassPresentationKind::RemoteAdministrator,
             title: "Allow SpaceTerm Core to Keep Running".into(),
-            detail: format!(
-                "Enter your sudo password for the remote computer, not for {this_computer}, so its SpaceTerm Core keeps running after you log out."
-            ),
+            detail: "Enter your sudo password for the remote computer, not for this Mac, so its SpaceTerm Core keeps running after you log out.".into(),
             note: Some("SpaceTerm sends it once and doesn\u{2019}t store it."),
             affirmative: "Allow",
             negative: "Don\u{2019}t Allow",
@@ -648,7 +641,7 @@ mod tests {
             super::AskPassPromptKind::Secret,
         )
         .unwrap();
-        let presentation = request.secret_presentation("this Mac").unwrap();
+        let presentation = request.secret_presentation().unwrap();
         assert_eq!(presentation.field_label(), "Remote sudo password");
         assert_eq!(
             presentation.detail(),
@@ -665,10 +658,7 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            similar
-                .secret_presentation("this Mac")
-                .unwrap()
-                .field_label(),
+            similar.secret_presentation().unwrap().field_label(),
             "SSH authentication response"
         );
     }
@@ -704,7 +694,7 @@ mod tests {
     #[test]
     fn password_should_present_account_and_host_details() {
         let presentation = request("root@example.test's password:", AskPassPromptKind::Secret)
-            .secret_presentation("this Mac")
+            .secret_presentation()
             .unwrap();
 
         assert_eq!(presentation.title(), "Sign In to example.test");
@@ -740,7 +730,7 @@ mod tests {
         ] {
             let prompt = format!("Enter passphrase for key '{key}':");
             let presentation = request(&prompt, AskPassPromptKind::Secret)
-                .secret_presentation("this Mac")
+                .secret_presentation()
                 .unwrap();
 
             assert_eq!(presentation.title(), title, "{key}");
@@ -760,7 +750,7 @@ mod tests {
     #[test]
     fn generic_secret_should_allow_empty_response() {
         let presentation = request("Verification code:", AskPassPromptKind::Secret)
-            .secret_presentation("this Mac")
+            .secret_presentation()
             .unwrap();
 
         assert!(!presentation.requires_nonempty());
@@ -770,7 +760,7 @@ mod tests {
     fn generic_confirmation_should_not_build_secret_entry() {
         let request = request("Continue?", AskPassPromptKind::Confirmation);
 
-        assert!(request.secret_presentation("this Mac").is_none());
+        assert!(request.secret_presentation().is_none());
     }
 
     #[test]

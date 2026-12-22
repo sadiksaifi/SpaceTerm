@@ -419,7 +419,6 @@ impl Supervisor for UserService {
         self.systemctl(&["daemon-reload"])?;
         self.check(candidate, false)
     }
-    /// At boot with linger, otherwise from login to logout.
     fn check(&self, runtime: &Path, removing: bool) -> Result<(), CoreError> {
         self.registration()
             .check(&self.contents(runtime)?, removing)?;

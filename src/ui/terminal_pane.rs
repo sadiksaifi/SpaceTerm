@@ -607,7 +607,6 @@ pub(crate) struct TerminalPane {
         crate::terminal::HyperlinkTarget,
     )>,
     file_preview: FilePreviewPresenter<Box<dyn FilePreviewPanel>>,
-    /// Awaits the latest deferred preview request so its failure reaches this Pane.
     context_menu: Option<TerminalContextMenuState>,
     blink_phase_visible: bool,
     blink_generation: u64,
