@@ -28,8 +28,7 @@ accesskit_unix = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd23
 [features]
 # Every build outside the packaging script is SpaceTerm Development and carries its developer tools.
 default = ["desktop", "developer-tools"]
-# Native fixtures also exercise the desktop adapters.
-native-tests = ["desktop-tests", "spaceterm-core/native-tests"]
+native-tests = ["spaceterm-core/native-tests"]
 developer-tools = ["desktop-tests", "spaceterm-ui/control-preview", "spaceterm-core/developer-tools"]
 desktop-tests = [
     "spaceterm-client/test-support",
@@ -80,13 +79,13 @@ required-features = ["desktop"]
 name = "macos_quick_look_ownership"
 path = "tests/macos_quick_look_ownership.rs"
 harness = false
-required-features = ["native-tests"]
+required-features = ["desktop-tests", "native-tests"]
 
 [[test]]
 name = "macos_native_main_thread"
 path = "tests/macos_native_main_thread.rs"
 harness = false
-required-features = ["native-tests"]
+required-features = ["desktop-tests", "native-tests"]
 
 [build-dependencies]
 serde_json = "1.0"
