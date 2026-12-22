@@ -1569,9 +1569,6 @@ pub(crate) fn run(host: HostComposition) -> Result<(), RuntimeError> {
     // Platform callbacks may precede initial Workspace creation. Hold one transient delivery
     // until startup finishes, then use the same sheet as every explicit Add Server entry.
     let (invitations, pending_invitations) = async_channel::bounded(1);
-    if let Some(link) = crate::invitation_links::from_arguments(std::env::args_os().skip(1)) {
-        let _ = invitations.try_send(link);
-    }
     application.on_open_urls(move |urls| {
         if let Some(link) = urls
             .into_iter()
