@@ -206,7 +206,6 @@ impl ShellLaunchPlanner {
             integration: Some(integration.status),
             terminal_name: terminal_identity.term,
             inherited_path: inherited.path.clone(),
-            path_list_separator: self.policy.path_list_separator,
         })
     }
 }
@@ -223,7 +222,6 @@ pub struct PreparedShellLaunch {
     terminal_name: &'static str,
     /// The PATH the shell inherits, kept so a Session can put its own CLI in front of it.
     inherited_path: Option<OsString>,
-    path_list_separator: char,
 }
 
 impl PreparedShellLaunch {
@@ -257,7 +255,6 @@ impl PreparedShellLaunch {
         super::shell_integration::prepend_path_once(
             cli.parent()?.as_os_str(),
             self.inherited_path.as_deref()?,
-            self.path_list_separator,
         )
     }
 

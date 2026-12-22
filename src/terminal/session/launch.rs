@@ -48,18 +48,9 @@ pub(super) struct StartedPty {
 }
 
 impl TerminalSessionLaunch {
-    fn local(
-        planner: ShellLaunchPlanner,
-        directory: &Path,
-        machine: LocalMachine,
-        filesystem: &LocalFilesystemAuthority,
-    ) -> Self {
+    fn local(planner: ShellLaunchPlanner, directory: &Path, machine: LocalMachine) -> Self {
         let prompt_owner = crate::terminal::metadata::PromptOwner::generate();
-        let metadata = TerminalMetadataContext::local(
-            filesystem.path_semantics(),
-            &directory.to_string_lossy(),
-            machine,
-        );
+        let metadata = TerminalMetadataContext::local(&directory.to_string_lossy(), machine);
         Self {
             restricted: false,
             metadata: match &prompt_owner {
@@ -171,7 +162,6 @@ impl NativeTerminalSessionFactory {
             self.launch_planner.clone(),
             local.working_directory().path(),
             self.local_machine.clone(),
-            &self.local_filesystem,
         );
         launch.process.directory_guard = Some((
             local.working_directory().clone(),
@@ -205,7 +195,6 @@ impl TerminalRuntime {
             launch_planner,
             working_directory,
             LocalMachine::new(None, local_hostname, None),
-            &local_filesystem,
         );
         Self::start_launch(
             native_pty_adapter_factory,
@@ -272,7 +261,6 @@ impl TerminalRuntime {
     ) -> Result<StartedTerminalSessionParts, TerminalSessionError> {
         let initial_directory = working_directory.to_string_lossy();
         let metadata_context = TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             &initial_directory,
             LocalMachine::new(None, Some("fixture.test"), None),
         );

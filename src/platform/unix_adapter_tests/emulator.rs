@@ -20,7 +20,6 @@ fn osc8_relative_file_targets_bind_to_the_directory_at_emission() {
     let mut emulator = TerminalEmulator::new_with_local_filesystem(
         geometry(16, 2, 10.0, 20.0),
         TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             directory.to_str().unwrap(),
             crate::terminal::metadata::LocalMachine::new(None, Some("mac.local"), None),
         ),

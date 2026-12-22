@@ -917,7 +917,7 @@ fn ending_demand_drops_the_panes_model_and_ignores_late_ones() {
 
 #[test]
 fn takeover_semantics_ignore_models_published_before_the_reading_reset() {
-    let old = ScreenSnapshot::empty(crate::local_path::LocalPathSemantics::Posix);
+    let old = ScreenSnapshot::empty();
     let mut reset = (*old).clone();
     reset.generation = PresentationGeneration::from_counter(2);
     let mut state = accessibility::Accessibility::new(Arc::default());

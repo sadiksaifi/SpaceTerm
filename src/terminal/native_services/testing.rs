@@ -55,8 +55,6 @@ pub(crate) fn adapters() -> NativeServiceAdapters {
     NativeServiceAdapters {
         text_clipboard: Rc::new(TestTextClipboard),
         selection_clipboard: Rc::new(TestSelectionClipboard),
-        file_insertion:
-            crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
         file_clipboard: Rc::new(EmptyFileClipboard),
         file_preview: Rc::new(UnavailablePreview),
     }

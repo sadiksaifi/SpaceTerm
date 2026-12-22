@@ -33,7 +33,6 @@ pub(crate) mod testing;
 pub(crate) struct NativeServiceAdapters {
     pub(crate) text_clipboard: std::rc::Rc<dyn clipboard::TextClipboard>,
     pub(crate) selection_clipboard: std::rc::Rc<dyn clipboard::SelectionClipboard>,
-    pub(crate) file_insertion: file_insertion::FileInsertionPolicy,
     pub(crate) file_clipboard: std::rc::Rc<dyn clipboard::FileClipboard>,
     pub(crate) file_preview: std::rc::Rc<dyn file_preview::FilePreviewFactory>,
 }
@@ -355,14 +354,10 @@ mod tests {
             "printf 'ok'\n"
         );
         assert_eq!(
-            PastePayload::prepare_dropped_files(
-                crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
-                &[PathBuf::from("/tmp/a b")],
-                LOCAL_FILES
-            )
-            .unwrap()
-            .unwrap()
-            .text(),
+            PastePayload::prepare_dropped_files(&[PathBuf::from("/tmp/a b")], LOCAL_FILES)
+                .unwrap()
+                .unwrap()
+                .text(),
             "'/tmp/a b'"
         );
         assert_eq!(
@@ -370,11 +365,7 @@ mod tests {
             Err(PasteIntakeError::TerminalUnfocused)
         );
         assert_eq!(
-            PastePayload::prepare_dropped_files(
-                crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
-                &[PathBuf::from("relative")],
-                LOCAL_FILES
-            ),
+            PastePayload::prepare_dropped_files(&[PathBuf::from("relative")], LOCAL_FILES),
             Err("Couldn\u{2019}t drop these files.")
         );
     }
@@ -450,11 +441,7 @@ mod tests {
         assert!(NativeContextActions::from_presence(REMOTE_FILES, false, Some(&web)).open_link);
         assert!(PastePayload::service_text("ordinary text", true).is_ok());
         assert_eq!(
-            PastePayload::prepare_dropped_files(
-                crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
-                &[file],
-                REMOTE_FILES
-            ),
+            PastePayload::prepare_dropped_files(&[file], REMOTE_FILES),
             Ok(None)
         );
         fs::remove_dir_all(directory).unwrap();

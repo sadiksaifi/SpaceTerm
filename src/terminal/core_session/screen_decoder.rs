@@ -157,11 +157,7 @@ impl Presenter {
                 && Arc::ptr_eq(&defaults.appearance.appearance, &appearance.appearance)
         });
         if !current {
-            let mut screen = (*ScreenSnapshot::empty_with_appearance(
-                crate::local_path::LocalPathSemantics::Posix,
-                appearance,
-            ))
-            .clone();
+            let mut screen = (*ScreenSnapshot::empty_with_appearance(appearance)).clone();
             if let Some(context) = &self.metadata {
                 Arc::make_mut(&mut screen.metadata).context = context.clone();
             }

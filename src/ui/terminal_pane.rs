@@ -571,7 +571,6 @@ pub(crate) struct TerminalPane {
     grid_presentation: TerminalGridPresentation,
     graphics_cache: Entity<TerminalGraphicsCache>,
     selection_pasteboard: SelectionPublication,
-    file_insertion: crate::terminal::native_services::file_insertion::FileInsertionPolicy,
     file_clipboard: Rc<dyn FileClipboard>,
     key_input_adapter: Box<dyn TerminalKeyInputAdapter>,
     ime: TerminalIme,
@@ -708,13 +707,11 @@ impl TerminalPane {
             pane.graphics_cache.update(cx, |cache, cx| cache.clear(cx));
         })
         .detach();
-        let screen = ScreenSnapshot::empty_with_appearance(
-            native_service_adapters.file_insertion.paths,
-            &crate::terminal::TerminalAppearanceUpdate::new(
+        let screen =
+            ScreenSnapshot::empty_with_appearance(&crate::terminal::TerminalAppearanceUpdate::new(
                 appearance.generation,
                 Arc::clone(&appearance.terminal),
-            ),
-        );
+            ));
         let accessibility = Arc::new(TerminalAccessibilityModel::from_screen(&screen));
         let accessibility_element = accessibility_adapter_factory.create(
             window,
@@ -885,7 +882,6 @@ impl TerminalPane {
             selection_pasteboard: SelectionPublication::new(
                 native_service_adapters.selection_clipboard,
             ),
-            file_insertion: native_service_adapters.file_insertion,
             file_clipboard: native_service_adapters.file_clipboard,
             key_input_adapter,
             ime: TerminalIme::default(),
@@ -1825,8 +1821,7 @@ impl TerminalPane {
             self.appearance.generation,
             Arc::clone(&self.appearance.terminal),
         );
-        let mut cleared =
-            (*ScreenSnapshot::empty_with_appearance(self.file_insertion.paths, &update)).clone();
+        let mut cleared = (*ScreenSnapshot::empty_with_appearance(&update)).clone();
         // Keep the accepted generation, so a Screen the server published before this call stays
         // older than every Screen of a later grant.
         if let Some(generation) = self.terminal_session.accepted_screen_generation {
@@ -3592,7 +3587,6 @@ impl TerminalPane {
         }
         let terminal_input_focused = self.synchronize_terminal_input_focus(window, cx);
         let guard = self.paste_request_guard();
-        let policy = self.file_insertion;
         let local = self
             .terminal_session
             .session_factory
@@ -3600,7 +3594,6 @@ impl TerminalPane {
         let files = self.file_clipboard.clone();
         self.pending_paste_read = Some(cx.spawn(async move |this, cx| {
             let Ok(Some(insertion)) = PastePayload::clipboard(
-                policy,
                 || cx.update(|cx| files.read_files(cx)),
                 || {
                     let read = cx.update(|cx| cx.read_from_clipboard_async());
@@ -3661,7 +3654,6 @@ impl TerminalPane {
             return;
         }
         let insertion = match PastePayload::prepare_dropped_files(
-            self.file_insertion,
             paths,
             self.terminal_session
                 .session_factory

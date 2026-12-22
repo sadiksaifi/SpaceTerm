@@ -7901,7 +7901,6 @@ mod tests {
         for (context, location, host) in [
             (
                 crate::terminal::metadata::TerminalMetadataContext::local(
-                    crate::local_path::LocalPathSemantics::Posix,
                     "/Users/tester",
                     crate::terminal::metadata::LocalMachine::new(
                         Some("tester"),
@@ -7998,7 +7997,6 @@ mod tests {
             ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
         let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
         metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/Users/tester",
             crate::terminal::metadata::LocalMachine::new(
                 Some("tester"),
@@ -8042,7 +8040,6 @@ mod tests {
             ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
         let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
         metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/Users/tester",
             crate::terminal::metadata::LocalMachine::new(
                 Some("tester"),
@@ -8088,7 +8085,6 @@ mod tests {
             ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
         let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
         metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/Users/tester",
             crate::terminal::metadata::LocalMachine::new(
                 Some("tester"),
@@ -8577,7 +8573,6 @@ mod tests {
             ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
         let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
         metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/home/tester",
             crate::terminal::metadata::LocalMachine::new(
                 Some("tester"),

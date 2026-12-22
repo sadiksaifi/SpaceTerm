@@ -272,16 +272,13 @@ impl PastePayload {
     }
 
     pub(crate) fn prepare_dropped_files(
-        policy: file_insertion::FileInsertionPolicy,
         paths: &[PathBuf],
         local_file_capabilities: TerminalLocalFileCapabilities,
     ) -> Result<Option<Self>, &'static str> {
         let Some(access) = LocalFileAccess::authorize(local_file_capabilities) else {
             return Ok(None);
         };
-        access
-            .insertion(policy, paths)
-            .map(|text| Some(Self { text }))
+        access.insertion(paths).map(|text| Some(Self { text }))
     }
 
     /// Quotes paths on a Machine, such as a finished upload's staged paths, for a POSIX shell.
@@ -420,7 +417,6 @@ mod tests {
     #[test]
     fn converted_file_paths_still_require_the_unified_unsafe_paste_policy() {
         let prepared = PastePayload::prepare_dropped_files(
-            file_insertion::FileInsertionPolicy::fixture(),
             &[PathBuf::from("/tmp/line\nbreak")],
             TerminalLocalFileCapabilities::Enabled,
         )

@@ -702,12 +702,6 @@ fn local_interaction_policy_cannot_discover_the_host_or_embed_desktop_branding()
             "{name} uses ambient path semantics"
         );
     }
-    let pasteboard = std::fs::read_to_string(root.join("platform/macos_pasteboard.rs")).unwrap();
-    let production = pasteboard
-        .split("#[cfg(all(test, feature = \"native-tests\"))]")
-        .next()
-        .unwrap();
-    assert!(!production.contains("LocalPathSemantics::Posix"));
 }
 
 #[test]

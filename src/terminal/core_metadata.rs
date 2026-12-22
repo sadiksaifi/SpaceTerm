@@ -13,7 +13,6 @@ pub(crate) fn decode(
     // Only constructor-injected local authority selects a Local context. The wire has no such bit.
     let context = if local_files.is_some() {
         TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             &wire.directory,
             LocalMachine::new(
                 wire.user.as_deref(),

@@ -65,7 +65,7 @@ fn blank() -> CellSnapshot {
 
 /// A primary screen with one row per line and a visible cursor after the last line's text.
 fn screen(lines: &[&str]) -> Arc<ScreenSnapshot> {
-    let mut screen = (*ScreenSnapshot::empty(crate::local_path::LocalPathSemantics::Posix)).clone();
+    let mut screen = (*ScreenSnapshot::empty()).clone();
     screen.rows = lines
         .iter()
         .map(|line| {

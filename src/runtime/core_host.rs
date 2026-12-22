@@ -563,6 +563,3 @@ impl CorePaneHost {
 pub(crate) use publish::Observed;
 #[cfg(test)]
 use screen_encoder::ScreenCapture;
-
-#[cfg(test)]
-use crate::local_path::LocalPathSemantics;

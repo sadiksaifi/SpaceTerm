@@ -325,10 +325,7 @@ impl Snapshot for ScreenSnapshot {
 }
 
 impl ScreenSnapshot {
-    pub fn empty_with_appearance(
-        paths: crate::local_path::LocalPathSemantics,
-        initial_appearance: &TerminalAppearanceUpdate,
-    ) -> Arc<Self> {
+    pub fn empty_with_appearance(initial_appearance: &TerminalAppearanceUpdate) -> Arc<Self> {
         let appearance = &initial_appearance.appearance;
         let colors =
             TerminalColorsSnapshot::configured(&appearance.colors, appearance.bold_as_bright);
@@ -349,8 +346,7 @@ impl ScreenSnapshot {
                 ..CursorSnapshot::default()
             },
             title: Arc::from(""),
-            metadata: MetadataTracker::new(paths, "", "", Default::default(), Instant::now())
-                .snapshot(),
+            metadata: MetadataTracker::new("", "", Default::default(), Instant::now()).snapshot(),
             graphics: GraphicsSnapshot::default(),
             input_serial: 0,
             terminal_session: None,
@@ -416,8 +412,8 @@ impl ScreenSnapshot {
     }
 
     #[cfg(test)]
-    pub fn empty(paths: crate::local_path::LocalPathSemantics) -> Arc<Self> {
-        Self::empty_with_appearance(paths, &crate::terminal::test_terminal_appearance_update())
+    pub fn empty() -> Arc<Self> {
+        Self::empty_with_appearance(&crate::terminal::test_terminal_appearance_update())
     }
 
     #[cfg(test)]
@@ -481,14 +477,7 @@ impl ScreenSnapshot {
             colors: TerminalColorsSnapshot::configured(&configured, true),
             cursor: CursorSnapshot::default(),
             title: Arc::from(""),
-            metadata: MetadataTracker::new(
-                crate::local_path::LocalPathSemantics::Posix,
-                "",
-                "",
-                Default::default(),
-                Instant::now(),
-            )
-            .snapshot(),
+            metadata: MetadataTracker::new("", "", Default::default(), Instant::now()).snapshot(),
             graphics: GraphicsSnapshot::default(),
             input_serial: 0,
             terminal_session: None,
@@ -747,7 +736,6 @@ impl TerminalEmulator {
         Self::new_with_metadata_context_and_appearance(
             geometry,
             TerminalMetadataContext::local(
-                crate::local_path::LocalPathSemantics::Posix,
                 initial_directory,
                 crate::terminal::metadata::LocalMachine::new(None, local_hostname, None),
             ),

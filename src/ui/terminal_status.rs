@@ -611,13 +611,8 @@ mod tests {
         progress: ProgressMetadata,
         freshness: MetadataFreshness,
     ) -> TerminalMetadataSnapshot {
-        let tracker = MetadataTracker::new(
-            crate::local_path::LocalPathSemantics::Posix,
-            "/",
-            "zsh",
-            Default::default(),
-            std::time::Instant::now(),
-        );
+        let tracker =
+            MetadataTracker::new("/", "zsh", Default::default(), std::time::Instant::now());
         let mut snapshot = Arc::unwrap_or_clone(tracker.snapshot());
         snapshot.progress = progress;
         snapshot.freshness = freshness;
