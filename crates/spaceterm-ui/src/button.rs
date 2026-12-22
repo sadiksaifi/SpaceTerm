@@ -2890,7 +2890,6 @@ mod tests {
 
         cx.simulate_event(KeyDownEvent {
             keystroke: Keystroke::parse("space").unwrap_or_default(),
-            prefer_character_input: false,
             is_held: false,
         });
         assert_eq!(activations.get(), 0);
@@ -2948,12 +2947,10 @@ mod tests {
         let enter = Keystroke::parse("enter").unwrap_or_default();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: true,
         });
         assert_eq!(activations.get(), 0);
@@ -2987,7 +2984,6 @@ mod tests {
         let enter = Keystroke::parse("enter").unwrap_or_default();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         cx.update(|window, cx| window.focus_next(cx));
@@ -2999,7 +2995,6 @@ mod tests {
 
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: true,
         });
         cx.simulate_event(KeyUpEvent { keystroke: enter });
@@ -3018,7 +3013,6 @@ mod tests {
         let enter = Keystroke::parse("enter").unwrap_or_default();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         let other_focus = root.read_with(cx, |root, _| root.other_focus.clone());
@@ -3042,7 +3036,6 @@ mod tests {
 
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         root.update(cx, |root, cx| {
@@ -3079,7 +3072,6 @@ mod tests {
         });
         cx.simulate_event(KeyDownEvent {
             keystroke: Keystroke::parse("space").unwrap_or_default(),
-            prefer_character_input: false,
             is_held: false,
         });
 

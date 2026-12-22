@@ -5042,7 +5042,6 @@ fn unshifted_xterm_control_forms_write_exact_pty_bytes() {
         let keystroke = gpui::Keystroke::parse(chord).unwrap();
         let press = gpui::KeyDownEvent {
             keystroke: keystroke.clone(),
-            prefer_character_input: false,
             is_held: false,
         };
         let crate::terminal::KeyTranslation::Encoded(input) = adapter.key_down(&press) else {
@@ -5061,7 +5060,6 @@ fn unshifted_xterm_control_forms_write_exact_pty_bytes() {
     let keystroke = gpui::Keystroke::parse("ctrl-[").unwrap();
     let crate::terminal::KeyTranslation::Encoded(input) = adapter.key_down(&gpui::KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     }) else {
         panic!("enhanced Ctrl+[ must be encoded");

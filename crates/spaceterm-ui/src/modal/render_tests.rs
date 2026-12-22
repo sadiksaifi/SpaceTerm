@@ -2672,7 +2672,6 @@ fn modal_initial_focus_and_space_activate_the_policy_target(cx: &mut TestAppCont
 
     cx.simulate_event(KeyDownEvent {
         keystroke: Keystroke::parse("space").unwrap_or_default(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent {
@@ -7051,7 +7050,6 @@ fn press_space(cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse("space").unwrap_or_default();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke });
@@ -7062,7 +7060,6 @@ fn press_return(cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse("enter").unwrap_or_default();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke });

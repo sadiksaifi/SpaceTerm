@@ -3565,7 +3565,6 @@ fn terminal_find_return_activates_each_focused_button(cx: &mut TestAppContext) {
         let enter = Keystroke::parse("enter").unwrap_or_default();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         cx.simulate_event(KeyUpEvent { keystroke: enter });
@@ -5623,7 +5622,6 @@ fn unsafe_paste_prompt_enter_should_confirm_and_restore_responder_focus(cx: &mut
     let enter = Keystroke::parse("enter").unwrap();
     cx.simulate_event(KeyDownEvent {
         keystroke: enter.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke: enter });
@@ -5648,7 +5646,6 @@ fn kitty_event_reports_receive_only_releases_of_delivered_presses(cx: &mut TestA
         if pressed {
             cx.simulate_event(KeyDownEvent {
                 keystroke,
-                prefer_character_input: false,
                 is_held: false,
             });
         } else {
@@ -6337,7 +6334,6 @@ fn event(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> KeyDownEven
             key_char: key_char.map(ToOwned::to_owned),
             modifiers,
         },
-        prefer_character_input: false,
         is_held: false,
     }
 }

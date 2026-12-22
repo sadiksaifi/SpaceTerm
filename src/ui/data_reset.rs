@@ -346,7 +346,6 @@ mod tests {
         let keystroke = gpui::Keystroke::parse(keys).unwrap();
         cx.simulate_event(gpui::KeyDownEvent {
             keystroke: keystroke.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         cx.simulate_event(gpui::KeyUpEvent { keystroke });

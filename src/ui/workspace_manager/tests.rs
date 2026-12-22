@@ -1703,7 +1703,6 @@ fn press_return(cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse("enter").unwrap_or_default();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke });

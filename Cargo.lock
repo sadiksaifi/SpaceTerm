@@ -5,7 +5,7 @@ version = 4
 [[package]]
 name = "accesskit"
 version = "0.25.2"
-source = "git+https://github.com/sadiksaifi/accesskit?rev=ef96cacbce3abb7051026c1a1a964fa822f3e598#ef96cacbce3abb7051026c1a1a964fa822f3e598"
+source = "git+https://github.com/sadiksaifi/accesskit?rev=f18fae16876a7fa481ad1a80dfa7493c448197a6#f18fae16876a7fa481ad1a80dfa7493c448197a6"
 dependencies = [
  "enumn",
  "uuid",
@@ -14,7 +14,7 @@ dependencies = [
 [[package]]
 name = "accesskit_consumer"
 version = "0.39.3"
-source = "git+https://github.com/sadiksaifi/accesskit?rev=ef96cacbce3abb7051026c1a1a964fa822f3e598#ef96cacbce3abb7051026c1a1a964fa822f3e598"
+source = "git+https://github.com/sadiksaifi/accesskit?rev=f18fae16876a7fa481ad1a80dfa7493c448197a6#f18fae16876a7fa481ad1a80dfa7493c448197a6"
 dependencies = [
  "accesskit",
  "hashbrown 0.17.1",
@@ -23,7 +23,7 @@ dependencies = [
 [[package]]
 name = "accesskit_macos"
 version = "0.27.3"
-source = "git+https://github.com/sadiksaifi/accesskit?rev=ef96cacbce3abb7051026c1a1a964fa822f3e598#ef96cacbce3abb7051026c1a1a964fa822f3e598"
+source = "git+https://github.com/sadiksaifi/accesskit?rev=f18fae16876a7fa481ad1a80dfa7493c448197a6#f18fae16876a7fa481ad1a80dfa7493c448197a6"
 dependencies = [
  "accesskit",
  "accesskit_consumer",
@@ -196,7 +196,7 @@ version = "1.1.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "76a5cf9d05ffa9c878c447b33b069605e890ebcd36d2761f86367873c2ecaa7f"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -207,7 +207,7 @@ checksum = "2c2d00c1b2d84cef823d89d4da02ad8ff1e76c969e029da990b40f16dc834221"
 dependencies = [
  "anstyle",
  "once_cell_polyfill",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -1340,7 +1340,7 @@ dependencies = [
  "libc",
  "option-ext",
  "redox_users",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -1540,7 +1540,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -2095,7 +2095,7 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "accesskit",
  "anyhow",
@@ -2162,7 +2162,7 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2173,7 +2173,7 @@ dependencies = [
 [[package]]
 name = "gpui_bench_metrics"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "anyhow",
  "criterion",
@@ -2183,7 +2183,7 @@ dependencies = [
 [[package]]
 name = "gpui_derive_refineable"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2193,7 +2193,7 @@ dependencies = [
 [[package]]
 name = "gpui_http_client"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "anyhow",
  "bytes",
@@ -2211,7 +2211,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
@@ -2224,7 +2224,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_apple"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "anyhow",
  "async-task",
@@ -2262,7 +2262,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2283,7 +2283,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_macos"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "accesskit",
  "accesskit_macos",
@@ -2322,7 +2322,7 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2352,7 +2352,7 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "gpui_derive_refineable",
 ]
@@ -2360,7 +2360,7 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2385,7 +2385,7 @@ dependencies = [
 [[package]]
 name = "gpui_scheduler"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "async-task",
  "backtrace",
@@ -2400,7 +2400,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "schemars",
  "serde",
@@ -2410,7 +2410,7 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "heapless",
  "rayon",
@@ -2419,7 +2419,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.3.0"
-source = "git+https://github.com/sadiksaifi/gpui?rev=7729e911314ea7490e2141cd929ab25ceefbb489#7729e911314ea7490e2141cd929ab25ceefbb489"
+source = "git+https://github.com/sadiksaifi/gpui?rev=00fb1ead30b4392111cdcd45b438666b88fed90e#00fb1ead30b4392111cdcd45b438666b88fed90e"
 dependencies = [
  "anyhow",
  "log",
@@ -4954,7 +4954,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5012,7 +5012,7 @@ dependencies = [
  "security-framework",
  "security-framework-sys",
  "webpki-root-certs",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -5446,7 +5446,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
 dependencies = [
  "libc",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -5822,7 +5822,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix",
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]
@@ -6103,7 +6103,7 @@ checksum = "f2f6fb2847f6742cd76af783a2a2c49e9375d0a111c7bef6f71cd9e738c72d6e"
 dependencies = [
  "memoffset",
  "tempfile",
- "windows-sys 0.61.2",
+ "windows-sys 0.60.2",
 ]
 
 [[package]]
@@ -6718,7 +6718,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.61.2",
+ "windows-sys 0.52.0",
 ]
 
 [[package]]

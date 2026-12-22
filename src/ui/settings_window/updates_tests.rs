@@ -264,7 +264,6 @@ fn the_keyboard_reaches_check_now_between_spaceterms_preferences(cx: &mut TestAp
     let space = gpui::Keystroke::parse("space").unwrap();
     cx.simulate_event(gpui::KeyDownEvent {
         keystroke: space.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(gpui::KeyUpEvent { keystroke: space });
