@@ -36,7 +36,6 @@ from spaceterm_tasks import (
 )
 from spaceterm_tasks.cargo import build_executable
 from spaceterm_tasks.macos_bundle import ICON_NAME, compile_icon
-from spaceterm_tasks.package_linux import verify_glibc_baseline, write_archive
 from spaceterm_tasks.packaging import (
     DIST,
     NOTICES,
@@ -71,6 +70,12 @@ MAX_MEMBERS = 128
 # versions into Core build documents as `protocols`.
 PROTOCOL_SOURCE = "crates/spaceterm-protocol/src/version.rs"
 PROTOCOL_NAMES = {"work": "WORK", "service": "SERVICE", "desktop_channel": "DESKTOP_CHANNEL"}
+
+
+# Ubuntu 22.04. Every glibc symbol a Linux Core imports must exist on this baseline.
+GLIBC_BASELINE = (2, 35)
+GLIBC_LIBRARIES = {b"ld-linux-x86-64.so.2", b"libc.so.6", b"libm.so.6"}
+GLIBC_SYMBOL = re.compile(rb"\bGLIBC_([0-9]+)\.([0-9]+)(?:\.[0-9]+)?\b")
 
 
 class ArtifactCause(Enum):
@@ -491,43 +496,38 @@ def verify_foreign_terminfo(path):
             raise TaskError("the foreign server terminfo tables are truncated")
 
 
+def verify_linux_executable(executable, objdump="objdump"):
+    """Require x86_64 code that loads only glibc, at or below the baseline."""
+    header = checked([objdump, "-f", str(executable)], "invalid server architecture")
+    if b"elf64-x86-64" not in header:
+        raise TaskError("the server must contain only x86_64 Linux code")
+    dependencies = checked([objdump, "-p", str(executable)], "server dependencies unavailable")
+    if not set(re.findall(rb"\bNEEDED\s+(\S+)", dependencies)) <= GLIBC_LIBRARIES:
+        raise TaskError("the server links a library outside glibc")
+    symbols = checked(
+        [objdump, "-T", str(executable)], "server executable symbols could not be read"
+    )
+    required = max(
+        ((int(major), int(minor)) for major, minor in GLIBC_SYMBOL.findall(symbols)),
+        default=(0, 0),
+    )
+    if required > GLIBC_BASELINE:
+        baseline = ".".join(map(str, GLIBC_BASELINE))
+        needed = ".".join(map(str, required))
+        raise TaskError(f"the server executable needs glibc {needed}, newer than {baseline}")
+
+
 def verify_cross_build(tree, expected):
     """Inspect a local cross-build; native execution checks belong to its target host."""
-    executable = tree / executable_path(expected["target"], expected["identity"])
+    if expected["target"] != TARGETS["linux"]:
+        raise TaskError("only the Linux Core cross-builds; macOS builds natively")
     library = checked(
         ["rustc", "--print", "target-libdir"], "Rust host tools are unavailable", text=True
     ).strip()
-    objdump = Path(library).parent / "bin/llvm-objdump"
-    if expected["target"] != TARGETS["linux"]:
-        raise TaskError("only the Linux Core cross-builds; macOS builds natively")
-    header = checked([str(objdump), "-f", str(executable)], "invalid server architecture")
-    if b"elf64-x86-64" not in header:
-        raise TaskError("the server must contain only x86_64 Linux code")
-    dependencies = checked(
-        [str(objdump), "-p", str(executable)], "server dependencies unavailable"
-    ).lower()
-    if any(
-        name in dependencies
-        for name in (
-            b"libx11",
-            b"libxcb",
-            b"libwayland",
-            b"libvulkan",
-            b"libegl",
-            b"libgl.",
-            b"libgtk",
-        )
-    ):
-        raise TaskError("the server links a graphical or GPU dependency")
-    symbols = checked(
-        [str(objdump), "-T", str(executable)], "server executable symbols could not be read"
+    verify_linux_executable(
+        tree / executable_path(expected["target"], expected["identity"]),
+        str(Path(library).parent / "bin/llvm-objdump"),
     )
-    required = max(
-        ((int(major), int(minor)) for major, minor in re.findall(rb"GLIBC_(\d+)\.(\d+)", symbols)),
-        default=(0, 0),
-    )
-    if required > (2, 35):
-        raise TaskError("the server executable needs glibc newer than 2.35")
 
 
 def verify_tree(tree, expected, *, native=True, execute=True):
@@ -618,18 +618,10 @@ def verify_tree(tree, expected, *, native=True, execute=True):
         dependencies = checked(
             ["otool", "-L", str(executable)], "server dependencies unavailable", text=True
         ).lower()
-        forbidden = ("appkit", "metal", "sparkle", "quartz", "opengl")
+        if any(name in dependencies for name in ("appkit", "metal", "sparkle", "quartz", "opengl")):
+            raise TaskError("the server links a graphical or GPU dependency")
     else:
-        header = checked(["objdump", "-f", str(executable)], "invalid server architecture")
-        if b"elf64-x86-64" not in header:
-            raise TaskError("the server must contain only x86_64 Linux code")
-        verify_glibc_baseline(executable, "server")
-        dependencies = checked(
-            ["objdump", "-p", str(executable)], "server dependencies unavailable", text=True
-        ).lower()
-        forbidden = ("libx11", "libxcb", "libwayland", "libvulkan", "libegl", "libgl.", "libgtk")
-    if any(name in dependencies for name in forbidden):
-        raise TaskError("the server links a graphical or GPU dependency")
+        verify_linux_executable(executable)
     # Signed resources belong to this server artifact, independently of client source assets.
     checked(
         ["infocmp", "-x", "-1", "xterm-spaceterm"],
@@ -755,6 +747,21 @@ def install(archive, signature, expected):
         os.close(descriptor)
     print(f"Retained verified {expected['identity']} server installation {digest}; no activation")
     return destination
+
+
+def normalized(member):
+    """Archive entries carry no builder identity, and only regular files and directories."""
+    if not (member.isfile() or member.isdir()):
+        raise TaskError("a server package holds only regular files and directories")
+    member.uid = member.gid = 0
+    member.uname = member.gname = ""
+    member.mode = 0o755 if member.isdir() or member.mode & 0o111 else 0o644
+    return member
+
+
+def write_archive(tree, archive):
+    with tarfile.open(archive, "w:gz", format=tarfile.PAX_FORMAT) as output:
+        output.add(tree, arcname=tree.name, filter=normalized)
 
 
 def compile_unsigned(identity, release_tag=None, *, target=None, destination=None):
@@ -977,15 +984,6 @@ def prepare_desktop_artifact(destination, identity, release_tag=None, *, catalog
         if not archive:
             local = Path(source) / host_target()
             archive, signature = str(local / "artifact.tar.gz"), str(local / "artifact.sig")
-    if source is not None and not release_tag and host_target() == TARGETS["linux"]:
-        from spaceterm_tasks.core_builds import _source
-        from spaceterm_tasks.core_catalog import collect_target
-
-        digest = _source(ROOT)[2]
-        with tempfile.TemporaryDirectory(prefix="spaceterm-native-catalog-") as temporary:
-            collect_target(source, Path(temporary) / "mac", identity, TARGETS["darwin"], digest)
-        if _source(ROOT)[2] != digest:
-            raise TaskError("source changed while reading the Mac-built server catalog")
     automatic = catalog_destination is not None and not release_tag and source is None
     if automatic:
         from spaceterm_tasks.core_builds import prepare

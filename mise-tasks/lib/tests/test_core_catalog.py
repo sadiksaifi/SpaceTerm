@@ -14,7 +14,7 @@ from unittest.mock import patch
 
 from spaceterm_tasks import ROOT, TaskError, core_package, macos_codesign, update_signing
 from spaceterm_tasks.core_catalog import stage_catalog, verify_catalog
-from spaceterm_tasks.package_linux import write_archive
+from spaceterm_tasks.core_package import write_archive
 
 from tests.core_artifact_fixture import archive_tree, populate, seal_foreign
 
@@ -111,26 +111,6 @@ int main(int argc, char **argv) {{
             populate(ROOT, tree, laid_out)
             seal_foreign(tree, laid_out)
         return (*archive_tree(ROOT, tree, info), info)
-
-    def test_collected_mac_artifact_must_match_the_current_source_snapshot(self):
-        source_digest = "b" * 64
-        archive, signature, info = self.artifact(
-            "aarch64-apple-darwin", source_sha256=source_digest
-        )
-        catalog = self.root / "mac-catalog"
-        entry = catalog / info["target"]
-        entry.mkdir(parents=True)
-        shutil.copyfile(archive, entry / "artifact.tar.gz")
-        shutil.copyfile(signature, entry / "artifact.sig")
-        (entry / "artifact.sha256").write_text(update_signing.sha256(archive) + "\n")
-        from spaceterm_tasks.core_catalog import collect_target
-
-        destination = self.root / "collected"
-        with self.assertRaisesRegex(TaskError, "source snapshot"):
-            collect_target(catalog, destination, self.identity, info["target"], "c" * 64)
-        self.assertFalse(destination.exists())
-        collect_target(catalog, destination, self.identity, info["target"], source_digest)
-        self.assertEqual((destination / "artifact.tar.gz").read_bytes(), archive.read_bytes())
 
     def test_static_catalog_staging_and_verification_do_not_run_native_products(self):
         archive, signature, _ = self.artifact(self.target, check_exit=99)

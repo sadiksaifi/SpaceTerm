@@ -26,7 +26,6 @@ INPUTS = (
     ".mise.toml",
     "rust-toolchain.toml",
     "packaging/update-trust.json",
-    "packaging/linux/toolchain.json",
     "packaging/withdrawn-releases.toml",
     ".tagsmith.jsonc",
     "cliff.toml",

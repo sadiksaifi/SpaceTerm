@@ -1,6 +1,5 @@
 #!/usr/bin/env python
 # MISE description="Build and sign SpaceTerm Core once for this host's release target"
-# MISE depends=["setup:linux-toolchain"]
 # USAGE arg "<tag>" help="Annotated stable release tag at HEAD, for example v1.2.3"
 # USAGE flag "--target <target>" help="Cross-build this target; only a dry run on a Mac does"
 """Build and sign SpaceTerm Core once for this host's release target.

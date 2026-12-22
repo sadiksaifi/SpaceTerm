@@ -6,13 +6,13 @@
 """Package, sign, notarize and staple the macOS desktop and its appcast.
 
 The app embeds both Core builds and the release notes. The disk image and its signed Sparkle
-appcast land in dist/release-desktop-macos.
+appcast land in dist/release-desktop.
 """
 
 import argparse
 
 from spaceterm_tasks import main
-from spaceterm_tasks.release import CORE, NOTES, desktop_macos
+from spaceterm_tasks.release import CORE, NOTES, desktop
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
@@ -20,4 +20,4 @@ if __name__ == "__main__":
     parser.add_argument("--notes", default=NOTES)
     parser.add_argument("--core", default=CORE)
     args = parser.parse_args()
-    main(lambda: desktop_macos(args.tag, args.notes, args.core))
+    main(lambda: desktop(args.tag, args.notes, args.core))

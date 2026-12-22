@@ -183,7 +183,7 @@ def package_bundle(release_tag=None, notes=None, *, compiled=None, execute: bool
             )
             if packaged.returncode or not app.is_dir():
                 raise TaskError("cargo-packager did not produce the application")
-        prepare_resources(app, compiled_info, release_tag, macos=True, execute=execute)
+        prepare_resources(app, compiled_info, release_tag, execute=execute)
         signing = (
             macos_signing.release_keychain(identity_name, os.environ)
             if identity_name != macos_codesign.ADHOC

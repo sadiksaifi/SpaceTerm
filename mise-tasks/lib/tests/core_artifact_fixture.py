@@ -8,7 +8,7 @@ import sys
 
 from spaceterm_tasks import core_package, macos_codesign, update_signing
 from spaceterm_tasks.core_builds import _source
-from spaceterm_tasks.package_linux import write_archive
+from spaceterm_tasks.core_package import write_archive
 
 SEED = bytes(range(32))
 

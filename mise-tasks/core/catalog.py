@@ -6,9 +6,8 @@
 # USAGE }
 """Prepare both signed nonproduction server targets from the current source.
 
-macOS builds natively on a Mac, including current uncommitted source. Linux cross-builds
-locally. Linux hosts need SPACETERM_CLI_ARTIFACTS with a Mac-built target from the same
-source snapshot. No production signing credentials are required.
+A Mac builds the macOS target natively and cross-builds the Linux one, including current
+uncommitted source. No production signing credentials are required.
 """
 
 import argparse

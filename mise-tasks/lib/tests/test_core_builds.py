@@ -105,9 +105,6 @@ class CoreSourceTests(unittest.TestCase):
 
             with (
                 patch("spaceterm_tasks.core_builds.ROOT", root),
-                patch(
-                    "spaceterm_tasks.core_builds.host_target", return_value="aarch64-apple-darwin"
-                ),
                 patch.object(cargo, "ROOT", root),
                 patch("spaceterm_tasks.core_builds.package", build_metadata),
             ):
@@ -129,9 +126,6 @@ class CoreSourceTests(unittest.TestCase):
 
             with (
                 patch("spaceterm_tasks.core_builds.ROOT", root),
-                patch(
-                    "spaceterm_tasks.core_builds.host_target", return_value="aarch64-apple-darwin"
-                ),
                 patch("spaceterm_tasks.core_builds.package", changed_build),
                 self.assertRaisesRegex(TaskError, "source changed during server catalog"),
             ):

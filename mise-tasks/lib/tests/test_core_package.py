@@ -17,7 +17,6 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from spaceterm_tasks import ROOT, TaskError, core_package, update_signing
-from spaceterm_tasks.package_linux import write_archive
 from spaceterm_tasks.packaging import NOTICES, SHELL_INTEGRATION, TERMINFO
 
 from tests.core_artifact_fixture import archive_tree, populate, seal_foreign
@@ -450,7 +449,7 @@ class CoreArchiveTests(unittest.TestCase):
             if extra:
                 missing.write_bytes(saved)
                 (resources / "unexpected").mkdir()
-            write_archive(tree, self.archive)
+            core_package.write_archive(tree, self.archive)
             update_signing.sign(self.seed, self.archive, self.signature)
             with tempfile.TemporaryDirectory(dir=self.root) as temporary:
                 with self.assertRaisesRegex(TaskError, "supported layout"):

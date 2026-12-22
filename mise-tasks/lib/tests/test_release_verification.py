@@ -63,18 +63,14 @@ class WorkflowBoundaryTests(unittest.TestCase):
                     setup = block.split("uses: jdx/mise-action@", 1)[1].split("\n      -", 1)[0]
                     self.assertIn("cache: false", setup)
                     self.assertNotRegex(block, r"release:pipeline verify-(?:core|desktop)")
-        for product in ("core", "desktop"):
-            for platform in ("macos", "linux"):
-                job = f"verify-{product}-{platform}"
-                block = workflows["release"][job]
-                with self.subTest(job=job):
-                    self.assertNotIn("environment:", block)
-                    self.assertNotIn("secrets.", block)
-                    self.assertNotIn("cache-mode:", block)
-                    self.assertIn(f"release:pipeline verify-{product}", block)
-                    self.assertIn(
-                        f"needs.{job}.result == 'success'", workflows["release"]["publish"]
-                    )
+        for job in ("verify-core-macos", "verify-core-linux", "verify-desktop-macos"):
+            block = workflows["release"][job]
+            with self.subTest(job=job):
+                self.assertNotIn("environment:", block)
+                self.assertNotIn("secrets.", block)
+                self.assertNotIn("cache-mode:", block)
+                self.assertIn(f"release:pipeline {job.rpartition('-')[0]}", block)
+                self.assertIn(f"needs.{job}.result == 'success'", workflows["release"]["publish"])
         # Every job plans for itself, so nothing waits on a planning job, and signing waits
         # only on its compilation, never on validation.
         self.assertNotIn("plan", workflows["release"])
@@ -114,8 +110,7 @@ class VerificationTests(unittest.TestCase):
         for owner, name, value in (
             (release_inputs, "DIST", self.root),
             (release, "CORE", self.root / "core"),
-            (release, "DESKTOP_MACOS", self.root / "macos"),
-            (release, "DESKTOP_LINUX", self.root / "linux"),
+            (release, "DESKTOP", self.root / "desktop"),
             (release_plan, "PLAN", self.plan_file),
         ):
             mocked = patch.object(owner, name, value)
@@ -190,36 +185,27 @@ class VerificationTests(unittest.TestCase):
             "core": core,
         }
         (self.root / "desktop-verification").mkdir()
-        for target, directory, name in (
-            (self.targets[0], release.DESKTOP_MACOS, "SpaceTerm-0.10.0-macos-arm64.dmg"),
-            (
-                self.targets[1],
-                release.DESKTOP_LINUX,
-                "spaceterm-desktop-0.10.0-linux-x86_64.tar.gz",
-            ),
-        ):
-            directory.mkdir()
-            payload = target.encode()
-            (directory / name).write_bytes(payload)
-            digest = hashlib.sha256(payload).hexdigest()
-            (directory / "evidence.json").write_text(
-                json.dumps({**shared, "files": {name: digest}})
-            )
-            proof = {
-                "schema": 1,
-                "kind": "desktop-verification",
-                "source_sha": "a" * 40,
-                "plan_sha256": shared["plan_sha256"],
-                "asset_sha256": digest,
-                "core_sha256": core,
-            }
-            (self.root / "desktop-verification" / f"{target}.json").write_text(json.dumps(proof))
+        name = "SpaceTerm-0.10.0-macos-arm64.dmg"
+        release.DESKTOP.mkdir()
+        (release.DESKTOP / name).write_bytes(b"signed disk image")
+        digest = hashlib.sha256(b"signed disk image").hexdigest()
+        (release.DESKTOP / "evidence.json").write_text(
+            json.dumps({**shared, "files": {name: digest}})
+        )
+        original = {
+            "schema": 1,
+            "kind": "desktop-verification",
+            "source_sha": "a" * 40,
+            "plan_sha256": shared["plan_sha256"],
+            "asset_sha256": digest,
+            "core_sha256": core,
+        }
+        path = self.root / "desktop-verification" / f"{self.targets[0]}.json"
+        path.write_text(json.dumps(original))
         (self.root / "floor-smoke.json").write_text(
             json.dumps({"source": "a" * 40, "tag": "v0.10.0", "sha256": core[self.targets[1]]})
         )
         release_inputs.verify_evidence(self.plan)
-        path = self.root / "desktop-verification" / f"{self.targets[0]}.json"
-        original = json.loads(path.read_bytes())
         for changed in (
             {"asset_sha256": "f" * 64},
             {"plan_sha256": "f" * 64},

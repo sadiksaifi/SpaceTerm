@@ -87,35 +87,23 @@ class ReleaseNotesTests(unittest.TestCase):
 
     def assert_release_body(self, text, tag):
         """The GitHub release body opens with both download buttons for `tag`, then the notes."""
-        version = tag[1:]
         notes_file = self.root / "release-notes.md"
         notes_file.write_text(text)
         body = release_publish.release_body(tag, notes_file)
-        buttons, rest = body.split("\n\n", 1)
+        button, rest = body.split("\n\n", 1)
         self.assertEqual(rest, text)
-        macos, linux = buttons.split("&emsp;")
-        linux_archive = release_feed.archive_name(
-            "desktop", version, release_feed.PLATFORMS["x86_64-unknown-linux-gnu"]
+        self.assertTrue(button.startswith("[![Download for macOS](https://img.shields.io/"))
+        self.assertTrue(
+            button.endswith(f")]({RELEASES}/download/{tag}/SpaceTerm-{tag[1:]}-macos-arm64.dmg)")
         )
-        for button, system, name in (
-            (macos, "macOS", f"SpaceTerm-{version}-macos-arm64.dmg"),
-            (linux, "Linux", linux_archive),
-        ):
-            self.assertTrue(button.startswith(f"[![Download for {system}](https://img.shields.io/"))
-            self.assertTrue(
-                button.endswith(
-                    f")](https://github.com/sadiksaifi/SpaceTerm/releases/download/{tag}/{name})"
-                )
-            )
-        self.assertEqual(linux_archive, f"spaceterm-desktop-{version}-linux-x86_64.tar.gz")
 
-    def test_first_release_notes_embed_the_release_sentence_and_publish_with_buttons(self):
+    def test_first_release_notes_embed_the_release_sentence_and_publish_with_a_button(self):
         self.git("tag", "-a", "v0.10.0", "-m", "Release")
         text = notes(self.root)
         self.assert_embedded_notes(text, "First release of SpaceTerm.")
         self.assert_release_body(text, "v0.10.0")
 
-    def test_later_release_notes_embed_the_first_change_heading_and_publish_with_buttons(self):
+    def test_later_release_notes_embed_the_first_change_heading_and_publish_with_a_button(self):
         self.git("tag", "-a", "v0.10.0", "-m", "Release")
         self.git("commit", "-qm", "feat: add terminal panes", "--allow-empty")
         self.git("tag", "-a", "v0.11.2", "-m", "Release")
@@ -584,10 +572,6 @@ class AssetListTests(unittest.TestCase):
                 "spaceterm-core-1.4.0-linux-x86_64.tar.gz.sig",
                 "spaceterm-core-linux-x86_64.json",
                 "spaceterm-core-linux-x86_64.json.sig",
-                "spaceterm-desktop-1.4.0-linux-x86_64.tar.gz",
-                "spaceterm-desktop-1.4.0-linux-x86_64.tar.gz.sig",
-                "spaceterm-desktop-linux-x86_64.json",
-                "spaceterm-desktop-linux-x86_64.json.sig",
                 "install.sh",
                 "SHA256SUMS",
             },

@@ -1,4 +1,4 @@
-"""Release asset names and the signed JSON feeds of SpaceTerm Core and the Linux desktop.
+"""Release asset names and the signed JSON feeds of SpaceTerm Core.
 
 A feed is compact UTF-8 JSON of at most 4096 bytes beside a `.sig` of 64 raw Ed25519 bytes over
 the feed's exact bytes. Readers verify that signature before they parse any field, then refuse
@@ -24,8 +24,8 @@ INSTALLER = "install.sh"
 PLATFORMS = {"aarch64-apple-darwin": "macos-arm64", "x86_64-unknown-linux-gnu": "linux-x86_64"}
 # The oldest host each platform's archives run on: macOS, then glibc.
 MINIMUM_SYSTEM = {"macos-arm64": "26.0", "linux-x86_64": "2.35"}
-# Every product and platform with a JSON feed. The macOS desktop has the Sparkle appcast.
-FEEDS = (("core", "macos-arm64"), ("core", "linux-x86_64"), ("desktop", "linux-x86_64"))
+# Every product and platform with a JSON feed. The desktop has the Sparkle appcast.
+FEEDS = (("core", "macos-arm64"), ("core", "linux-x86_64"))
 PROTOCOLS = ("work", "service", "desktop_channel")
 # The file that owns this build's protocol versions.
 PROTOCOL_SOURCE = Path("crates/spaceterm-protocol/src/version.rs")

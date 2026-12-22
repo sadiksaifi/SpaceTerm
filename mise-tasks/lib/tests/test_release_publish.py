@@ -12,7 +12,7 @@ from unittest.mock import patch
 from spaceterm_tasks import (
     ROOT,
     TaskError,
-    package_linux,
+    core_package,
     release,
     release_plan,
     release_publish,
@@ -163,11 +163,11 @@ class PublishTests(unittest.TestCase):
         self.github.tag_sha = self.plan["tag_object"]
         plan_file = dist / "release-plan.json"
         plan_file.write_text(json.dumps(self.plan))
-        linux = dist / "linux"
-        linux.mkdir()
-        (linux / release.archive_name("desktop", "0.10.0", "linux-x86_64")).write_bytes(
-            b"unchanged compiled archive"
-        )
+        core = dist / "core" / core_package.TARGETS["linux"]
+        core.mkdir(parents=True)
+        archive, signature = core / "artifact.tar.gz", core / "artifact.sig"
+        archive.write_bytes(b"unchanged signed archive")
+        update_signing.sign(bytes(range(32)), archive, signature)
         environment = {
             update_signing.DRY_RUN: "1",
             update_signing.SIGNING_SECRET: update_signing.encoded_seed(bytes(range(32))),
@@ -184,7 +184,7 @@ class PublishTests(unittest.TestCase):
             patch.object(release, "ROOT", self.directory),
             patch.object(release, "DIST", dist),
             patch.object(release, "RELEASE", dist / "release"),
-            patch.object(package_linux, "verify"),
+            patch.object(release, "verified_core", return_value=(archive, signature)),
             patch.object(subprocess, "run", side_effect=network),
         ):
             for clock in (1800000000, 1800000060):
@@ -192,8 +192,7 @@ class PublishTests(unittest.TestCase):
                     release.assemble(
                         "v0.10.0",
                         dist / "core",
-                        dist / "macos",
-                        linux,
+                        dist / "desktop",
                         complete=False,
                         environment=environment,
                     )
@@ -204,7 +203,7 @@ class PublishTests(unittest.TestCase):
                     self.github.upload(1, release.RELEASE / "SHA256SUMS")
                 else:
                     self.assertEqual(current, initial)
-            feed = json.loads(current["spaceterm-desktop-linux-x86_64.json"])
+            feed = json.loads(current["spaceterm-core-linux-x86_64.json"])
             self.assertEqual(feed["published_at"], 1700000000)
             self.assets = list(release.RELEASE.iterdir())
             self.publish()
@@ -325,7 +324,7 @@ class PublishTests(unittest.TestCase):
         }
 
     def test_retry_refuses_different_notes_before_uploading_or_publishing(self):
-        # The second body is the planned notes without the download buttons.
+        # The second body is the planned notes without the download button.
         for body in ("Different release notes", "First release of SpaceTerm.\n"):
             with self.subTest(body=body):
                 self.github.release = {**self.draft(), "body": body}

@@ -1,7 +1,7 @@
 """Package planned release inputs, sign updater feeds and publish the release.
 
 The manual release workflow validates alongside compilation, signs Core, packages the compiled
-desktops, exercises the final products and assembles updater assets. Publication pushes the
+desktop, exercises the final products and assembles updater assets. Publication pushes the
 tag and publishes the release as Latest. Local packaging tasks retain their compile-and-package
 interface. A local compiling dry run uses disposable public trust, ad hoc signatures and no
 notarization or publication.
@@ -47,8 +47,7 @@ INSTALLER_SOURCE = ROOT / "packaging" / "install.sh"
 # The directory each step writes, which the next steps read.
 CORE = DIST / "release-core"
 NOTES = DIST / "release-notes.md"
-DESKTOP_MACOS = DIST / "release-desktop-macos"
-DESKTOP_LINUX = DIST / "release-desktop-linux"
+DESKTOP = DIST / "release-desktop"
 RELEASE = DIST / "release"
 CORE_FILES = ("artifact.tar.gz", "artifact.sig", "artifact.sha256")
 
@@ -126,7 +125,7 @@ def notes(root=ROOT, *, tag=None):
 
 
 def write_notes(output=NOTES, root=ROOT, *, tag=None):
-    """Write the notes file that the desktop builds embed and the GitHub release body ends with."""
+    """Write the notes file that the desktop build embeds and the GitHub release body ends with."""
     text = notes(root, tag=tag)
     if len(text.encode()) > 64 * 1024:
         raise TaskError("the release notes are larger than the 64 KiB a desktop embeds")
@@ -205,8 +204,8 @@ def core_catalog(directory):
     return directory
 
 
-def desktop_macos(tag, notes_file=NOTES, core_directory=CORE):
-    """Package the macOS desktop with both Core builds, then write its signed appcast."""
+def desktop(tag, notes_file=NOTES, core_directory=CORE):
+    """Package the desktop with both Core builds, then write its signed appcast."""
     from spaceterm_tasks import package_macos
 
     os.environ["SPACETERM_CLI_ARTIFACTS"] = str(core_catalog(core_directory).resolve())
@@ -214,26 +213,6 @@ def desktop_macos(tag, notes_file=NOTES, core_directory=CORE):
     os.environ.pop("SPACETERM_CLI_SIGNATURE", None)
     package_macos.package(tag, notes_file)
     appcast(tag)
-
-
-def desktop_linux(tag, notes_file=NOTES, core_directory=CORE):
-    """Package the Linux desktop with both Core builds."""
-    from spaceterm_tasks import package_linux
-
-    os.environ["SPACETERM_CLI_ARTIFACTS"] = str(core_catalog(core_directory).resolve())
-    os.environ.pop("SPACETERM_CLI_ARCHIVE", None)
-    os.environ.pop("SPACETERM_CLI_SIGNATURE", None)
-    package_linux.package(tag, notes_file)
-    version = release_version(tag)
-    with tempfile.TemporaryDirectory(dir=DIST, prefix=".release-desktop-") as temporary:
-        staged = Path(temporary) / "desktop"
-        staged.mkdir()
-        shutil.copyfile(
-            package_linux.archive_path("spaceterm"),
-            staged / archive_name("desktop", version, "linux-x86_64"),
-        )
-        replace_directory(staged, DESKTOP_LINUX)
-    print("The Linux desktop archive is ready to sign")
 
 
 def sparkle_signing(environment, plist):
@@ -391,7 +370,7 @@ def write_appcast(directory, version, floor, previous, run):
 
 
 def appcast(tag):
-    """Sign the packaged disk image into dist/release-desktop-macos with its Sparkle appcast."""
+    """Sign the packaged disk image into dist/release-desktop with its Sparkle appcast."""
     version = release_version(tag)
     plist = plistlib.loads((DIST / "SpaceTerm.app/Contents/Info.plist").read_bytes())
     if plist["CFBundleShortVersionString"] != version or plist["CFBundleVersion"] != version:
@@ -412,7 +391,7 @@ def appcast(tag):
         directory.mkdir()
         shutil.copyfile(DIST / "SpaceTerm.dmg", directory / dmg_name(version))
         write_appcast(directory, version, floor, previous, run)
-        replace_directory(directory, DESKTOP_MACOS)
+        replace_directory(directory, DESKTOP)
     print(f"The disk image and its signed appcast with Update Floor {floor} are verified")
 
 
@@ -454,16 +433,14 @@ def verified_core(entry, target, version, floor, directory, *, execute=True):
 def assemble(
     tag,
     core_directory=CORE,
-    macos_directory=DESKTOP_MACOS,
-    linux_directory=DESKTOP_LINUX,
+    desktop_directory=DESKTOP,
     *,
     complete=True,
     environment=os.environ,
 ):
-    """Sign every feed and the Linux desktop archive and write dist/release with SHA256SUMS.
+    """Sign every feed and write dist/release with SHA256SUMS.
 
-    A release requires every asset. A local dry run, which cannot build both desktops on one
-    host, omits the products its host does not build.
+    A release requires every asset. A local dry run omits the products its host does not build.
     """
     from spaceterm_tasks.core_package import PLATFORMS
 
@@ -493,7 +470,6 @@ def assemble(
         directory.mkdir()
         scratch = Path(temporary) / "scratch"
         scratch.mkdir()
-        archives = []
         for target, platform in PLATFORMS.items():
             entry = Path(core_directory) / target
             if not entry.is_dir() and not complete:
@@ -507,34 +483,22 @@ def assemble(
             name = archive_name("core", version, platform)
             shutil.copyfile(archive, directory / name)
             shutil.copyfile(signature, directory / f"{name}.sig")
-            archives.append(("core", platform, directory / name))
-        linux = Path(linux_directory) / archive_name("desktop", version, "linux-x86_64")
-        if linux.is_file() or complete:
-            from spaceterm_tasks import package_linux
-
-            package_linux.verify(linux, tag, execute=False)
-            shutil.copyfile(linux, directory / linux.name)
-            update_signing.sign(seed, directory / linux.name, directory / f"{linux.name}.sig")
-            archives.append(("desktop", "linux-x86_64", directory / linux.name))
-        else:
-            print("Dry run: no Linux desktop build on this host; its assets are skipped.")
-        for product, platform, archive in archives:
             release_feed.write(
                 seed,
                 keys,
                 directory,
-                product=product,
+                product="core",
                 platform=platform,
                 version=version,
-                floor=floors[product],
+                floor=floors["core"],
                 published_at=published_at,
                 protocols=protocols,
-                archive=archive,
+                archive=directory / name,
             )
-        dmg = Path(macos_directory) / dmg_name(version)
+        dmg = Path(desktop_directory) / dmg_name(version)
         if dmg.is_file() or complete:
             for name in (dmg.name, APPCAST):
-                shutil.copyfile(Path(macos_directory) / name, directory / name)
+                shutil.copyfile(Path(desktop_directory) / name, directory / name)
             try:
                 verify_appcast(
                     directory / APPCAST, directory / dmg.name, version, floors["desktop"]
@@ -542,7 +506,7 @@ def assemble(
             except (OSError, ValueError, ET.ParseError) as error:
                 raise TaskError(str(error)) from None
         else:
-            print("Dry run: no macOS desktop build on this host; its assets are skipped.")
+            print("Dry run: no desktop build on this host; its assets are skipped.")
         installer(directory / INSTALLER, environment, version=version)
         listed = sorted(path for path in directory.iterdir())
         (directory / CHECKSUMS).write_text(checksums(listed))
@@ -596,7 +560,7 @@ def require_assets(directory, version):
 
 
 def publish(tag, notes_file=NOTES, directory=RELEASE, environment=os.environ):
-    """Publish the assembled release with the notes the desktops embed, after pushing its tag;
+    """Publish the assembled release with the notes the desktop embeds, after pushing its tag;
     a published release is never replaced."""
     version = release_version(tag)
     require_assets(directory, version)

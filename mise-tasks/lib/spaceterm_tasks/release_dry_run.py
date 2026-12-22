@@ -119,10 +119,9 @@ def run(host):
         # A Mac cross-builds the Linux Core so its desktop embeds both builds.
         task("release:core", tag, "--target", LINUX)
         task("release:desktop:macos", tag)
-        print("Dry run: the Linux desktop builds only on x86_64 Linux; it is skipped.")
     else:
         print(
-            "Dry run: the macOS Core and both desktops need a Mac; they are skipped. "
+            "Dry run: the macOS Core and the desktop need a Mac; they are skipped. "
             "A release workflow run with publish off exercises both platforms."
         )
     task("release:assemble", tag, "--partial")

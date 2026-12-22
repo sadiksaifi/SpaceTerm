@@ -1,9 +1,8 @@
-"""Identity selection and package checks that every platform's packaging shares."""
+"""Identity selection and package checks that Core and desktop packaging share."""
 
 import filecmp
 import os
 import re
-import shutil
 import subprocess
 from pathlib import Path
 
@@ -14,16 +13,13 @@ TERMINFO = ROOT / "assets" / "terminfo" / "xterm-spaceterm.terminfo"
 TERMINFO_IDENTITY = "xterm-spaceterm|SpaceTerm truthful xterm-compatible terminal"
 NOTICES = ROOT / "assets" / "THIRD-PARTY-NOTICES.txt"
 SHELL_INTEGRATION = ROOT / "assets" / "shell-integration"
-# The generated hicolor icons, named for the release application ID; see assets/brand.
-BRAND_HICOLOR = Path("assets") / "brand" / "linux" / "hicolor"
-BRAND_APPLICATION_ID = "com.peblon.spaceterm"
 PREFLIGHT_VERSION = "0.0.0"
 # Names the git-cliff notes file a release desktop build embeds (build/release_notes.rs).
 RELEASE_NOTES = "SPACETERM_RELEASE_NOTES"
 # The Core's Update Floor, which crates/spaceterm-cli/build.rs writes into a release build's
 # document as `floor`.
 RELEASE_FLOOR = "SPACETERM_RELEASE_FLOOR"
-# The desktops' Update Floor, which build.rs compiles into a release desktop as the Stepping Stone
+# The desktop's Update Floor, which build.rs compiles into a release desktop as the Stepping Stone
 # it names when it can't read retained data.
 DESKTOP_FLOOR = "SPACETERM_DESKTOP_FLOOR"
 STABLE_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
@@ -44,30 +40,6 @@ def release_notes_file(release_tag, notes):
     if notes is None or not Path(notes).is_file():
         raise TaskError("a release desktop embeds its release notes; run release:notes")
     return Path(notes).resolve()
-
-
-def linux_icons(application_id, root=ROOT):
-    """The brand's hicolor icons renamed for `application_id`, as {path under share: source}."""
-    hicolor = root / BRAND_HICOLOR
-    icons = {}
-    for directory, _, files in sorted(os.walk(hicolor)):
-        folder = Path("icons/hicolor") / Path(directory).relative_to(hicolor)
-        for file in sorted(files):
-            name = file.replace(BRAND_APPLICATION_ID, application_id, 1)
-            icons[(folder / name).as_posix()] = Path(directory) / file
-    return icons
-
-
-def install_linux_icons(application_id, share, root=ROOT):
-    """Copy every hicolor icon for `application_id` into the `share` directory of a tree."""
-    for path, source in linux_icons(application_id, root).items():
-        (share / path).parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, share / path)
-
-
-def linux_icon_path(application_id):
-    """The scalable icon, relative to share, that desktop entries name by absolute path."""
-    return f"icons/hicolor/scalable/apps/{application_id}.svg"
 
 
 def selected_identity(release_tag):
@@ -93,7 +65,7 @@ def require_clean_checkout():
 
 
 def desktop_floor(release_tag):
-    """The desktops' Update Floor of `release_tag`, which the release computes."""
+    """The desktop's Update Floor of `release_tag`, which the release computes."""
     from spaceterm_tasks import release_floor
 
     return release_floor.floor("desktop", release_version(release_tag))
