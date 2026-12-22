@@ -358,10 +358,5 @@ fn control_bindings() -> Vec<KeyBinding> {
             crate::ui::settings_window::ClearSettingsSearch,
             Some(crate::ui::settings_window::SETTINGS_KEY_CONTEXT),
         ),
-        KeyBinding::new(
-            "cmd-w",
-            crate::ui::about_window::CloseAboutWindow,
-            Some(crate::ui::about_window::ABOUT_KEY_CONTEXT),
-        ),
     ]
 }

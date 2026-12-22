@@ -270,7 +270,6 @@ impl WindowMovement {
     ) -> WindowDragRegion {
         let movement = self.clone();
         let label = match self.window_name {
-            "About" => "Move About window".to_owned(),
             "Developer Workbench" => format!(
                 "Move Operating-System Window from {} chrome",
                 self.window_name

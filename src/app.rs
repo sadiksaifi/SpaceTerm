@@ -10,9 +10,7 @@ use gpui::{
 
 use crate::platform::app_directories::AppDirectoryEnvironment;
 use crate::platform::app_paths::AppPaths;
-use crate::platform::application_menu::{
-    ApplicationMenuAdapter, ApplicationMenuCommand, ApplicationMenuError,
-};
+use crate::platform::application_menu::{ApplicationMenuAdapter, ApplicationMenuCommand};
 use crate::platform::application_quit::{
     ApplicationQuitAdapter, ApplicationQuitDecision, ApplicationQuitHandler,
     ApplicationQuitRequest, QuitAnswer, QuitButtons, QuitPrompt,
@@ -320,12 +318,7 @@ fn install_application_menu_actions(
 ) {
     let about = Rc::clone(&application_menu);
     cx.on_action(move |_: &ShowAboutApplication, cx| {
-        // A host without a native About panel presents SpaceTerm's own.
-        match about.perform(ApplicationMenuCommand::ShowAbout, cx) {
-            Err(ApplicationMenuError::Unavailable) => crate::ui::about_window::open_or_activate(cx),
-            Err(error) => eprintln!("failed to perform an application menu command: {error}"),
-            Ok(()) => {}
-        }
+        perform_application_menu_command(about.as_ref(), ApplicationMenuCommand::ShowAbout, cx);
     });
     let help = Rc::clone(&application_menu);
     cx.on_action(move |_: &OpenApplicationHelp, cx| {
@@ -1802,7 +1795,6 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
     }
     #[cfg(feature = "developer-tools")]
     crate::ui::developer_workbench::configure_window_chrome(Rc::clone(&host.window_movement), cx);
-    crate::ui::about_window::configure_window_chrome(Rc::clone(&host.window_movement), cx);
     crate::ui::settings_window::configure_core_context(
         Arc::clone(&host.adapters.core_context_paths),
         cx,

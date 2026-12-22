@@ -661,6 +661,10 @@ mod native {
     };
 
     const HELP_URL: &str = crate::about::REPOSITORY;
+    /// The one sentence that says what SpaceTerm is.
+    const ABOUT_DESCRIPTION: &str = "A native, keyboard-first desktop terminal multiplexer.";
+    /// The repository link's visible text in the About panel.
+    const REPOSITORY_LABEL: &str = "GitHub";
 
     /// Keeps AppKit's before-action and after-action observers while the adapter lives.
     pub(crate) struct ChosenCommands {
@@ -874,17 +878,15 @@ mod native {
         let name = NSString::from_str(application_name);
         let version = NSString::from_str(env!("SPACETERM_VERSION"));
         // The credits are the description, then the repository link on its own line.
-        let description = crate::about::DESCRIPTION;
-        let label = crate::about::REPOSITORY_LABEL;
         let credits = NSMutableAttributedString::initWithString(
             NSMutableAttributedString::alloc(),
-            &NSString::from_str(&format!("{description}\n{label}")),
+            &NSString::from_str(&format!("{ABOUT_DESCRIPTION}\n{REPOSITORY_LABEL}")),
         );
         let repository = NSURL::URLWithString(&NSString::from_str(crate::about::REPOSITORY))
             .ok_or(ApplicationMenuError::Unavailable)?;
         let link = NSRange::new(
-            description.encode_utf16().count() + 1,
-            label.encode_utf16().count(),
+            ABOUT_DESCRIPTION.encode_utf16().count() + 1,
+            REPOSITORY_LABEL.encode_utf16().count(),
         );
         // SAFETY: AppKit exports this immutable key, an NSURL is its documented value, and the
         // range lies inside the credits string.

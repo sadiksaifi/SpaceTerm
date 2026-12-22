@@ -217,7 +217,6 @@ cmd-.	Some(Identifier("TerminalPermissionRequest"))	terminal::DeclinePermissionR
 cmd-w	Some(Identifier("Settings"))	spaceterm::CloseSettingsWindow
 cmd-f	Some(Identifier("Settings"))	spaceterm::FocusSettingsSearch
 escape	Some(Identifier("Settings"))	spaceterm::ClearSettingsSearch
-cmd-w	Some(Identifier("About"))	spaceterm::CloseAboutWindow
 cmd-c	Some(Identifier("TerminalPane"))	spaceterm_text_input::Copy
 cmd-v	Some(Identifier("TerminalPane"))	spaceterm_text_input::Paste
 ctrl-cmd-space	Some(Identifier("TerminalPane"))	spaceterm_text_input::ShowCharacterPalette
