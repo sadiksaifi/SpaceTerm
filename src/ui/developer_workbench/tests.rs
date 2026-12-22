@@ -316,7 +316,7 @@ fn open_framed_workbench(
 }
 
 #[gpui::test]
-fn toolbar_and_window_controls_keep_separate_space_at_every_density(cx: &mut TestAppContext) {
+fn toolbar_keeps_clear_of_the_drag_region_at_every_density(cx: &mut TestAppContext) {
     install(cx);
     let movement = Rc::new(RecordingOperatingSystemWindowDragPlatform::default());
     let window = open_framed_workbench(movement.clone(), cx);
@@ -332,77 +332,41 @@ fn toolbar_and_window_controls_keep_separate_space_at_every_density(cx: &mut Tes
                 cx,
             );
         });
-        for client in [false, true] {
-            let inset = if client {
-                crate::platform::window_chrome::CLIENT_FRAME_INSET * 2.0
-            } else {
-                0.0
-            };
-            cx.simulate_decorations(if client {
-                gpui::Decorations::Client {
-                    tiling: gpui::Tiling::default(),
-                }
-            } else {
-                gpui::Decorations::Server
-            });
-            cx.simulate_resize(size(px(WINDOW_WIDTH + inset), px(WINDOW_HEIGHT + inset)));
-            workbench.update(cx, |workbench, cx| {
-                workbench.set_mode(AppearanceMode::Dark, cx)
-            });
-            cx.run_until_parked();
+        cx.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+        workbench.update(cx, |workbench, cx| {
+            workbench.set_mode(AppearanceMode::Dark, cx)
+        });
+        cx.run_until_parked();
 
-            let surface = cx.debug_bounds("workbench-window-surface").unwrap();
-            let heading = cx.debug_bounds("workbench-detail-heading").unwrap();
-            let drag = cx
-                .debug_bounds("workbench-detail-drag-region-hitbox")
-                .unwrap();
-            let toolbar = cx.debug_bounds("workbench-toolbar").unwrap();
-            let simulate = cx.debug_bounds("workbench-simulate").unwrap();
-            let gutter = cx.update(|_, cx| super::super::appearance::chrome(cx).spacing(26.0));
-            assert_eq!(surface.size, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
-            assert!(drag.size.width > px(0.0));
-            assert!(
-                drag.right() <= toolbar.left(),
-                "drag {drag:?} overlaps toolbar {toolbar:?}"
-            );
-            assert!(toolbar.right() <= heading.right());
-            if client {
-                let controls = cx.debug_bounds("workbench-window-controls").unwrap();
-                let close = cx.debug_bounds("window-close").unwrap();
-                assert!(toolbar.right() <= controls.left());
-                assert!(
-                    simulate.right() < close.left(),
-                    "toolbar {simulate:?} overlaps Close {close:?}"
-                );
-                assert!(heading.contains(&close.center()));
-                let edge_margin = cx.update(|_, cx| {
-                    spaceterm_ui::DesktopWindowStyle::current(cx)
-                        .control_metrics()
-                        .edge_margin
-                });
-                assert!((heading.right() - close.right() - px(edge_margin)).abs() < px(0.5));
-                assert!(cx.debug_bounds("window-minimize").is_none());
-                assert!(cx.debug_bounds("window-maximize").is_none());
-            } else {
-                assert!(cx.debug_bounds("window-close").is_none());
-                assert!(cx.debug_bounds("workbench-window-controls").is_none());
-                assert_eq!(toolbar.right(), heading.right());
-                assert!((heading.right() - simulate.right() - gutter).abs() < px(0.5));
-            }
+        let surface = cx.debug_bounds("workbench-window-surface").unwrap();
+        let heading = cx.debug_bounds("workbench-detail-heading").unwrap();
+        let drag = cx
+            .debug_bounds("workbench-detail-drag-region-hitbox")
+            .unwrap();
+        let toolbar = cx.debug_bounds("workbench-toolbar").unwrap();
+        let simulate = cx.debug_bounds("workbench-simulate").unwrap();
+        let gutter = cx.update(|_, cx| super::super::appearance::chrome(cx).spacing(26.0));
+        assert_eq!(surface.size, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+        assert!(drag.size.width > px(0.0));
+        assert!(
+            drag.right() <= toolbar.left(),
+            "drag {drag:?} overlaps toolbar {toolbar:?}"
+        );
+        assert_eq!(toolbar.right(), heading.right());
+        assert!((heading.right() - simulate.right() - gutter).abs() < px(0.5));
 
-            click("workbench-appearance-mode-light", cx);
-            cx.update(|_, cx| {
-                assert_eq!(
-                    appearance_runtime::current(cx).chrome.appearance,
-                    Appearance::Light
-                );
-            });
+        click("workbench-appearance-mode-light", cx);
+        cx.update(|_, cx| {
             assert_eq!(
-                movement.counts(),
-                (0, 0, 0),
-                "toolbar clicks must not move the window"
+                appearance_runtime::current(cx).chrome.appearance,
+                Appearance::Light
             );
-        }
+        });
+        assert_eq!(
+            movement.counts(),
+            (0, 0, 0),
+            "toolbar clicks must not move the window"
+        );
     }
 }
 
@@ -528,16 +492,13 @@ fn clicking_client_close_ends_the_workbench_preview_simulations_and_fixtures(
 
         {
             let cx = &mut VisualTestContext::from_window(window.into(), cx);
-            cx.simulate_decorations(gpui::Decorations::Client {
-                tiling: gpui::Tiling::default(),
-            });
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
             if native_close {
                 cx.update(|window, _| window.remove_window());
                 cx.run_until_parked();
             } else {
-                click("window-close", cx);
+                cx.dispatch_action(CloseDeveloperWorkbench);
             }
         }
 

@@ -116,7 +116,6 @@ pub(super) const fn service_verb(action: ServiceAction) -> &'static str {
         ServiceAction::Stop => "Stopping\u{2026}",
         ServiceAction::Restart => "Restarting\u{2026}",
         ServiceAction::Uninstall => "Uninstalling\u{2026}",
-        ServiceAction::AuthorizeInstall | ServiceAction::AuthorizeStart => "Authorizing\u{2026}",
         ServiceAction::OpenLoginItems => "Opening\u{2026}",
     }
 }
@@ -126,9 +125,9 @@ pub(super) const fn service_verb(action: ServiceAction) -> &'static str {
 /// underway leaves the state as last observed and names itself apart from it.
 pub(super) fn local_state(
     connection: LocalCoreStatus,
-    service: Option<(Option<ServicePhase>, Option<ServiceAction>, bool)>,
+    service: Option<(Option<ServicePhase>, Option<ServiceAction>)>,
 ) -> CoreState {
-    let working = service.and_then(|(_, working, _)| working);
+    let working = service.and_then(|(_, working)| working);
     let operation = working
         .filter(|action| *action != ServiceAction::Check)
         .map(service_verb);
@@ -142,7 +141,7 @@ pub(super) fn local_state(
 /// How this account's server reads from what SpaceTerm last observed of it.
 fn local_observed(
     connection: LocalCoreStatus,
-    service: Option<(Option<ServicePhase>, Option<ServiceAction>, bool)>,
+    service: Option<(Option<ServicePhase>, Option<ServiceAction>)>,
 ) -> CoreState {
     let connected = matches!(connection, LocalCoreStatus::Connected(_));
     if matches!(
@@ -152,28 +151,21 @@ fn local_observed(
         return CoreState::new("Needs update", "Needs update", Tone::Problem);
     }
     match service {
-        Some((_, _, true)) => CoreState::new(
-            "Needs authorization",
-            "Needs authorization",
-            Tone::Attention,
-        ),
-        Some((Some(ServicePhase::NotInstalled), _, _)) => {
+        Some((Some(ServicePhase::NotInstalled), _)) => {
             CoreState::new("Not installed", "Not installed", Tone::Idle)
         }
-        Some((Some(ServicePhase::Stopped), _, _)) => {
-            CoreState::new("Stopped", "Stopped", Tone::Idle)
-        }
-        Some((Some(ServicePhase::NotRunning), _, _)) => {
+        Some((Some(ServicePhase::Stopped), _)) => CoreState::new("Stopped", "Stopped", Tone::Idle),
+        Some((Some(ServicePhase::NotRunning), _)) => {
             CoreState::new("Not running", "Not running", Tone::Attention)
         }
         // Turning SpaceTerm Core off was the person's choice, so nothing warns.
-        Some((Some(ServicePhase::TurnedOff), _, _)) => {
+        Some((Some(ServicePhase::TurnedOff), _)) => {
             CoreState::new("Off in Login Items", "Off in Login Items", Tone::Idle)
         }
-        Some((Some(ServicePhase::Running), _, _)) | None if connected => {
+        Some((Some(ServicePhase::Running), _)) | None if connected => {
             CoreState::new("Running", "Running \u{b7} this account", Tone::Live).live()
         }
-        Some((Some(ServicePhase::Running), _, _)) => {
+        Some((Some(ServicePhase::Running), _)) => {
             CoreState::new("Running", "Running \u{b7} this account", Tone::Live)
         }
         _ => match connection {
@@ -309,14 +301,10 @@ impl SettingsWindow {
                     .local_core
                     .as_ref()
                     .map_or(LocalCoreStatus::NotChecked, |row| row.current_status());
-                let service = self.core_service.as_ref().map(|row| {
-                    let presentation = row.presentation();
-                    (
-                        row.state.phase(),
-                        presentation.working,
-                        presentation.authorization.is_some(),
-                    )
-                });
+                let service = self
+                    .core_service
+                    .as_ref()
+                    .map(|row| (row.state.phase(), row.presentation().working));
                 let update_step = self.core_update.as_ref().and_then(|row| row.state.working);
                 let mut state = local_state(connection, service);
                 // Reading the connection or the version leaves the state as last observed too.
@@ -487,7 +475,6 @@ impl SettingsWindow {
                         | CoreError::NotSetUp
                         | CoreError::NotRunning
                         | CoreError::StartupFailed
-                        | CoreError::AuthorizationRequired
                         | CoreError::IncompatibleProtocol(_)
                         | CoreError::ActivationUnresolved
                         | CoreError::AuthenticationRefused
@@ -592,8 +579,6 @@ impl SettingsWindow {
         let mut buttons = Vec::new();
         for action in [
             ServiceAction::OpenLoginItems,
-            ServiceAction::AuthorizeStart,
-            ServiceAction::AuthorizeInstall,
             ServiceAction::Start,
             ServiceAction::Install,
             ServiceAction::Check,
@@ -1459,11 +1444,7 @@ impl SettingsWindow {
 
     /// The Start automatically row's description, naming when the server starts.
     pub(super) fn auto_start_description(&self) -> SharedString {
-        if self.this_computer == "This Mac" {
-            SharedString::new_static("Start at login.")
-        } else {
-            SharedString::new_static("Start SpaceTerm Core when this computer starts.")
-        }
+        SharedString::new_static("Start at login.")
     }
 
     /// Why the last change to automatic start didn't take effect, under its switch.
@@ -1500,9 +1481,9 @@ impl SettingsWindow {
     }
 
     /// Asks this computer's server to start on its own, or not. A deliberate Stop stays in force.
-    fn set_automatic_start(&mut self, enabled: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn set_automatic_start(&mut self, enabled: bool, cx: &mut Context<Self>) {
         if self.selected_machine() == Some(MachineChoice::Local) {
-            self.set_local_automatic_start(enabled, window, cx);
+            self.set_local_automatic_start(enabled, cx);
         }
     }
 
@@ -1535,10 +1516,10 @@ impl SettingsWindow {
             .label_hidden(true)
             .disabled(!changeable)
             .debug_selector(AUTO_START_SELECTOR)
-            .on_change(move |change, window, cx| {
+            .on_change(move |change, _, cx| {
                 let enabled = change.requested();
                 let _ = owner.update(cx, |settings, cx| {
-                    settings.set_automatic_start(enabled, window, cx);
+                    settings.set_automatic_start(enabled, cx);
                 });
             })
             .into_any_element()
@@ -1612,9 +1593,6 @@ const fn service_progress(action: ServiceAction) -> &'static str {
         ServiceAction::Stop => "Stopping SpaceTerm Core\u{2026}",
         ServiceAction::Restart => "Restarting SpaceTerm Core\u{2026}",
         ServiceAction::Uninstall => "Uninstalling SpaceTerm Core\u{2026}",
-        ServiceAction::AuthorizeInstall | ServiceAction::AuthorizeStart => {
-            "Waiting for authorization\u{2026}"
-        }
         ServiceAction::OpenLoginItems => "Opening Login Items\u{2026}",
     }
 }

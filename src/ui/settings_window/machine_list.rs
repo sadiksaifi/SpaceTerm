@@ -19,6 +19,7 @@ use super::machine_card::Tone;
 use super::machine_selection;
 use super::{AddMachineRequest, SettingsWindow};
 use crate::core_context::MachineKey;
+use crate::desktop_profile::THIS_MAC;
 use crate::direct_connections::{DirectRouteId, DirectRouteStatus};
 use crate::ui::appearance::{ChromeAppearance, gpui_color};
 use crate::ui::chrome_icons::IconRole;
@@ -234,7 +235,7 @@ impl SettingsWindow {
     /// The name of `choice`, as the picker and the list show it.
     pub(super) fn machine_name(&self, choice: &MachineChoice) -> SharedString {
         match choice {
-            MachineChoice::Local => SharedString::new_static(self.this_computer),
+            MachineChoice::Local => SharedString::new_static(THIS_MAC),
             MachineChoice::Direct(route) => self
                 .saved_direct_machines()
                 .into_iter()
@@ -249,7 +250,7 @@ impl SettingsWindow {
     /// The name of the selected server, as the picker and the page's wording show it.
     pub(in crate::ui::settings_window) fn selected_machine_name(&self) -> SharedString {
         self.selected_machine().map_or_else(
-            || SharedString::new_static(self.this_computer),
+            || SharedString::new_static(THIS_MAC),
             |choice| self.machine_name(&choice),
         )
     }
@@ -431,12 +432,10 @@ impl SettingsWindow {
 
     /// The server picker at the head of Servers and Git: the selected server's name and a small
     /// chevron, with no bezel. It searches the servers, then offers Add Server, and connecting to
-    /// a typed host it doesn't list. A `flush` picker ends its chevron on the rows' control edge;
-    /// beside client-drawn Window Controls it keeps its padding clear of them.
+    /// a typed host it doesn't list. Its chevron ends on the rows' control edge.
     pub(super) fn render_machine_picker(
         &mut self,
         appearance: &ChromeAppearance,
-        flush: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let listed = self.listed_machines(cx);
@@ -481,7 +480,7 @@ impl SettingsWindow {
             PICKER_SELECTOR,
             PICKER_NAME,
             selected,
-            self.this_computer,
+            THIS_MAC,
             items,
             move |query: &str| {
                 let query = query.trim();
@@ -504,7 +503,7 @@ impl SettingsWindow {
         )
         .ghost_trigger()
         .hug(true)
-        .flush(flush)
+        .flush(true)
         .accessibility_description(hint)
         // This computer is always listed and Add Server always remains, so the picker never
         // shows an empty state. A search that finds no server says so above Add Server.

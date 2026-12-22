@@ -29,7 +29,6 @@ pub(crate) trait OperatingSystemWindowDragPlatform {
         window: &Window,
     ) -> Result<WindowMoveStart, OperatingSystemWindowDragError>;
     fn start_window_move(&self, window: &Window) -> Result<(), OperatingSystemWindowDragError>;
-    fn show_window_menu(&self, _: &Window, _: gpui::Point<gpui::Pixels>) {}
     fn interaction_finished(&self);
 }
 

@@ -1489,7 +1489,7 @@ fn workspace_batch_range_should_start_at_the_current_workspace_after_switching(
 #[gpui::test]
 fn workspace_batch_kill_should_report_a_lost_reply_on_the_owning_machine(cx: &mut TestAppContext) {
     use spaceterm_core::hierarchy::{CloseTarget, Mutation, Outcome};
-    use spaceterm_ui::{PointerConventions, a11y_testing::A11yTree};
+    use spaceterm_ui::a11y_testing::A11yTree;
 
     let (harness, cx) = close_harness(cx);
     let (remote, remote_key) = present_paired_machine(&harness, cx);
@@ -1501,13 +1501,9 @@ fn workspace_batch_kill_should_report_a_lost_reply_on_the_owning_machine(cx: &mu
             .local(REMOTE_WORKSPACE)
             .unwrap()
     });
-    let toggle = cx.update(|_, cx| match PointerConventions::get(cx) {
-        PointerConventions::ControlClickSecondary => Modifiers::command(),
-        PointerConventions::SecondaryButton => Modifiers::control(),
-    });
     let last = workspace_row(&harness.manager, remote_id.get(), cx);
     let point = cx.debug_bounds(last).unwrap().center();
-    cx.simulate_click(point, toggle);
+    cx.simulate_click(point, Modifiers::command());
     cx.run_until_parked();
     right_click(last, cx);
     click("workspace-menu-batch-kill", cx);

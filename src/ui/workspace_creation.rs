@@ -3,7 +3,7 @@
 //!
 //! New Scratch Workspace opens an unpinned Local Workspace at once. New Workspace and New Remote
 //! Workspace open a chooser first, so their rows end in an ellipsis: the Directory Picker on This
-//! Mac or This Computer, or the Machine chooser and then the Directory Picker on that Machine.
+//! Mac, or the Machine chooser and then the Directory Picker on that Machine.
 
 use gpui::{Action, AnyElement, IntoElement as _, Pixels, Rgba, SharedString};
 use spaceterm_ui::{CustomIconName, Icon, IconName};

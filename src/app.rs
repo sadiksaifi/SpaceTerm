@@ -1175,30 +1175,20 @@ fn workspace_window_options(host: &HostComposition, cx: &App) -> WindowOptions {
         .window_frame
         .workspace_traffic_light_position(workspace_titlebar_height);
     let bounds = Bounds::centered(None, size(px(900.0), px(580.0)), cx);
-    host.window_chrome.options(
-        crate::platform::window_chrome::WindowRole::Workspace,
-        WindowOptions {
-            app_id: window_application_id(),
-            window_background: crate::ui::appearance_runtime::window_background(cx),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(480.0), px(260.0))),
-            titlebar: host
-                .window_chrome
-                .titlebar
-                .as_ref()
-                .map(|titlebar| TitlebarOptions {
-                    title: titlebar.title.clone(),
-                    appears_transparent: titlebar.appears_transparent,
-                    traffic_light_position: workspace_traffic_light_position
-                        .or(titlebar.traffic_light_position),
-                }),
-            // The Workspace chrome moves the window through its own drag regions. AppKit must not
-            // also move it from the titlebar strip, where a Tab press starts a Tab drag.
-            app_owns_titlebar_drag: true,
-            ..WindowOptions::default()
-        },
-        cx,
-    )
+    WindowOptions {
+        window_background: crate::ui::appearance_runtime::window_background(cx),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(480.0), px(260.0))),
+        titlebar: Some(TitlebarOptions {
+            title: None,
+            appears_transparent: true,
+            traffic_light_position: workspace_traffic_light_position,
+        }),
+        // The Workspace chrome moves the window through its own drag regions. AppKit must not
+        // also move it from the titlebar strip, where a Tab press starts a Tab drag.
+        app_owns_titlebar_drag: true,
+        ..WindowOptions::default()
+    }
 }
 /// The host's active window while it is still open. A host can keep naming a window the client
 /// already closed, such as the window that asked the previous quit question.
@@ -1410,15 +1400,6 @@ impl crate::terminal::native_services::services::ServiceEndpoint for WorkspaceSe
     }
 }
 
-/// The application identifier every Operating-System Window carries.
-pub(crate) fn window_application_id() -> Option<String> {
-    Some(
-        crate::application_identity::ApplicationIdentity::current()
-            .application_id()
-            .to_owned(),
-    )
-}
-
 /// Application-scoped capabilities shared by every Operating-System Window.
 #[derive(Clone)]
 pub(crate) struct ApplicationCapabilities {
@@ -1492,7 +1473,6 @@ pub(crate) struct HostCompositionParts {
         Option<Rc<dyn crate::platform::services_registration::ServicesRegistration>>,
     pub(crate) window_movement: Rc<dyn crate::platform::window_movement::WindowMovementFactory>,
     pub(crate) window_frame: crate::platform::window_frame::WindowFrameGeometry,
-    pub(crate) window_chrome: crate::platform::window_chrome::WindowChrome,
 }
 /// Installs the host's native status item once the application runs.
 pub(crate) type StatusMenuInstaller = fn(&mut App);
@@ -1504,7 +1484,6 @@ pub(crate) struct HostComposition {
     services: Option<Rc<dyn crate::platform::services_registration::ServicesRegistration>>,
     window_movement: Rc<dyn crate::platform::window_movement::WindowMovementFactory>,
     window_frame: crate::platform::window_frame::WindowFrameGeometry,
-    window_chrome: crate::platform::window_chrome::WindowChrome,
     appearance: Option<(
         Arc<dyn crate::settings::storage::SettingsStorage>,
         Rc<dyn crate::platform::appearance::AppearancePlatform>,
@@ -1536,16 +1515,6 @@ impl HostComposition {
         if !parts.home_directory.is_absolute() {
             return Err(DesktopProfileError::InvalidCombination);
         }
-        if parts
-            .window_chrome
-            .titlebar
-            .as_ref()
-            .is_some_and(|titlebar| {
-                titlebar.traffic_light_position.is_some() && !titlebar.appears_transparent
-            })
-        {
-            return Err(DesktopProfileError::InvalidCombination);
-        }
         Ok(Self {
             profile: parts.profile,
             home_directory: parts.home_directory,
@@ -1553,7 +1522,6 @@ impl HostComposition {
             services: parts.services,
             window_movement: parts.window_movement,
             window_frame: parts.window_frame,
-            window_chrome: parts.window_chrome,
             appearance: None,
             status_menu: None,
             permission_setup: std::cell::OnceCell::new(),
@@ -1706,8 +1674,6 @@ pub(crate) fn initialize_application(
 /// Settings included, and installs no application action.
 fn initialize_launch_window(cx: &mut App, host: &HostComposition) -> Result<(), RuntimeError> {
     cx.set_global(host.window_frame);
-    cx.set_global(host.window_chrome.clone());
-    host.window_chrome.install_controls(cx);
     // Native menu construction reads the keymap; install both before Settings I/O and fonts.
     let keymap = host.profile.install(cx);
     crate::keybindings::runtime::install(keymap, cx);
@@ -2750,31 +2716,21 @@ mod runtime_tests {
             services: Some(services),
             window_movement: movement,
             window_frame: crate::platform::window_frame::WindowFrameGeometry::default(),
-            window_chrome: crate::platform::window_chrome::WindowChrome::native(None),
         }
     }
     #[test]
     fn invalid_composition_has_only_closed_failure_classification() {
-        let mut invalid_directory = parts(Rc::default(), Rc::default());
-        invalid_directory.home_directory = "sensitive-relative-value".into();
-        let mut invalid_titlebar = parts(Rc::default(), Rc::default());
-        invalid_titlebar.window_chrome =
-            crate::platform::window_chrome::WindowChrome::native(Some(gpui::TitlebarOptions {
-                traffic_light_position: Some(gpui::point(gpui::px(1.0), gpui::px(1.0))),
-                appears_transparent: false,
-                ..gpui::TitlebarOptions::default()
-            }));
-        for parts in [invalid_directory, invalid_titlebar] {
-            let error = HostComposition::new(parts).err().unwrap();
-            assert_eq!(
-                error,
-                crate::desktop_profile::DesktopProfileError::InvalidCombination
-            );
-            assert_eq!(
-                error.to_string(),
-                "desktop policy and capabilities disagree"
-            );
-        }
+        let mut parts = parts(Rc::default(), Rc::default());
+        parts.home_directory = "sensitive-relative-value".into();
+        let error = HostComposition::new(parts).err().unwrap();
+        assert_eq!(
+            error,
+            crate::desktop_profile::DesktopProfileError::InvalidCombination
+        );
+        assert_eq!(
+            error.to_string(),
+            "desktop policy and capabilities disagree"
+        );
     }
     #[gpui::test]
     fn runtime_registers_once_and_installs_distinct_exact_window_endpoints(

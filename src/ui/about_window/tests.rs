@@ -147,50 +147,6 @@ fn about_stacks_icon_name_version_description_repository_and_copyright_on_one_ce
 }
 
 #[gpui::test]
-fn client_decorated_about_offers_only_close_at_the_desktop_edge_inset(cx: &mut TestAppContext) {
-    install(cx);
-    let opened = open(cx);
-    let cx = &mut VisualTestContext::from_window(opened.into(), cx);
-    let core_size = cx.debug_bounds("about-window-surface").unwrap().size;
-    // A client frame grows the window by its shadow inset and keeps the surface's size.
-    let inset = px(crate::platform::window_chrome::CLIENT_FRAME_INSET * 2.0);
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
-    cx.simulate_resize(size(core_size.width + inset, core_size.height + inset));
-    cx.simulate_button_layout(Some(gpui::WindowButtonLayout {
-        left: [None; 3],
-        right: [
-            Some(gpui::WindowButton::Minimize),
-            Some(gpui::WindowButton::Maximize),
-            Some(gpui::WindowButton::Close),
-        ],
-    }));
-    cx.run_until_parked();
-
-    let surface = cx.debug_bounds("about-window-surface").unwrap();
-    assert_eq!(surface.size, core_size);
-    let close = cx.debug_bounds("window-close").expect("About offers Close");
-    let edge_margin = px(spaceterm_ui::DesktopWindowStyle::Adwaita
-        .control_metrics()
-        .edge_margin);
-    assert!(cx.debug_bounds("window-minimize").is_none());
-    assert!(cx.debug_bounds("window-maximize").is_none());
-    assert_eq!(surface.right() - close.right(), edge_margin);
-    assert_eq!(close.top() - surface.top(), edge_margin);
-    let icon = cx.debug_bounds("about-icon").unwrap();
-    assert!(
-        close.left() > icon.right(),
-        "Close {close:?} must not cover the icon {icon:?} in {surface:?}"
-    );
-
-    // Server decorations draw no client controls.
-    cx.simulate_decorations(gpui::Decorations::Server);
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("window-close").is_none());
-}
-
-#[gpui::test]
 fn about_opens_as_a_fixed_size_modeless_panel(cx: &mut TestAppContext) {
     install(cx);
     cx.update(|cx| {
@@ -253,7 +209,7 @@ fn about_focus_reaches_assistive_technology(cx: &mut TestAppContext) {
     assert_eq!(focused["aria"]["role"], "Group");
 }
 
-/// Wayland hands a press in the drag region to the compositor at once, which takes the pointer.
+/// AppKit takes the pointer as soon as a press in the drag region starts a window move.
 /// A click on the repository link must open the repository instead of moving the window.
 #[gpui::test]
 fn clicking_the_repository_link_opens_it_without_moving_the_window(cx: &mut TestAppContext) {

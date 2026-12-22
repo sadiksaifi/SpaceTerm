@@ -488,7 +488,7 @@ fn a_paired_machine_with_another_work_protocol_installs_over_its_service_lane(
     );
 }
 
-/// A menu opened for a paired Machine closes when This Mac or This Computer replaces it, so a
+/// A menu opened for a paired Machine closes when This Mac replaces it, so a
 /// key press meant for the paired Machine never reaches this computer's command.
 #[gpui::test]
 fn an_open_menu_closes_when_another_machine_replaces_its_own(cx: &mut TestAppContext) {

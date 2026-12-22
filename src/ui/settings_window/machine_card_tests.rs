@@ -10,7 +10,7 @@ const CONNECTED: LocalCoreStatus = LocalCoreStatus::Connected(ConnectedCore {
 
 #[test]
 fn a_running_local_core_reads_as_running_for_this_account_and_live() {
-    let state = local_state(CONNECTED, Some((Some(ServicePhase::Running), None, false)));
+    let state = local_state(CONNECTED, Some((Some(ServicePhase::Running), None)));
 
     assert_eq!(state.state.as_ref(), "Running");
     assert_eq!(state.short.as_ref(), "Running \u{b7} this account");
@@ -26,22 +26,12 @@ fn a_stopped_or_uninstalled_local_core_is_not_live() {
     ] {
         let state = local_state(
             LocalCoreStatus::Failed(CoreError::NotRunning),
-            Some((Some(phase), None, false)),
+            Some((Some(phase), None)),
         );
 
         assert_eq!(state.state.as_ref(), expected);
         assert!(!state.live, "{expected} is not live");
     }
-}
-
-#[test]
-fn a_local_core_waiting_for_startup_authorization_says_so() {
-    let state = local_state(
-        LocalCoreStatus::Failed(CoreError::AuthorizationRequired),
-        Some((Some(ServicePhase::Stopped), None, true)),
-    );
-
-    assert_eq!(state.state.as_ref(), "Needs authorization");
 }
 
 /// A step underway names itself apart from the state, which keeps reading as last observed.
@@ -53,10 +43,7 @@ fn a_local_service_step_underway_keeps_the_state_and_names_its_verb() {
         (ServiceAction::Restart, "Restarting\u{2026}"),
         (ServiceAction::Install, "Installing\u{2026}"),
     ] {
-        let state = local_state(
-            CONNECTED,
-            Some((Some(ServicePhase::Running), Some(action), false)),
-        );
+        let state = local_state(CONNECTED, Some((Some(ServicePhase::Running), Some(action))));
 
         assert_eq!(state.state.as_ref(), "Running");
         assert_eq!(state.operation, Some(verb));
@@ -70,11 +57,7 @@ fn a_local_service_step_underway_keeps_the_state_and_names_its_verb() {
 fn a_local_service_read_keeps_a_running_core_live() {
     let state = local_state(
         CONNECTED,
-        Some((
-            Some(ServicePhase::Running),
-            Some(ServiceAction::Check),
-            false,
-        )),
+        Some((Some(ServicePhase::Running), Some(ServiceAction::Check))),
     );
 
     assert_eq!(state.state.as_ref(), "Running");
@@ -89,7 +72,7 @@ fn a_local_core_without_a_protocol_in_common_needs_an_update() {
         LocalCoreStatus::Failed(CoreError::IncompatibleProtocol(
             spaceterm_core::protocol::version::Incompatible::ListenerTooOld,
         )),
-        Some((Some(ServicePhase::Running), None, false)),
+        Some((Some(ServicePhase::Running), None)),
     );
 
     assert_eq!(state.state.as_ref(), "Needs update");

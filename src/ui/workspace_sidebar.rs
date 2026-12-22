@@ -1597,7 +1597,7 @@ impl WorkspaceSidebar {
     }
     /// The widest sidebar the window leaves room for beside the terminal content.
     fn maximum_width(window: &Window) -> Pixels {
-        (spaceterm_ui::content_viewport(window).size.width - px(TERMINAL_CONTENT_MINIMUM_WIDTH))
+        (window.viewport_size().width - px(TERMINAL_CONTENT_MINIMUM_WIDTH))
             .min(px(SIDEBAR_MAXIMUM_WIDTH))
             .max(px(WORKSPACE_SIDEBAR_MINIMUM_WIDTH))
     }
@@ -1760,7 +1760,7 @@ impl WorkspaceSidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if modifiers.shift || spaceterm_ui::PointerConventions::get(cx).activates_link(modifiers) {
+        if modifiers.shift || modifiers.platform {
             self.select_workspace_rows(workspace_id, modifiers.shift, cx);
             self.take_keyboard(true, window, cx);
         } else {
@@ -1796,8 +1796,7 @@ impl WorkspaceSidebar {
         };
         let modifiers = event.keystroke.modifiers;
         let keystroke = event.keystroke.key.as_str();
-        let toggle = modifiers.number_of_modifiers() == 1
-            && spaceterm_ui::PointerConventions::get(cx).activates_link(modifiers);
+        let toggle = modifiers.number_of_modifiers() == 1 && modifiers.platform;
         let direction = match keystroke {
             "up" => -1,
             "down" => 1,

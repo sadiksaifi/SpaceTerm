@@ -2,12 +2,12 @@ use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Element, ElementId, Entity, FocusHandle,
-    GlobalElementId, Hitbox, HitboxBehavior, ImageSource, InspectorElementId,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, LayoutId,
-    MouseButton, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, RenderOnce, Rgba, ScrollEvent, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, WeakEntity, Window, accesskit, actions, canvas,
-    div, img, prelude::FluentBuilder as _, px, relative, size,
+    GlobalElementId, HitboxBehavior, ImageSource, InspectorElementId, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, LayoutId, MouseButton, MouseDownEvent,
+    MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, RenderOnce, Rgba,
+    ScrollEvent, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    WeakEntity, Window, accesskit, actions, canvas, div, img, prelude::FluentBuilder as _, px,
+    relative, size,
 };
 
 use super::{
@@ -43,45 +43,20 @@ actions!(
     ]
 );
 
-/// Platform-specific modal bindings layered over the portable modal bindings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ModalKeybindingProfile {
-    /// Conventional macOS Command-Period cancellation. Selecting this profile is explicit and
-    /// performs no operating-system detection.
-    MacOs,
-    /// Linux desktops have no platform cancellation chord beyond the portable Escape.
-    Linux,
-}
-
-/// Installs the platform-specific bindings for `profile`.
-///
-/// Applications explicitly install portable Tab, Shift-Tab, Return, and Escape behavior before
-/// calling this function to opt into desktop-specific bindings. Neither installation requires
-/// host-platform detection in the reusable library.
-pub fn install_modal_keybindings(cx: &mut App, profile: ModalKeybindingProfile) {
-    match profile {
-        ModalKeybindingProfile::MacOs => cx.bind_keys([KeyBinding::new(
-            "cmd-.",
-            ActivatePlatformCancel,
-            Some(MODAL_KEY_CONTEXT),
-        )]),
-        ModalKeybindingProfile::Linux => {}
-    }
-}
-
-/// Installs platform-neutral modal traversal, activation, and cancellation bindings.
-pub fn install_portable_modal_keybindings(cx: &mut App) {
+/// Installs modal traversal, activation, and cancellation bindings.
+pub fn install_modal_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", TraverseForward, Some(MODAL_KEY_CONTEXT)),
         KeyBinding::new("shift-tab", TraverseBackward, Some(MODAL_KEY_CONTEXT)),
         KeyBinding::new("enter", ActivateDefault, Some(MODAL_KEY_CONTEXT)),
         KeyBinding::new("escape", ActivateCancel, Some(MODAL_KEY_CONTEXT)),
+        KeyBinding::new("cmd-.", ActivatePlatformCancel, Some(MODAL_KEY_CONTEXT)),
     ]);
 }
 
 #[cfg(test)]
 pub(super) fn init(cx: &mut App) {
-    install_portable_modal_keybindings(cx);
+    install_modal_keybindings(cx);
 }
 
 /// Final Operating-System Window layer for shared window-modal controls.
@@ -107,34 +82,13 @@ impl ModalLayer {
     /// Marks a pointer-only Operating-System Window management region in the underlay.
     ///
     /// The region keeps its pointer route and preserves modal focus. Wrap only window-management
-    /// content, such as client Window Controls or an empty-titlebar pointer tracker. Later
+    /// content, such as an empty-titlebar pointer tracker. Later
     /// application siblings still occlude this region and remain blocked by the modal. Keyboard
     /// routing and modal focus containment are unchanged.
     pub fn window_chrome(content: impl IntoElement) -> impl IntoElement {
         super::window_chrome::ChromeRegion {
             content: content.into_any_element(),
-            protect_from_resize: false,
         }
-    }
-
-    pub(crate) fn window_controls(content: impl IntoElement) -> impl IntoElement {
-        super::window_chrome::ChromeRegion {
-            content: content.into_any_element(),
-            protect_from_resize: true,
-        }
-    }
-
-    /// Inserts resize hitboxes with the painted Window Control bounds excluded.
-    ///
-    /// Call during prepaint inside this layer, before the modal overlay. The hitbox retains its
-    /// pointer and cursor routes under a modal; the modal surface and later application siblings
-    /// still occlude it. It blocks earlier application content from claiming the same press.
-    /// Register only the geometry that performs window management.
-    pub fn window_chrome_resize_hitboxes(
-        bounds: Bounds<Pixels>,
-        window: &mut Window,
-    ) -> Vec<Hitbox> {
-        super::window_chrome::insert_resize_hitboxes(bounds, window)
     }
 
     /// Presents a complete transient owner above ordinary content and below an active modal.
@@ -270,8 +224,7 @@ fn render_overlay(
     let paint = theme.paint;
     let shell = theme.shell;
     let typography = crate::control_typography(cx);
-    let content_viewport = crate::content_viewport(window);
-    let viewport = content_viewport.size;
+    let viewport = window.viewport_size();
     let desired_width = metrics.width_for(match snapshot.kind {
         ModalKind::Alert => DialogSize::Regular,
         ModalKind::Dialog => snapshot.dialog_size,
@@ -282,10 +235,7 @@ fn render_overlay(
         ModalKind::Dialog => metrics.dialog_height_cap(),
         ModalKind::Progress => metrics.progress_height_cap(),
     });
-    let mut geometry =
-        clamp_surface_to_viewport(viewport, size(desired_width, height_cap), metrics);
-    geometry.origin_x += content_viewport.origin.x;
-    geometry.origin_y += content_viewport.origin.y;
+    let geometry = clamp_surface_to_viewport(viewport, size(desired_width, height_cap), metrics);
     let available_actions = (geometry.size.width - metrics.surface_padding * 2.0).max(px(1.0));
     // Action layout is chosen before the shell mounts its Floating control host.
     let button_theme = ControlHost::Floating.button_theme(cx);

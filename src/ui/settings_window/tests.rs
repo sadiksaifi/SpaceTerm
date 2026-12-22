@@ -2703,13 +2703,6 @@ fn settings_window_titlebar_preserves_modal_focus_while_moving(cx: &mut TestAppC
         MemoryStorage::with_document(&SettingsDocument::default()),
         records.clone(),
     );
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
-    cx.simulate_button_layout(Some(gpui::WindowButtonLayout {
-        left: [Some(gpui::WindowButton::Close), None, None],
-        right: [None; 3],
-    }));
     cx.run_until_parked();
     select_section(SettingsSectionId::Advanced, cx);
     click("settings-reset-all", cx);
@@ -3212,9 +3205,6 @@ fn closing_during_a_write_retains_the_window_until_the_newer_edit_is_saved(
     cx: &mut TestAppContext,
 ) {
     let (window, harness, cx) = open_settings(cx);
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
     cx.run_until_parked();
     click("settings-density-comfortable", cx);
     let blocked = start_scheduled_write(&window, &harness.storage, cx);
@@ -4593,47 +4583,6 @@ fn settings_reopens_where_it_closed_on_the_section_it_showed(cx: &mut TestAppCon
         .expect("Settings should stay open");
     assert_eq!(section, SettingsSectionId::Interface);
     assert_ne!(bounds, moved);
-}
-
-#[gpui::test]
-fn client_window_controls_share_the_search_row_and_its_edge_inset(cx: &mut TestAppContext) {
-    let (_window, _harness, cx) = open_settings(cx);
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
-    let edge_margin = px(spaceterm_ui::DesktopWindowStyle::Adwaita
-        .control_metrics()
-        .edge_margin);
-    let center_y = |bounds: gpui::Bounds<gpui::Pixels>| bounds.origin.y + bounds.size.height / 2.0;
-
-    // Trailing controls leave no empty strip above Search, and Close keeps the same inset from the
-    // top edge as from the trailing edge.
-    cx.simulate_button_layout(Some(gpui::WindowButtonLayout {
-        left: [None; 3],
-        right: [Some(gpui::WindowButton::Close), None, None],
-    }));
-    cx.run_until_parked();
-    let surface = cx.debug_bounds("settings-window-surface").unwrap();
-    let close = cx.debug_bounds("window-close").unwrap();
-    let search = cx.debug_bounds("settings-search-frame").unwrap();
-    assert_eq!(surface.right() - close.right(), edge_margin);
-    assert_eq!(close.top() - surface.top(), edge_margin);
-    assert_eq!(search.top() - surface.top(), px(10.0));
-    assert_eq!(center_y(close), center_y(search));
-
-    // Leading controls take their own row above Search on that same center line.
-    cx.simulate_button_layout(Some(gpui::WindowButtonLayout {
-        left: [Some(gpui::WindowButton::Close), None, None],
-        right: [None; 3],
-    }));
-    cx.run_until_parked();
-    let close = cx.debug_bounds("window-close").unwrap();
-    let search = cx.debug_bounds("settings-search-frame").unwrap();
-    let titlebar = cx.debug_bounds("settings-sidebar-titlebar").unwrap();
-    assert_eq!(close.left() - surface.left(), edge_margin);
-    assert_eq!(close.top() - surface.top(), edge_margin);
-    assert!(search.top() >= titlebar.bottom());
-    assert_eq!(search.top() - titlebar.bottom(), px(10.0));
 }
 
 /// Counts About requests, as the application's own handler would receive them.

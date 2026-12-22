@@ -10,8 +10,8 @@ use spaceterm_core::hierarchy::{Inventory, Pane, Side, Tab, Workspace};
 use super::*;
 use crate::machine_connection::CoreError;
 use crate::ui::workspace_manager::launch::{
-    LAUNCH_AUTHORIZE_SELECTOR, LAUNCH_LOGIN_ITEMS_SELECTOR, LAUNCH_RETRY_SELECTOR, LAUNCH_SELECTOR,
-    LAUNCH_START_SELECTOR, LaunchOutcome, WorkspaceCoreConnector, WorkspaceMachineConnection,
+    LAUNCH_LOGIN_ITEMS_SELECTOR, LAUNCH_RETRY_SELECTOR, LAUNCH_SELECTOR, LAUNCH_START_SELECTOR,
+    LaunchOutcome, WorkspaceCoreConnector, WorkspaceMachineConnection,
 };
 use crate::ui::workspace_manager::launch_testing::ScriptedLaunch;
 use crate::ui::workspaces::testing::{ScriptedEdits, ScriptedPanes};
@@ -712,7 +712,7 @@ fn a_core_turned_off_in_login_items_while_open_says_so_until_turned_on(cx: &mut 
     let stage = tree.node(launch::LOGIN_ITEM_OFF_TITLE).clone();
     assert_eq!(
         stage["aria"]["description"],
-        "Workspaces on This Computer open when you turn it on."
+        "Workspaces on This Mac open when you turn it on."
     );
     assert!(cx.debug_bounds("tab-bar").is_none(), "no Tab reconnects");
     assert!(cx.debug_bounds(super::empty::RECONNECT_SELECTOR).is_none());
@@ -1087,93 +1087,6 @@ fn a_refused_start_explains_itself_and_retries_launch_only_when_asked(cx: &mut T
     assert_eq!(harness.launch.steps(), ["run", "start", "run"]);
     sync(&harness, cx);
     assert_eq!(harness.rows(cx), 1);
-}
-
-#[gpui::test]
-fn startup_authorization_runs_only_from_its_explicit_step(cx: &mut TestAppContext) {
-    let (harness, cx) = launch_harness(vec![Ok(LaunchOutcome::AuthorizationRequired), ready()], cx);
-    cx.run_until_parked();
-    assert_eq!(harness.launch_title(cx), Some(launch::AUTHORIZATION_TITLE));
-    assert_eq!(
-        harness
-            .manager
-            .read_with(cx, |manager, _| manager.launch_presentation())
-            .expect("the authorization step is presented")
-            .detail,
-        "Enter an administrator password so your account\u{2019}s services keep running after you \
-         log out. This applies to every service your account runs and stays on if you uninstall SpaceTerm \
-         Core.",
-        "launch explains authorization as Settings does"
-    );
-    assert_eq!(harness.launch.steps(), ["run"]);
-
-    harness
-        .launch
-        .refuse_authorization(CoreError::AuthorizationRequired);
-    harness.click(LAUNCH_AUTHORIZE_SELECTOR, cx);
-    assert_eq!(
-        harness.launch.steps(),
-        ["run", "authorize"],
-        "a cancelled authorization runs nothing further"
-    );
-    let detail = harness
-        .manager
-        .read_with(cx, |manager, _| manager.launch_presentation())
-        .expect("the authorization step stays")
-        .detail;
-    assert!(detail.starts_with("Authorization didn\u{2019}t finish."));
-
-    harness.click(LAUNCH_AUTHORIZE_SELECTOR, cx);
-    assert_eq!(
-        harness.launch.steps(),
-        ["run", "authorize", "authorize", "run"]
-    );
-    sync(&harness, cx);
-    assert_eq!(harness.rows(cx), 1);
-}
-
-/// An authorization that failed for another reason, before the prompt or after the system may
-/// already have changed the account's startup policy, names its failure and claims nothing about
-/// what changed.
-fn assert_authorization_failure_explains_itself(
-    error: CoreError,
-    title: &str,
-    cx: &mut TestAppContext,
-) {
-    let (harness, cx) = launch_harness(vec![Ok(LaunchOutcome::AuthorizationRequired)], cx);
-    cx.run_until_parked();
-    harness.launch.refuse_authorization(error);
-
-    harness.click(LAUNCH_AUTHORIZE_SELECTOR, cx);
-    let presentation = harness
-        .manager
-        .read_with(cx, |manager, _| manager.launch_presentation())
-        .expect("the launch screen stays");
-
-    assert_eq!(harness.launch.steps(), ["run", "authorize"]);
-    assert_eq!(presentation.title, title);
-    assert_eq!(presentation.detail, error.to_string());
-    assert!(!presentation.detail.contains("nothing changed"));
-    assert!(cx.debug_bounds(LAUNCH_RETRY_SELECTOR).is_some());
-}
-
-#[gpui::test]
-fn an_authorization_whose_result_is_unconfirmed_reports_its_failure(cx: &mut TestAppContext) {
-    // The system may have enabled startup before the service could confirm it.
-    assert_authorization_failure_explains_itself(
-        CoreError::ServiceUnavailable,
-        "Couldn\u{2019}t Open Workspaces",
-        cx,
-    );
-}
-
-#[gpui::test]
-fn an_authorization_that_fails_before_its_prompt_is_not_a_cancellation(cx: &mut TestAppContext) {
-    assert_authorization_failure_explains_itself(
-        CoreError::StorageUnavailable,
-        "SpaceTerm Core Storage Unavailable",
-        cx,
-    );
 }
 
 #[gpui::test]

@@ -200,7 +200,7 @@ impl Render for PublicCustomDialogBody {
 #[gpui::test]
 fn public_dialog_focus_target_wraps_custom_controls_without_scroll_types(cx: &mut TestAppContext) {
     install_public_dialog_themes(cx);
-    cx.update(spaceterm_ui::install_portable_modal_keybindings);
+    cx.update(spaceterm_ui::install_modal_keybindings);
     cx.update(|cx| install_modal_policy(cx, ModalDesktopPolicy::mac_os()));
     let (caller, cx) = cx.add_window_view(|_, _| PublicCustomDialogHost { dialog: None });
     let body = cx.update(|_, cx| {

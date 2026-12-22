@@ -75,10 +75,7 @@ pub use progress_dialog::{
     MAX_PROGRESS_DETAIL_CHARACTERS, MAX_PROGRESS_STATUS_CHARACTERS, ProgressCancelDecision,
     ProgressCancellation, ProgressDialog, ProgressDialogOutcome, ProgressDialogUpdate,
 };
-pub use render::{
-    ModalKeybindingProfile, ModalLayer, install_modal_keybindings,
-    install_portable_modal_keybindings,
-};
+pub use render::{ModalLayer, install_modal_keybindings};
 pub(crate) use underlay::present_modal_transient;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

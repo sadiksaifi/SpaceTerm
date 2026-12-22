@@ -54,10 +54,7 @@ impl LocalCoreOperations {
                 let running = state
                     .status
                     .is_some_and(|status| status.running && !status.stopped);
-                // Authorization refusal admits no service change and may clear on a later read.
-                owner.service_failure = state
-                    .failure
-                    .filter(|error| *error != CoreError::AuthorizationRequired);
+                owner.service_failure = state.failure;
                 owner.service = Some(state);
                 owner.finished(CompletedOperation::Service, running, cx);
             });

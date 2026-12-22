@@ -1387,8 +1387,6 @@ mod core_workspaces {
         panes: PaneConstruction,
         edits: Option<WorkspaceEditSource>,
         restart_causes: crate::terminal::core_session::restart::PaneRestartCauses,
-        /// This computer's name in the platform's wording, for a server with no remote name.
-        this_computer: SharedString,
         /// Whether a Pane these sessions present was explicitly selected, by the person or by
         /// the landing of their own launch. Until then the window presents a view nobody chose.
         selected: Rc<std::cell::Cell<bool>>,
@@ -1411,16 +1409,14 @@ mod core_workspaces {
     }
 
     impl WorkspacePaneSessions {
-        /// Opens this computer's Panes. `this_computer` names this computer as its desktop
-        /// does, such as "This Mac".
+        /// Opens This Mac's Panes.
         pub(crate) fn new(
             core: MachineConnection,
             controls: Arc<PaneControls>,
             local_files: crate::platform::local_filesystem::LocalFilesystemAuthority,
             panes: &PaneConstruction,
-            this_computer: &'static str,
         ) -> Self {
-            let mut sessions = Self::with_opener(
+            Self::with_opener(
                 Rc::new(LocalCorePanes {
                     core,
                     controls,
@@ -1428,9 +1424,7 @@ mod core_workspaces {
                     counters: Arc::clone(panes.counters()),
                 }),
                 panes,
-            );
-            sessions.this_computer = this_computer.into();
-            sessions
+            )
         }
 
         /// Opens Panes of another computer's server through one connection of a paired route.
@@ -1458,7 +1452,6 @@ mod core_workspaces {
                 panes: panes.clone(),
                 edits: None,
                 restart_causes: Arc::default(),
-                this_computer: SharedString::default(),
                 selected: Rc::default(),
                 account: Rc::default(),
             }
@@ -1514,7 +1507,7 @@ mod core_workspaces {
         /// The server's Machine name: another computer's name, or this computer's.
         pub(crate) fn machine_name(&self) -> SharedString {
             self.remote_name()
-                .unwrap_or_else(|| self.this_computer.clone())
+                .unwrap_or_else(|| crate::desktop_profile::THIS_MAC.into())
         }
 
         pub(crate) const fn panes(&self) -> &PaneConstruction {

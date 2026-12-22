@@ -495,12 +495,7 @@ impl WorkspaceManager {
             direct_routes: direct_machines::DirectRoutes::default(),
             empty_focus: cx.focus_handle(),
             empty_band: std::cell::RefCell::default(),
-            launch: launch::LocalLaunchState::new(
-                local_core,
-                crate::desktop_profile::DesktopPresentation::get(cx)
-                    .wording()
-                    .this_computer,
-            ),
+            launch: launch::LocalLaunchState::new(local_core),
             display_order: display_order::DisplayOrder::default(),
             restoration,
             person_keys: None,
@@ -844,15 +839,6 @@ impl WorkspaceManager {
                     }
                 }
             }
-            WindowDragRegionEvent::SecondaryActivationRequested { position } => {
-                self.operating_system_window_drag_platform
-                    .show_window_menu(window, position);
-                WindowDragRegionResponse::Continue
-            }
-            WindowDragRegionEvent::MiddleActivationRequested => {
-                window.titlebar_middle_click();
-                WindowDragRegionResponse::Continue
-            }
             WindowDragRegionEvent::DoubleActivationRequested => {
                 window.titlebar_double_click();
                 WindowDragRegionResponse::Continue
@@ -1112,11 +1098,7 @@ impl WorkspaceManager {
             )),
         };
         let system_selection = (!remote).then(|| {
-            gpui::SharedString::from(
-                crate::desktop_profile::DesktopPresentation::get(cx)
-                    .wording()
-                    .system_directory_selection,
-            )
+            gpui::SharedString::new_static(crate::desktop_profile::SYSTEM_DIRECTORY_SELECTION)
         });
         let operation = self.pin_operation;
         let picker = cx.new(|cx| {
@@ -1594,7 +1576,7 @@ impl WorkspaceManager {
         None
     }
 
-    /// Opens the Directory Picker on This Mac or This Computer for New Workspace, which creates a
+    /// Opens the Directory Picker on This Mac for New Workspace, which creates a
     /// Local Workspace pinned to the chosen directory, named `name` unless blank, in `group`.
     fn choose_local_workspace_directory(
         &mut self,
@@ -2554,7 +2536,6 @@ impl WorkspaceManager {
             sidebar_toggle_presentation(self.sidebar.read(cx).layout().visible);
         let drag_manager = manager.clone();
         let toggle_manager = manager.clone();
-        let close_owner = manager.clone();
         let combo_lifecycle_manager = manager.clone();
         let accept_manager = manager.clone();
         let combo_lifecycle_window = window.window_handle();
@@ -2724,12 +2705,6 @@ impl WorkspaceManager {
                 manager.sync_terminal_focus_blocker(window, cx);
             });
         });
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let _ = close_owner.update(cx, |manager, cx| manager.request_window_close(window, cx));
-        });
-        let leading_controls = spaceterm_ui::ClientWindowControls::new(close)
-            .side(spaceterm_ui::WindowControlSide::Left)
-            .surface_color(gpui_color(appearance.colors.title_bar_background));
         let content = div().relative().size_full().child(
             layout.render_controls(
                 IconButton::new("toggle-sidebar-button", toggle_label, move |foreground| {
@@ -2750,16 +2725,11 @@ impl WorkspaceManager {
                     });
                 }),
                 chooser,
-                leading_controls,
                 cx,
             ),
         );
         let drag_region =
             WindowDragRegion::new("workspace-top-chrome-drag-region", "Move Window", content)
-                .middle_activation(matches!(
-                    window.window_decorations(),
-                    gpui::Decorations::Client { .. }
-                ))
                 .status(self.window_drag_status.clone())
                 .pointer_insets(Edges {
                     right: super::control_theme::resize_handle::spacious_target_half_thickness(cx),
@@ -5524,10 +5494,6 @@ impl WorkspaceManager {
             cx,
         );
         let update_control = gpui::AnyView::from(self.update_control.clone());
-        let close_owner = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let _ = close_owner.update(cx, |manager, cx| manager.request_window_close(window, cx));
-        });
         let stage = match active_tab_manager {
             Some(active_tab_manager) => {
                 active_tab_manager.update(cx, |manager, cx| {
@@ -5539,7 +5505,6 @@ impl WorkspaceManager {
                     );
                     manager.present_sidebar(sidebar_frame.reveal, cx);
                     manager.set_trailing_accessory(Some(update_control), cx);
-                    manager.set_window_close_handler(close);
                 });
                 active_tab_manager.into_any_element()
             }
@@ -5554,7 +5519,6 @@ impl WorkspaceManager {
                     controls_bottom: WorkspaceChromeLayout::controls_bottom(cx),
                 }),
                 update_control,
-                close,
                 window,
                 cx,
             ),
@@ -5647,7 +5611,7 @@ impl WorkspaceManager {
             .children(self.machine_chooser.iter().cloned())
             .children(self.active_directory_recovery(cx))
             .children(super::application_commands::overlay(window, cx));
-        let presentation = ModalLayer::new(super::window_shell::render(content, window, cx))
+        let presentation = ModalLayer::new(content)
             .transient(transients)
             .into_any_element();
         self.person_input_scope(presentation, cx)

@@ -33,8 +33,7 @@ impl TrafficLightPlacement {
     }
 }
 
-/// Moves the native traffic lights of `window`. Only hosts that supply a
-/// [`TrafficLightPlacement`] produce a position, so other hosts never reach a native effect.
+/// Moves the native traffic lights of `window`.
 pub(crate) fn place_traffic_lights(window: &Window, position: Point<Pixels>) {
     window.set_traffic_light_position(position);
 }

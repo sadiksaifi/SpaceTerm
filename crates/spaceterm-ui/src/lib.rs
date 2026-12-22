@@ -16,9 +16,7 @@ mod combo_box;
 #[cfg(test)]
 mod combo_box_tests;
 mod command_palette;
-mod content_viewport;
 mod empty_state;
-pub use content_viewport::content_viewport;
 mod field_frame;
 mod floating_surface;
 #[cfg(test)]
@@ -34,7 +32,7 @@ mod middle_truncated_text;
 mod modal;
 mod optical_text;
 mod overlay_scrollbar;
-mod pointer_conventions;
+mod pointer;
 mod progress;
 #[cfg(test)]
 mod progress_tests;
@@ -51,18 +49,11 @@ mod text_measurement;
 pub use text_measurement::reserve_measured_width;
 mod toggle;
 mod tooltip;
-mod window_controls;
 mod window_drag_region;
-pub use window_controls::{
-    ClientWindowControls, DesktopControlMetrics, DesktopWindowControls, DesktopWindowStyle,
-    WindowCloseHandler, WindowControlSide, window_controls_dark,
-};
 
 use gpui::App;
 
 pub use text_input_focus::TextInputFocus;
-
-pub use pointer_conventions::{PointerConventions, install_pointer_conventions};
 
 pub use anchored_placement::{
     AnchoredAlignment, AnchoredPlacement, AnchoredPlacementConfig, AnchoredTextDirection,
@@ -77,9 +68,8 @@ pub use chord_capture::{CapturedKey, ChordCapture};
 pub use combo_box::{
     ComboBox, ComboBoxAcceptance, ComboBoxAccessory, ComboBoxActivationSource, ComboBoxCloseReason,
     ComboBoxCommand, ComboBoxCommandActivation, ComboBoxCopy, ComboBoxHandle, ComboBoxItem,
-    ComboBoxKeybindingProfile, ComboBoxLifecycleEvent, ComboBoxMetrics, ComboBoxPaint,
-    ComboBoxTheme, NoComboBoxCommands, install_combo_box_keybindings,
-    install_portable_combo_box_keybindings, window_combo_box_is_open,
+    ComboBoxLifecycleEvent, ComboBoxMetrics, ComboBoxPaint, ComboBoxTheme, NoComboBoxCommands,
+    install_combo_box_keybindings, window_combo_box_is_open,
 };
 /// The Command Palette key that activates its primary action, for displaying its Shortcut.
 pub use command_palette::Confirm as CommandPaletteConfirm;
@@ -87,9 +77,9 @@ pub use command_palette::{
     CommandPalette, CommandPaletteAccessory, CommandPaletteAction, CommandPaletteActivation,
     CommandPaletteActivationPolicy, CommandPaletteActivationSource, CommandPaletteCloseReason,
     CommandPaletteEmpty, CommandPaletteEmptyAction, CommandPaletteEvent, CommandPaletteItem,
-    CommandPaletteKeybindingProfile, CommandPaletteLifecycleEvent, CommandPaletteMatching,
-    CommandPaletteMetrics, CommandPalettePaint, CommandPalettePrimaryAction,
-    CommandPaletteReplacementFocus, CommandPaletteTheme, install_command_palette_keybindings,
+    CommandPaletteLifecycleEvent, CommandPaletteMatching, CommandPaletteMetrics,
+    CommandPalettePaint, CommandPalettePrimaryAction, CommandPaletteReplacementFocus,
+    CommandPaletteTheme, install_command_palette_keybindings,
 };
 pub use empty_state::{
     EMPTY_STATE_ACTION_SIZE, EMPTY_STATE_MAXIMUM_WIDTH, EmptyState, EmptyStateStyle,
@@ -109,10 +99,10 @@ pub use icon::{CustomIconName, EmbeddedAssets, Icon, IconName};
 pub use list_row::{ListRowPaint, ListRowPaints};
 pub use menu::{
     ComboButton, ContextMenu, ContextMenuOpenRequest, ContextMenuTarget, Menu, MenuActivation,
-    MenuActivationSource, MenuAlignment, MenuCloseReason, MenuEntry, MenuKeybindingProfile,
-    MenuLifecycleEvent, MenuMetrics, MenuPaint, MenuPlacement, MenuPlacementConfig, MenuSize,
-    MenuSizes, MenuTheme, Picker, PickerBuildError, PickerChange, PickerOption,
-    dismiss_active_menu, install_menu_keybindings, window_menu_is_open,
+    MenuActivationSource, MenuAlignment, MenuCloseReason, MenuEntry, MenuLifecycleEvent,
+    MenuMetrics, MenuPaint, MenuPlacement, MenuPlacementConfig, MenuSize, MenuSizes, MenuTheme,
+    Picker, PickerBuildError, PickerChange, PickerOption, dismiss_active_menu,
+    install_menu_keybindings, window_menu_is_open,
 };
 pub use middle_truncated_text::MiddleTruncatedText;
 pub use modal::{
@@ -122,15 +112,14 @@ pub use modal::{
     MAX_ALERT_DETAIL_CHARACTERS, MAX_ALERT_MESSAGE_CHARACTERS, MAX_PROGRESS_DETAIL_CHARACTERS,
     MAX_PROGRESS_STATUS_CHARACTERS, ModalAction, ModalActionEmphasis, ModalActionIntent,
     ModalActionRole, ModalActivationSource, ModalCloseReason, ModalDesktopPolicy,
-    ModalDismissalError, ModalId, ModalKeybindingProfile, ModalLayer, ModalLifecycleEvent,
-    ModalMetrics, ModalPaint, ModalPresentationError, ModalPresentationHandle, ModalPresentationId,
+    ModalDismissalError, ModalId, ModalLayer, ModalLifecycleEvent, ModalMetrics, ModalPaint,
+    ModalPresentationError, ModalPresentationHandle, ModalPresentationId,
     ModalStaleGenerationError, ModalTerminalOutcomeError, ModalTextField, ModalTheme,
     ModalUpdateError, ModalValidationError, ProgressCancelDecision, ProgressCancellation,
     ProgressCancellationCompletion, ProgressDialog, ProgressDialogHandle, ProgressDialogOutcome,
     ProgressDialogUpdate, ProgressState, ProgressValueError, TextDirection,
     install_modal_keybindings, install_modal_policy, install_modal_theme,
-    install_portable_modal_keybindings, restore_window_modal_focus, when_window_modal_closes,
-    window_modal_is_open,
+    restore_window_modal_focus, when_window_modal_closes, window_modal_is_open,
 };
 pub use overlay_scrollbar::{
     OverlayScrollbar, OverlayScrollbarEvent, ScrollMetrics, ScrollOffset, ScrollbarMetrics,
@@ -162,10 +151,10 @@ pub use text_input::{
     CompositionStarted as InputMethodCompositionStarted, Copy as EditCopy, Cut as EditCut,
     Paste as EditPaste, Redo as EditRedo, SelectAll as EditSelectAll, ShowCharacterPalette,
     TextInput, TextInputChangeSource, TextInputComposition, TextInputContentMode,
-    TextInputEscapeBehavior, TextInputEvent, TextInputHomeEndBehavior, TextInputKeybindingProfile,
-    TextInputMetrics, TextInputPaint, TextInputReturnBehavior, TextInputSelection,
-    TextInputTabBehavior, TextInputTheme, TextInputValueChanged, TextInputVariant,
-    TextInputVariants, Undo as EditUndo, install_text_input_keybindings,
+    TextInputEscapeBehavior, TextInputEvent, TextInputHomeEndBehavior, TextInputMetrics,
+    TextInputPaint, TextInputReturnBehavior, TextInputSelection, TextInputTabBehavior,
+    TextInputTheme, TextInputValueChanged, TextInputVariant, TextInputVariants, Undo as EditUndo,
+    install_text_input_keybindings,
 };
 pub use toggle::{
     Checkbox, CheckboxChange, CheckboxState, Switch, SwitchChange, ToggleActivationSource,

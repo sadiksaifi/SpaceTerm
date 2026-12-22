@@ -68,14 +68,14 @@ fn uninstall_names_the_sessions_that_close_and_keeps_data_unless_asked(cx: &mut 
     let removal = ScriptedRemoval::new(3);
     let cx = open(Some(&removal), cx);
     assert!(shows(
-        "Removes SpaceTerm and SpaceTerm Core from this computer.",
+        "Removes SpaceTerm and SpaceTerm Core from this Mac.",
         cx
     ));
 
     click(UNINSTALL_SELECTOR, cx);
     assert!(shows("Uninstall SpaceTerm?", cx));
     assert!(shows(
-        "This will close your 3 running sessions on this computer.",
+        "This will close your 3 running sessions on this Mac.",
         cx
     ));
     assert!(
@@ -101,7 +101,7 @@ fn uninstall_names_the_sessions_that_close_and_keeps_data_unless_asked(cx: &mut 
     );
     assert!(shows("SpaceTerm Was Uninstalled", cx));
     assert!(shows(
-        "SpaceTerm and SpaceTerm Core were removed from this computer. Workspaces, paired \
+        "SpaceTerm and SpaceTerm Core were removed from this Mac. Workspaces, paired \
          devices and settings were kept.",
         cx
     ));
@@ -126,7 +126,7 @@ fn opting_in_also_deletes_workspaces_paired_devices_and_settings(cx: &mut TestAp
 
     click(UNINSTALL_SELECTOR, cx);
     assert!(shows(
-        "This will close your 1 running session on this computer.",
+        "This will close your 1 running session on this Mac.",
         cx
     ));
     click(SUPPRESSION, cx);
@@ -148,7 +148,7 @@ fn opting_in_also_deletes_workspaces_paired_devices_and_settings(cx: &mut TestAp
          desktop's registry removes its own"
     );
     assert!(shows(
-        "SpaceTerm and SpaceTerm Core were removed from this computer. Workspaces, paired \
+        "SpaceTerm and SpaceTerm Core were removed from this Mac. Workspaces, paired \
          devices and settings were deleted.",
         cx
     ));
@@ -161,7 +161,7 @@ fn cancel_removes_nothing(cx: &mut TestAppContext) {
 
     click(UNINSTALL_SELECTOR, cx);
     assert!(shows(
-        "This will remove SpaceTerm and SpaceTerm Core from this computer.",
+        "This will remove SpaceTerm and SpaceTerm Core from this Mac.",
         cx
     ));
     click_modal(CANCEL_SELECTOR, cx);
@@ -193,7 +193,7 @@ fn sessions_that_changed_since_asking_stop_the_uninstall_before_anything_is_remo
     );
     assert!(shows("Couldn’t Uninstall SpaceTerm", cx));
     assert!(shows(
-        "The running sessions on this computer changed, so nothing was uninstalled. Try again.",
+        "The running sessions on this Mac changed, so nothing was uninstalled. Try again.",
         cx
     ));
     click_modal(DISMISS_SELECTOR, cx);
@@ -204,7 +204,6 @@ fn sessions_that_changed_since_asking_stop_the_uninstall_before_anything_is_remo
     );
 }
 
-/// The remedy is the desktop's own wording, whatever it calls this computer.
 #[gpui::test]
 fn an_app_that_cannot_remove_itself_says_how_to_finish(cx: &mut TestAppContext) {
     let removal = ScriptedRemoval::new(0);
@@ -215,8 +214,8 @@ fn an_app_that_cannot_remove_itself_says_how_to_finish(cx: &mut TestAppContext) 
     click_modal(CONFIRM_SELECTOR, cx);
 
     assert!(shows(
-        "SpaceTerm Core was removed, but SpaceTerm couldn’t remove itself, so remove SpaceTerm \
-         the way you installed it.",
+        "SpaceTerm Core was removed, but SpaceTerm couldn’t remove itself, so move SpaceTerm \
+         to the Trash.",
         cx
     ));
     assert!(
@@ -240,7 +239,7 @@ fn a_retry_after_a_partial_core_removal_still_removes_the_command_line_tools_key
     click(SUPPRESSION, cx);
     click_modal(CONFIRM_SELECTOR, cx);
     assert!(shows(
-        "SpaceTerm couldn’t remove SpaceTerm Core from this computer, so try again.",
+        "SpaceTerm couldn’t remove SpaceTerm Core from this Mac, so try again.",
         cx
     ));
     click_modal(DISMISS_SELECTOR, cx);
@@ -271,7 +270,7 @@ fn data_that_stays_is_named_instead_of_saying_it_was_deleted(cx: &mut TestAppCon
     click_modal(CONFIRM_SELECTOR, cx);
 
     assert!(shows(
-        "SpaceTerm and SpaceTerm Core were removed from this computer, but SpaceTerm couldn’t \
+        "SpaceTerm and SpaceTerm Core were removed from this Mac, but SpaceTerm couldn’t \
          delete all of its Workspaces, paired devices and settings.",
         cx
     ));
@@ -304,8 +303,8 @@ fn the_data_goes_even_when_the_app_cannot_remove_itself(cx: &mut TestAppContext)
         ]
     );
     assert!(shows(
-        "SpaceTerm Core was removed, but SpaceTerm couldn’t remove itself, so remove SpaceTerm \
-         the way you installed it.",
+        "SpaceTerm Core was removed, but SpaceTerm couldn’t remove itself, so move SpaceTerm \
+         to the Trash.",
         cx
     ));
     assert!(alert_open(QUIT_SELECTOR, cx));
@@ -323,8 +322,8 @@ fn an_app_that_cannot_remove_itself_also_names_data_that_stays(cx: &mut TestAppC
     click_modal(CONFIRM_SELECTOR, cx);
 
     assert!(shows(
-        "SpaceTerm Core was removed, but SpaceTerm couldn’t remove itself, so remove SpaceTerm \
-         the way you installed it. Some of its Workspaces, paired devices and settings also remain.",
+        "SpaceTerm Core was removed, but SpaceTerm couldn’t remove itself, so move SpaceTerm \
+         to the Trash. Some of its Workspaces, paired devices and settings also remain.",
         cx
     ));
 }

@@ -8,7 +8,6 @@ use gpui::{
     LineFragment, Pixels, SharedString, Size, Text, TitlebarOptions, Window, WindowBounds,
     WindowHandle, WindowKind, WindowOptions, actions, div, img, px, size,
 };
-use spaceterm_ui::{ClientWindowControls, WindowControlSide};
 
 use crate::about::About;
 use crate::platform::window_movement::WindowMovementFactory;
@@ -29,9 +28,8 @@ const WINDOW_WIDTH: f32 = 284.0;
 const TEXT_INSET: f32 = 24.0;
 /// The icon's drawn size, which includes the icon grid's own transparent margin.
 const ICON_SIZE: f32 = 64.0;
-/// The application icon for the client-drawn About window.
-const ICON: &[u8] =
-    include_bytes!("../../assets/brand/linux/hicolor/scalable/apps/com.peblon.spaceterm.svg");
+/// The application icon.
+const ICON: &[u8] = include_bytes!("../../assets/brand/logo/spaceterm-icon.svg");
 /// Vertical rhythm from the top edge to the bottom edge, in content order.
 const TOP_INSET: f32 = 20.0;
 const ICON_TO_NAME: f32 = 8.0;
@@ -111,27 +109,22 @@ pub(crate) fn open_or_activate(cx: &mut App) {
 
 fn window_options(title: SharedString, about: About, cx: &App) -> WindowOptions {
     let size = window_size(about, cx);
-    cx.global::<crate::platform::window_chrome::WindowChrome>()
-        .options(
-            crate::platform::window_chrome::WindowRole::Panel,
-            WindowOptions {
-                window_background: crate::ui::appearance_runtime::window_background(cx),
-                window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
-                window_min_size: Some(size),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(title),
-                    appears_transparent: true,
-                    traffic_light_position: None,
-                }),
-                kind: WindowKind::Normal,
-                is_movable: true,
-                is_resizable: false,
-                is_minimizable: false,
-                tabbing_identifier: None,
-                ..WindowOptions::default()
-            },
-            cx,
-        )
+    WindowOptions {
+        window_background: crate::ui::appearance_runtime::window_background(cx),
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size, cx))),
+        window_min_size: Some(size),
+        titlebar: Some(TitlebarOptions {
+            title: Some(title),
+            appears_transparent: true,
+            traffic_light_position: None,
+        }),
+        kind: WindowKind::Normal,
+        is_movable: true,
+        is_resizable: false,
+        is_minimizable: false,
+        tabbing_identifier: None,
+        ..WindowOptions::default()
+    }
 }
 
 /// The text styles of the panel's five lines.
@@ -383,41 +376,9 @@ impl AboutWindow {
                 )
                 .mt(appearance.spacing(REPOSITORY_TO_COPYRIGHT)),
             );
-        let closing = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let _ = closing.update(cx, |about, cx| about.close(&CloseAboutWindow, window, cx));
-        });
-        let edge_margin = px(spaceterm_ui::DesktopWindowStyle::current(cx)
-            .control_metrics()
-            .edge_margin);
-        let control_surface = gpui_color(appearance.colors.title_bar_background);
-        let controls = div()
-            .debug_selector(|| "about-window-controls".to_owned())
-            .absolute()
-            .top_0()
-            .left_0()
-            .w_full()
-            .flex()
-            .flex_row()
-            .justify_between()
-            .pt(edge_margin)
-            .px(edge_margin)
-            .child(
-                ClientWindowControls::new(Rc::clone(&close))
-                    .side(WindowControlSide::Left)
-                    .surface_color(control_surface),
-            )
-            .child(
-                ClientWindowControls::new(close)
-                    .side(WindowControlSide::Right)
-                    .surface_color(control_surface),
-            );
-        let movement = self.window_movement.region(
-            "about-drag-region".to_owned(),
-            div().relative().size_full().child(content).child(controls),
-            Edges::default(),
-            window,
-        );
+        let movement =
+            self.window_movement
+                .region("about-drag-region".to_owned(), content, Edges::default());
         // The surface holds the window's focus, so it publishes a node for focus to rest on.
         let root = div()
             .id("about-window-surface")
@@ -451,7 +412,7 @@ impl AboutWindow {
             ))
             .text_color(text)
             .child(movement);
-        super::window_shell::render(root, window, cx)
+        root.into_any_element()
     }
 }
 

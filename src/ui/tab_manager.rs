@@ -438,7 +438,6 @@ pub(crate) struct TabManager {
     sidebar_width: Pixels,
     top_chrome_width: Pixels,
     trailing_accessory: Option<gpui::AnyView>,
-    window_close_handler: Option<spaceterm_ui::WindowCloseHandler>,
     parent_focus_blocker: Option<TerminalFocusBlocker>,
     tab_selector_pressed: Option<TabId>,
     tab_menu: Option<TabId>,
@@ -541,7 +540,6 @@ impl TabManager {
             sidebar_width: px(WORKSPACE_SIDEBAR_DEFAULT_WIDTH),
             top_chrome_width: px(WORKSPACE_SIDEBAR_DEFAULT_WIDTH),
             trailing_accessory: None,
-            window_close_handler: None,
             parent_focus_blocker: None,
             tab_selector_pressed: None,
             tab_menu: None,
@@ -909,11 +907,6 @@ impl TabManager {
         }
     }
 
-    /// Places the Operating-System Window's own control at the trailing end of the Tab bar.
-    pub(crate) fn set_window_close_handler(&mut self, handler: spaceterm_ui::WindowCloseHandler) {
-        self.window_close_handler = Some(handler);
-    }
-
     pub(crate) fn set_trailing_accessory(
         &mut self,
         accessory: Option<gpui::AnyView>,
@@ -1005,15 +998,6 @@ impl TabManager {
                         WindowDragRegionResponse::Continue
                     }
                 }
-            }
-            WindowDragRegionEvent::SecondaryActivationRequested { position } => {
-                self.operating_system_window_drag_platform
-                    .show_window_menu(window, position);
-                WindowDragRegionResponse::Continue
-            }
-            WindowDragRegionEvent::MiddleActivationRequested => {
-                window.titlebar_middle_click();
-                WindowDragRegionResponse::Continue
             }
             WindowDragRegionEvent::DoubleActivationRequested => {
                 window.titlebar_double_click();
@@ -2799,35 +2783,9 @@ impl TabManager {
                         .items_center()
                         .child(accessory),
                 )
-            })
-            .when_some(
-                self.window_close_handler.clone().filter(|_| {
-                    matches!(
-                        window.window_decorations(),
-                        gpui::Decorations::Client { .. }
-                    ) && !window.is_fullscreen()
-                }),
-                |content, close| {
-                    content.child(
-                        div()
-                            .flex_none()
-                            .pr(px(spaceterm_ui::DesktopWindowStyle::current(cx)
-                                .control_metrics()
-                                .edge_margin))
-                            .child(spaceterm_ui::ControlHost::TitleBar.mount(
-                                spaceterm_ui::ClientWindowControls::new(close).surface_color(
-                                    gpui_color(appearance.colors.title_bar_background),
-                                ),
-                            )),
-                    )
-                },
-            );
+            });
 
         let drag_region = WindowDragRegion::new("tab-bar-drag-region", "Move Window", content)
-            .middle_activation(matches!(
-                window.window_decorations(),
-                gpui::Decorations::Client { .. }
-            ))
             .status(self.window_drag_status.clone())
             .pointer_insets(Edges {
                 left: super::control_theme::resize_handle::spacious_target_half_thickness(cx),

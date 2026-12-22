@@ -2887,9 +2887,7 @@ impl TerminalPane {
         } else {
             self.fullscreen_escape.reset();
         }
-        let input = self
-            .key_input_adapter
-            .key_down_with_native(event, window.native_key_event());
+        let input = self.key_input_adapter.key_down(event);
         if self.ime.marked_text().is_some() {
             if !matches!(input, KeyTranslation::Unhandled(_)) {
                 cx.stop_propagation();
@@ -2915,9 +2913,7 @@ impl TerminalPane {
         if !self.synchronize_terminal_input_focus(window, cx) {
             return;
         }
-        let input = self
-            .key_input_adapter
-            .key_up_with_native(event, window.native_key_event());
+        let input = self.key_input_adapter.key_up(event);
         if let KeyTranslation::Encoded(input) = &input
             && !self.delivered_key_presses.release(
                 self.terminal_session.native_service_session_identity,
@@ -2952,10 +2948,7 @@ impl TerminalPane {
         if !self.synchronize_terminal_input_focus(window, cx) {
             return;
         }
-        if let Some(translation) = self
-            .key_input_adapter
-            .modifiers_changed_with_native(event, window.native_key_event())
-        {
+        if let Some(translation) = self.key_input_adapter.modifiers_changed(event) {
             self.send_key_translation(translation, cx);
         }
     }
@@ -3202,7 +3195,7 @@ impl TerminalPane {
         };
 
         if button == PointerButton::Left
-            && spaceterm_ui::PointerConventions::get(cx).activates_link(event.modifiers)
+            && event.modifiers.platform
             && let Some(link) = self.link_at(position)
         {
             self.pressed_link = Some((self.screen.generation, link));
@@ -3354,7 +3347,7 @@ impl TerminalPane {
                 &pressed,
                 self.screen.generation,
                 current.as_ref(),
-                spaceterm_ui::PointerConventions::get(cx).activates_link(event.modifiers),
+                event.modifiers.platform,
             ) {
                 cx.open_url(&url);
             }
@@ -5257,11 +5250,7 @@ impl Render for TerminalPane {
                 active_hovered_link(
                     self.hovered_link.as_ref(),
                     self.screen.generation,
-                    spaceterm_ui::PointerConventions::get(cx).activates_link(gpui::Modifiers {
-                        control: self.pointer_modifiers.control,
-                        platform: self.pointer_modifiers.platform,
-                        ..Default::default()
-                    }),
+                    self.pointer_modifiers.platform,
                 )
                 .cloned()
             })

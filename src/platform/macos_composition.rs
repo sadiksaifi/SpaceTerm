@@ -3,12 +3,8 @@ use crate::app::{
     HostComposition, HostCompositionParts, StartupDependencies, StartupDependenciesError,
 };
 use crate::application_identity::{ApplicationIdentity, UpdateSource};
-use crate::desktop_profile::{
-    ControlKeybindingProfiles, DesktopPresentation, DesktopProfile, DesktopProfileError,
-    DesktopWording,
-};
+use crate::desktop_profile::{DesktopPresentation, DesktopProfile, DesktopProfileError};
 use crate::terminal::OptionAsAltPolicy;
-use gpui::TitlebarOptions;
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 pub(crate) fn main() {
@@ -59,27 +55,12 @@ fn desktop_profile(
 ) -> Result<DesktopProfile, DesktopProfileError> {
     Ok(DesktopProfile::new(
         spaceterm_ui::ModalDesktopPolicy::mac_os(),
-        ControlKeybindingProfiles::new(
-            spaceterm_ui::ModalKeybindingProfile::MacOs,
-            spaceterm_ui::MenuKeybindingProfile::MacOs,
-            spaceterm_ui::CommandPaletteKeybindingProfile::MacOs,
-            spaceterm_ui::ComboBoxKeybindingProfile::MacOs,
-            spaceterm_ui::TextInputKeybindingProfile::MacOs,
-        ),
         crate::desktop_profile::default_keymap::profile(
             Rc::new(super::macos_keyboard_layout::MacosKeyboardLayout),
             super::macos_reserved_shortcuts::shortcuts(),
         )
         .map_err(|_| DesktopProfileError::InvalidCombination)?,
         DesktopPresentation::new(
-            DesktopWording {
-                file_preview: "Quick Look",
-                this_computer: "This Mac",
-                this_computer_phrase: "this Mac",
-                system_directory_selection: "Choose in Finder…",
-                uninstall_description: "Removes SpaceTerm and SpaceTerm Core from this Mac.",
-                uninstall_app_remedy: "move SpaceTerm to the Trash",
-            },
             Rc::new(super::macos_shortcut_glyphs::MacosShortcutFormatter),
             super::unix_local_time::local_time,
         ),
@@ -224,11 +205,6 @@ fn compose(
         services: Some(Rc::new(super::macos_services::NativeServicesRegistration)),
         window_movement: Rc::new(super::macos_window_drag::WindowMovementFactory),
         window_frame: super::macos_window_frame::window_frame_geometry(),
-        window_chrome: super::window_chrome::WindowChrome::native(Some(TitlebarOptions {
-            title: None,
-            appears_transparent: true,
-            traffic_light_position: None,
-        })),
     })
     .map(|host| {
         host.with_appearance(
@@ -496,11 +472,6 @@ mod tests {
                     .shortcut(&crate::ui::developer_workbench::ToggleAppearancePreview)
                     .as_deref(),
                 Some("⌥⌘C")
-            );
-            assert_eq!(presentation.wording().file_preview, "Quick Look");
-            assert_eq!(
-                presentation.wording().system_directory_selection,
-                "Choose in Finder…"
             );
         });
     }

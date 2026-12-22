@@ -18,6 +18,7 @@ use spaceterm_ui::{
 };
 
 use super::*;
+use crate::desktop_profile::THIS_MAC;
 use crate::ui::workspace_groups::{self, Entry, EntryKey, Placed};
 use crate::ui::workspace_sidebar::{
     GroupEditsBlocker, GroupId, GroupMenuCommand, GroupRowViewModel, ItemKey, SidebarItem,
@@ -157,7 +158,7 @@ impl WorkspaceManager {
                     let edits_blocker =
                         self.group_holder_blocking(entry.id, cx)
                             .map(|(machine, reason)| GroupEditsBlocker {
-                                machine: self.machine_name(machine, cx),
+                                machine: self.machine_name(machine),
                                 reason,
                             });
                     Some(SidebarItem::Group(GroupRowViewModel {
@@ -303,18 +304,15 @@ impl WorkspaceManager {
     }
 
     /// A Workspace's name, with its Machine's, for a result line.
-    fn workspace_label(&self, workspace_id: WorkspaceId, cx: &App) -> String {
+    fn workspace_label(&self, workspace_id: WorkspaceId) -> String {
         let name = self
             .workspaces
             .workspace(workspace_id)
             .map(|workspace| workspace.name().to_owned())
             .unwrap_or_default();
-        let machine = self.owning_machine(workspace_id).unwrap_or_else(|| {
-            crate::desktop_profile::DesktopPresentation::get(cx)
-                .wording()
-                .this_computer
-                .to_owned()
-        });
+        let machine = self
+            .owning_machine(workspace_id)
+            .unwrap_or_else(|| THIS_MAC.to_owned());
         format!("\u{201c}{name}\u{201d} ({machine})")
     }
 
@@ -389,7 +387,7 @@ impl WorkspaceManager {
                 };
                 seen.insert((machine, *workspace)).then(|| GroupEdit {
                     machine,
-                    label: self.workspace_label(*workspace_id, cx),
+                    label: self.workspace_label(*workspace_id),
                     mutation,
                 })
             })
@@ -417,7 +415,7 @@ impl WorkspaceManager {
             return;
         };
         let machine = self.edit_routes(cx).route(owner);
-        let label = self.workspace_label(workspace_id, cx);
+        let label = self.workspace_label(workspace_id);
         if let Some(mutation) = self.group_mutation(workspace_id, None) {
             self.submit_group_edits(
                 "Couldn\u{2019}t Remove from Group",
@@ -779,21 +777,13 @@ impl WorkspaceManager {
             })
     }
 
-    /// The name this window presents for `machine`: a paired Machine's own, else this
-    /// computer's.
-    fn machine_name(&self, machine: MachineKey, cx: &App) -> SharedString {
+    /// The name this window presents for `machine`: a paired Machine's own, else
+    /// This Mac.
+    fn machine_name(&self, machine: MachineKey) -> SharedString {
         self.binding
             .origin(machine)
             .and_then(super::MachineOrigin::remote_name)
-            .map_or_else(
-                || {
-                    crate::desktop_profile::DesktopPresentation::get(cx)
-                        .wording()
-                        .this_computer
-                        .into()
-                },
-                SharedString::from,
-            )
+            .map_or_else(|| THIS_MAC.into(), SharedString::from)
     }
 
     /// Sends `edit`'s change to every Core this window reaches that holds `group`, checking
@@ -995,7 +985,7 @@ impl WorkspaceManager {
                 Err(reason) => {
                     // Every reservation taken so far drops here, before anything was sent.
                     drop(held);
-                    let detail = format!("{}: {reason}", self.machine_name(machine, cx));
+                    let detail = format!("{}: {reason}", self.machine_name(machine));
                     Self::show_unavailable_with_title(title, &detail, window, cx);
                     return;
                 }

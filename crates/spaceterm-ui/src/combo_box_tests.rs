@@ -14,13 +14,13 @@ use gpui::{
 use crate::{
     AnchoredAlignment, AnchoredPlacement, AnchoredPlacementConfig, ComboBox, ComboBoxAcceptance,
     ComboBoxActivationSource, ComboBoxCloseReason, ComboBoxCommand, ComboBoxCopy, ComboBoxHandle,
-    ComboBoxItem, ComboBoxKeybindingProfile, ComboBoxLifecycleEvent, ComboBoxMetrics,
-    ComboBoxPaint, ComboBoxTheme, CommandPalette, CommandPaletteEvent, CommandPaletteItem,
-    CommandPaletteLifecycleEvent, CommandPaletteMetrics, CommandPalettePaint, CommandPaletteTheme,
-    Menu, MenuEntry, MenuLifecycleEvent, MenuMetrics, MenuPaint, MenuSizes, MenuTheme,
-    ScrollbarTheme, TextInputKeybindingProfile, TextInputMetrics, TextInputPaint, TextInputTheme,
-    TextInputVariants, install_combo_box_keybindings, install_portable_combo_box_keybindings,
-    install_text_input_keybindings, window_combo_box_is_open, window_menu_is_open,
+    ComboBoxItem, ComboBoxLifecycleEvent, ComboBoxMetrics, ComboBoxPaint, ComboBoxTheme,
+    CommandPalette, CommandPaletteEvent, CommandPaletteItem, CommandPaletteLifecycleEvent,
+    CommandPaletteMetrics, CommandPalettePaint, CommandPaletteTheme, Menu, MenuEntry,
+    MenuLifecycleEvent, MenuMetrics, MenuPaint, MenuSizes, MenuTheme, ScrollbarTheme,
+    TextInputMetrics, TextInputPaint, TextInputTheme, TextInputVariants,
+    install_combo_box_keybindings, install_text_input_keybindings, window_combo_box_is_open,
+    window_menu_is_open,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -827,14 +827,8 @@ pub(super) fn install_themes(cx: &mut TestAppContext) {
     cx.update(crate::menu::init);
     cx.update(crate::combo_box::init);
     cx.update(crate::command_palette::init);
-    cx.update(install_portable_combo_box_keybindings);
-    cx.update(|cx| install_text_input_keybindings(cx, TextInputKeybindingProfile::MacOs));
-}
-
-fn install_macos_combo_box_profile(cx: &mut VisualTestContext) {
-    cx.update(|_, cx| {
-        install_combo_box_keybindings(cx, ComboBoxKeybindingProfile::MacOs);
-    });
+    cx.update(install_combo_box_keybindings);
+    cx.update(install_text_input_keybindings);
 }
 
 fn install_modal_test_support(cx: &mut TestAppContext) {
@@ -997,27 +991,6 @@ fn open_by_pointer(cx: &mut VisualTestContext) {
     let trigger = trigger_center(cx);
     cx.simulate_click(trigger, Modifiers::none());
     cx.run_until_parked();
-}
-
-#[gpui::test]
-fn linux_control_click_opens_and_selects_a_combo_box_choice(cx: &mut TestAppContext) {
-    let (_, events, _, cx) = combo_box_window(cx, None, long_items(), false);
-    cx.update(|_, cx| {
-        crate::install_pointer_conventions(cx, crate::PointerConventions::SecondaryButton)
-    });
-    let trigger = trigger_center(cx);
-    cx.simulate_click(trigger, Modifiers::control());
-    cx.run_until_parked();
-    let row = cx
-        .debug_bounds("combo-row-2")
-        .expect("second choice painted");
-    cx.simulate_click(row.center(), Modifiers::control());
-    cx.run_until_parked();
-    assert!(events.borrow().contains(&RecordedEvent::Accepted {
-        item_id: 2,
-        source: ComboBoxActivationSource::Pointer,
-        window_was_open: false,
-    }));
 }
 
 fn focus_trigger(cx: &mut VisualTestContext) {
@@ -1575,7 +1548,6 @@ fn the_trigger_ring_stays_at_rest_through_a_keyboard_opened_popup(cx: &mut TestA
 #[gpui::test]
 fn macos_control_navigation_should_not_open_a_closed_combo_box(cx: &mut TestAppContext) {
     let (_, events, _, cx) = combo_box_window(cx, Some(1), items(), false);
-    install_macos_combo_box_profile(cx);
     focus_trigger(cx);
 
     cx.simulate_keystrokes("ctrl-n ctrl-p");
@@ -1905,7 +1877,6 @@ fn macos_control_navigation_should_wrap_in_both_directions_while_input_is_focuse
     cx: &mut TestAppContext,
 ) {
     let (root, events, _, cx) = combo_box_window(cx, Some(4), items(), false);
-    install_macos_combo_box_profile(cx);
     open_by_pointer(cx);
     events.borrow_mut().clear();
 
@@ -1936,7 +1907,6 @@ fn macos_control_navigation_should_wrap_in_both_directions_while_input_is_focuse
 #[gpui::test]
 fn macos_control_navigation_should_skip_disabled_items(cx: &mut TestAppContext) {
     let (_, events, _, cx) = combo_box_window(cx, Some(1), items(), false);
-    install_macos_combo_box_profile(cx);
     open_by_pointer(cx);
     events.borrow_mut().clear();
 
@@ -1953,7 +1923,6 @@ fn macos_control_navigation_should_skip_disabled_items(cx: &mut TestAppContext) 
 #[gpui::test]
 fn macos_control_navigation_should_leave_an_empty_list_stable(cx: &mut TestAppContext) {
     let (_, empty_events, _, cx) = combo_box_window(cx, None, Vec::new(), false);
-    install_macos_combo_box_profile(cx);
     open_by_pointer(cx);
     empty_events.borrow_mut().clear();
     cx.simulate_keystrokes("ctrl-n ctrl-p enter");
@@ -1969,7 +1938,6 @@ fn macos_control_navigation_should_leave_a_single_item_selected(cx: &mut TestApp
         vec![ComboBoxItem::new(7, "Only Workspace")],
         false,
     );
-    install_macos_combo_box_profile(cx);
     open_by_pointer(cx);
     cx.simulate_keystrokes("ctrl-n ctrl-p enter");
     cx.run_until_parked();
@@ -2784,27 +2752,6 @@ fn rendered_combo_box_placement_should_flip_alignment_at_the_viewport_corner(
 }
 
 #[gpui::test]
-fn rendered_combo_box_stays_inside_the_client_frame_content(cx: &mut TestAppContext) {
-    let (_, cx) = placement_window(
-        cx,
-        point(px(488.0), px(12.0)),
-        AnchoredPlacementConfig::new(AnchoredPlacement::Top, AnchoredAlignment::Start),
-        gpui::size(px(600.0), px(420.0)),
-        items(),
-    );
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
-    cx.update(|window, _| window.set_client_inset(px(24.0)));
-    open_by_pointer(cx);
-    let panel = cx.debug_bounds("combo-box-panel").expect("popup");
-    assert!(panel.left() >= px(36.0));
-    assert!(panel.top() >= px(36.0));
-    assert!(panel.right() <= px(564.0));
-    assert!(panel.bottom() <= px(384.0));
-}
-
-#[gpui::test]
 fn rendered_combo_box_placement_should_keep_logical_start_when_flipped_in_rtl(
     cx: &mut TestAppContext,
 ) {
@@ -2884,7 +2831,6 @@ fn wrapped_control_navigation_should_reveal_the_first_offscreen_result(cx: &mut 
         gpui::size(px(600.0), px(420.0)),
         long_items(),
     );
-    install_macos_combo_box_profile(cx);
     open_by_pointer(cx);
     cx.simulate_keystrokes("up");
     cx.run_until_parked();
@@ -3702,7 +3648,6 @@ fn macos_control_navigation_should_wrap_across_filtered_results_and_commands(
             ComboBoxCommand::new(9, "Remote Workspace").debug_selector("create-remote"),
         ]
     });
-    install_macos_combo_box_profile(cx);
     open_by_pointer(cx);
     cx.simulate_keystrokes("L o c a l space W o r k s p a c e ctrl-p");
     cx.run_until_parked();

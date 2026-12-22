@@ -5951,10 +5951,7 @@ fn ime_owned_escape_should_break_fullscreen_exit_pair(cx: &mut TestAppContext) {
 fn closed_combo_box_control_navigation_bindings_reach_terminal_input(cx: &mut TestAppContext) {
     let (_pane, cx, records) = connected_terminal_pane(cx);
     cx.update(|_, cx| {
-        spaceterm_ui::install_combo_box_keybindings(
-            cx,
-            spaceterm_ui::ComboBoxKeybindingProfile::MacOs,
-        );
+        spaceterm_ui::install_combo_box_keybindings(cx);
     });
     let key_count_before = records
         .commands()
@@ -7483,11 +7480,7 @@ fn terminal_context_menu_without_pointer_does_not_target_the_bottom_left_link(
     let tree = A11yTree::read(cx);
     assert_eq!(tree.with_role("Menu").len(), 1);
     assert_eq!(tree.node("Open Link")["aria"]["disabled"], true);
-    let preview_name = cx.update(|_, cx| {
-        crate::desktop_profile::DesktopPresentation::get(cx)
-            .wording()
-            .file_preview
-    });
+    let preview_name = crate::desktop_profile::FILE_PREVIEW;
     assert_eq!(tree.node(preview_name)["aria"]["disabled"], true);
     cx.simulate_keystrokes("escape");
     A11yTree::read(cx);

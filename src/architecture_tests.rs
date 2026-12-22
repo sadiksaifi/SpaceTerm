@@ -423,19 +423,7 @@ fn native_suite_declaration(line: &str, prefix: &str, suffix: &str, suite: &str)
 }
 
 fn native_verification_dependency(source: &str) -> Option<&'static str> {
-    // These enum values are supplied desktop policy facts, not Adapter selection.
     let source = source
-        .replace("ModalKeybindingProfile::MacOs", "ExplicitModalProfile")
-        .replace("MenuKeybindingProfile::MacOs", "ExplicitMenuProfile")
-        .replace(
-            "CommandPaletteKeybindingProfile::MacOs",
-            "ExplicitCommandPaletteProfile",
-        )
-        .replace(
-            "ComboBoxKeybindingProfile::MacOs",
-            "ExplicitComboBoxProfile",
-        )
-        .replace("TextInputKeybindingProfile::MacOs", "ExplicitTextProfile")
         // Remote server facts and their display names select no client adapter.
         .replace("Platform::MacosArm64", "ExplicitUpdatePlatform")
         .replace("Platform::LinuxX86_64", "ExplicitUpdatePlatform")
@@ -632,13 +620,13 @@ fn workspace_ui_and_failure_presentation_contain_no_host_shortcuts_or_wording() 
         std::fs::read_to_string(root.join("../crates/spaceterm-ui/src/command_palette.rs"))
             .unwrap();
     let production = reusable.split(TEST_MODULE).next().unwrap();
-    let profile_start = production
-        .find("/// A platform-selected complete Command Palette keybinding set")
+    let bindings_start = production
+        .find("pub fn install_command_palette_keybindings")
         .unwrap();
     let portable_start = production.find("pub(crate) fn init").unwrap();
     let portable = format!(
         "{}{}",
-        &production[..profile_start],
+        &production[..bindings_start],
         &production[portable_start..]
     );
     if let Some(forbidden) = workspace_presentation_violation(&portable) {

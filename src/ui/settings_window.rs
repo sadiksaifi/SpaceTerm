@@ -96,7 +96,6 @@ use editor::{SaveStatus, SettingsEditor};
 use keybindings::ShortcutRows;
 pub(crate) use machine_selection::configure_core_context;
 /// The server control window shares the service row's progress and authorization wording.
-pub(crate) use machines::{AuthorizationPrompt, AuthorizedRequest};
 use permission_access::{PermissionAccessChanges, PermissionAccessRows};
 use theme_gallery::ThemeGallery;
 use theme_store::ThemeStore;
@@ -502,14 +501,6 @@ pub(crate) struct SettingsWindow {
     >,
     /// Each paired server's Status, Stop, Restart and Update work, and its last outcome.
     remote_admin: remote_admin::RemoteAdministration,
-    /// How Servers names the server for this account on this computer.
-    this_computer: &'static str,
-    /// This computer inside a sentence, such as "this computer".
-    this_computer_phrase: &'static str,
-    /// The Uninstall SpaceTerm row's description, in this desktop's wording.
-    uninstall_description: &'static str,
-    /// How the person removes SpaceTerm when Uninstall couldn't, in this desktop's wording.
-    uninstall_app_remedy: &'static str,
 }
 
 impl SidebarOwner for SettingsWindow {
@@ -761,11 +752,6 @@ impl SettingsWindow {
         }
         let direct_routes = crate::ui::direct_machines::installed(cx)
             .map(|connections| direct_routes::DirectRouteRows::new(connections, cx));
-        let wording = crate::desktop_profile::DesktopPresentation::get(cx).wording();
-        let this_computer = wording.this_computer;
-        let this_computer_phrase = wording.this_computer_phrase;
-        let uninstall_description = wording.uninstall_description;
-        let uninstall_app_remedy = wording.uninstall_app_remedy;
         let available_sections = SettingsSectionId::ALL
             .into_iter()
             .filter(|section| {
@@ -885,10 +871,6 @@ impl SettingsWindow {
             operation_progress: machine_card::DelayedProgress::default(),
             retained_status: std::collections::BTreeMap::new(),
             remote_admin: remote_admin::RemoteAdministration::default(),
-            this_computer,
-            this_computer_phrase,
-            uninstall_description,
-            uninstall_app_remedy,
         };
         // Servers and Git present the retained selection, which loads after the window opens.
         cx.observe_global::<machine_selection::MachineSelection>(|settings, cx| {
@@ -1299,7 +1281,7 @@ impl SettingsWindow {
             );
         // A failure the person can no longer see goes back to the Workspace Window.
         self.machine_location.release_unless_rendered();
-        ModalLayer::new(super::window_shell::render(content, window, cx)).into_any_element()
+        ModalLayer::new(content).into_any_element()
     }
 }
 
@@ -1308,7 +1290,6 @@ impl SettingsWindow {
     fn render_detail_heading(
         &mut self,
         settings: &SettingsAppearance,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let section = self.active_section;
@@ -1317,17 +1298,7 @@ impl SettingsWindow {
             section,
             SettingsSectionId::Machines | SettingsSectionId::Git
         )
-        .then(|| {
-            let flush = DetailHeading::toolbar_on_gutter(window, cx);
-            self.render_machine_picker(&settings.chrome, flush, cx)
-        });
-        let close_owner = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let handle = window.window_handle();
-            let _ = close_owner.update(cx, |settings, cx| {
-                settings.request_close(CloseIntent::Window(handle), cx)
-            });
-        });
+        .then(|| self.render_machine_picker(&settings.chrome, cx));
         // Content scrolls under a pinned group, not under the heading, so the heading draws no
         // divider then.
         let scrolled = !self.pins_a_group(section)
@@ -1342,32 +1313,18 @@ impl SettingsWindow {
                 &settings.chrome,
             ),
             &self.window_movement,
-            close,
         )
         .scrolled(scrolled);
         match picker {
             Some(toolbar) => heading.toolbar(toolbar),
             None => heading,
         }
-        .render(settings, window, cx)
+        .render(settings)
     }
 
-    /// The heading band without a section: window movement and Window Controls only.
-    fn render_bare_detail_heading(
-        &mut self,
-        settings: &SettingsAppearance,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let close_owner = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let handle = window.window_handle();
-            let _ = close_owner.update(cx, |settings, cx| {
-                settings.request_close(CloseIntent::Window(handle), cx)
-            });
-        });
-        DetailHeading::new("settings", div(), &self.window_movement, close)
-            .render(settings, window, cx)
+    /// The heading band without a section: window movement only.
+    fn render_bare_detail_heading(&self, settings: &SettingsAppearance) -> AnyElement {
+        DetailHeading::new("settings", div(), &self.window_movement).render(settings)
     }
 
     fn render_sidebar(
@@ -1400,15 +1357,7 @@ impl SettingsWindow {
             })
             .collect();
         let movement = self.window_movement.clone();
-        let closing = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let handle = window.window_handle();
-            let _ = closing.update(cx, |settings, cx| {
-                settings.request_close(CloseIntent::Window(handle), cx)
-            });
-        });
         Sidebar::new("settings", entries, &movement)
-            .window_controls(close)
             .header(
                 SearchField::new("settings-search-frame", self.search.clone())
                     .debug_selectors("settings-search-frame", "settings-search-clear"),
@@ -1444,14 +1393,14 @@ impl SettingsWindow {
         };
         let empty = self.rows_for(self.active_section).is_empty();
         // A search that matches nothing names no section: its result is the canvas's only
-        // content, under a heading band that keeps only window movement and Window Controls.
+        // content, under a heading band that keeps only window movement.
         let (heading, bare_heading) = if empty {
             (
                 None,
-                Some(self.render_bare_detail_heading(settings, window, cx)),
+                Some(self.render_bare_detail_heading(settings)),
             )
         } else {
-            (Some(self.render_detail_heading(settings, window, cx)), None)
+            (Some(self.render_detail_heading(settings, cx)), None)
         };
         let revealing = cx.weak_entity();
         div()
@@ -2792,7 +2741,9 @@ impl SettingsWindow {
             SettingsRowId::ImportSettings => Some(
                 "Replace every setting, keyboard shortcut, and installed theme with an exported file.",
             ),
-            SettingsRowId::UninstallSpaceTerm => Some(self.uninstall_description()),
+            SettingsRowId::UninstallSpaceTerm => {
+                Some(crate::desktop_profile::UNINSTALL_DESCRIPTION)
+            }
             SettingsRowId::ResetAllSettings => Some(
                 "Return every setting and keyboard shortcut to its default and remove installed themes.",
             ),

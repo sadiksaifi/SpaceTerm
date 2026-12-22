@@ -113,8 +113,6 @@ pub(crate) mod setup_guide_host;
 #[cfg(feature = "desktop")]
 mod unix_selected_file;
 #[cfg(feature = "desktop")]
-pub(crate) mod window_chrome;
-#[cfg(feature = "desktop")]
 pub(crate) mod window_frame;
 #[cfg(feature = "desktop")]
 pub(crate) mod window_visibility;

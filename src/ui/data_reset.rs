@@ -260,8 +260,7 @@ pub(crate) fn launch_prompt(
     })
 }
 
-/// `prompt` as SpaceTerm's own alert, for a desktop whose toolkit offers no native
-/// application-modal dialog, or for a question asked while a SpaceTerm window is open.
+/// `prompt` as SpaceTerm's own alert, for a question asked while a SpaceTerm window is open.
 pub(crate) fn drawn_alert(prompt: &LaunchPrompt) -> Alert<LaunchChoice> {
     let actions = prompt
         .buttons

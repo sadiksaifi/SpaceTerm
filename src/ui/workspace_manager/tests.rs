@@ -6348,84 +6348,6 @@ fn tab_strip_start_mark_should_stay_visible_beside_the_opaque_top_chrome(cx: &mu
     });
 }
 
-#[gpui::test]
-fn client_window_controls_follow_live_layout_on_both_sides_of_the_sidebar_toggle(
-    cx: &mut TestAppContext,
-) {
-    let (_, _, cx) = workspace_manager(cx);
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
-    for collapsed in [false, true] {
-        if collapsed {
-            click("toggle-sidebar-button", cx);
-        }
-        for style in [
-            spaceterm_ui::DesktopWindowStyle::Adwaita,
-            spaceterm_ui::DesktopWindowStyle::Breeze,
-        ] {
-            cx.update(|window, cx| {
-                cx.set_global(spaceterm_ui::DesktopWindowControls {
-                    style,
-                    ..Default::default()
-                });
-                window.refresh();
-            });
-            let (target, diameter, gap) = match style {
-                spaceterm_ui::DesktopWindowStyle::Adwaita => (34.0, 24.0, 3.0),
-                spaceterm_ui::DesktopWindowStyle::Breeze => (20.0, 18.0, 4.0),
-            };
-            for (left, right) in [
-                ([None; 3], [Some(gpui::WindowButton::Close), None, None]),
-                (
-                    [None; 3],
-                    [
-                        Some(gpui::WindowButton::Minimize),
-                        Some(gpui::WindowButton::Maximize),
-                        Some(gpui::WindowButton::Close),
-                    ],
-                ),
-                (
-                    [
-                        Some(gpui::WindowButton::Close),
-                        Some(gpui::WindowButton::Minimize),
-                        Some(gpui::WindowButton::Maximize),
-                    ],
-                    [None; 3],
-                ),
-            ] {
-                cx.simulate_button_layout(Some(gpui::WindowButtonLayout { left, right }));
-                redraw(cx);
-                let toggle = cx.debug_bounds("toggle-sidebar-button").unwrap();
-                let close = cx.debug_bounds("window-close").unwrap();
-                assert_eq!(close.size.width, px(target));
-                if style == spaceterm_ui::DesktopWindowStyle::Adwaita {
-                    cx.update(|window, _| {
-                    let circle = close.inset(px((target - diameter) / 2.0)).scale(window.scale_factor());
-                    assert!(
-                        window
-                            .painted_quads()
-                            .iter()
-                            .any(|quad| { quad.bounds == circle && !quad.background.is_transparent() }),
-                        "the native 24px circle must retain its full size inside the 34px target"
-                    );
-                });
-                }
-                if left[0].is_some() {
-                    let minimize = cx.debug_bounds("window-minimize").unwrap();
-                    let maximize = cx.debug_bounds("window-maximize").unwrap();
-                    assert!(close.right() < minimize.left());
-                    assert!(minimize.right() < maximize.left());
-                    assert!(maximize.right() < toggle.left());
-                    assert_eq!(minimize.left() - close.right(), px(gap));
-                } else {
-                    assert!(toggle.right() < close.left());
-                }
-            }
-        }
-    }
-}
-
 fn active_terminal_has_input_focus(
     manager: &Entity<WorkspaceManager>,
     cx: &mut VisualTestContext,
@@ -6706,7 +6628,7 @@ fn main_window_reads_in_presented_layout_order(cx: &mut TestAppContext) {
 /// The widest sidebar the window allows, the same limit a drag clamps to.
 fn sidebar_maximum_width(cx: &mut VisualTestContext) -> Pixels {
     cx.update(|window, _| {
-        (spaceterm_ui::content_viewport(window).size.width - px(TERMINAL_CONTENT_MINIMUM_WIDTH))
+        (window.viewport_size().width - px(TERMINAL_CONTENT_MINIMUM_WIDTH))
             .min(px(SIDEBAR_MAXIMUM_WIDTH))
             .max(px(WORKSPACE_SIDEBAR_MINIMUM_WIDTH))
     })
@@ -10960,7 +10882,7 @@ fn the_offline_empty_view_should_name_the_unreachable_machine_and_offer_a_way_ba
     assert_eq!(count, 0);
     assert_eq!(
         empty["aria"]["description"],
-        super::empty::offline_detail("this computer").as_ref()
+        super::empty::offline_detail().as_ref()
     );
     assert!(
         tree.find(super::empty::EMPTY_TITLE).is_none(),
@@ -11029,8 +10951,8 @@ fn a_stopped_core_offers_start_core_on_the_empty_view(cx: &mut TestAppContext) {
     );
 }
 
-/// The empty view offers New Workspace, which opens the Directory Picker on This Mac or This
-/// Computer rather than creating a Workspace at once.
+/// The empty view offers New Workspace, which opens the Directory Picker on This Mac
+/// rather than creating a Workspace at once.
 #[gpui::test]
 fn the_empty_view_should_draw_a_panes_rim_and_offer_new_workspace(cx: &mut TestAppContext) {
     let (harness, cx) = attachment_harness(cx);
@@ -14550,11 +14472,7 @@ mod workspace_repositories {
         right_click(row, cx);
         cx.run_until_parked();
 
-        let machine = cx.update(|_, cx| {
-            crate::desktop_profile::DesktopPresentation::get(cx)
-                .wording()
-                .this_computer
-        });
+        let machine = crate::desktop_profile::THIS_MAC;
         let tree = A11yTree::read(cx);
         for label in ["Rename Group\u{2026}", "Ungroup"] {
             let item = tree.node(label);

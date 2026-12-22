@@ -43,24 +43,12 @@ actions!(
     ]
 );
 
-/// Platform-specific Menu bindings layered over the portable bindings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MenuKeybindingProfile {
-    /// Conventional macOS Control-N and Control-P navigation. Selecting this profile is explicit
-    /// and performs no operating-system detection.
-    MacOs,
-    /// The same Control-N and Control-P navigation on Linux desktops.
-    Linux,
-}
-
-/// Installs the platform-specific bindings for `profile`.
-pub fn install_menu_keybindings(cx: &mut App, profile: MenuKeybindingProfile) {
-    match profile {
-        MenuKeybindingProfile::MacOs | MenuKeybindingProfile::Linux => cx.bind_keys([
-            KeyBinding::new("ctrl-p", MoveUp, Some(KEY_CONTEXT)),
-            KeyBinding::new("ctrl-n", MoveDown, Some(KEY_CONTEXT)),
-        ]),
-    }
+/// Installs the Control-N and Control-P navigation bindings.
+pub fn install_menu_keybindings(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("ctrl-p", MoveUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-n", MoveDown, Some(KEY_CONTEXT)),
+    ]);
 }
 
 pub(crate) fn init(cx: &mut App) {
@@ -1739,11 +1727,10 @@ enum TriggerKind {
 
 impl TriggerKind {
     /// Reports whether a press on this trigger opens or closes its menu.
-    fn toggles_with(self, event: &MouseDownEvent, cx: &App) -> bool {
-        let pointer = crate::PointerConventions::get(cx);
+    fn toggles_with(self, event: &MouseDownEvent) -> bool {
         match self {
-            Self::Context => pointer.secondary(event.button, event.modifiers),
-            Self::Menu | Self::Picker => pointer.primary(event.button, event.modifiers),
+            Self::Context => crate::pointer::is_secondary(event.button, event.modifiers),
+            Self::Menu | Self::Picker => crate::pointer::is_primary(event.button, event.modifiers),
         }
     }
 }
@@ -1926,7 +1913,7 @@ impl<A: Clone + 'static> MenuControl<A> {
                     if !phase.capture()
                         || !hitbox.is_hovered(window)
                         || !enabled
-                        || !trigger_kind.toggles_with(event, cx)
+                        || !trigger_kind.toggles_with(event)
                     {
                         return;
                     }
@@ -3446,8 +3433,7 @@ impl RenderOnce for ComboBoxOwnedMenuOverlay {
 
 fn render_overlay_root(state: Entity<MenuState>, window: &mut Window, cx: &mut App) -> AnyElement {
     let typography = crate::control_typography(cx);
-    let content = crate::content_viewport(window);
-    let viewport = content.size;
+    let viewport = window.viewport_size();
     let hovered_row = state.read(cx).hovered_row;
     let (anchor, entries, active_path, highlighted, style, placement, trigger) = {
         let menu = state.read(cx);
@@ -3477,8 +3463,7 @@ fn render_overlay_root(state: Entity<MenuState>, window: &mut Window, cx: &mut A
         style.metrics.icon_baseline_center,
         window,
     );
-    let local_anchor = Bounds::new(anchor.origin - content.origin, anchor.size);
-    let root_bounds = place_anchored(local_anchor, root_size, viewport, placement);
+    let root_bounds = place_anchored(anchor, root_size, viewport, placement);
     let root_highlighted = highlighted.first().copied().flatten();
     let root_scroll = state.update(cx, |state, _| {
         state.prepare_panel_scroll(0, root_bounds.size, &entries, root_highlighted)
@@ -3534,9 +3519,6 @@ fn render_overlay_root(state: Entity<MenuState>, window: &mut Window, cx: &mut A
         parent_entries = children;
     }
     state.update(cx, |state, _| state.panel_scroll.truncate(panels.len()));
-    for (_, bounds, _, _, _) in &mut panels {
-        bounds.origin += content.origin;
-    }
     let chain_bounds: Vec<_> = panels.iter().map(|(_, bounds, _, _, _)| *bounds).collect();
 
     let outside_state = state.downgrade();
@@ -3553,7 +3535,7 @@ fn render_overlay_root(state: Entity<MenuState>, window: &mut Window, cx: &mut A
                 // The trigger closes the menu itself only for its own gesture. Every other press
                 // on it, such as a primary click in a context menu's content, is outside the menu.
                 let trigger_toggles = trigger.is_some_and(|(bounds, kind)| {
-                    bounds.contains(&event.position) && kind.toggles_with(event, cx)
+                    bounds.contains(&event.position) && kind.toggles_with(event)
                 });
                 if !inside_panel && !trigger_toggles {
                     window.prevent_default();
@@ -6206,20 +6188,20 @@ pub(crate) mod tests {
         let child = cx.debug_bounds("menu-panel-1").expect("child menu");
         assert!(child.top() <= row.bottom() && child.bottom() >= row.top());
         let parent = cx.debug_bounds("menu-panel-0").expect("parent menu");
-        let viewport = cx.update(|window, _| crate::content_viewport(window));
+        let viewport = cx.update(|window, _| window.viewport_size());
         assert!(row.top() >= parent.top() && row.bottom() <= parent.bottom());
         let expected_top = row
             .top()
-            .max(viewport.top() + px(12.0))
-            .min((viewport.bottom() - px(12.0) - child.size.height).max(viewport.top() + px(12.0)));
+            .max(px(12.0))
+            .min((viewport.height - px(12.0) - child.size.height).max(px(12.0)));
         assert_eq!(child.top(), expected_top);
         let gap = px(2.0);
-        let expected_left =
-            if parent.right() + gap + child.size.width <= viewport.right() - px(12.0) {
-                parent.right() + gap
-            } else {
-                parent.left() - gap - child.size.width
-            };
+        let expected_left = if parent.right() + gap + child.size.width <= viewport.width - px(12.0)
+        {
+            parent.right() + gap
+        } else {
+            parent.left() - gap - child.size.width
+        };
         assert_eq!(child.left(), expected_left);
     }
 
@@ -6330,7 +6312,7 @@ pub(crate) mod tests {
     #[gpui::test]
     fn macos_control_navigation_should_move_selection_in_button_menu(cx: &mut TestAppContext) {
         let (_, events, cx) = menu_window(cx);
-        cx.update(|_, cx| install_menu_keybindings(cx, MenuKeybindingProfile::MacOs));
+        cx.update(|_, cx| install_menu_keybindings(cx));
         let trigger = cx.debug_bounds("menu-trigger").expect("menu trigger");
 
         cx.simulate_click(trigger.center(), Modifiers::none());
@@ -7303,7 +7285,7 @@ pub(crate) mod tests {
     fn macos_control_navigation_should_move_selection_in_context_menu(cx: &mut TestAppContext) {
         cx.update(|cx| {
             super::init(cx);
-            install_menu_keybindings(cx, MenuKeybindingProfile::MacOs);
+            install_menu_keybindings(cx);
         });
         cx.set_global(test_theme());
         let events = Rc::new(RefCell::new(Vec::new()));
@@ -7547,31 +7529,5 @@ pub(crate) mod tests {
         cx.simulate_click(target.center(), modifiers);
         cx.run_until_parked();
         assert!(cx.debug_bounds("Inspect").is_some());
-    }
-
-    #[gpui::test]
-    fn linux_control_click_reaches_content_and_secondary_button_still_opens_menu(
-        cx: &mut TestAppContext,
-    ) {
-        cx.update(super::init);
-        cx.set_global(test_theme());
-        cx.update(|cx| {
-            crate::install_pointer_conventions(cx, crate::PointerConventions::SecondaryButton)
-        });
-        let primary_presses = Rc::new(Cell::new(0));
-        let (_, cx) = cx.add_window_view(|_, _| ContextRoot {
-            primary_presses: primary_presses.clone(),
-        });
-        cx.update(|window, _| window.activate_window());
-        cx.run_until_parked();
-        let target = cx.debug_bounds("context-target").expect("target painted");
-        cx.simulate_click(target.center(), Modifiers::control());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("Inspect").is_none());
-        assert_eq!(primary_presses.get(), 1);
-        cx.simulate_mouse_down(target.center(), MouseButton::Right, Modifiers::none());
-        cx.run_until_parked();
-        assert!(cx.debug_bounds("Inspect").is_some());
-        assert_eq!(primary_presses.get(), 1);
     }
 }
