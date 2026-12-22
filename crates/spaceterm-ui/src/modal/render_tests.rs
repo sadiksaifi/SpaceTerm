@@ -292,13 +292,11 @@ fn install_test_catalogs(cx: &mut TestAppContext) {
 struct WindowChromeFixture {
     drag_disabled: bool,
     application_presses: Rc<Cell<usize>>,
-    titlebar_requests: Rc<RefCell<Vec<&'static str>>>,
 }
 
 impl Render for WindowChromeFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let presses = self.application_presses.clone();
-        let requests = self.titlebar_requests.clone();
         let titlebar = crate::WindowDragRegion::new(
             "modal-titlebar",
             "Move window",
@@ -310,14 +308,14 @@ impl Render for WindowChromeFixture {
         )
         .disabled(self.drag_disabled)
         .debug_selector("modal-titlebar")
-        .on_event(move |event, _, _| {
+        .on_event(|event, window, _| {
             match event {
-                crate::WindowDragRegionEvent::MoveRequested { .. } => {
-                    requests.borrow_mut().push("move");
+                crate::WindowDragRegionEvent::InteractionStarted { .. } => {
+                    window.start_window_move();
                     return crate::WindowDragRegionResponse::OperatingSystemWindowMoveStarted;
                 }
                 crate::WindowDragRegionEvent::DoubleActivationRequested => {
-                    requests.borrow_mut().push("double-activation")
+                    window.titlebar_double_click()
                 }
                 _ => {}
             }
@@ -346,11 +344,9 @@ fn modal_window_chrome_preserves_pointer_operations_and_focus(cx: &mut TestAppCo
     install_test_catalogs(cx);
     for family in ["alert", "dialog", "progress"] {
         let presses = Rc::new(Cell::new(0));
-        let requests = Rc::new(RefCell::new(Vec::new()));
         let (root, cx) = cx.add_window_view(|_, _| WindowChromeFixture {
             drag_disabled: false,
             application_presses: presses.clone(),
-            titlebar_requests: requests.clone(),
         });
         cx.run_until_parked();
         cx.update(|window, cx| {
@@ -446,7 +442,7 @@ fn modal_window_chrome_preserves_pointer_operations_and_focus(cx: &mut TestAppCo
         cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::none());
         cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
         assert!(
-            requests.borrow().is_empty(),
+            cx.window_requests().is_empty(),
             "blocked content must not start a window move"
         );
         cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
@@ -472,7 +468,13 @@ fn modal_window_chrome_preserves_pointer_operations_and_focus(cx: &mut TestAppCo
                 modifiers: Modifiers::none(),
             });
         }
-        assert_eq!(*requests.borrow(), ["move", "double-activation"]);
+        assert!(matches!(
+            cx.window_requests()[..],
+            [
+                gpui::TestWindowRequest::StartWindowMove,
+                gpui::TestWindowRequest::TitlebarDoubleClick { .. },
+            ]
+        ));
         assert!(cx.update(|window, _| focused.is_focused(window)));
         assert!(cx.update(|window, cx| crate::window_modal_is_open(window, cx)));
         root.update(cx, |fixture, cx| {
@@ -488,7 +490,7 @@ fn modal_window_chrome_preserves_pointer_operations_and_focus(cx: &mut TestAppCo
         );
         cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
         assert_eq!(
-            requests.borrow().len(),
+            cx.window_requests().len(),
             2,
             "a disabled region must withdraw its pointer route"
         );
@@ -500,11 +502,9 @@ fn modal_window_chrome_preserves_pointer_operations_and_focus(cx: &mut TestAppCo
 fn modal_window_chrome_is_occluded_only_where_the_surface_overlaps(cx: &mut TestAppContext) {
     install_test_catalogs(cx);
     let presses = Rc::new(Cell::new(0));
-    let requests = Rc::new(RefCell::new(Vec::new()));
     let (root, cx) = cx.add_window_view(|_, _| WindowChromeFixture {
         drag_disabled: false,
         application_presses: presses.clone(),
-        titlebar_requests: requests.clone(),
     });
     cx.simulate_resize(size(px(360.), px(200.)));
     let presentation = cx.update(|window, cx| {
@@ -564,7 +564,7 @@ fn modal_window_chrome_is_occluded_only_where_the_surface_overlaps(cx: &mut Test
         });
     }
     assert!(
-        requests.borrow().is_empty(),
+        cx.window_requests().is_empty(),
         "surface presses must never reach the drag tracker"
     );
     assert_eq!(presses.get(), 0);
@@ -576,7 +576,10 @@ fn modal_window_chrome_is_occluded_only_where_the_surface_overlaps(cx: &mut Test
         Modifiers::none(),
     );
     cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
-    assert_eq!(*requests.borrow(), ["move"]);
+    assert_eq!(
+        cx.window_requests(),
+        [gpui::TestWindowRequest::StartWindowMove]
+    );
     assert!(cx.update(|window, _| focused.is_focused(window)));
     assert!(cx.update(|window, cx| crate::window_modal_is_open(window, cx)));
 }

@@ -48,7 +48,7 @@ use crate::domain::{
 };
 use crate::platform::local_filesystem::{LocalFilesystemAuthority, LocalFilesystemError};
 use crate::platform::window_movement::{
-    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform, WindowMoveStart,
+    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform,
 };
 use crate::settings::sidebar::SidebarState;
 use crate::terminal::{
@@ -813,50 +813,30 @@ impl WorkspaceManager {
             WindowDragRegionEvent::InteractionStarted { .. } => {
                 let response = match self
                     .operating_system_window_drag_platform
-                    .interaction_started(window)
+                    .start_window_move(window)
                 {
-                    Ok(WindowMoveStart::Started) => {
-                        WindowDragRegionResponse::OperatingSystemWindowMoveStarted
-                    }
-                    Ok(WindowMoveStart::AwaitMovement) => WindowDragRegionResponse::Continue,
+                    Ok(()) => WindowDragRegionResponse::OperatingSystemWindowMoveStarted,
                     Err(error) => {
-                        Self::report_operating_system_window_drag_error("begin", error);
+                        Self::report_operating_system_window_drag_error(error);
                         WindowDragRegionResponse::Continue
                     }
                 };
                 self.sync_terminal_focus_blocker(window, cx);
                 response
             }
-            WindowDragRegionEvent::MoveRequested { .. } => {
-                match self
-                    .operating_system_window_drag_platform
-                    .start_window_move(window)
-                {
-                    Ok(()) => WindowDragRegionResponse::OperatingSystemWindowMoveStarted,
-                    Err(error) => {
-                        Self::report_operating_system_window_drag_error("start", error);
-                        WindowDragRegionResponse::Continue
-                    }
-                }
-            }
             WindowDragRegionEvent::DoubleActivationRequested => {
                 window.titlebar_double_click();
                 WindowDragRegionResponse::Continue
             }
             WindowDragRegionEvent::InteractionFinished { .. } => {
-                self.operating_system_window_drag_platform
-                    .interaction_finished();
                 self.sync_terminal_focus_blocker(window, cx);
                 WindowDragRegionResponse::Continue
             }
         }
     }
 
-    fn report_operating_system_window_drag_error(
-        operation: &str,
-        error: OperatingSystemWindowDragError,
-    ) {
-        eprintln!("failed to {operation} Operating-System Window drag: {error}");
+    fn report_operating_system_window_drag_error(error: OperatingSystemWindowDragError) {
+        eprintln!("failed to start Operating-System Window drag: {error}");
     }
 
     fn synchronize_tab_manager_layout(

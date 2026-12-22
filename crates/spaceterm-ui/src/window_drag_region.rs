@@ -7,9 +7,6 @@ use gpui::{
     Pixels, Point, RenderOnce, SharedString, Styled as _, Window, canvas, div, px,
 };
 
-const DEFAULT_DRAG_THRESHOLD: f32 = 4.0;
-const MINIMUM_DRAG_THRESHOLD: f32 = 1.0;
-const MAXIMUM_DRAG_THRESHOLD: f32 = 32.0;
 const MAXIMUM_POINTER_INSET: f32 = 4096.0;
 
 /// Stable identity for one primary-pointer interaction owned by a [`WindowDragRegion`].
@@ -85,17 +82,8 @@ impl WindowDragFinishReason {
 pub enum WindowDragRegionEvent {
     /// The region took ownership of a primary-pointer press.
     ///
-    /// The application may hand off native movement here when the host requires the mouse-down
-    /// callback, before the control's movement threshold is crossed.
+    /// The application hands off native movement here, inside the mouse-down callback.
     InteractionStarted {
-        /// Stable identity for this interaction.
-        interaction: WindowDragInteractionId,
-    },
-    /// Movement crossed the configured logical threshold.
-    ///
-    /// This request is emitted exactly once for an owned press. The application decides how to
-    /// adapt it into an Operating-System Window move.
-    MoveRequested {
         /// Stable identity for this interaction.
         interaction: WindowDragInteractionId,
     },
@@ -145,7 +133,6 @@ pub struct WindowDragRegion {
     content: AnyElement,
     status: WindowDragRegionStatus,
     disabled: bool,
-    drag_threshold: Pixels,
     pointer_insets: Edges<Pixels>,
     debug_selector: Option<String>,
     on_event: Option<WindowDragHandler>,
@@ -167,7 +154,6 @@ impl WindowDragRegion {
             content: content.into_any_element(),
             status: WindowDragRegionStatus::new(),
             disabled: false,
-            drag_threshold: px(DEFAULT_DRAG_THRESHOLD),
             pointer_insets: Edges::default(),
             debug_selector: None,
             on_event: None,
@@ -185,15 +171,6 @@ impl WindowDragRegion {
     /// Disabling an active region cancels its owned interaction.
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.disabled = disabled;
-        self
-    }
-
-    /// Sets the logical movement threshold before a move is requested.
-    ///
-    /// Finite values are clamped to the desktop range from one through thirty-two logical pixels.
-    /// Non-finite values use the four-pixel default.
-    pub fn drag_threshold(mut self, threshold: Pixels) -> Self {
-        self.drag_threshold = bounded_drag_threshold(threshold);
         self
     }
 
@@ -236,12 +213,7 @@ impl RenderOnce for WindowDragRegion {
         let enabled = !self.disabled && self.on_event.is_some();
         let state = window.use_keyed_state(self.id.clone(), cx, WindowDragRegionState::new);
         let cancelled = state.update(cx, |state, _| {
-            state.synchronize(
-                enabled,
-                self.drag_threshold,
-                self.status,
-                self.on_event.clone(),
-            )
+            state.synchronize(enabled, self.status, self.on_event.clone())
         });
         schedule_events(self.on_event.clone(), cancelled, window, cx);
 
@@ -295,17 +267,10 @@ impl RenderOnce for WindowDragRegion {
                     if !phase.capture() || !move_state.read(cx).owns_pointer_stream() {
                         return;
                     }
-                    let events = move_state.update(cx, |state, _| {
-                        state.pointer_move(event.position, event.pressed_button)
-                    });
+                    let events =
+                        move_state.update(cx, |state, _| state.pointer_move(event.pressed_button));
                     window.prevent_default();
-                    let response = emit_events(move_handler.clone(), events, window, cx);
-                    if response == WindowDragRegionResponse::OperatingSystemWindowMoveStarted {
-                        let events = move_state.update(cx, |state, _| {
-                            state.finish(WindowDragFinishReason::OperatingSystemWindowMoveStarted)
-                        });
-                        emit_events(move_handler.clone(), events, window, cx);
-                    }
+                    emit_events(move_handler.clone(), events, window, cx);
                     cx.stop_propagation();
                 });
 
@@ -377,15 +342,6 @@ fn bounded_pointer_inset(inset: Pixels) -> Pixels {
     })
 }
 
-fn bounded_drag_threshold(threshold: Pixels) -> Pixels {
-    let value = f32::from(threshold);
-    px(if value.is_finite() {
-        value.clamp(MINIMUM_DRAG_THRESHOLD, MAXIMUM_DRAG_THRESHOLD)
-    } else {
-        DEFAULT_DRAG_THRESHOLD
-    })
-}
-
 fn emit_events(
     handler: Option<WindowDragHandler>,
     events: Vec<WindowDragRegionEvent>,
@@ -398,11 +354,7 @@ fn emit_events(
     let mut move_response = WindowDragRegionResponse::Continue;
     for event in events {
         let response = handler(&event, window, cx);
-        if matches!(
-            event,
-            WindowDragRegionEvent::InteractionStarted { .. }
-                | WindowDragRegionEvent::MoveRequested { .. }
-        ) {
+        if matches!(event, WindowDragRegionEvent::InteractionStarted { .. }) {
             move_response = response;
         }
     }
@@ -424,23 +376,14 @@ fn schedule_events(
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct OwnedPress {
-    interaction: WindowDragInteractionId,
-    origin: Point<Pixels>,
-    current: Point<Pixels>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 enum PointerLifecycle {
     Idle,
-    Pressed(OwnedPress),
-    MoveRequested(OwnedPress),
+    Pressed(WindowDragInteractionId),
     CancelledUntilRelease,
 }
 
 struct WindowDragRegionState {
     enabled: bool,
-    drag_threshold: Pixels,
     status: WindowDragRegionStatus,
     pointer: PointerLifecycle,
     next_interaction_id: u64,
@@ -464,7 +407,6 @@ impl WindowDragRegionState {
         .detach();
         Self {
             enabled: false,
-            drag_threshold: px(DEFAULT_DRAG_THRESHOLD),
             status: WindowDragRegionStatus::new(),
             pointer: PointerLifecycle::Idle,
             next_interaction_id: 1,
@@ -475,17 +417,13 @@ impl WindowDragRegionState {
     fn synchronize(
         &mut self,
         enabled: bool,
-        drag_threshold: Pixels,
         status: WindowDragRegionStatus,
         handler: Option<WindowDragHandler>,
     ) -> Vec<WindowDragRegionEvent> {
         self.handler = handler;
-        self.drag_threshold = bounded_drag_threshold(drag_threshold);
-        if let PointerLifecycle::Pressed(press) | PointerLifecycle::MoveRequested(press) =
-            self.pointer
-        {
-            self.status.finish(press.interaction);
-            status.begin(press.interaction);
+        if let PointerLifecycle::Pressed(interaction) = self.pointer {
+            self.status.finish(interaction);
+            status.begin(interaction);
         }
         self.status = status;
         if self.enabled == enabled {
@@ -519,16 +457,10 @@ impl WindowDragRegionState {
         if !matches!(self.pointer, PointerLifecycle::Idle) {
             return Vec::new();
         }
-        let press = OwnedPress {
-            interaction: self.allocate_interaction(),
-            origin: position,
-            current: position,
-        };
-        self.pointer = PointerLifecycle::Pressed(press);
-        self.status.begin(press.interaction);
-        vec![WindowDragRegionEvent::InteractionStarted {
-            interaction: press.interaction,
-        }]
+        let interaction = self.allocate_interaction();
+        self.pointer = PointerLifecycle::Pressed(interaction);
+        self.status.begin(interaction);
+        vec![WindowDragRegionEvent::InteractionStarted { interaction }]
     }
 
     fn double_activation(&mut self) -> Vec<WindowDragRegionEvent> {
@@ -548,47 +480,15 @@ impl WindowDragRegionState {
         }
     }
 
-    fn pointer_move(
-        &mut self,
-        position: Point<Pixels>,
-        pressed_button: Option<MouseButton>,
-    ) -> Vec<WindowDragRegionEvent> {
+    fn pointer_move(&mut self, pressed_button: Option<MouseButton>) -> Vec<WindowDragRegionEvent> {
+        if pressed_button == Some(MouseButton::Left) {
+            return Vec::new();
+        }
         if matches!(self.pointer, PointerLifecycle::CancelledUntilRelease) {
-            if pressed_button != Some(MouseButton::Left) {
-                self.pointer = PointerLifecycle::Idle;
-            }
+            self.pointer = PointerLifecycle::Idle;
             return Vec::new();
         }
-        if matches!(self.pointer, PointerLifecycle::Idle) {
-            return Vec::new();
-        }
-        if pressed_button != Some(MouseButton::Left) {
-            return self.finish(WindowDragFinishReason::PointerButtonLost);
-        }
-        if !point_is_finite(position) {
-            return Vec::new();
-        }
-
-        match self.pointer {
-            PointerLifecycle::Pressed(mut press) => {
-                press.current = position;
-                if crossed_threshold(press, self.drag_threshold) {
-                    self.pointer = PointerLifecycle::MoveRequested(press);
-                    vec![WindowDragRegionEvent::MoveRequested {
-                        interaction: press.interaction,
-                    }]
-                } else {
-                    self.pointer = PointerLifecycle::Pressed(press);
-                    Vec::new()
-                }
-            }
-            PointerLifecycle::MoveRequested(mut press) => {
-                press.current = position;
-                self.pointer = PointerLifecycle::MoveRequested(press);
-                Vec::new()
-            }
-            PointerLifecycle::Idle | PointerLifecycle::CancelledUntilRelease => Vec::new(),
-        }
+        self.finish(WindowDragFinishReason::PointerButtonLost)
     }
 
     fn pointer_up(&mut self) -> Vec<WindowDragRegionEvent> {
@@ -600,18 +500,17 @@ impl WindowDragRegionState {
     }
 
     fn finish(&mut self, reason: WindowDragFinishReason) -> Vec<WindowDragRegionEvent> {
-        let press = match self.pointer {
-            PointerLifecycle::Pressed(press) | PointerLifecycle::MoveRequested(press) => press,
-            PointerLifecycle::Idle | PointerLifecycle::CancelledUntilRelease => return Vec::new(),
+        let PointerLifecycle::Pressed(interaction) = self.pointer else {
+            return Vec::new();
         };
         self.pointer = if reason.suppresses_pointer_until_release() {
             PointerLifecycle::CancelledUntilRelease
         } else {
             PointerLifecycle::Idle
         };
-        self.status.finish(press.interaction);
+        self.status.finish(interaction);
         vec![WindowDragRegionEvent::InteractionFinished {
-            interaction: press.interaction,
+            interaction,
             reason,
         }]
     }
@@ -619,13 +518,6 @@ impl WindowDragRegionState {
 
 fn point_is_finite(point: Point<Pixels>) -> bool {
     f32::from(point.x).is_finite() && f32::from(point.y).is_finite()
-}
-
-fn crossed_threshold(press: OwnedPress, threshold: Pixels) -> bool {
-    let delta_x = f32::from(press.current.x - press.origin.x);
-    let delta_y = f32::from(press.current.y - press.origin.y);
-    let threshold = f32::from(threshold);
-    delta_x.mul_add(delta_x, delta_y * delta_y) >= threshold * threshold
 }
 
 #[cfg(test)]
@@ -643,7 +535,6 @@ mod tests {
     fn state() -> WindowDragRegionState {
         WindowDragRegionState {
             enabled: true,
-            drag_threshold: px(4.0),
             status: WindowDragRegionStatus::new(),
             pointer: PointerLifecycle::Idle,
             next_interaction_id: 1,
@@ -657,59 +548,17 @@ mod tests {
         let status = state.status.clone();
         state.pointer_down(point(px(10.0), px(10.0)));
         let active = status.active_interaction();
-        state.pointer_move(point(px(20.0), px(10.0)), Some(MouseButton::Left));
+        state.pointer_move(Some(MouseButton::Left));
         state.pointer_up();
 
         assert_eq!((active.is_some(), status.is_active()), (true, false));
     }
 
     #[test]
-    fn movement_below_threshold_should_not_request_a_move() {
-        let mut state = state();
-        state.pointer_down(point(px(10.0), px(10.0)));
-        let events = state.pointer_move(point(px(12.0), px(12.0)), Some(MouseButton::Left));
-
-        assert!(events.is_empty());
-    }
-
-    #[test]
-    fn threshold_crossing_should_request_one_move_for_continued_motion() {
-        let mut state = state();
-        state.pointer_down(point(px(10.0), px(10.0)));
-        let mut events = state.pointer_move(point(px(14.0), px(10.0)), Some(MouseButton::Left));
-        events.extend(state.pointer_move(point(px(30.0), px(10.0)), Some(MouseButton::Left)));
-
-        assert!(matches!(
-            events.as_slice(),
-            [WindowDragRegionEvent::MoveRequested { .. }]
-        ));
-    }
-
-    #[test]
-    fn releases_before_and_after_threshold_should_clear_owned_press() {
-        let mut state = state();
-        state.pointer_down(point(px(10.0), px(10.0)));
-        let before = state.pointer_up();
-        state.pointer_down(point(px(20.0), px(20.0)));
-        state.pointer_move(point(px(30.0), px(20.0)), Some(MouseButton::Left));
-        let after = state.pointer_up();
-        let reasons = before
-            .into_iter()
-            .chain(after)
-            .filter_map(|event| match event {
-                WindowDragRegionEvent::InteractionFinished { reason, .. } => Some(reason),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-
-        assert_eq!(reasons, [WindowDragFinishReason::Completed; 2]);
-    }
-
-    #[test]
     fn lost_primary_button_should_cancel_and_allow_a_clean_later_generation() {
         let mut state = state();
         let first = state.pointer_down(point(px(10.0), px(10.0)))[0];
-        let cancelled = state.pointer_move(point(px(12.0), px(10.0)), None);
+        let cancelled = state.pointer_move(None);
         let second = state.pointer_down(point(px(20.0), px(20.0)))[0];
 
         let interaction = |event| match event {
@@ -727,11 +576,11 @@ mod tests {
     }
 
     #[test]
-    fn cancellation_after_move_request_should_clear_press_and_report_the_exact_reason() {
+    fn cancellation_after_motion_should_clear_press_and_report_the_exact_reason() {
         let mut state = state();
         state.pointer_down(point(px(10.0), px(10.0)));
-        state.pointer_move(point(px(20.0), px(10.0)), Some(MouseButton::Left));
-        assert!(matches!(state.pointer, PointerLifecycle::MoveRequested(_)));
+        state.pointer_move(Some(MouseButton::Left));
+        assert!(matches!(state.pointer, PointerLifecycle::Pressed(_)));
         assert!(state.status.is_active());
         let events = state.finish(WindowDragFinishReason::PointerExited);
 
@@ -771,13 +620,6 @@ mod tests {
                 PointerLifecycle::CancelledUntilRelease,
             )
         );
-    }
-
-    #[test]
-    fn drag_threshold_should_be_bounded_and_reject_non_finite_values() {
-        assert_eq!(bounded_drag_threshold(px(0.0)), px(1.0));
-        assert_eq!(bounded_drag_threshold(px(40.0)), px(32.0));
-        assert_eq!(bounded_drag_threshold(px(f32::NAN)), px(4.0));
     }
 
     #[test]
@@ -1143,7 +985,6 @@ mod tests {
             events.as_slice(),
             [
                 WindowDragRegionEvent::InteractionStarted { .. },
-                WindowDragRegionEvent::MoveRequested { .. },
                 WindowDragRegionEvent::InteractionFinished {
                     reason: WindowDragFinishReason::Completed,
                     ..
@@ -1363,14 +1204,13 @@ mod tests {
             second_events.borrow().as_slice(),
             [
                 WindowDragRegionEvent::InteractionStarted { .. },
-                WindowDragRegionEvent::MoveRequested { .. },
                 WindowDragRegionEvent::InteractionFinished { .. }
             ]
         ));
     }
 
     #[gpui::test]
-    fn double_and_triple_clicks_should_never_request_a_move(cx: &mut TestAppContext) {
+    fn double_and_triple_clicks_should_never_start_a_drag(cx: &mut TestAppContext) {
         let DragWindow { events, cx, .. } = drag_window(cx);
         let position = point(
             region_bounds(cx).right() - px(80.0),

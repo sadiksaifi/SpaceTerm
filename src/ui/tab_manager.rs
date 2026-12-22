@@ -31,7 +31,7 @@ use crate::domain::{
     CloseTabOutcome, PaneId, SplitAxis, TabCollection, TabError, TabId, TabStep, WorkspaceId,
 };
 use crate::platform::window_movement::{
-    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform, WindowMoveStart,
+    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform,
 };
 use crate::terminal::{NativeServiceOrigin, NativeServiceStatus, WorkspaceTerminalSessionFactory};
 use gpui::prelude::*;
@@ -973,50 +973,30 @@ impl TabManager {
             WindowDragRegionEvent::InteractionStarted { .. } => {
                 let response = match self
                     .operating_system_window_drag_platform
-                    .interaction_started(window)
+                    .start_window_move(window)
                 {
-                    Ok(WindowMoveStart::Started) => {
-                        WindowDragRegionResponse::OperatingSystemWindowMoveStarted
-                    }
-                    Ok(WindowMoveStart::AwaitMovement) => WindowDragRegionResponse::Continue,
+                    Ok(()) => WindowDragRegionResponse::OperatingSystemWindowMoveStarted,
                     Err(error) => {
-                        Self::report_operating_system_window_drag_error("begin", error);
+                        Self::report_operating_system_window_drag_error(error);
                         WindowDragRegionResponse::Continue
                     }
                 };
                 self.sync_terminal_focus_blocker(cx);
                 response
             }
-            WindowDragRegionEvent::MoveRequested { .. } => {
-                match self
-                    .operating_system_window_drag_platform
-                    .start_window_move(window)
-                {
-                    Ok(()) => WindowDragRegionResponse::OperatingSystemWindowMoveStarted,
-                    Err(error) => {
-                        Self::report_operating_system_window_drag_error("start", error);
-                        WindowDragRegionResponse::Continue
-                    }
-                }
-            }
             WindowDragRegionEvent::DoubleActivationRequested => {
                 window.titlebar_double_click();
                 WindowDragRegionResponse::Continue
             }
             WindowDragRegionEvent::InteractionFinished { .. } => {
-                self.operating_system_window_drag_platform
-                    .interaction_finished();
                 self.sync_terminal_focus_blocker(cx);
                 WindowDragRegionResponse::Continue
             }
         }
     }
 
-    fn report_operating_system_window_drag_error(
-        operation: &str,
-        error: OperatingSystemWindowDragError,
-    ) {
-        eprintln!("failed to {operation} Operating-System Window drag: {error}");
+    fn report_operating_system_window_drag_error(error: OperatingSystemWindowDragError) {
+        eprintln!("failed to start Operating-System Window drag: {error}");
     }
 
     fn begin_tab_selector(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
@@ -10930,7 +10910,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_chrome_should_forward_threshold_crossing_and_double_activation_to_platform_policy(
+    fn tab_chrome_should_forward_one_press_and_double_activation_to_platform_policy(
         cx: &mut TestAppContext,
     ) {
         let (_manager, platform, cx) = tab_manager_with_operating_system_window_drag_platform(cx);
@@ -10970,14 +10950,26 @@ mod tests {
             click_count: 2,
         });
 
-        assert_eq!(platform.counts(), (1, 1, 1));
+        assert_eq!(platform.move_requests(), 1);
     }
 
     #[gpui::test]
-    fn top_chrome_mouse_down_should_block_until_release_without_changing_focused_pane(
+    fn a_refused_window_move_should_block_until_release_without_changing_focused_pane(
         cx: &mut TestAppContext,
     ) {
-        let (manager, records, cx) = tab_manager(cx);
+        let platform = Rc::new(RecordingOperatingSystemWindowDragPlatform::default());
+        platform.refuse_moves();
+        cx.update(crate::ui::init)
+            .expect("UI initialization should succeed");
+        let records = TestTerminalSessionRecords::default();
+        let (manager, cx) = workspace_window_tabs(
+            records.clone(),
+            crate::ui::WorkspaceManagerAdapters {
+                window_drag: platform,
+                ..crate::ui::workspace_manager::tests::workspace_adapters()
+            },
+            cx,
+        );
         let command_count = records.commands().len();
         let chrome = cx
             .debug_bounds("tab-bar")

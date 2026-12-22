@@ -16,7 +16,7 @@ use spaceterm_ui::{
 };
 
 use crate::platform::window_movement::{
-    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform, WindowMoveStart,
+    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform,
 };
 use crate::ui::appearance::settings::{SettingsAppearance, SettingsSurfaceRole};
 use crate::ui::appearance::{ChromeAppearance, gpui_color};
@@ -293,22 +293,10 @@ impl WindowMovement {
                 if !spaceterm_ui::window_modal_is_open(window, cx) {
                     self.window_focus.focus(window, cx);
                 }
-                match self.platform.interaction_started(window) {
-                    Ok(WindowMoveStart::Started) => {
-                        WindowDragRegionResponse::OperatingSystemWindowMoveStarted
-                    }
-                    Ok(WindowMoveStart::AwaitMovement) => WindowDragRegionResponse::Continue,
-                    Err(error) => {
-                        self.report("begin", error);
-                        WindowDragRegionResponse::Continue
-                    }
-                }
-            }
-            WindowDragRegionEvent::MoveRequested { .. } => {
                 match self.platform.start_window_move(window) {
                     Ok(()) => WindowDragRegionResponse::OperatingSystemWindowMoveStarted,
                     Err(error) => {
-                        self.report("start", error);
+                        self.report(error);
                         WindowDragRegionResponse::Continue
                     }
                 }
@@ -317,18 +305,12 @@ impl WindowMovement {
                 window.titlebar_double_click();
                 WindowDragRegionResponse::Continue
             }
-            WindowDragRegionEvent::InteractionFinished { .. } => {
-                self.platform.interaction_finished();
-                WindowDragRegionResponse::Continue
-            }
+            WindowDragRegionEvent::InteractionFinished { .. } => WindowDragRegionResponse::Continue,
         }
     }
 
-    fn report(&self, operation: &str, error: OperatingSystemWindowDragError) {
-        eprintln!(
-            "failed to {operation} {} Window drag: {error}",
-            self.window_name
-        );
+    fn report(&self, error: OperatingSystemWindowDragError) {
+        eprintln!("failed to start {} Window drag: {error}", self.window_name);
     }
 }
 

@@ -1841,7 +1841,6 @@ fn chrome_mouse_down_handoff_should_restore_terminal_focus_without_a_pointer_rel
     cx: &mut TestAppContext,
 ) {
     let (manager, platform, cx) = workspace_manager_with_operating_system_window_drag_platform(cx);
-    platform.handoff_on_press();
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
 
@@ -1863,8 +1862,8 @@ fn chrome_mouse_down_handoff_should_restore_terminal_focus_without_a_pointer_rel
                     .read(cx)
                     .focused_terminal_has_input_focus(window, cx)
             }),
-            "Terminal Input Focus did not recover after {selector}; native counts: {:?}",
-            platform.counts()
+            "Terminal Input Focus did not recover after {selector}; native move requests: {}",
+            platform.move_requests()
         );
         assert!(cx.update(|window, cx| {
             manager
@@ -1874,11 +1873,11 @@ fn chrome_mouse_down_handoff_should_restore_terminal_focus_without_a_pointer_rel
         }));
     }
 
-    assert_eq!(platform.counts(), (2, 2, 2));
+    assert_eq!(platform.move_requests(), 2);
 }
 
 #[gpui::test]
-fn workspace_chrome_should_forward_threshold_crossing_and_double_activation_to_platform_policy(
+fn workspace_chrome_should_forward_one_press_and_double_activation_to_platform_policy(
     cx: &mut TestAppContext,
 ) {
     let (_manager, platform, cx) = workspace_manager_with_operating_system_window_drag_platform(cx);
@@ -1918,7 +1917,7 @@ fn workspace_chrome_should_forward_threshold_crossing_and_double_activation_to_p
         click_count: 2,
     });
 
-    assert_eq!(platform.counts(), (1, 1, 1));
+    assert_eq!(platform.move_requests(), 1);
     assert_eq!(
         cx.window_requests(),
         vec![gpui::TestWindowRequest::TitlebarDoubleClick {
@@ -1929,8 +1928,18 @@ fn workspace_chrome_should_forward_threshold_crossing_and_double_activation_to_p
 }
 
 #[gpui::test]
-fn workspace_top_chrome_should_restore_after_release_outside_its_hitbox(cx: &mut TestAppContext) {
-    let (manager, records, cx) = workspace_manager(cx);
+fn a_refused_window_move_should_restore_after_release_outside_the_top_chrome(
+    cx: &mut TestAppContext,
+) {
+    let platform = Rc::new(RecordingOperatingSystemWindowDragPlatform::default());
+    platform.refuse_moves();
+    let (manager, records, cx) = workspace_manager_using(
+        WorkspaceManagerAdapters {
+            window_drag: platform,
+            ..workspace_adapters()
+        },
+        cx,
+    );
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     let command_count = records.commands().len();
@@ -3085,9 +3094,9 @@ fn dragging_sidebar_divider_at_top_chrome_edges_should_not_move_window(cx: &mut 
     assert_eq!(
         (
             manager.read_with(cx, |manager, cx| manager.sidebar.read(cx).layout().width),
-            platform.counts(),
+            platform.move_requests(),
         ),
-        (px(WORKSPACE_SIDEBAR_DEFAULT_WIDTH + 80.0), (0, 0, 0),)
+        (px(WORKSPACE_SIDEBAR_DEFAULT_WIDTH + 80.0), 0)
     );
 }
 
@@ -3553,7 +3562,7 @@ fn top_workspace_chooser_should_open_below_its_icon_without_dragging_the_window(
         1
     );
     assert!(cx.update(|window, cx| window_combo_box_is_open(window, cx)));
-    assert_eq!(platform.counts(), (0, 0, 0));
+    assert_eq!(platform.move_requests(), 0);
 }
 
 #[gpui::test]
@@ -3999,7 +4008,7 @@ fn collapsed_workspace_switcher_should_open_from_each_part_without_dragging(
                 .focused_terminal_is_focused(window, cx)
         }));
     }
-    assert_eq!(platform.counts(), (0, 0, 0));
+    assert_eq!(platform.move_requests(), 0);
 }
 
 #[gpui::test]

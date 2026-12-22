@@ -1,6 +1,4 @@
-use super::window_movement::{
-    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform, WindowMoveStart,
-};
+use super::window_movement::{OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform};
 use std::marker::PhantomData;
 use std::rc::Rc;
 
@@ -16,17 +14,9 @@ pub(crate) struct MacosOperatingSystemWindowDragPlatform {
 }
 
 impl OperatingSystemWindowDragPlatform for MacosOperatingSystemWindowDragPlatform {
-    fn interaction_started(
-        &self,
-        window: &Window,
-    ) -> Result<WindowMoveStart, OperatingSystemWindowDragError> {
+    fn start_window_move(&self, window: &Window) -> Result<(), OperatingSystemWindowDragError> {
         // AppKit restores Fill before moving only when handed the original mouse-down in its
         // callback. Waiting for pointer motion can leave the filled frame to snap on release.
-        self.start_window_move(window)?;
-        Ok(WindowMoveStart::Started)
-    }
-
-    fn start_window_move(&self, window: &Window) -> Result<(), OperatingSystemWindowDragError> {
         let event = current_mouse_down_event()?;
         let native_handle = HasWindowHandle::window_handle(window)
             .map_err(|_| OperatingSystemWindowDragError::NativeView)?;
@@ -48,8 +38,6 @@ impl OperatingSystemWindowDragPlatform for MacosOperatingSystemWindowDragPlatfor
         native_window.performWindowDragWithEvent(&event);
         Ok(())
     }
-
-    fn interaction_finished(&self) {}
 }
 
 fn current_mouse_down_event() -> Result<Retained<NSEvent>, OperatingSystemWindowDragError> {

@@ -301,8 +301,8 @@ fn toolbar_keeps_clear_of_the_drag_region_at_every_density(cx: &mut TestAppConte
             );
         });
         assert_eq!(
-            movement.counts(),
-            (0, 0, 0),
+            movement.move_requests(),
+            0,
             "toolbar clicks must not move the window"
         );
     }
@@ -441,7 +441,7 @@ fn clicking_client_close_ends_the_workbench_preview_simulations_and_fixtures(
         }
 
         assert!(!cx.windows().contains(&window.into()));
-        assert_eq!(movement.counts(), (0, 0, 0));
+        assert_eq!(movement.move_requests(), 0);
         cx.update(|cx| {
             let current = appearance_runtime::current(cx);
             assert_eq!(current.chrome.appearance, Appearance::Dark);
