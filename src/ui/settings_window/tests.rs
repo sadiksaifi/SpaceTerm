@@ -15,7 +15,7 @@ use crate::theme_registry::testing::{MemoryTransport, extension_archive};
 use crate::ui::appearance_runtime;
 
 use super::editor::{COMMIT_DELAY, SaveStatus};
-use super::{SettingsRowId, SettingsSectionId, SettingsWindow};
+use super::{PermissionCapabilities, SettingsRowId, SettingsSectionId, SettingsWindow};
 use crate::ui::sidebar_window::SidebarOwner as _;
 
 use crate::settings::storage::testing::MemoryStorage;
@@ -28,7 +28,7 @@ pub(super) fn new_settings(
 ) -> SettingsWindow {
     SettingsWindow::new_with_capabilities(
         Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-        Default::default(),
+        PermissionCapabilities::granted(cx),
         crate::theme_registry::testing::offline(),
         None,
         window,
@@ -100,7 +100,7 @@ fn open_settings_with_drag(
         storage,
         window_drag,
         crate::theme_registry::testing::offline(),
-        None,
+        Arc::new(crate::background_image::testing::store().0),
     )
 }
 
@@ -113,7 +113,7 @@ pub(super) fn open_settings_with_registry(
         MemoryStorage::with_document(&SettingsDocument::default()),
         Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
         ZedThemeRegistry::new(transport),
-        None,
+        Arc::new(crate::background_image::testing::store().0),
     )
 }
 
@@ -122,7 +122,7 @@ fn open_settings_with_capabilities(
     storage: Arc<MemoryStorage>,
     window_drag: Rc<dyn OperatingSystemWindowDragPlatform>,
     registry: ZedThemeRegistry,
-    background_images: Option<Arc<crate::background_image::BackgroundImageStore>>,
+    background_images: Arc<crate::background_image::BackgroundImageStore>,
 ) -> (Entity<SettingsWindow>, Harness, &mut VisualTestContext) {
     let settings = crate::settings::Settings::load(storage.clone());
     let platform = RecordingAppearancePlatform::default();
@@ -130,15 +130,13 @@ fn open_settings_with_capabilities(
     cx.update(|cx| {
         appearance_runtime::install(settings.clone(), Rc::new(platform.clone()), cx)
             .expect("appearance runtime should install");
-        if let Some(store) = background_images {
-            crate::ui::background_image_runtime::install(settings.clone(), store, cx);
-        }
+        crate::ui::background_image_runtime::install(settings.clone(), background_images, cx);
         crate::ui::init(cx).expect("UI initialization should succeed");
     });
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             window_drag,
-            Default::default(),
+            PermissionCapabilities::granted(cx),
             registry,
             // Every section and row presents, so the shared layout checks cover Servers too.
             Some(super::machines::OfferedMachine {
@@ -1040,10 +1038,8 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
             MemoryStorage::with_document(&document),
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
             crate::theme_registry::testing::offline(),
-            Some(store),
+            store,
         );
-        harness.platform.set_native_window_opacity_supported(true);
-        cx.run_until_parked();
 
         // The Dark slot differs only for the theme row.
         let slot_rows = rows
@@ -1855,29 +1851,22 @@ fn line_height_steps_stay_on_the_step_grid(cx: &mut TestAppContext) {
 #[gpui::test]
 fn settings_backdrop_tracks_blur_and_accessibility_live(cx: &mut TestAppContext) {
     let (_window, harness, cx) = open_settings(cx);
-    assert_eq!(harness.platform.backdrop_presence(), vec![false]);
-
-    harness.platform.set_native_window_opacity_supported(true);
-    cx.run_until_parked();
-    assert_eq!(harness.platform.backdrop_presence(), vec![false, true]);
+    assert_eq!(harness.platform.backdrop_presence(), vec![true]);
 
     click("settings-blur", cx);
-    assert_eq!(
-        harness.platform.backdrop_presence(),
-        vec![false, true, false]
-    );
+    assert_eq!(harness.platform.backdrop_presence(), vec![true, false]);
     click("settings-blur", cx);
     harness.platform.set_require_opaque_surfaces(true);
     cx.run_until_parked();
     assert_eq!(
         harness.platform.backdrop_presence(),
-        vec![false, true, false, true, false]
+        vec![true, false, true, false]
     );
     harness.platform.set_require_opaque_surfaces(false);
     cx.run_until_parked();
     assert_eq!(
         harness.platform.backdrop_presence(),
-        vec![false, true, false, true, false, true]
+        vec![true, false, true, false, true]
     );
 }
 
@@ -1887,7 +1876,6 @@ fn backdrop_guidance_only_promises_opacity_for_the_resolved_material_policy(
 ) {
     let (window, harness, cx) = open_settings(cx);
     let retained = document_of(&window, cx).appearance.window;
-    harness.platform.set_native_window_opacity_supported(true);
     harness.platform.set_require_opaque_surfaces(true);
     cx.run_until_parked();
     let (opacity, blur) = window.read_with(cx, |settings, cx| {
@@ -1939,8 +1927,7 @@ fn backdrop_guidance_identifies_full_opacity_without_claiming_a_system_override(
 ) {
     let mut document = SettingsDocument::default();
     document.appearance.window.opacity = 1.0;
-    let (window, harness, cx) = open_settings_with(cx, MemoryStorage::with_document(&document));
-    harness.platform.set_native_window_opacity_supported(true);
+    let (window, _harness, cx) = open_settings_with(cx, MemoryStorage::with_document(&document));
     cx.run_until_parked();
     let (opacity, blur) = window.read_with(cx, |settings, cx| {
         (
@@ -1973,7 +1960,6 @@ fn set_opacity(window: &Entity<SettingsWindow>, opacity: f32, cx: &mut VisualTes
 #[gpui::test]
 fn opacity_stepper_persists_bounds_blur_and_reset(cx: &mut TestAppContext) {
     let (window, harness, cx) = open_settings(cx);
-    harness.platform.set_native_window_opacity_supported(true);
     cx.run_until_parked();
     assert_eq!(document_of(&window, cx).appearance.window.opacity, 0.65);
     let initial_alpha = cx.update(|_, cx| {
@@ -4126,7 +4112,7 @@ fn opening_settings_from_its_own_window_keeps_one_window(cx: &mut TestAppContext
         crate::ui::init(cx).expect("UI initialization should succeed");
         super::configure_window_chrome(
             Rc::new(RecordingMovement),
-            Default::default(),
+            PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             cx,
         );
@@ -4168,7 +4154,7 @@ fn keyboard_shortcuts_opens_settings_at_keybindings_and_moves_an_open_window_the
         crate::ui::init(cx).expect("UI initialization should succeed");
         super::configure_window_chrome(
             Rc::new(RecordingMovement),
-            Default::default(),
+            PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             cx,
         );
@@ -4232,7 +4218,7 @@ fn settings_reopens_where_it_closed_on_the_section_it_showed(cx: &mut TestAppCon
         crate::ui::init(cx).expect("UI initialization should succeed");
         super::configure_window_chrome(
             Rc::new(RecordingMovement),
-            Default::default(),
+            PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             cx,
         );
@@ -4615,7 +4601,7 @@ fn a_search_that_orders_a_group_apart_should_still_show_it_as_one_card(cx: &mut 
     }
 }
 
-fn open_settings_presenting_background_images(
+fn open_settings_with_image_store(
     cx: &mut TestAppContext,
 ) -> (
     Entity<SettingsWindow>,
@@ -4629,26 +4615,14 @@ fn open_settings_presenting_background_images(
         MemoryStorage::with_document(&SettingsDocument::default()),
         Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
         crate::theme_registry::testing::offline(),
-        Some(Arc::clone(&store)),
+        Arc::clone(&store),
     );
     (window, harness, store, cx)
 }
 
-/// A desktop whose windows cannot present a Background Image offers no row to choose one.
 #[gpui::test]
-fn a_desktop_without_background_images_offers_no_row(cx: &mut TestAppContext) {
-    let (window, _harness, cx) = open_settings(cx);
-    assert!(
-        !window
-            .read_with(cx, |window, _| window
-                .rows_for(SettingsSectionId::Interface))
-            .contains(&SettingsRowId::BackgroundImage)
-    );
-}
-
-#[gpui::test]
-fn a_desktop_presenting_background_images_offers_to_choose_one(cx: &mut TestAppContext) {
-    let (window, _harness, _store, cx) = open_settings_presenting_background_images(cx);
+fn the_background_image_row_offers_to_choose_one(cx: &mut TestAppContext) {
+    let (window, _harness, _store, cx) = open_settings_with_image_store(cx);
     assert!(
         window
             .read_with(cx, |window, _| window
@@ -4670,7 +4644,7 @@ fn a_desktop_presenting_background_images_offers_to_choose_one(cx: &mut TestAppC
 /// too.
 #[gpui::test]
 fn a_chosen_image_is_retained_until_the_row_is_reset(cx: &mut TestAppContext) {
-    let (window, harness, store, cx) = open_settings_presenting_background_images(cx);
+    let (window, harness, store, cx) = open_settings_with_image_store(cx);
     let id = store
         .install(crate::background_image::testing::PNG)
         .expect("the fixture image is kept");
@@ -4712,7 +4686,7 @@ fn a_chosen_image_is_retained_until_the_row_is_reset(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn an_unusable_image_is_explained_and_changes_nothing(cx: &mut TestAppContext) {
-    let (window, harness, _store, cx) = open_settings_presenting_background_images(cx);
+    let (window, harness, _store, cx) = open_settings_with_image_store(cx);
     let before = document_of(&window, cx);
 
     cx.update(|native, cx| {
@@ -4744,7 +4718,7 @@ fn an_unusable_image_is_explained_and_changes_nothing(cx: &mut TestAppContext) {
 /// Resetting the row while a choice is still copying an image keeps the image removed.
 #[gpui::test]
 fn a_choice_that_completes_after_a_reset_changes_nothing(cx: &mut TestAppContext) {
-    let (window, harness, store, cx) = open_settings_presenting_background_images(cx);
+    let (window, harness, store, cx) = open_settings_with_image_store(cx);
     let first = store
         .install(crate::background_image::testing::PNG)
         .expect("the fixture image is kept");
@@ -4780,7 +4754,7 @@ fn a_choice_that_completes_after_a_reset_changes_nothing(cx: &mut TestAppContext
 /// Reset All while the first choice is still copying an image keeps the Settings without one.
 #[gpui::test]
 fn a_first_choice_that_completes_after_reset_all_changes_nothing(cx: &mut TestAppContext) {
-    let (window, harness, store, cx) = open_settings_presenting_background_images(cx);
+    let (window, harness, store, cx) = open_settings_with_image_store(cx);
     let id = store
         .install(crate::background_image::testing::PNG)
         .expect("the fixture image is kept");
@@ -4812,7 +4786,7 @@ fn a_first_choice_that_completes_after_reset_all_changes_nothing(cx: &mut TestAp
 /// The draft may name a chosen copy before the Settings do, so the window keeps it meanwhile.
 #[gpui::test]
 fn the_window_keeps_the_copy_its_draft_names(cx: &mut TestAppContext) {
-    let (window, _harness, store, cx) = open_settings_presenting_background_images(cx);
+    let (window, _harness, store, cx) = open_settings_with_image_store(cx);
     let id = store
         .install(crate::background_image::testing::PNG)
         .expect("the fixture image is kept");

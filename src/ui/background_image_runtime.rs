@@ -76,10 +76,9 @@ pub(crate) fn presented(cx: &App) -> Option<LoadedBackgroundImage> {
         .and_then(|runtime| runtime.presented.clone())
 }
 
-/// The store that copies a chosen image, present only where windows can present one.
-pub(crate) fn store(cx: &App) -> Option<Arc<BackgroundImageStore>> {
-    cx.try_global::<BackgroundImageRuntime>()
-        .map(|runtime| Arc::clone(&runtime.store))
+/// The store that copies a chosen image.
+pub(crate) fn store(cx: &App) -> Arc<BackgroundImageStore> {
+    Arc::clone(&cx.global::<BackgroundImageRuntime>().store)
 }
 
 /// Keeps the copy `id` names while the returned lease lives.

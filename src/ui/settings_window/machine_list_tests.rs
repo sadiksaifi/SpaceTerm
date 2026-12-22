@@ -131,7 +131,7 @@ pub(in crate::ui::settings_window) fn open_with_tool<'a>(
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             offered,
             window,
@@ -566,7 +566,7 @@ fn opening_machine_settings_selects_the_named_machine(cx: &mut TestAppContext) {
         crate::ui::direct_machines::install(registry, cx);
         super::super::configure_window_chrome(
             Rc::new(RecordingMovement),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             cx,
         );

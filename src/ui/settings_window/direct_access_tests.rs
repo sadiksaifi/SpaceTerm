@@ -359,7 +359,7 @@ fn open_machines_with<'a>(
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             local,
             window,

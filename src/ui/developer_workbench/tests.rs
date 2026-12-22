@@ -25,7 +25,6 @@ fn install(cx: &mut TestAppContext) -> (Settings, RecordingAppearancePlatform, A
     let settings = Settings::load(storage.clone());
     let platform = RecordingAppearancePlatform::default();
     platform.set_system_appearance(Some(Appearance::Dark));
-    platform.set_native_window_opacity_supported(true);
     cx.update(|cx| {
         appearance_runtime::install(settings.clone(), Rc::new(platform.clone()), cx).unwrap();
         crate::ui::init(cx).unwrap();

@@ -140,7 +140,7 @@ fn control_surfaces_do_not_paint_detached_bottom_hairlines(cx: &mut gpui::TestAp
                         CompositionCapabilities {
                             increase_contrast,
                             show_borders,
-                            ..CompositionCapabilities::new(true, true)
+                            ..CompositionCapabilities::new(true)
                         },
                     ),
                     &AvailableFonts::default(),
@@ -394,7 +394,7 @@ fn prepared_row_state_policy_keeps_disabled_selection_identical_across_activity(
                     SystemAppearance::available(appearance).with_composition(
                         CompositionCapabilities {
                             increase_contrast,
-                            ..CompositionCapabilities::new(true, true)
+                            ..CompositionCapabilities::new(true)
                         },
                     ),
                     &AvailableFonts::default(),
@@ -489,7 +489,7 @@ fn overlay_row_content_stays_readable_across_opacity_in_both_appearances() {
             preferences.window.opacity = opacity;
             let materials = ResolvedWindowComposition::resolve(
                 &preferences.window,
-                crate::appearance::CompositionCapabilities::new(true, true),
+                crate::appearance::CompositionCapabilities::new(true),
                 crate::appearance::ChromeTone::of(reference.background),
             )
             .materials;
@@ -633,7 +633,7 @@ fn built_in_floating_row_states_remain_distinct_translucent_and_readable_at_maxi
                 AppearanceGeneration::INITIAL,
                 &preferences,
                 SystemAppearance::available(appearance)
-                    .with_composition(CompositionCapabilities::new(true, true)),
+                    .with_composition(CompositionCapabilities::new(true)),
                 &AvailableFonts::default(),
             )
             .expect("built-in appearance should resolve");
@@ -911,8 +911,7 @@ const FLOATING_ROLES: [FloatingRole; 6] = [
 
 #[test]
 fn light_selections_and_terminal_share_the_common_surface() {
-    let (resolved, prepared) =
-        resolve_case(Appearance::Light, ChromeDensity::Compact, 1.0, true, true);
+    let (resolved, prepared) = resolve_case(Appearance::Light, ChromeDensity::Compact, 1.0, true);
     let background = Color::rgb(0xe5e5e5);
     assert_eq!(prepared.colors.background, background);
     assert_eq!(prepared.colors.title_bar_background, background);
@@ -1023,13 +1022,7 @@ fn light_selections_and_terminal_share_the_common_surface() {
 #[test]
 fn light_navigation_keeps_quiet_edges_and_uses_the_rim_for_selected_hover() {
     for opacity in [1.0, 0.65, 0.0] {
-        let (_, prepared) = resolve_case(
-            Appearance::Light,
-            ChromeDensity::Compact,
-            opacity,
-            true,
-            true,
-        );
+        let (_, prepared) = resolve_case(Appearance::Light, ChromeDensity::Compact, opacity, true);
         let colors = &prepared.colors;
         for (name, fill, hover, rim, hover_rim) in [
             (
@@ -1077,13 +1070,7 @@ fn light_navigation_keeps_quiet_edges_and_uses_the_rim_for_selected_hover() {
 #[test]
 fn dark_search_fields_separate_from_their_host_without_competing_with_selection() {
     for opacity in [1.0, 0.65] {
-        let (resolved, _) = resolve_case(
-            Appearance::Dark,
-            ChromeDensity::Compact,
-            opacity,
-            true,
-            true,
-        );
+        let (resolved, _) = resolve_case(Appearance::Dark, ChromeDensity::Compact, opacity, true);
         let (active, inactive) = ChromeAppearance::prepare_variants(&resolved.chrome);
         let (settings, _) =
             crate::ui::appearance::settings::prepare_variants(&resolved.chrome, active, inactive);
@@ -1127,13 +1114,8 @@ fn dark_settings_sidebar_separates_from_canvas_without_changing_transmission() {
 
     for opacity in [1.0, 0.65] {
         for blur in [false, true] {
-            let (resolved, _) = resolve_case(
-                Appearance::Dark,
-                ChromeDensity::Compact,
-                opacity,
-                blur,
-                true,
-            );
+            let (resolved, _) =
+                resolve_case(Appearance::Dark, ChromeDensity::Compact, opacity, blur);
             let (active, inactive) = ChromeAppearance::prepare_variants(&resolved.chrome);
             let (active, inactive) = crate::ui::appearance::settings::prepare_variants(
                 &resolved.chrome,
@@ -1200,8 +1182,7 @@ fn settings_surfaces_follow_window_opacity_and_controls_use_their_actual_hosts()
     };
     for appearance in [Appearance::Light, Appearance::Dark] {
         for opacity in [1.0, 0.65, 0.0] {
-            let (resolved, _) =
-                resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+            let (resolved, _) = resolve_case(appearance, ChromeDensity::Compact, opacity, true);
             let (active, inactive) = ChromeAppearance::prepare_variants(&resolved.chrome);
             let (settings, _) = crate::ui::appearance::settings::prepare_variants(
                 &resolved.chrome,
@@ -1252,7 +1233,6 @@ fn settings_surfaces_follow_window_opacity_and_controls_use_their_actual_hosts()
             ChromeDensity::Compact,
             0.0,
             true,
-            true,
             false,
         );
         let (active, inactive) = ChromeAppearance::prepare_variants(&resolved.chrome);
@@ -1268,8 +1248,7 @@ fn settings_surfaces_follow_window_opacity_and_controls_use_their_actual_hosts()
         );
     }
 
-    let (mut resolved, _) =
-        resolve_case(Appearance::Light, ChromeDensity::Compact, 0.65, true, true);
+    let (mut resolved, _) = resolve_case(Appearance::Light, ChromeDensity::Compact, 0.65, true);
     let authored_panel = Color::rgb(0x7a91b3);
     std::sync::Arc::make_mut(&mut resolved.chrome)
         .colors
@@ -1283,13 +1262,7 @@ fn settings_surfaces_follow_window_opacity_and_controls_use_their_actual_hosts()
 #[test]
 fn light_unfocused_navigation_and_segments_keep_translucent_raised_selections() {
     for opacity in [1.0, 0.65, 0.0] {
-        let (_, prepared) = resolve_case(
-            Appearance::Light,
-            ChromeDensity::Compact,
-            opacity,
-            true,
-            true,
-        );
+        let (_, prepared) = resolve_case(Appearance::Light, ChromeDensity::Compact, opacity, true);
         let panel = prepared.unfocused_selection_colors(spaceterm_ui::ControlHost::Panel);
         // An unfocused selection takes the focused fill or the scheme's dimmer authored one,
         // never a darker fill invented to reach a floor the window's material cannot hold.
@@ -1350,7 +1323,7 @@ fn floating_separators_remain_visible_on_both_material_endpoints() {
         for opacity in [1.0, 0.65, 0.0] {
             for increase_contrast in [false, true] {
                 let (mut resolved, _) =
-                    resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+                    resolve_case(appearance, ChromeDensity::Compact, opacity, true);
                 std::sync::Arc::make_mut(&mut resolved.chrome)
                     .composition
                     .capabilities
@@ -1390,13 +1363,8 @@ fn floating_separators_remain_visible_on_both_material_endpoints() {
 #[test]
 fn show_borders_reinforces_dark_floating_surface_edges() {
     for opacity in [1.0, 0.65, 0.0] {
-        let (mut resolved, _) = resolve_case(
-            Appearance::Dark,
-            ChromeDensity::Compact,
-            opacity,
-            true,
-            true,
-        );
+        let (mut resolved, _) =
+            resolve_case(Appearance::Dark, ChromeDensity::Compact, opacity, true);
         std::sync::Arc::make_mut(&mut resolved.chrome)
             .composition
             .capabilities
@@ -1421,7 +1389,7 @@ fn quiet_floating_material_preserves_readability_with_stronger_diffusion() {
         for increase_contrast in [false, true] {
             for opacity in [1.0, 0.65, 0.0] {
                 let (mut resolved, _) =
-                    resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+                    resolve_case(appearance, ChromeDensity::Compact, opacity, true);
                 std::sync::Arc::make_mut(&mut resolved.chrome)
                     .composition
                     .capabilities
@@ -1460,7 +1428,7 @@ fn interactive_floating_roles_share_one_material() {
         for increase_contrast in [false, true] {
             for opacity in [1.0, default_opacity, 0.0] {
                 let (mut resolved, _) =
-                    resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+                    resolve_case(appearance, ChromeDensity::Compact, opacity, true);
                 std::sync::Arc::make_mut(&mut resolved.chrome)
                     .composition
                     .capabilities
@@ -1505,7 +1473,7 @@ fn resting_chrome_separators_meet_final_host_policy() {
         for opacity in [1.0, 0.65, 0.0] {
             for increase_contrast in [false, true] {
                 let (mut resolved, _) =
-                    resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+                    resolve_case(appearance, ChromeDensity::Compact, opacity, true);
                 std::sync::Arc::make_mut(&mut resolved.chrome)
                     .composition
                     .capabilities
@@ -1545,7 +1513,7 @@ fn prepared_unfocused_collection_pairs_reach_every_final_host_floor() {
         for increase_contrast in [false, true] {
             for opacity in [1.0, 0.0] {
                 let (mut resolved, _) =
-                    resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+                    resolve_case(appearance, ChromeDensity::Compact, opacity, true);
                 std::sync::Arc::make_mut(&mut resolved.chrome)
                     .composition
                     .capabilities
@@ -1750,7 +1718,7 @@ fn disabled_segmented_content_remains_readable_on_both_activity_tracks() {
         for increase_contrast in [false, true] {
             for opacity in [1.0, 0.65, 0.0] {
                 let (mut resolved, _) =
-                    resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+                    resolve_case(appearance, ChromeDensity::Compact, opacity, true);
                 std::sync::Arc::make_mut(&mut resolved.chrome)
                     .composition
                     .capabilities
@@ -1848,7 +1816,7 @@ fn disabled_control_paints_share_activity_variants_when_feasible() {
                         SystemAppearance::available(appearance).with_composition(
                             CompositionCapabilities {
                                 increase_contrast,
-                                ..CompositionCapabilities::new(true, true)
+                                ..CompositionCapabilities::new(true)
                             },
                         ),
                         &AvailableFonts::default(),
@@ -2032,7 +2000,7 @@ fn inactive_prepared_control_hosts_suppress_hover_without_clearing_selection() {
                         SystemAppearance::available(appearance).with_composition(
                             CompositionCapabilities {
                                 increase_contrast,
-                                ..CompositionCapabilities::new(true, true)
+                                ..CompositionCapabilities::new(true)
                             },
                         ),
                         &AvailableFonts::default(),
@@ -2127,7 +2095,7 @@ fn increased_contrast_reaches_final_host_floors() {
                     SystemAppearance::available(appearance).with_composition(
                         CompositionCapabilities {
                             increase_contrast: true,
-                            ..CompositionCapabilities::new(true, true)
+                            ..CompositionCapabilities::new(true)
                         },
                     ),
                     &AvailableFonts::default(),
@@ -2181,8 +2149,7 @@ fn increased_contrast_reaches_final_host_floors() {
 
 #[test]
 fn increased_contrast_app_owned_state_pairs_reach_their_final_material_hosts() {
-    let (mut resolved, _) =
-        resolve_case(Appearance::Light, ChromeDensity::Compact, 0.0, true, true);
+    let (mut resolved, _) = resolve_case(Appearance::Light, ChromeDensity::Compact, 0.0, true);
     let chrome = std::sync::Arc::make_mut(&mut resolved.chrome);
     chrome.composition.capabilities.increase_contrast = true;
 
@@ -2375,14 +2342,14 @@ fn accessibility_control_boundaries_reach_final_floating_endpoints() {
                     "Increase Contrast",
                     CompositionCapabilities {
                         increase_contrast: true,
-                        ..CompositionCapabilities::new(true, true)
+                        ..CompositionCapabilities::new(true)
                     },
                 ),
                 (
                     "Show Borders",
                     CompositionCapabilities {
                         show_borders: true,
-                        ..CompositionCapabilities::new(true, true)
+                        ..CompositionCapabilities::new(true)
                     },
                 ),
             ] {
@@ -2535,9 +2502,8 @@ fn resolve_case(
     density: ChromeDensity,
     opacity: f32,
     blur: bool,
-    supported: bool,
 ) -> (ResolvedAppearance, ChromeAppearance) {
-    resolve_case_with_opacity_accessibility(appearance, density, opacity, blur, supported, true)
+    resolve_case_with_opacity_accessibility(appearance, density, opacity, blur, true)
 }
 
 fn resolve_case_with_opacity_accessibility(
@@ -2545,7 +2511,6 @@ fn resolve_case_with_opacity_accessibility(
     density: ChromeDensity,
     opacity: f32,
     blur: bool,
-    supported: bool,
     allows_reduced_opacity: bool,
 ) -> (ResolvedAppearance, ChromeAppearance) {
     let mut preferences = AppearancePreferences {
@@ -2563,7 +2528,7 @@ fn resolve_case_with_opacity_accessibility(
             AppearanceGeneration::INITIAL,
             &preferences,
             SystemAppearance::available(appearance).with_composition(
-                crate::appearance::CompositionCapabilities::new(supported, allows_reduced_opacity),
+                crate::appearance::CompositionCapabilities::new(allows_reduced_opacity),
             ),
             &AvailableFonts::default(),
         )
@@ -2574,7 +2539,7 @@ fn resolve_case_with_opacity_accessibility(
 
 #[test]
 fn non_floating_material_controls_meet_content_floors_on_their_known_hosts() {
-    let (_, prepared) = resolve_case(Appearance::Light, ChromeDensity::Compact, 0.0, true, true);
+    let (_, prepared) = resolve_case(Appearance::Light, ChromeDensity::Compact, 0.0, true);
 
     for (host_name, host, paint, segmented) in [
         (
@@ -2914,7 +2879,7 @@ fn non_floating_material_controls_meet_content_floors_on_their_known_hosts() {
 
 #[test]
 fn non_floating_control_hosts_match_the_painted_surface_stack() {
-    let (_, prepared) = resolve_case(Appearance::Light, ChromeDensity::Compact, 0.0, true, true);
+    let (_, prepared) = resolve_case(Appearance::Light, ChromeDensity::Compact, 0.0, true);
     let sheet = prepared
         .surface(
             crate::appearance::SurfaceRole::Sheet,
@@ -2961,135 +2926,77 @@ fn non_floating_control_hosts_match_the_painted_surface_stack() {
     );
 }
 
-/// Without native window support the retained choices cannot take effect, so floating surfaces
-/// stay translucent at the defaults the Settings rows then show.
-#[test]
-fn native_window_support_does_not_disable_floating_translucency() {
-    let defaults = AppearancePreferences::default().window;
-    for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, supported) = resolve_case(
-            appearance,
-            ChromeDensity::Compact,
-            defaults.opacity,
-            defaults.blur,
-            true,
-        );
-        let (_, unsupported) = resolve_case(
-            appearance,
-            ChromeDensity::Compact,
-            defaults.opacity,
-            defaults.blur,
-            false,
-        );
-
-        for role in FLOATING_ROLES {
-            let supported_shell = supported.floating_surfaces().shell(role);
-            let unsupported_shell = unsupported.floating_surfaces().shell(role);
-            let expected = supported_shell.material();
-            assert!(
-                expected.a < 1.0,
-                "{appearance:?} {role:?} fixture must exercise translucency"
-            );
-            assert_eq!(unsupported_shell.material(), expected);
-            assert_eq!(
-                unsupported_shell.backdrop_tone(),
-                supported_shell.backdrop_tone()
-            );
-            assert!(
-                supported_shell.backdrop_alpha_limit() < 1.0,
-                "{appearance:?} {role:?} must reveal the effective native backing"
-            );
-            assert_eq!(
-                unsupported_shell.backdrop_alpha_limit(),
-                1.0,
-                "{appearance:?} {role:?} must retain content when no native backing is available"
-            );
-        }
-    }
-}
-
 #[test]
 fn floating_material_tracks_opacity_and_blur_only_changes_filter() {
     let default_opacity = AppearancePreferences::default().window.opacity;
     for appearance in [Appearance::Light, Appearance::Dark] {
         for density in [ChromeDensity::Compact, ChromeDensity::Comfortable] {
-            let (opaque, opaque_prepared) = resolve_case(appearance, density, 1.0, false, true);
+            let (opaque, opaque_prepared) = resolve_case(appearance, density, 1.0, false);
             for opacity in [1.0, default_opacity, 0.0] {
-                for supported in [false, true] {
-                    let (plain, plain_prepared) =
-                        resolve_case(appearance, density, opacity, false, supported);
-                    for blur in [false, true] {
-                        let (resolved, prepared) =
-                            resolve_case(appearance, density, opacity, blur, supported);
-                        assert_eq!(resolved.terminal, opaque.terminal);
-                        assert_eq!(resolved.chrome.colors, opaque.chrome.colors);
-                        assert_eq!(prepared.colors.text, opaque_prepared.colors.text);
-                        assert_eq!(prepared.colors.icon, opaque_prepared.colors.icon);
+                let (plain, plain_prepared) = resolve_case(appearance, density, opacity, false);
+                for blur in [false, true] {
+                    let (resolved, prepared) = resolve_case(appearance, density, opacity, blur);
+                    assert_eq!(resolved.terminal, opaque.terminal);
+                    assert_eq!(resolved.chrome.colors, opaque.chrome.colors);
+                    assert_eq!(prepared.colors.text, opaque_prepared.colors.text);
+                    assert_eq!(prepared.colors.icon, opaque_prepared.colors.icon);
+                    assert_eq!(
+                        resolved.chrome.composition.materials,
+                        plain.chrome.composition.materials
+                    );
+                    let requested = if blur {
+                        WindowBackgroundAppearance::Blurred
+                    } else {
+                        WindowBackgroundAppearance::Transparent
+                    };
+                    assert_eq!(resolved.chrome.composition.requested, requested);
+                    for role in FLOATING_ROLES {
+                        let shell = prepared.floating_surfaces().shell(role);
+                        let plain_shell = plain_prepared.floating_surfaces().shell(role);
+                        assert_eq!(shell.material(), plain_shell.material());
+                        assert_eq!(shell.backdrop_tone(), plain_shell.backdrop_tone());
                         assert_eq!(
-                            resolved.chrome.composition.materials,
-                            plain.chrome.composition.materials
+                            shell.backdrop_alpha_limit(),
+                            plain_shell.backdrop_alpha_limit(),
+                            "Blur must not control native-backing transmission"
                         );
-                        let requested = if blur {
-                            WindowBackgroundAppearance::Blurred
-                        } else {
-                            WindowBackgroundAppearance::Transparent
-                        };
-                        assert_eq!(resolved.chrome.composition.requested, requested);
+                        assert_eq!(
+                            shell.backdrop_alpha_limit() < 1.0,
+                            opacity < 1.0,
+                            "only effective native glass can admit the window backing"
+                        );
+                        let surfaces = prepared.floating_surfaces();
+                        assert_eq!(
+                            surfaces != surfaces.backdrop_blur(gpui::px(0.0)),
+                            blur && opacity < 1.0
+                        );
+                    }
+                    if opacity == 1.0 {
+                        assert_eq!(
+                            resolved.chrome.composition.effective,
+                            WindowBackgroundAppearance::Opaque
+                        );
                         for role in FLOATING_ROLES {
-                            let shell = prepared.floating_surfaces().shell(role);
-                            let plain_shell = plain_prepared.floating_surfaces().shell(role);
-                            assert_eq!(shell.material(), plain_shell.material());
-                            assert_eq!(shell.backdrop_tone(), plain_shell.backdrop_tone());
                             assert_eq!(
-                                shell.backdrop_alpha_limit(),
-                                plain_shell.backdrop_alpha_limit(),
-                                "Blur must not control native-backing transmission"
+                                prepared.floating_surfaces().shell(role).material().a,
+                                1.0,
+                                "{role:?} must honor the opaque fallback"
                             );
                             assert_eq!(
-                                shell.backdrop_alpha_limit() < 1.0,
-                                supported && opacity < 1.0,
-                                "only effective native glass can admit the window backing"
+                                prepared.floating_surfaces().shell(role).backdrop_tone().a,
+                                0.0,
+                                "{role:?} must not filter an opaque fallback"
                             );
-                            let surfaces = prepared.floating_surfaces();
                             assert_eq!(
-                                surfaces != surfaces.backdrop_blur(gpui::px(0.0)),
-                                blur && opacity < 1.0
+                                prepared
+                                    .floating_surfaces()
+                                    .shell(role)
+                                    .backdrop_alpha_limit(),
+                                1.0
                             );
                         }
-                        if opacity == 1.0 {
-                            assert_eq!(
-                                resolved.chrome.composition.effective,
-                                WindowBackgroundAppearance::Opaque
-                            );
-                            for role in FLOATING_ROLES {
-                                assert_eq!(
-                                    prepared.floating_surfaces().shell(role).material().a,
-                                    1.0,
-                                    "{role:?} must honor the opaque fallback"
-                                );
-                                assert_eq!(
-                                    prepared.floating_surfaces().shell(role).backdrop_tone().a,
-                                    0.0,
-                                    "{role:?} must not filter an opaque fallback"
-                                );
-                                assert_eq!(
-                                    prepared
-                                        .floating_surfaces()
-                                        .shell(role)
-                                        .backdrop_alpha_limit(),
-                                    1.0
-                                );
-                            }
-                        } else if supported {
-                            assert_eq!(resolved.chrome.composition.effective, requested);
-                        } else {
-                            assert_eq!(
-                                resolved.chrome.composition.effective,
-                                WindowBackgroundAppearance::Opaque
-                            );
-                            assert!(resolved.chrome.composition.materials.is_opaque());
-                            assert!(!resolved.chrome.composition.floating_materials.is_opaque());
-                        }
+                    } else {
+                        assert_eq!(resolved.chrome.composition.effective, requested);
                     }
                 }
             }
@@ -3100,7 +3007,7 @@ fn floating_material_tracks_opacity_and_blur_only_changes_filter() {
 #[test]
 fn minimum_floating_opacity_does_not_rebuild_an_opaque_slab_when_nested() {
     for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true, true);
+        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true);
         for role in FLOATING_ROLES {
             let material = Color::rgba(u32::from(
                 prepared.floating_surfaces().shell(role).material(),
@@ -3120,8 +3027,8 @@ fn minimum_floating_opacity_does_not_rebuild_an_opaque_slab_when_nested() {
 #[test]
 fn floating_decoration_edges_transmit_glass_without_weakening_opaque_or_accessible_presentation() {
     for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, translucent) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true, true);
-        let (_, opaque) = resolve_case(appearance, ChromeDensity::Compact, 1.0, true, true);
+        let (_, translucent) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true);
+        let (_, opaque) = resolve_case(appearance, ChromeDensity::Compact, 1.0, true);
 
         let mut preferences = AppearancePreferences {
             mode: match appearance {
@@ -3138,7 +3045,7 @@ fn floating_decoration_edges_transmit_glass_without_weakening_opaque_or_accessib
                 AppearanceGeneration::INITIAL,
                 &preferences,
                 SystemAppearance::available(appearance)
-                    .with_composition(CompositionCapabilities::new(true, false)),
+                    .with_composition(CompositionCapabilities::new(false)),
                 &AvailableFonts::default(),
             )
             .expect("valid accessibility surface case should resolve");
@@ -3199,7 +3106,7 @@ fn floating_decoration_edges_transmit_glass_without_weakening_opaque_or_accessib
 #[test]
 fn floating_control_states_transmit_their_host_until_the_opaque_override() {
     for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, translucent) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true, true);
+        let (_, translucent) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true);
         let paint = &translucent.floating_control_colors;
         for (state, color) in [
             ("button", paint.element_background),
@@ -3243,7 +3150,7 @@ fn floating_control_states_transmit_their_host_until_the_opaque_override() {
         assert_ne!(paint.element_background, paint.element_hover);
         assert_ne!(paint.element_hover, paint.element_active);
 
-        let (_, opaque) = resolve_case(appearance, ChromeDensity::Compact, 1.0, true, true);
+        let (_, opaque) = resolve_case(appearance, ChromeDensity::Compact, 1.0, true);
         for paint in [
             opaque.floating_control_colors.element_hover,
             opaque.floating_control_colors.ghost_element_hover,
@@ -3257,7 +3164,7 @@ fn floating_control_states_transmit_their_host_until_the_opaque_override() {
 #[test]
 fn built_in_control_backgrounds_transmit_at_the_default_opacity() {
     for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.65, true, true);
+        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.65, true);
         for (host, colors) in [
             ("Window", &prepared.control_colors),
             ("TitleBar", &prepared.title_bar_controls.colors),
@@ -3284,8 +3191,7 @@ fn built_in_control_backgrounds_transmit_at_the_default_opacity() {
 
 #[test]
 fn dark_floating_ordinary_controls_share_one_readable_ordered_alpha() {
-    let (resolved, prepared) =
-        resolve_case(Appearance::Dark, ChromeDensity::Compact, 0.0, true, true);
+    let (resolved, prepared) = resolve_case(Appearance::Dark, ChromeDensity::Compact, 0.0, true);
     assert_eq!(
         (
             resolved.chrome.colors.element_background,
@@ -3356,7 +3262,7 @@ fn built_in_floating_ghost_states_transmit_without_weakening_order_or_content() 
     for appearance in [Appearance::Light, Appearance::Dark] {
         for opacity in [0.65, 0.3, 0.0] {
             let (resolved, prepared) =
-                resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+                resolve_case(appearance, ChromeDensity::Compact, opacity, true);
             let colors = &prepared.floating_control_colors;
             assert!(
                 !prepared
@@ -3423,7 +3329,7 @@ fn built_in_floating_ghost_states_transmit_without_weakening_order_or_content() 
     }
     {
         let (resolved, prepared) =
-            resolve_case(Appearance::Dark, ChromeDensity::Compact, 0.0, true, true);
+            resolve_case(Appearance::Dark, ChromeDensity::Compact, 0.0, true);
         let paint = &prepared.floating_control_colors;
         assert_eq!(paint.ghost_element_background.a, 0);
         let rest = prepared.floating_colors.elevated_surface_background;
@@ -3477,7 +3383,7 @@ fn builtin_ghost_seeds_clear_the_authored_separation_floor() {
             Color::rgb(0xc4c4c4),
         ),
     ] {
-        let (resolved, _) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true, true);
+        let (resolved, _) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true);
         let colors = &resolved.chrome.colors;
         assert_eq!(colors.background, root);
         assert_eq!(colors.ghost_element_hover, hover);
@@ -3490,7 +3396,7 @@ fn builtin_ghost_seeds_clear_the_authored_separation_floor() {
 #[test]
 fn panel_and_card_controls_compile_against_their_immediate_hosts() {
     for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, translucent) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true, true);
+        let (_, translucent) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true);
         for (name, host, expected_background) in [
             (
                 "Panel",
@@ -3522,7 +3428,7 @@ fn panel_and_card_controls_compile_against_their_immediate_hosts() {
             assert_ne!(host.colors.element_hover, host.colors.element_active);
         }
 
-        let (_, opaque) = resolve_case(appearance, ChromeDensity::Compact, 1.0, true, true);
+        let (_, opaque) = resolve_case(appearance, ChromeDensity::Compact, 1.0, true);
         for host in [&opaque.panel_controls, &opaque.card_controls] {
             assert_eq!(host.colors.background, host.reference.background);
             for (state, actual, expected) in [
@@ -3606,7 +3512,7 @@ fn panel_and_card_controls_compile_against_their_immediate_hosts() {
 
 #[test]
 fn segmented_options_preserve_their_authored_step_against_each_actual_track() {
-    let (resolved, _) = resolve_case(Appearance::Dark, ChromeDensity::Compact, 1.0, true, true);
+    let (resolved, _) = resolve_case(Appearance::Dark, ChromeDensity::Compact, 1.0, true);
     let authored = resolved.chrome.colors.clone();
 
     let prepared = ChromeAppearance::prepare(&resolved.chrome);
@@ -3669,13 +3575,7 @@ fn segmented_options_preserve_their_authored_step_against_each_actual_track() {
 #[test]
 fn selected_segments_draw_no_rim_at_reduced_opacity() {
     for opacity in [1.0, 0.65, 0.0] {
-        let (resolved, _) = resolve_case(
-            Appearance::Dark,
-            ChromeDensity::Compact,
-            opacity,
-            true,
-            true,
-        );
+        let (resolved, _) = resolve_case(Appearance::Dark, ChromeDensity::Compact, opacity, true);
         let (active, inactive) = ChromeAppearance::prepare_variants(&resolved.chrome);
         for prepared in [&active, &inactive] {
             for (host, colors) in [
@@ -3757,8 +3657,7 @@ fn disabled_selected_segments_stay_apart_from_their_neighbours() {
     let mut failures = Vec::new();
     for appearance in [Appearance::Light, Appearance::Dark] {
         for opacity in [1.0, 0.65, 0.0] {
-            let (resolved, _) =
-                resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+            let (resolved, _) = resolve_case(appearance, ChromeDensity::Compact, opacity, true);
             let (active, inactive) = ChromeAppearance::prepare_variants(&resolved.chrome);
             for prepared in [&active, &inactive] {
                 for (host_name, colors, hosts) in segmented_hosts(prepared) {
@@ -3840,8 +3739,7 @@ fn segment_dividers_read_against_every_resolved_track(cx: &mut gpui::TestAppCont
     }
     for appearance in [Appearance::Light, Appearance::Dark] {
         for opacity in [1.0, 0.65, 0.0] {
-            let (_, prepared) =
-                resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+            let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, opacity, true);
             for (host_name, colors, hosts) in segmented_hosts(&prepared) {
                 cx.set_global(super::segmented_control::prepared(
                     colors,
@@ -3881,7 +3779,7 @@ fn segment_dividers_read_against_every_resolved_track(cx: &mut gpui::TestAppCont
 #[test]
 fn floating_control_content_remains_readable_on_material_state_fills() {
     for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true, true);
+        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true);
         let colors = &prepared.floating_control_colors;
         let shell = prepared.floating_surfaces().shell(FloatingRole::Popover);
         let text_states = [
@@ -4084,8 +3982,7 @@ fn floating_control_content_remains_readable_on_material_state_fills() {
 fn unfocused_popup_selection_keeps_transmitting_the_material() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         for opacity in [0.65, 0.0] {
-            let (_, prepared) =
-                resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+            let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, opacity, true);
             let mut popup = prepared.floating_colors.clone();
             popup.elevated_surface_background =
                 prepared.floating_surface(prepared.floating_colors.elevated_surface_background);
@@ -4191,7 +4088,7 @@ fn installed_floating_catalog_uses_the_material_control_presentation(
         });
     }
     cx.update(crate::ui::initialize_controls).unwrap();
-    let (_, prepared) = resolve_case(Appearance::Dark, ChromeDensity::Compact, 0.0, true, true);
+    let (_, prepared) = resolve_case(Appearance::Dark, ChromeDensity::Compact, 0.0, true);
     cx.update(|cx| super::replace_uniform_control_catalog(cx, &prepared).unwrap());
     for (host, colors) in [
         (ControlHost::TitleBar, &prepared.title_bar_controls.colors),
@@ -4300,8 +4197,7 @@ fn floating_wash_eases_from_opaque_to_thin_without_an_opacity_step() {
     for appearance in [Appearance::Light, Appearance::Dark] {
         let mut previous = 255_u8;
         for opacity in [1.0, 1.0 - 1.0 / 255.0, 0.97, 0.94, 0.88, 0.65, 0.0] {
-            let (_, prepared) =
-                resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+            let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, opacity, true);
             let alpha = Color::rgba(u32::from(
                 prepared
                     .floating_surfaces()
@@ -4333,7 +4229,7 @@ fn floating_wash_eases_from_opaque_to_thin_without_an_opacity_step() {
 #[test]
 fn floating_text_stays_readable_over_extreme_content_at_minimum_opacity() {
     for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true, true);
+        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true);
         let host = &prepared.floating_colors;
         for role in FLOATING_ROLES {
             let shell = prepared.floating_surfaces().shell(role);
@@ -4371,7 +4267,7 @@ fn floating_text_stays_readable_over_extreme_content_at_minimum_opacity() {
 #[test]
 fn floating_disabled_content_stays_perceptible_without_matching_enabled_text() {
     for appearance in [Appearance::Light, Appearance::Dark] {
-        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true, true);
+        let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, 0.0, true);
         let shell = prepared.floating_surfaces().shell(FloatingRole::Popover);
         for disabled in [
             prepared.floating_colors.text_disabled,
@@ -4395,7 +4291,7 @@ fn builtin_disabled_controls_never_report_an_unmet_absolute_floor() {
         for increase_contrast in [false, true] {
             for opacity in [1.0, 0.65, 0.0] {
                 let (mut resolved, _) =
-                    resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+                    resolve_case(appearance, ChromeDensity::Compact, opacity, true);
                 std::sync::Arc::make_mut(&mut resolved.chrome)
                     .composition
                     .capabilities
@@ -4504,8 +4400,7 @@ fn floating_row_content_is_readable_on_idle_hovered_and_selected_backgrounds() {
 
     for appearance in [Appearance::Light, Appearance::Dark] {
         for opacity in [1.0, 0.85, 0.65, 0.3, 0.0] {
-            let (_, prepared) =
-                resolve_case(appearance, ChromeDensity::Compact, opacity, true, true);
+            let (_, prepared) = resolve_case(appearance, ChromeDensity::Compact, opacity, true);
             let reference = prepared.floating_colors.clone();
             let shell = prepared.floating_surfaces().shell(FloatingRole::Popover);
             let material =
@@ -4580,7 +4475,7 @@ fn floating_row_content_is_readable_on_idle_hovered_and_selected_backgrounds() {
 
 #[test]
 fn floating_standard_and_bare_inputs_resolve_against_their_actual_backgrounds() {
-    let (resolved, _) = resolve_case(Appearance::Dark, ChromeDensity::Compact, 0.0, true, true);
+    let (resolved, _) = resolve_case(Appearance::Dark, ChromeDensity::Compact, 0.0, true);
     let prepared = ChromeAppearance::prepare(&resolved.chrome);
     let bare = &prepared.floating_colors;
     let field_reference = &prepared.floating_field_reference;
@@ -4669,7 +4564,7 @@ fn an_inactive_window_should_keep_its_captions_subdued() {
                     ..AppearancePreferences::default()
                 },
                 SystemAppearance::available(appearance)
-                    .with_composition(CompositionCapabilities::new(true, true)),
+                    .with_composition(CompositionCapabilities::new(true)),
                 &AvailableFonts::default(),
             )
             .unwrap();

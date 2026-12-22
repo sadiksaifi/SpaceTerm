@@ -1098,7 +1098,7 @@ fn open_launching(
         .as_ref()
         .and_then(|view| view.placement.as_ref())
         .map(|placement| placement.apply(&mut options, cx));
-    let services = host.services.clone();
+    let services = Rc::clone(&host.services);
     let build = move |window: &mut Window, cx: &mut App| {
         if let Some(placement) = placement {
             placement.finish(window);
@@ -1137,16 +1137,14 @@ fn open_launching(
                 .update(cx, |manager, cx| manager.should_close_window(window, cx))
                 .unwrap_or(true)
         });
-        if let Some(services) = &services
-            && let Err(error) = services.install(
-                window,
-                Rc::new(WorkspaceServicesEndpoint {
-                    app: cx.to_async(),
-                    window: window.window_handle(),
-                    owner: workspace_manager.downgrade(),
-                }),
-            )
-        {
+        if let Err(error) = services.install(
+            window,
+            Rc::new(WorkspaceServicesEndpoint {
+                app: cx.to_async(),
+                window: window.window_handle(),
+                owner: workspace_manager.downgrade(),
+            }),
+        ) {
             eprintln!("failed to install the Services responder: {error}");
         }
         workspace_manager
@@ -1227,14 +1225,14 @@ fn close_all_windows(cx: &mut App) {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
-    // With nothing to close, the client is menu-only once no regular window is opening.
+    // With nothing to close, the client is menu-only once no window is opening.
     if cx.windows().is_empty() {
         settle_dismissal(cx);
     }
 }
 
-/// Makes a client that Close All Windows left windowless menu-only. A regular window still
-/// opening decides first: one that opens keeps the client windowed and ends the dismissal.
+/// Makes a client that Close All Windows left windowless menu-only. A window still opening
+/// decides first: one that opens keeps the client windowed and ends the dismissal.
 fn settle_dismissal(cx: &mut App) {
     if crate::ui::window_opening::after_windows_open(cx, settle_dismissal) {
         return;
@@ -1420,22 +1418,21 @@ pub(crate) struct ApplicationCapabilities {
     pub(crate) native_services: crate::terminal::native_services::NativeServiceAdapters,
     pub(crate) lifecycle: crate::ui::pane_lifecycle::PaneLifecycleDependencies,
     /// Reads and requests the microphone and camera grants programs in a Terminal Session inherit.
-    pub(crate) capture_access: Option<Rc<dyn crate::platform::capture_access::CaptureAccess>>,
+    pub(crate) capture_access: Rc<dyn crate::platform::capture_access::CaptureAccess>,
     /// The desktop's own notification authorization, which the Privacy section presents.
     pub(crate) notification_access:
-        Option<Rc<dyn crate::platform::notification_access::NotificationAccess>>,
+        Rc<dyn crate::platform::notification_access::NotificationAccess>,
     /// Reads and recovers the System Permissions programs in a Terminal Session inherit.
-    pub(crate) permission_access:
-        Option<Rc<dyn crate::platform::permission_access::PermissionAccess>>,
+    pub(crate) permission_access: Rc<dyn crate::platform::permission_access::PermissionAccess>,
     /// Docks the Setup Guide on System Settings' window during a Permission Setup.
-    pub(crate) setup_guide: Option<Arc<dyn crate::platform::setup_guide_host::SetupGuideHost>>,
+    pub(crate) setup_guide: Arc<dyn crate::platform::setup_guide_host::SetupGuideHost>,
     /// Reaches the Zed extension registry when the person browses it for Terminal Themes.
     pub(crate) theme_registry: Arc<dyn crate::theme_registry::RegistryTransport>,
     /// Runs git and the GitHub CLI for Repository Status.
     pub(crate) repository_status:
         Option<crate::ui::repository_status_store::RepositoryStatusAdapters>,
-    /// Keeps the Background Image copies where Workspace windows can present one.
-    pub(crate) background_images: Option<Arc<crate::background_image::BackgroundImageStore>>,
+    /// Keeps the Background Image copies.
+    pub(crate) background_images: Arc<crate::background_image::BackgroundImageStore>,
     /// Launches and presents the account-local SpaceTerm Server in the Workspace Window.
     pub(crate) local_core: crate::ui::LocalCoreAdapters,
     /// Supplies temporary SSH provisioning to Add Server.
@@ -1463,8 +1460,7 @@ pub(crate) struct HostCompositionParts {
     pub(crate) profile: crate::desktop_profile::DesktopProfile,
     pub(crate) home_directory: PathBuf,
     pub(crate) adapters: ApplicationCapabilities,
-    pub(crate) services:
-        Option<Rc<dyn crate::platform::services_registration::ServicesRegistration>>,
+    pub(crate) services: Rc<dyn crate::platform::services_registration::ServicesRegistration>,
     pub(crate) window_movement: Rc<dyn crate::platform::window_movement::WindowMovementFactory>,
     pub(crate) window_frame: crate::platform::window_frame::WindowFrameGeometry,
 }
@@ -1475,7 +1471,7 @@ pub(crate) struct HostComposition {
     profile: crate::desktop_profile::DesktopProfile,
     home_directory: PathBuf,
     adapters: ApplicationCapabilities,
-    services: Option<Rc<dyn crate::platform::services_registration::ServicesRegistration>>,
+    services: Rc<dyn crate::platform::services_registration::ServicesRegistration>,
     window_movement: Rc<dyn crate::platform::window_movement::WindowMovementFactory>,
     window_frame: crate::platform::window_frame::WindowFrameGeometry,
     appearance: Option<(
@@ -1789,9 +1785,7 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
     cx.set_global(SelectedFileAccess(Arc::clone(
         &host.adapters.selected_files,
     )));
-    if let Some(services) = &host.services
-        && let Err(error) = services.register()
-    {
+    if let Err(error) = host.services.register() {
         eprintln!("failed to register Services: {error}");
     }
     #[cfg(feature = "developer-tools")]
@@ -1803,23 +1797,19 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
     if let Some(tool) = &host.adapters.command_line_tool {
         crate::ui::settings_window::configure_command_line_tool(Arc::clone(tool), cx);
     }
-    if let (Some(access), Some(guide)) =
-        (&host.adapters.permission_access, &host.adapters.setup_guide)
-    {
-        let setup = crate::ui::permission_setup::PermissionSetup::create(
-            Rc::clone(access),
-            Arc::clone(guide),
-            cx,
-        );
-        let _ = host.permission_setup.set(setup);
-    }
+    let permission_setup = crate::ui::permission_setup::PermissionSetup::create(
+        Rc::clone(&host.adapters.permission_access),
+        Arc::clone(&host.adapters.setup_guide),
+        cx,
+    );
+    let _ = host.permission_setup.set(permission_setup.clone());
     crate::ui::settings_window::configure_window_chrome(
         Rc::clone(&host.window_movement),
         crate::ui::settings_window::PermissionCapabilities {
-            capture: host.adapters.capture_access.clone(),
-            system_permissions: host.adapters.permission_access.clone(),
-            notifications: host.adapters.notification_access.clone(),
-            permission_setup: host.permission_setup.get().cloned(),
+            capture: Rc::clone(&host.adapters.capture_access),
+            system_permissions: Rc::clone(&host.adapters.permission_access),
+            notifications: Rc::clone(&host.adapters.notification_access),
+            permission_setup,
         },
         crate::theme_registry::ZedThemeRegistry::new(Arc::clone(&host.adapters.theme_registry)),
         cx,
@@ -1860,9 +1850,11 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
         if let Some(adapters) = &host.adapters.repository_status {
             crate::ui::repository_status_store::install(&settings, adapters.clone(), cx);
         }
-        if let Some(store) = &host.adapters.background_images {
-            crate::ui::background_image_runtime::install(settings.clone(), Arc::clone(store), cx);
-        }
+        crate::ui::background_image_runtime::install(
+            settings.clone(),
+            Arc::clone(&host.adapters.background_images),
+            cx,
+        );
     }
     Ok(())
 }
@@ -2385,8 +2377,8 @@ mod tests {
         assert_eq!(quit.confirmations(), 0);
     }
 
-    /// Opens a regular window, then runs `opened` with it once it exists.
-    fn open_regular_window(
+    /// Opens a window, then runs `opened` with it once it exists.
+    fn open_window(
         cx: &mut App,
         opened: impl FnOnce(gpui::WindowHandle<gpui::EmptyView>, &mut App) + 'static,
     ) {
@@ -2404,7 +2396,7 @@ mod tests {
         let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             let opened = Rc::clone(&opened);
-            open_regular_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
+            open_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
             cx.dispatch_action(&CloseAllWindows);
         });
         cx.run_until_parked();
@@ -2438,7 +2430,7 @@ mod tests {
         let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             let opened = Rc::clone(&opened);
-            open_regular_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
+            open_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
             window
                 .update(cx, |_, window, _| window.remove_window())
                 .unwrap();
@@ -2469,7 +2461,7 @@ mod tests {
     ) {
         let (_, dock) = windowless_client(cx);
         cx.update(|cx| {
-            open_regular_window(cx, |opened, cx| {
+            open_window(cx, |opened, cx| {
                 let _ = opened.update(cx, |_, window, _| window.remove_window());
             });
             cx.dispatch_action(&CloseAllWindows);
@@ -2689,13 +2681,20 @@ mod runtime_tests {
                 accessibility: Rc::new(crate::platform::terminal_accessibility::testing::RecordingAccessibilityFactory::default()),
                 native_services: crate::terminal::native_services::testing::adapters(),
                 lifecycle: crate::ui::pane_lifecycle::PaneLifecycleDependencies::testing(),
-                capture_access: None,
-                notification_access: None,
-                permission_access: None,
-                setup_guide: None,
+                capture_access: crate::platform::capture_access::testing::ScriptedCaptureAccess::new(Ok(
+                    crate::platform::capture_access::CaptureAuthorization::NotDetermined,
+                )),
+                notification_access: crate::platform::notification_access::testing::ScriptedNotificationAccess::new(Ok(
+                    crate::platform::notification_access::NotificationAccessState::NotDetermined,
+                )),
+                permission_access: crate::platform::permission_access::testing::ScriptedPermissionAccess::new(
+                    Ok(crate::platform::permission_access::PermissionAuthorization::NotGranted),
+                    Ok(crate::platform::permission_access::PermissionAuthorization::NotGranted),
+                ),
+                setup_guide: crate::platform::setup_guide_host::testing::ScriptedSetupGuideHost::new(),
                 theme_registry: Arc::new(crate::theme_registry::testing::MemoryTransport::default()),
                 repository_status: None,
-                background_images: None,
+                background_images: Arc::new(crate::background_image::testing::store().0),
                 local_core: crate::ui::launch_testing::presenting(session_factory),
                 ssh_setup: Rc::new(NoSshSetup),
                 direct_machines: crate::direct_connections::tests::connected_routes(&[]).0,
@@ -2706,7 +2705,7 @@ mod runtime_tests {
                 command_line_tool: None,
                 desktop_channel: None,
             },
-            services: Some(services),
+            services,
             window_movement: movement,
             window_frame: crate::platform::window_frame::WindowFrameGeometry::default(),
         }

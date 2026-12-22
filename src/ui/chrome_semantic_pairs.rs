@@ -114,7 +114,7 @@ mod tests {
             ..Default::default()
         };
         preferences.window.opacity = 0.0;
-        let mut capabilities = CompositionCapabilities::new(true, true);
+        let mut capabilities = CompositionCapabilities::new(true);
         capabilities.increase_contrast = increase_contrast;
         let resolved = catalog
             .resolve(

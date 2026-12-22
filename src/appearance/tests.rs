@@ -7,28 +7,22 @@ fn floating_backdrop_alpha_limit_only_opens_over_an_effective_native_backdrop() 
 
     let supported = ResolvedWindowComposition::resolve(
         &preferences.window,
-        CompositionCapabilities::new(true, true),
-        ChromeTone::Dark,
-    );
-    let unsupported = ResolvedWindowComposition::resolve(
-        &preferences.window,
-        CompositionCapabilities::new(false, true),
+        CompositionCapabilities::new(true),
         ChromeTone::Dark,
     );
     let inaccessible = ResolvedWindowComposition::resolve(
         &preferences.window,
-        CompositionCapabilities::new(true, false),
+        CompositionCapabilities::new(false),
         ChromeTone::Dark,
     );
 
     assert!((supported.materials.floating_backdrop_alpha_limit() - 0.15).abs() < f32::EPSILON);
-    assert_eq!(unsupported.materials.floating_backdrop_alpha_limit(), 1.0);
     assert_eq!(inaccessible.materials.floating_backdrop_alpha_limit(), 1.0);
 
     preferences.window.opacity = 1.0;
     let opaque = ResolvedWindowComposition::resolve(
         &preferences.window,
-        CompositionCapabilities::new(true, true),
+        CompositionCapabilities::new(true),
         ChromeTone::Dark,
     );
     assert_eq!(opaque.materials.floating_backdrop_alpha_limit(), 1.0);
@@ -50,7 +44,7 @@ fn opacity_resolves_endpoints_in_both_modes_without_changing_theme_colors() {
                     AppearanceGeneration::INITIAL,
                     &preferences,
                     SystemAppearance::unavailable()
-                        .with_composition(CompositionCapabilities::new(true, true)),
+                        .with_composition(CompositionCapabilities::new(true)),
                     &AvailableFonts::default(),
                 )
                 .unwrap();
@@ -124,8 +118,7 @@ fn prepared_appearance(mode: AppearanceMode, opacity: f32) -> ResolvedAppearance
         .resolve(
             AppearanceGeneration::INITIAL,
             &preferences,
-            SystemAppearance::unavailable()
-                .with_composition(CompositionCapabilities::new(true, true)),
+            SystemAppearance::unavailable().with_composition(CompositionCapabilities::new(true)),
             &AvailableFonts::default(),
         )
         .unwrap()
@@ -263,8 +256,7 @@ fn light_material_keeps_elevation_and_selection_visible_over_the_sheet() {
         .resolve(
             AppearanceGeneration::INITIAL,
             &preferences,
-            SystemAppearance::unavailable()
-                .with_composition(CompositionCapabilities::new(true, true)),
+            SystemAppearance::unavailable().with_composition(CompositionCapabilities::new(true)),
             &AvailableFonts::default(),
         )
         .unwrap();
@@ -368,7 +360,7 @@ fn light_navigation_selections_share_one_contrast_direction_across_material_sett
                 AppearanceGeneration::INITIAL,
                 &preferences,
                 SystemAppearance::unavailable()
-                    .with_composition(CompositionCapabilities::new(true, true)),
+                    .with_composition(CompositionCapabilities::new(true)),
                 &AvailableFonts::default(),
             )
             .unwrap();
@@ -547,7 +539,7 @@ fn selected_surfaces_follow_opacity_in_both_appearances() {
                     AppearanceGeneration::INITIAL,
                     &preferences,
                     SystemAppearance::unavailable()
-                        .with_composition(CompositionCapabilities::new(true, true)),
+                        .with_composition(CompositionCapabilities::new(true)),
                     &AvailableFonts::default(),
                 )
                 .unwrap();
@@ -590,7 +582,7 @@ fn surface_ladder_holds_its_order_as_opacity_decreases() {
             preferences.window.opacity = opacity;
             let materials = ResolvedWindowComposition::resolve(
                 &preferences.window,
-                CompositionCapabilities::new(true, true),
+                CompositionCapabilities::new(true),
                 ChromeTone::of(reference.background),
             )
             .materials;
@@ -641,7 +633,7 @@ fn light_surfaces_separate_over_the_desktop_at_every_setting() {
         preferences.window.opacity = opacity;
         let materials = ResolvedWindowComposition::resolve(
             &preferences.window,
-            CompositionCapabilities::new(true, true),
+            CompositionCapabilities::new(true),
             ChromeTone::Bright,
         )
         .materials;
@@ -774,7 +766,7 @@ fn built_in_resting_surfaces_do_not_introduce_a_color_cast_at_any_opacity() {
                     AppearanceGeneration::INITIAL,
                     &preferences,
                     SystemAppearance::unavailable()
-                        .with_composition(CompositionCapabilities::new(true, true)),
+                        .with_composition(CompositionCapabilities::new(true)),
                     &AvailableFonts::default(),
                 )
                 .unwrap();

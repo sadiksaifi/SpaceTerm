@@ -47,8 +47,6 @@ fn open_failed() -> &'static str {
 /// What SpaceTerm currently knows about its notification authorization.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum NotificationAccessStatus {
-    /// No capability is composed, so authorization is neither readable nor changeable here.
-    Unsupported,
     /// The first read has not answered yet.
     Checking,
     State(NotificationAccessState),
@@ -61,7 +59,7 @@ pub(super) enum NotificationAccessStatus {
 /// Owns the injected capability, the last known status, and the bridges that return native
 /// answers to GPUI. Dropping the window drops the bridges, and a late answer has nowhere to land.
 pub(super) struct NotificationAccessRow {
-    access: Option<Rc<dyn NotificationAccess>>,
+    access: Rc<dyn NotificationAccess>,
     pub(super) status: NotificationAccessStatus,
     /// A recovery that could not open the system's settings, kept beside the state it meant to fix.
     recovery_failure: Option<NotificationAccessError>,
@@ -70,13 +68,9 @@ pub(super) struct NotificationAccessRow {
 }
 
 impl NotificationAccessRow {
-    pub(super) fn new(access: Option<Rc<dyn NotificationAccess>>) -> Self {
+    pub(super) fn new(access: Rc<dyn NotificationAccess>) -> Self {
         Self {
-            status: if access.is_some() {
-                NotificationAccessStatus::Checking
-            } else {
-                NotificationAccessStatus::Unsupported
-            },
+            status: NotificationAccessStatus::Checking,
             access,
             recovery_failure: None,
             _read: None,
@@ -111,11 +105,6 @@ impl NotificationAccessRow {
         let open_settings = AccessControl::Action(AccessAction::OpenSettings);
         let check_again = AccessControl::Action(AccessAction::CheckAgain);
         let (control, caption_kind, caption) = match self.status {
-            Status::Unsupported => (
-                status("Unavailable", false),
-                CaptionKind::Guidance,
-                "Unavailable on this platform.",
-            ),
             Status::Checking => (status("Checking", false), CaptionKind::Guidance, PURPOSE),
             Status::State(State::NotDetermined) => (
                 AccessControl::Action(AccessAction::Allow),
@@ -173,9 +162,7 @@ impl SettingsWindow {
         if row.status == NotificationAccessStatus::Requesting {
             return;
         }
-        let Some(access) = row.access.clone() else {
-            return;
-        };
+        let access = Rc::clone(&row.access);
         let (sender, receiver) = async_channel::bounded(1);
         access.read(Box::new(move |result| {
             let _ = sender.try_send(result);
@@ -205,9 +192,7 @@ impl SettingsWindow {
         if row.status != NotificationAccessStatus::State(NotificationAccessState::NotDetermined) {
             return;
         }
-        let Some(access) = row.access.clone() else {
-            return;
-        };
+        let access = Rc::clone(&row.access);
         let (sender, receiver) = async_channel::bounded(1);
         row.apply(NotificationAccessStatus::Requesting);
         row._read = None;
@@ -240,10 +225,7 @@ impl SettingsWindow {
         if !row.opens_settings() {
             return;
         }
-        let Some(access) = &row.access else {
-            return;
-        };
-        row.recovery_failure = access.open_settings().err();
+        row.recovery_failure = row.access.open_settings().err();
         cx.notify();
     }
 

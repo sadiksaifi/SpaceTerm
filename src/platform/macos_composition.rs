@@ -54,7 +54,6 @@ fn desktop_profile(
     locale: Rc<dyn super::locale::LocaleDirection>,
 ) -> Result<DesktopProfile, DesktopProfileError> {
     Ok(DesktopProfile::new(
-        spaceterm_ui::ModalDesktopPolicy::mac_os(),
         crate::desktop_profile::default_keymap::profile(
             Rc::new(super::macos_keyboard_layout::MacosKeyboardLayout),
             super::macos_reserved_shortcuts::shortcuts(),
@@ -176,19 +175,17 @@ fn compose(
             lifecycle,
             // Programs in Terminal Sessions inherit the grants of this machine's server, so the
             // rows read and set up that server's grants.
-            capture_access: Some(Rc::clone(&core_permissions)
-                as Rc<dyn crate::platform::capture_access::CaptureAccess>),
-            permission_access: Some(core_permissions
-                as Rc<dyn crate::platform::permission_access::PermissionAccess>),
+            capture_access: Rc::clone(&core_permissions)
+                as Rc<dyn crate::platform::capture_access::CaptureAccess>,
+            permission_access: core_permissions,
             // The desktop posts notifications under its own authorization, not the server's.
-            notification_access: Some(Rc::new(
+            notification_access: Rc::new(
                 super::macos_notification::MacosNotificationAccess::new(identity),
-            )),
-            setup_guide: Some(Arc::new(super::macos_setup_guide_host::MacosSetupGuideHost)
-                as Arc<dyn crate::platform::setup_guide_host::SetupGuideHost>),
+            ),
+            setup_guide: Arc::new(super::macos_setup_guide_host::MacosSetupGuideHost),
             theme_registry: Arc::new(super::https_transport::HttpsTransport::new()),
             repository_status: Some(repository_status),
-            background_images: Some(background_images),
+            background_images,
             local_core: crate::ui::LocalCoreAdapters::account(),
             ssh_setup,
             direct_machines,
@@ -202,7 +199,7 @@ fn compose(
                 Arc::new(listener) as Arc<dyn crate::desktop_channel::DesktopChannelEndpoint>
             }),
         },
-        services: Some(Rc::new(super::macos_services::NativeServicesRegistration)),
+        services: Rc::new(super::macos_services::NativeServicesRegistration),
         window_movement: Rc::new(super::macos_window_drag::WindowMovementFactory),
         window_frame: super::macos_window_frame::window_frame_geometry(),
     })

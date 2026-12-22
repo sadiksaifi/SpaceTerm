@@ -1041,7 +1041,7 @@ fn menu_command_activates_settings(
         .expect("appearance runtime should install");
         crate::ui::settings_window::configure_window_chrome(
             Rc::new(SettingsMovement),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             cx,
         );
