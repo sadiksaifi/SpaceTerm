@@ -138,9 +138,7 @@ jobs:
       - uses: ./.github/actions/release-build-tools
         id: tools
       - uses: ./.github/actions/release-plan
-        with:
-          notes: 'true'
-      - name: Compile Core and desktop without private credentials
+      - name: Compile Core without private credentials
         run: mise run release:pipeline compile
       - name: Save Zig dependencies
         uses: actions/cache/save@v6
@@ -281,7 +279,7 @@ jobs:
         with:
           artifact-ids: ${{ needs.compile-linux.outputs.artifact-id }}
           path: dist/compiled
-      # A resumed macOS desktop embeds the earlier attempt's Linux archive, so a rerun keeps it.
+      # A resumed desktop embeds the earlier attempt's Linux archive, so a rerun keeps it.
       - uses: ./.github/actions/release-resume
         with:
           lane: core-linux
@@ -423,7 +421,7 @@ jobs:
         id: upload
         with:
           name: desktop-macos-${{ github.run_attempt }}
-          path: dist/release-desktop-macos/
+          path: dist/release-desktop/
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
@@ -434,49 +432,6 @@ jobs:
           name: notary-desktop-${{ github.run_attempt }}
           path: dist/notarization/
           if-no-files-found: ignore
-          retention-days: 14
-
-  desktop-linux:
-    name: Package desktop linux
-    needs: [compile-linux, core-macos, core-linux]
-    environment: release
-    runs-on: ubuntu-26.04
-    timeout-minutes: 30
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-          persist-credentials: false
-      - uses: jdx/mise-action@v5
-        with:
-          install_args: python
-          version: 2026.10.4
-          cache: false
-      - name: Install package verification dependencies
-        run: mise run release:setup-linux-verification
-      - uses: ./.github/actions/release-plan
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.compile-linux.outputs.artifact-id }}
-          path: dist/compiled
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.core-macos.outputs.artifact-id }},${{ needs.core-linux.outputs.artifact-id }}
-          merge-multiple: true
-          path: dist/release-core
-      - name: Package compiled desktop with both finalized Core archives
-        env:
-          SPACETERM_RELEASE_UPDATE_ED25519_SEED: ${{ secrets.SPACETERM_RELEASE_UPDATE_ED25519_SEED }}
-        run: mise run release:pipeline desktop dist/compiled/inputs.tar.gz
-      - uses: actions/upload-artifact@v7
-        id: upload
-        with:
-          name: desktop-linux-${{ github.run_attempt }}
-          path: dist/release-desktop-linux/
-          if-no-files-found: error
-          compression-level: 0
           retention-days: 14
 
   verify-desktop-macos:
@@ -499,7 +454,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.desktop-macos.outputs.artifact-id }}
-          path: dist/release-desktop-macos
+          path: dist/release-desktop
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.core-macos.outputs.artifact-id }},${{ needs.core-linux.outputs.artifact-id }}
@@ -522,44 +477,6 @@ jobs:
           if-no-files-found: error
           retention-days: 14
 
-  verify-desktop-linux:
-    name: Verify final desktop linux without secrets
-    needs: [desktop-linux, core-macos, core-linux]
-    runs-on: ubuntu-26.04
-    timeout-minutes: 20
-    outputs:
-      artifact-id: ${{ steps.upload.outputs.artifact-id }}
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - uses: jdx/mise-action@v5
-        with:
-          install_args: python
-          version: 2026.10.4
-          cache: false
-      - name: Install native verification dependencies
-        run: mise run release:setup-linux-verification
-      - uses: ./.github/actions/release-plan
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.desktop-linux.outputs.artifact-id }}
-          path: dist/release-desktop-linux
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.core-macos.outputs.artifact-id }},${{ needs.core-linux.outputs.artifact-id }}
-          merge-multiple: true
-          path: dist/release-core
-      - name: Execute only on the credential-free verifier
-        run: mise run release:pipeline verify-desktop
-      - uses: actions/upload-artifact@v7
-        id: upload
-        with:
-          name: desktop-verification-linux-${{ github.run_attempt }}
-          path: dist/desktop-verification/
-          if-no-files-found: error
-          retention-days: 14
-
   publish:
     name: Assemble and publish
     needs:
@@ -572,15 +489,13 @@ jobs:
       - verify-core-macos
       - verify-core-linux
       - desktop-macos
-      - desktop-linux
       - verify-desktop-macos
-      - verify-desktop-linux
     # The compatibility pairs alone may be skipped, when the plan has no pair.
     if: >-
       !cancelled() &&
       needs.policy.result == 'success' && needs.validate.result == 'success' &&
       needs.verify-core-macos.result == 'success' && needs.verify-core-linux.result == 'success' &&
-      needs.verify-desktop-macos.result == 'success' && needs.verify-desktop-linux.result == 'success' &&
+      needs.verify-desktop-macos.result == 'success' &&
       needs.compatibility-plan.result == 'success' &&
       (needs.compatibility.result == 'success' ||
        (needs.compatibility-plan.outputs.any == 'false' && needs.compatibility.result == 'skipped'))
@@ -601,8 +516,6 @@ jobs:
           install_args: python
           version: 2026.10.4
           cache: false
-      - name: Install package verification dependencies
-        run: mise run release:setup-linux-verification
       - uses: ./.github/actions/release-plan
         with:
           notes: 'true'
@@ -614,11 +527,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.desktop-macos.outputs.artifact-id }}
-          path: dist/release-desktop-macos
-      - uses: actions/download-artifact@v8
-        with:
-          artifact-ids: ${{ needs.desktop-linux.outputs.artifact-id }}
-          path: dist/release-desktop-linux
+          path: dist/release-desktop
       - uses: actions/download-artifact@v8
         with:
           artifact-ids: ${{ needs.verify-core-macos.outputs.artifact-id }}
@@ -630,8 +539,7 @@ jobs:
           path: dist
       - uses: actions/download-artifact@v8
         with:
-          artifact-ids: ${{ needs.verify-desktop-macos.outputs.artifact-id }},${{ needs.verify-desktop-linux.outputs.artifact-id }}
-          merge-multiple: true
+          artifact-ids: ${{ needs.verify-desktop-macos.outputs.artifact-id }}
           path: dist/desktop-verification
       - name: Verify all products and sign updater assets
         env:

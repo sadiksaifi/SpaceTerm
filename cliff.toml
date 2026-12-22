@@ -1,7 +1,7 @@
 [changelog]
 header = ""
 # The first release lists no commits.
-# The GitHub release body adds download buttons above these notes (release_publish.py).
+# The GitHub release body adds a download button above these notes (release_publish.py).
 body = """
 {% if not previous.version %}\
 First release of SpaceTerm.
