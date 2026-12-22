@@ -64,12 +64,12 @@ pub(crate) fn install(
             });
         }),
     );
-    status_menu::set_available(cx, true);
+    status_menu::set_available(cx);
     let item = Rc::new(StatusItem::new(mtm, sender));
     let menu = StatusMenu::install(item, cx);
     cx.spawn(async move |cx| {
         while let Ok(command) = messages.recv().await {
-            cx.update(|cx| menu.perform(command, None, cx));
+            cx.update(|cx| menu.perform(command, cx));
         }
     })
     .detach();
@@ -137,13 +137,7 @@ impl StatusHost for StatusItem {
         button.setToolTip(Some(&summary));
     }
 
-    fn alert(
-        &self,
-        alert: Alert,
-        _activation: Option<String>,
-        answered: Box<dyn FnOnce(bool) + Send>,
-        cx: &mut App,
-    ) {
+    fn alert(&self, alert: Alert, answered: Box<dyn FnOnce(bool) + Send>, cx: &mut App) {
         let responses = responses(&alert.buttons);
         let alert = native_alert(&alert, self.mtm);
         present(

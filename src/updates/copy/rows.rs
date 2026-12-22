@@ -7,7 +7,7 @@ use gpui::SharedString;
 use spaceterm_core::update::continuation::Continuation;
 use spaceterm_core::update::facts::CheckFailure;
 
-use super::{Platform, days, dialogs, sessions};
+use super::{days, dialogs, sessions};
 use crate::updates::confirm::Explanation;
 use crate::updates::ladder::Stage;
 use crate::updates::machines::MachineAction;
@@ -343,30 +343,10 @@ pub(crate) fn app_row(app: &AppRow) -> RowView {
             }
         }
         AppStage::CantReplace => {
-            let status = cant_replace(Platform::HOST);
             let details = dialogs::app_failure(app).unwrap_or_else(|| {
-                Explanation::ok(
-                    dialogs::cant_replace_title(Platform::HOST),
-                    dialogs::cant_replace_message(Platform::HOST),
-                )
+                Explanation::ok(dialogs::CANT_REPLACE_TITLE, dialogs::CANT_REPLACE_MESSAGE)
             });
-            Shape::new(format!(
-                "{}.",
-                dialogs::cant_replace_message(Platform::HOST)
-            ))
-            .failure(status, details)
-        }
-        AppStage::NeedsNewerSystem { version } => {
-            let status = format!("Requires newer {}", system(Platform::HOST));
-            let shape = Shape::new(match version {
-                Some(v) => format!("SpaceTerm {v} needs a newer {}.", system(Platform::HOST)),
-                None => format!("SpaceTerm needs a newer {}.", system(Platform::HOST)),
-            })
-            .status(status);
-            match version {
-                Some(version) => shape.target(version),
-                None => shape,
-            }
+            Shape::new(format!("{}.", dialogs::CANT_REPLACE_MESSAGE)).failure(CANT_REPLACE, details)
         }
     };
     // Joining a scheduled retry makes its check visible without ending the quiet download
@@ -409,7 +389,7 @@ pub(crate) fn app_row(app: &AppRow) -> RowView {
         {
             RowTone::Failure
         }
-        AppStage::CantReplace | AppStage::NeedsNewerSystem { .. } => RowTone::Warning,
+        AppStage::CantReplace => RowTone::Warning,
         AppStage::Available { .. } | AppStage::Downloaded { .. }
             if app.too_old_for.is_some() || app.ladder == Stage::Insist =>
         {
@@ -437,20 +417,7 @@ fn check_reason(last: LastCheck) -> Option<CheckFailure> {
 }
 
 /// The SpaceTerm row's status when the installation can't be replaced: the remedy, short.
-pub(crate) fn cant_replace(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Mac => "Move to Applications",
-        Platform::Linux => "Reinstall to update",
-    }
-}
-
-/// The system a release can need a newer version of.
-pub(crate) fn system(platform: Platform) -> &'static str {
-    match platform {
-        Platform::Mac => "macOS",
-        Platform::Linux => "system",
-    }
-}
+pub(crate) const CANT_REPLACE: &str = "Move to Applications";
 
 /// "Restarts when 1 Terminal Session ends", "… when 3 Terminal Sessions end".
 fn when_sessions_end(n: u32) -> String {

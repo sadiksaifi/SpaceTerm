@@ -436,9 +436,9 @@ fn a_development_run_core_is_described_as_ending_with_the_run(cx: &mut TestAppCo
         cx,
     );
     click(NAVIGATION_SELECTOR, cx);
-    let (description, presentation) = window.read_with(cx, |settings, cx| {
+    let (description, presentation) = window.read_with(cx, |settings, _| {
         (
-            settings.section_description(SettingsSectionId::Machines, cx),
+            settings.section_description(SettingsSectionId::Machines),
             settings.local_core_presentation(),
         )
     });
@@ -459,8 +459,8 @@ fn a_development_run_core_is_described_as_ending_with_the_run(cx: &mut TestAppCo
     let (window, cx) = open_settings(offered(&core), cx);
     click(NAVIGATION_SELECTOR, cx);
     assert_eq!(
-        window.read_with(cx, |settings, cx| settings
-            .section_description(SettingsSectionId::Machines, cx)),
+        window.read_with(cx, |settings, _| settings
+            .section_description(SettingsSectionId::Machines)),
         "Machines run Workspaces and Terminal Sessions."
     );
 }

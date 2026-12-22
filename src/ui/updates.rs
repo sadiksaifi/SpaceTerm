@@ -24,10 +24,6 @@ use crate::updates::{ApplicationUpdates, UpdateError, UpdateNotice, UpdateServic
 
 actions!(spaceterm, [CheckForUpdates]);
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(dead_code, reason = "only the native application menu names it")
-)]
 pub(crate) const CHECK_FOR_UPDATES_TITLE: &str = "Check for Updates…";
 pub(crate) const RELEASE_NOTES_TITLE: &str = "Release Notes";
 const RELEASE_NOTES_URL: &str = "https://github.com/sadiksaifi/SpaceTerm/releases/latest";
@@ -53,7 +49,7 @@ pub(crate) fn init(cx: &mut App) {
     }));
     subscriptions.extend(UpdateReminders::global(cx).map(|reminders| {
         cx.subscribe(&reminders, |_, clicked: &ReminderActivated, cx| {
-            commands::reminder_clicked(clicked.key, clicked.token.as_deref(), cx);
+            commands::reminder_clicked(clicked.key, cx);
         })
     }));
     cx.set_global(UpdatePrompts {
@@ -501,11 +497,6 @@ fn put_off(cx: &mut App) {
 fn failure_alert(error: UpdateError) -> Alert<PromptAction> {
     let (title, retry, intent) = match error {
         UpdateError::Unavailable => ("Updates Unavailable", false, AlertIntent::Informational),
-        UpdateError::SystemTooOld => (
-            "Update Needs a Newer System",
-            false,
-            AlertIntent::Informational,
-        ),
         _ => (
             "Couldn\u{2019}t Check for Updates",
             true,
@@ -569,7 +560,7 @@ fn present_relaunch_failure(cx: &mut App) {
         );
     };
     if front_workspace_window(cx).is_none() {
-        crate::app::activate_default_window(cx, None, explain);
+        crate::app::activate_default_window(cx, explain);
         cx.activate(true);
     } else {
         explain(cx);
@@ -867,8 +858,6 @@ mod tests {
                 UpdateError::Download,
                 UpdateError::Verification,
                 UpdateError::Installation,
-                UpdateError::DiskFull,
-                UpdateError::SystemTooOld,
                 UpdateError::ReadOnly,
                 UpdateError::Relaunch,
                 UpdateError::SettingsUnsaved,

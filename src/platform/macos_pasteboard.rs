@@ -5,50 +5,26 @@ use std::path::PathBuf;
 
 use crate::terminal::native_services::clipboard::{
     ClipboardError, ClipboardRead, FileClipboard, HTML_MIME, PLAIN_TEXT_MIME, SelectionClipboard,
-    TextClipboard, TextClipboardTarget, selection_representations,
+    TextClipboard, selection_representations,
 };
 use crate::terminal::native_services::file_insertion::{
     MAX_FILE_INSERTION_BYTES, MAX_FILE_ITEMS, parse_file_urls,
 };
-use crate::terminal::osc52::{MAX_OSC52_CONTENT_BYTES, Osc52Target};
+use crate::terminal::osc52::MAX_OSC52_CONTENT_BYTES;
 
 pub(crate) struct MacosTextClipboard;
 impl TextClipboard for MacosTextClipboard {
-    fn resolve(&self, target: Osc52Target) -> TextClipboardTarget {
-        match target {
-            Osc52Target::Default
-            | Osc52Target::Standard
-            | Osc52Target::Primary
-            | Osc52Target::Selection => TextClipboardTarget::Clipboard,
-        }
-    }
-
     /// The general pasteboard answers on the main thread, so the read completes at once.
-    fn read(
-        &self,
-        target: TextClipboardTarget,
-        _: &mut gpui::App,
-    ) -> ClipboardRead<Option<String>> {
-        Box::pin(std::future::ready(read_general_text(target)))
+    fn read(&self, _: &mut gpui::App) -> ClipboardRead<Option<String>> {
+        Box::pin(std::future::ready(read_general_text()))
     }
 
-    fn write(
-        &self,
-        target: TextClipboardTarget,
-        text: &str,
-        _: &mut gpui::App,
-    ) -> Result<(), ClipboardError> {
-        if target != TextClipboardTarget::Clipboard {
-            return Err(ClipboardError::Unavailable);
-        }
+    fn write(&self, text: &str, _: &mut gpui::App) -> Result<(), ClipboardError> {
         write_selection(text, None).map_err(|_| ClipboardError::Unavailable)
     }
 }
 
-fn read_general_text(target: TextClipboardTarget) -> Result<Option<String>, ClipboardError> {
-    if target != TextClipboardTarget::Clipboard {
-        return Err(ClipboardError::Unavailable);
-    }
+fn read_general_text() -> Result<Option<String>, ClipboardError> {
     MainThreadMarker::new().ok_or(ClipboardError::Unavailable)?;
     read_text_from_pasteboard(&NSPasteboard::generalPasteboard())
 }
@@ -239,21 +215,6 @@ pub(in crate::platform) mod tests {
     };
     use objc2_foundation::{NSData, NSObject, NSObjectProtocol, NSURL};
     use std::cell::Cell;
-
-    #[test]
-    fn macos_osc52_selectors_keep_system_clipboard_aliases() {
-        for target in [
-            Osc52Target::Default,
-            Osc52Target::Standard,
-            Osc52Target::Primary,
-            Osc52Target::Selection,
-        ] {
-            assert_eq!(
-                MacosTextClipboard.resolve(target),
-                TextClipboardTarget::Clipboard
-            );
-        }
-    }
 
     define_class!(
         // SAFETY: NSObject has no subclassing requirements; the provider owns its read counter.

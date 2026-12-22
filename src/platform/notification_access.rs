@@ -2,10 +2,6 @@
 //! posts every notification, so this grant is its own and not SpaceTerm Core's: see ADR 0063.
 
 /// What the desktop knows about posting notifications.
-#[allow(
-    dead_code,
-    reason = "each host constructs only the states its notification system has"
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NotificationAccessState {
     /// The person has not decided yet.
@@ -17,20 +13,9 @@ pub(crate) enum NotificationAccessState {
     /// Allowed, but alerts and Notification Center are both off, so nothing shows.
     Hidden,
     Denied,
-    /// A notification service answers on the session bus. Linux has no per-application grant.
-    ServiceAvailable,
-    /// No notification service answers on the session bus.
-    ServiceUnavailable,
 }
 
 /// Content-free failures from reading, requesting, or opening notification authorization.
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only macOS asks each application for notification authorization"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 pub(crate) enum NotificationAccessError {
     #[error("notification authorization is unavailable")]

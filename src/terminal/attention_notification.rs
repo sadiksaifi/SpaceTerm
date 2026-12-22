@@ -5,13 +5,6 @@ use std::sync::{Arc, Mutex};
 use super::attention_runtime::{AttentionFailure, NotificationDelivery, NotificationDriver};
 use crate::platform::notification_access::{NotificationAccessError, NotificationAccessState};
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "the Linux notification adapter reports only Authorized"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum NotificationAuthorization {
     NotDetermined,
@@ -62,13 +55,6 @@ fn authorization_decision(settings: NotificationSettings) -> AuthorizationDecisi
 impl NotificationSettings {
     /// The authorization Settings presents. A state that shows notifications is exactly one that
     /// delivery submits to.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only macOS asks each application for notification authorization"
-        )
-    )]
     pub(crate) fn access_state(self) -> Result<NotificationAccessState, NotificationAccessError> {
         let shown = self.alert_enabled || self.center_enabled;
         Ok(match self.authorization {
@@ -86,13 +72,6 @@ impl NotificationSettings {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a desktop notification Adapter composes a notification body"
-    )
-)]
 pub(crate) fn notification_body(aggregate_count: u32) -> String {
     format!("Terminal requested attention ({})", aggregate_count.max(1))
 }

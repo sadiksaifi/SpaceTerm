@@ -361,7 +361,7 @@ impl WorkerClipboard {
 mod tests {
     use super::*;
     use crate::terminal::native_services::clipboard::{
-        ClipboardError, ClipboardPreferences, ClipboardRead, TextClipboard, TextClipboardTarget,
+        ClipboardError, ClipboardPreferences, ClipboardRead, TextClipboard,
     };
     use crate::terminal::osc52::{Osc52Target, Osc52Terminator};
     use std::cell::{Cell, RefCell};
@@ -369,17 +369,12 @@ mod tests {
     #[derive(Default)]
     struct RecordingClipboard {
         reads: Cell<usize>,
-        resolutions: Cell<usize>,
         writes: RefCell<Vec<String>>,
         text: RefCell<Option<String>>,
         unavailable: Cell<bool>,
     }
     impl TextClipboard for RecordingClipboard {
-        fn resolve(&self, _: Osc52Target) -> TextClipboardTarget {
-            self.resolutions.set(self.resolutions.get() + 1);
-            TextClipboardTarget::Clipboard
-        }
-        fn read(&self, _: TextClipboardTarget, _: &mut gpui::App) -> ClipboardRead<Option<String>> {
+        fn read(&self, _: &mut gpui::App) -> ClipboardRead<Option<String>> {
             self.reads.set(self.reads.get() + 1);
             Box::pin(std::future::ready(if self.unavailable.get() {
                 Err(ClipboardError::Unavailable)
@@ -387,12 +382,7 @@ mod tests {
                 Ok(self.text.borrow().clone())
             }))
         }
-        fn write(
-            &self,
-            _: TextClipboardTarget,
-            text: &str,
-            _: &mut gpui::App,
-        ) -> Result<(), ClipboardError> {
+        fn write(&self, text: &str, _: &mut gpui::App) -> Result<(), ClipboardError> {
             self.writes.borrow_mut().push(text.to_owned());
             if self.unavailable.get() {
                 Err(ClipboardError::Unavailable)
@@ -440,158 +430,54 @@ mod tests {
         worker.complete(Some(id), completion).1
     }
 
-    struct IndependentClipboard {
-        clipboard: RefCell<String>,
-        primary: RefCell<String>,
-        primary_available: bool,
-        accesses: RefCell<Vec<TextClipboardTarget>>,
-    }
-    impl TextClipboard for IndependentClipboard {
-        fn resolve(&self, target: Osc52Target) -> TextClipboardTarget {
-            match target {
-                Osc52Target::Default | Osc52Target::Standard => TextClipboardTarget::Clipboard,
-                Osc52Target::Primary | Osc52Target::Selection => TextClipboardTarget::Primary,
-            }
-        }
-        fn read(
-            &self,
-            target: TextClipboardTarget,
-            _: &mut gpui::App,
-        ) -> ClipboardRead<Option<String>> {
-            self.accesses.borrow_mut().push(target);
-            Box::pin(std::future::ready(match target {
-                TextClipboardTarget::Clipboard => Ok(Some(self.clipboard.borrow().clone())),
-                TextClipboardTarget::Primary if self.primary_available => {
-                    Ok(Some(self.primary.borrow().clone()))
-                }
-                TextClipboardTarget::Primary => Err(ClipboardError::Unavailable),
-            }))
-        }
-        fn write(
-            &self,
-            target: TextClipboardTarget,
-            text: &str,
-            _: &mut gpui::App,
-        ) -> Result<(), ClipboardError> {
-            self.accesses.borrow_mut().push(target);
-            match target {
-                TextClipboardTarget::Clipboard => *self.clipboard.borrow_mut() = text.to_owned(),
-                TextClipboardTarget::Primary if self.primary_available => {
-                    *self.primary.borrow_mut() = text.to_owned()
-                }
-                TextClipboardTarget::Primary => return Err(ClipboardError::Unavailable),
-            }
-            Ok(())
-        }
-    }
-
     #[gpui::test]
-    fn clipboard_requests_use_injected_target_resolution_without_unavailable_selection_fallback(
+    fn every_selector_reaches_the_clipboard_and_replies_with_its_own_name(
         cx: &mut gpui::TestAppContext,
     ) {
-        for primary_available in [true, false] {
-            for (target, selector, selected, encoded) in [
-                (
-                    Osc52Target::Default,
-                    "",
-                    TextClipboardTarget::Clipboard,
-                    "Y2xpcGJvYXJk",
-                ),
-                (
-                    Osc52Target::Standard,
-                    "c",
-                    TextClipboardTarget::Clipboard,
-                    "Y2xpcGJvYXJk",
-                ),
-                (
-                    Osc52Target::Primary,
-                    "p",
-                    TextClipboardTarget::Primary,
-                    "cHJpbWFyeQ==",
-                ),
-                (
-                    Osc52Target::Selection,
-                    "s",
-                    TextClipboardTarget::Primary,
-                    "cHJpbWFyeQ==",
-                ),
+        for (target, selector) in [
+            (Osc52Target::Default, ""),
+            (Osc52Target::Standard, "c"),
+            (Osc52Target::Primary, "p"),
+            (Osc52Target::Selection, "s"),
+        ] {
+            for (terminator, end) in [
+                (Osc52Terminator::Bell, "\x07"),
+                (Osc52Terminator::StringTerminator, "\x1b\\"),
             ] {
-                for terminator in [Osc52Terminator::Bell, Osc52Terminator::StringTerminator] {
-                    let (mut worker, requests, commands) = connected();
-                    let clipboard = IndependentClipboard {
-                        clipboard: RefCell::new("clipboard".into()),
-                        primary: RefCell::new("primary".into()),
-                        primary_available,
-                        accesses: RefCell::new(Vec::new()),
-                    };
-                    let preferences = ClipboardPreferences {
-                        allow_write: true,
-                        allow_read: true,
-                    };
-                    worker.begin(
-                        Osc52Operation::Read { target, terminator },
-                        worker.authority.grant(),
-                    );
-                    perform(
-                        requests.try_recv().unwrap(),
-                        preferences,
-                        &clipboard,
-                        true,
-                        cx,
-                    );
-                    let unavailable =
-                        selected == TextClipboardTarget::Primary && !primary_available;
-                    let encoded = if unavailable { "" } else { encoded };
-                    let terminator = match terminator {
-                        Osc52Terminator::Bell => "\x07",
-                        Osc52Terminator::StringTerminator => "\x1b\\",
-                    };
-                    assert_eq!(
-                        complete(&mut worker, &commands).unwrap(),
-                        format!("\x1b]52;{selector};{encoded}{terminator}").as_bytes()
-                    );
-                    worker.begin(
-                        Osc52Operation::Write {
-                            target,
-                            text: "replacement".into(),
-                        },
-                        worker.authority.grant(),
-                    );
-                    perform(
-                        requests.try_recv().unwrap(),
-                        preferences,
-                        &clipboard,
-                        true,
-                        cx,
-                    );
-                    let Command::CompleteClipboard(id, completion) = commands.try_recv().unwrap()
-                    else {
-                        panic!("clipboard completion expected");
-                    };
-                    if unavailable {
-                        assert!(matches!(completion, ClipboardCompletion::Denied));
-                    } else {
-                        assert!(matches!(completion, ClipboardCompletion::Written));
-                    }
-                    worker.complete(Some(id), completion);
-                    assert_eq!(*clipboard.accesses.borrow(), [selected, selected]);
-                    assert_eq!(
-                        clipboard.clipboard.borrow().as_str(),
-                        if selected == TextClipboardTarget::Clipboard {
-                            "replacement"
-                        } else {
-                            "clipboard"
-                        }
-                    );
-                    assert_eq!(
-                        clipboard.primary.borrow().as_str(),
-                        if selected == TextClipboardTarget::Primary && primary_available {
-                            "replacement"
-                        } else {
-                            "primary"
-                        }
-                    );
-                }
+                let (mut worker, requests, commands) = connected();
+                let clipboard = RecordingClipboard::default();
+                *clipboard.text.borrow_mut() = Some("clipboard".into());
+                worker.begin(
+                    Osc52Operation::Read { target, terminator },
+                    worker.authority.grant(),
+                );
+                perform(
+                    requests.try_recv().unwrap(),
+                    ALLOW_READ,
+                    &clipboard,
+                    true,
+                    cx,
+                );
+                assert_eq!(
+                    complete(&mut worker, &commands).unwrap(),
+                    format!("\x1b]52;{selector};Y2xpcGJvYXJk{end}").as_bytes()
+                );
+                worker.begin(
+                    Osc52Operation::Write {
+                        target,
+                        text: "replacement".into(),
+                    },
+                    worker.authority.grant(),
+                );
+                perform(
+                    requests.try_recv().unwrap(),
+                    ALLOW_READ,
+                    &clipboard,
+                    true,
+                    cx,
+                );
+                complete(&mut worker, &commands);
+                assert_eq!(&*clipboard.writes.borrow(), &["replacement"]);
             }
         }
     }
@@ -610,7 +496,6 @@ mod tests {
             cx,
         );
         assert_eq!(clipboard.reads.get(), 0);
-        assert_eq!(clipboard.resolutions.get(), 0);
         assert_eq!(
             complete(&mut worker, &commands).unwrap(),
             b"\x1b]52;p;\x1b\\"
@@ -676,7 +561,7 @@ mod tests {
             perform(request, preferences, &clipboard, case != 2, cx);
             complete(&mut worker, &commands);
             assert!(clipboard.writes.borrow().is_empty());
-            assert_eq!(clipboard.resolutions.get(), 0);
+            assert_eq!(clipboard.reads.get(), 0);
         }
     }
 
@@ -718,10 +603,7 @@ mod tests {
         }
     }
     impl TextClipboard for SlowClipboard {
-        fn resolve(&self, _: Osc52Target) -> TextClipboardTarget {
-            TextClipboardTarget::Clipboard
-        }
-        fn read(&self, _: TextClipboardTarget, _: &mut gpui::App) -> ClipboardRead<Option<String>> {
+        fn read(&self, _: &mut gpui::App) -> ClipboardRead<Option<String>> {
             let (sender, receiver) = async_channel::bounded(1);
             self.answers.borrow_mut().push_back(sender);
             Box::pin(async move {
@@ -731,12 +613,7 @@ mod tests {
                     .map_err(|_| ClipboardError::Unavailable)
             })
         }
-        fn write(
-            &self,
-            _: TextClipboardTarget,
-            _: &str,
-            _: &mut gpui::App,
-        ) -> Result<(), ClipboardError> {
+        fn write(&self, _: &str, _: &mut gpui::App) -> Result<(), ClipboardError> {
             Ok(())
         }
     }

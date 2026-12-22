@@ -29,11 +29,12 @@ pub(super) fn factory(inner: Arc<dyn NativePtyAdapterFactory>) -> Arc<dyn Native
 impl NativePtyAdapterFactory for Factory {
     fn create(
         &self,
-        launch: PreparedShellLaunch,
+        mut launch: PreparedShellLaunch,
         size: NativePtySize,
     ) -> Result<NativePtyAdapterParts, Failure> {
         let agent = (self.lookup)()?;
-        let mut launch = launch.without_environment_value(AGENT);
+        launch.environment.retain(|(key, _)| key != AGENT);
+        launch.environment_removals.push(AGENT.into());
         if let Some(agent) = agent {
             launch = launch.with_environment_value(AGENT, &agent);
         }

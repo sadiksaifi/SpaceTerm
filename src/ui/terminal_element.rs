@@ -3102,7 +3102,7 @@ mod tests {
         }
     }
 
-    #[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+    #[cfg(all(test, feature = "native-tests"))]
     mod macos_adapter_tests {
         include!("../platform/macos_adapter_tests/terminal_glyphs.rs");
     }

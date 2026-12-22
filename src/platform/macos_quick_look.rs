@@ -97,7 +97,7 @@ pub(crate) mod ownership_tests {
         cx: &mut gpui::TestAppContext,
     ) {
         assert!(MainThreadMarker::new().is_some());
-        let window = cx.add_window(|_, _| gpui::EmptyView);
+        cx.add_window(|_, _| gpui::EmptyView);
         let directory = std::env::temp_dir().join(format!(
             "spaceterm-native-preview-owner-{}",
             std::process::id()
@@ -119,16 +119,7 @@ pub(crate) mod ownership_tests {
         let native = Rc::new(RefCell::new(NativeQuickLookPanel::default()));
         let mut presenter = FilePreviewPresenter::new(ObservedNativePanel(native.clone()));
         let (first_panel, first_preview) = autoreleasepool(|_| {
-            assert!(
-                window
-                    .update(cx, |_, window, cx| {
-                        presenter
-                            .preview_in_window(&targets[0], window, cx)
-                            .unwrap()
-                            .is_none()
-                    })
-                    .unwrap()
-            );
+            presenter.preview(&targets[0]).unwrap();
             let panel = native.borrow();
             let owned = panel.window.as_ref().unwrap();
             assert!(owned.panel.isVisible());
@@ -138,16 +129,7 @@ pub(crate) mod ownership_tests {
             )
         });
         let (second_panel, second_preview) = autoreleasepool(|_| {
-            assert!(
-                window
-                    .update(cx, |_, window, cx| {
-                        presenter
-                            .preview_in_window(&targets[1], window, cx)
-                            .unwrap()
-                            .is_none()
-                    })
-                    .unwrap()
-            );
+            presenter.preview(&targets[1]).unwrap();
             let panel = native.borrow();
             let owned = panel.window.as_ref().unwrap();
             assert!(owned.panel.isVisible());

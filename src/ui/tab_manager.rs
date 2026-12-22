@@ -659,13 +659,6 @@ impl TabManager {
         }
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_status(
         &self,
         workspace_id: WorkspaceId,
@@ -682,13 +675,6 @@ impl TabManager {
         })
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_target(
         &self,
         origin: NativeServiceOrigin,
@@ -843,7 +829,6 @@ impl TabManager {
         &mut self,
         pane: spaceterm_core::hierarchy::Id,
         prepared: crate::terminal::native_services::PreparedFilePreview,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(view) = self
@@ -854,9 +839,7 @@ impl TabManager {
         else {
             return false;
         };
-        view.update(cx, |view, cx| {
-            view.preview_local_file(pane, prepared, window, cx)
-        })
+        view.update(cx, |view, cx| view.preview_local_file(pane, prepared, cx))
     }
 
     pub(crate) fn active_terminal_identity(&self, cx: &App) -> (TabId, PaneId) {

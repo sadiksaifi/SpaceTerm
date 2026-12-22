@@ -566,7 +566,7 @@ impl MachineUpdates {
         }
         self.tried.insert(machine, revision);
         let started = self.asked[index].started.clone();
-        // This Mac or This Computer has no route to try again, and Connect and Check already
+        // This Mac has no route to try again, and Connect and Check already
         // waited for one.
         let unreachable = update
             .filter(|update| !update.local && !connected_here)
@@ -1714,7 +1714,7 @@ mod tests {
         assert_eq!(asked(cx), None);
     }
 
-    /// Check Again on This Mac or This Computer has no route to try again, so no wait follows
+    /// Check Again on This Mac has no route to try again, so no wait follows
     /// its answer.
     #[gpui::test]
     fn check_again_on_the_local_machine_waits_for_no_reconnect(cx: &mut gpui::TestAppContext) {

@@ -3577,42 +3577,6 @@ fn top_workspace_chooser_should_remain_available_with_the_sidebar_collapsed(
 }
 
 #[gpui::test]
-fn the_sidebar_offers_application_commands_when_the_desktop_has_no_menu_bar(
-    cx: &mut TestAppContext,
-) {
-    use crate::desktop_profile::{DesktopPresentation, HostFeature, testing_presentation};
-
-    let (_, _, cx) = workspace_manager(cx);
-    assert!(cx.debug_bounds("application-menu").is_none());
-    cx.update(|window, cx| {
-        cx.set_global(
-            testing_presentation(cx).without_features(&[HostFeature::ApplicationMenuBar]),
-        );
-        window.refresh();
-    });
-    cx.run_until_parked();
-    click("application-menu", cx);
-    for selector in [
-        "application-menu-command-palette",
-        "application-menu-add-server",
-        "application-menu-keyboard-shortcuts",
-        "application-menu-about",
-    ] {
-        assert!(
-            cx.debug_bounds(selector).is_some(),
-            "{selector} must remain reachable"
-        );
-    }
-    cx.simulate_keystrokes("escape");
-    cx.update(|window, cx| {
-        cx.set_global::<DesktopPresentation>(testing_presentation(cx));
-        window.refresh();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("application-menu").is_none());
-}
-
-#[gpui::test]
 fn top_chrome_buttons_should_toggle_sidebar_and_present_the_new_workspace_combo_box(
     cx: &mut TestAppContext,
 ) {
@@ -5756,11 +5720,7 @@ fn activating_another_workspace_should_cancel_the_previous_inline_rename(cx: &mu
     );
 }
 
-#[cfg(all(
-    test,
-    any(target_os = "macos", target_os = "linux"),
-    feature = "native-tests"
-))]
+#[cfg(all(test, feature = "native-tests"))]
 mod unix_adapter_tests {
     include!("../../platform/unix_adapter_tests/workspace_manager.rs");
 }
@@ -6947,7 +6907,7 @@ fn workspace_manager_with_terminal_nodes(
     TestTerminalSessionRecords,
     &mut VisualTestContext,
 ) {
-    use crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory;
+    use crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory;
 
     cx.update(crate::ui::init)
         .expect("UI initialization should succeed");
@@ -6959,7 +6919,7 @@ fn workspace_manager_with_terminal_nodes(
             session_factory,
             std::env::temp_dir(),
             WorkspaceManagerAdapters {
-                accessibility: Rc::new(AccessKitTerminalAccessibilityAdapterFactory),
+                accessibility: Rc::new(TreeAccessibilityFactory),
                 ..workspace_adapters()
             },
             SidebarState::Expanded,
@@ -7074,12 +7034,10 @@ fn pane_split_accessibility_scopes_contents_to_its_two_sides(cx: &mut TestAppCon
                     .iter()
                     .map(|node| node["aria"]["role"].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                [
-                    "Group", "Group", "Terminal", "Splitter", "Group", "Group", "Terminal"
-                ],
+                ["Group", "Terminal", "Splitter", "Group", "Terminal"],
                 "{shortcut}, hidden sidebar: {hidden_sidebar}"
             );
-            for caption in [children[0], children[4]] {
+            for caption in [children[0], children[3]] {
                 assert!(
                     caption["aria"]["label"]
                         .as_str()
@@ -7087,7 +7045,8 @@ fn pane_split_accessibility_scopes_contents_to_its_two_sides(cx: &mut TestAppCon
                         .starts_with("Pane Caption, ")
                 );
             }
-            for context in [children[1], children[5]] {
+            for pane in [children[1], children[4]] {
+                let context = platform_children(&tree, pane)[0];
                 assert_eq!(context["aria"]["label"], "Context actions");
             }
         }

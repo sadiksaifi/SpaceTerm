@@ -1491,11 +1491,7 @@ impl SettingsWindow {
 
     /// The description under a section's heading. A Development run's server ends with the run,
     /// so the Servers section never says its server keeps running after SpaceTerm quits.
-    pub(super) fn section_description(
-        &self,
-        section: super::SettingsSectionId,
-        cx: &gpui::App,
-    ) -> &'static str {
+    pub(super) fn section_description(&self, section: super::SettingsSectionId) -> &'static str {
         let development_run = self
             .local_core
             .as_ref()
@@ -1503,7 +1499,7 @@ impl SettingsWindow {
         if section == super::SettingsSectionId::Machines && development_run {
             DEVELOPMENT_RUN_DESCRIPTION
         } else {
-            section.description(crate::desktop_profile::DesktopPresentation::get(cx))
+            section.description()
         }
     }
 

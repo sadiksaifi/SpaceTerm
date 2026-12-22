@@ -9,8 +9,8 @@ mod terminal_conventions;
 pub use keymap::*;
 pub use preferences::KeybindingPreferences;
 pub use shortcut::{Shortcut, ShortcutRejection};
-pub(crate) use terminal_conventions::is_presentable;
-pub use terminal_conventions::{TerminalConvention, TerminalConventions};
+pub use terminal_conventions::TerminalConvention;
+pub(crate) use terminal_conventions::terminal_reservation;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 

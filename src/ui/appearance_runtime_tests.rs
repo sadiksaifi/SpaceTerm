@@ -43,7 +43,6 @@ fn host_font_facts_survive_initial_resolution_catalog_completion_and_reload(
             system_monospace_family: "Terminal Test".into(),
             terminal_families: &[crate::bundled_font::FAMILY],
             emoji_family: "Emoji Test".into(),
-            bundled_ui_faces: &[],
         });
     });
     start(cx);
@@ -939,7 +938,7 @@ fn traffic_light_positions_should_track_density_growth_to_stay_centered(cx: &mut
         "workspace chrome carries the window edge, got {workspace:?} and {settings:?}"
     );
 }
-#[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+#[cfg(all(test, feature = "native-tests"))]
 mod macos_adapter_tests {
     include!("../platform/macos_adapter_tests/appearance_runtime.rs");
 }

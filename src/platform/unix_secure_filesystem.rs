@@ -9,9 +9,6 @@ use std::sync::Arc;
 
 use sha2::{Digest, Sha256};
 
-#[cfg(target_os = "linux")]
-use super::linux_atomic_rename as atomic_rename;
-#[cfg(target_os = "macos")]
 use super::macos_atomic_rename as atomic_rename;
 use super::secure_filesystem::{
     PreparedPrivateFile, PrivateFileSnapshot, SecureCommitOutcome, SecureCommitResult,
@@ -1243,11 +1240,6 @@ fn effective_user_id() -> u32 {
     unsafe { libc::geteuid() }
 }
 
-/// Widens `mode_t`, which is `u16` on macOS and `u32` on Linux.
-#[cfg_attr(
-    target_os = "linux",
-    expect(clippy::useless_conversion, reason = "Linux mode_t is already u32")
-)]
 fn mode_bits(mode: libc::mode_t) -> u32 {
     u32::from(mode)
 }

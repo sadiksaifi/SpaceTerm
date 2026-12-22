@@ -316,30 +316,6 @@ fn a_failed_read_offers_check_again_which_reads_again(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn a_desktop_without_per_application_grants_reports_its_notification_service(
-    cx: &mut TestAppContext,
-) {
-    let access = ScriptedNotificationAccess::new(Ok(NotificationAccessState::ServiceUnavailable));
-    let (window, cx) = open_privacy(Some(access.clone()), cx);
-
-    assert_eq!(
-        explanation(&window, cx),
-        "No notification service is running on this desktop."
-    );
-    assert_eq!(action(&window, cx), Some(AccessAction::CheckAgain));
-    access
-        .state
-        .set(Ok(NotificationAccessState::ServiceAvailable));
-    click(CHECK_AGAIN, cx);
-
-    assert_eq!(action(&window, cx), None);
-    assert_eq!(shown_state(&window, cx), Some("Available"));
-    assert!(cx.debug_bounds(SELECTORS.status).is_some());
-    assert!(cx.debug_bounds(ALLOW).is_none());
-    assert!(cx.debug_bounds(OPEN_SETTINGS).is_none());
-}
-
-#[gpui::test]
 fn without_a_capability_the_row_says_notifications_are_unavailable(cx: &mut TestAppContext) {
     let (window, cx) = open_privacy(None, cx);
 

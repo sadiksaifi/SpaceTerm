@@ -12,11 +12,8 @@ pub(crate) enum ApplicationMenuCommand {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
 #[cfg_attr(
-    any(test, not(target_os = "macos")),
-    expect(
-        dead_code,
-        reason = "ordinary tests and desktops without a native menu construct only some failures"
-    )
+    test,
+    expect(dead_code, reason = "ordinary tests construct only some failures")
 )]
 pub(crate) enum ApplicationMenuError {
     #[error("the application menu command must run on the main thread")]

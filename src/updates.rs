@@ -9,7 +9,6 @@ pub(crate) mod ladder;
 pub(crate) mod machines;
 pub(crate) mod policy;
 pub(crate) mod push;
-pub(crate) mod release_feed;
 pub(crate) mod release_notes;
 pub(crate) mod reminders;
 pub(crate) mod state;
@@ -50,7 +49,7 @@ pub(crate) enum UpdateState {
 }
 
 #[cfg_attr(
-    all(not(spaceterm_sparkle), not(target_os = "linux"), not(test)),
+    all(not(spaceterm_sparkle), not(test)),
     expect(
         dead_code,
         reason = "native failures are produced by the packaged updater"
@@ -68,27 +67,6 @@ pub(crate) enum UpdateError {
     Verification,
     #[error("Try the update again.")]
     Installation,
-    /// The update ran out of disk space while it unpacked or staged the release.
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(dead_code, reason = "only the Linux updater stages releases itself")
-    )]
-    #[error("Free up disk space, then try the update again.")]
-    DiskFull,
-    /// The newer release needs a newer system library than this computer has, so SpaceTerm
-    /// can't install it.
-    #[cfg_attr(
-        not(target_os = "linux"),
-        allow(
-            dead_code,
-            reason = "Sparkle skips a release for a newer macOS by itself"
-        )
-    )]
-    #[error(
-        "The newest SpaceTerm needs a newer system than this computer runs. Update its operating system to install it."
-    )]
-    SystemTooOld,
-    /// Desktop wording names the remedy, which differs by platform.
     #[error("SpaceTerm can\u{2019}t replace its installation.")]
     ReadOnly,
     /// SpaceTerm was still running when its approved relaunch ended or ran out of time. The update
@@ -109,7 +87,7 @@ impl UpdateError {
 }
 
 #[cfg_attr(
-    all(not(spaceterm_sparkle), not(target_os = "linux")),
+    not(spaceterm_sparkle),
     expect(
         dead_code,
         reason = "native events are produced by the packaged updater"
@@ -153,22 +131,6 @@ impl UpdateAdapter for UnavailableUpdates {
     fn install(&self) -> Result<(), UpdateError> {
         Err(UpdateError::Unavailable)
     }
-}
-
-/// Fetches release metadata and archives over HTTPS only. Callers classify failures without
-/// their native detail.
-#[cfg_attr(
-    not(target_os = "linux"),
-    expect(
-        dead_code,
-        reason = "only the Linux updater downloads release archives itself"
-    )
-)]
-pub(crate) trait UpdateTransport: Send + Sync {
-    /// Returns the body of a successful response, refusing one longer than `limit` bytes.
-    fn get(&self, url: &str, limit: usize) -> std::io::Result<Vec<u8>>;
-    /// Streams the body of a successful response, failing a read past `limit` bytes.
-    fn open(&self, url: &str, limit: u64) -> std::io::Result<Box<dyn std::io::Read + Send>>;
 }
 
 pub(crate) trait UpdateAdapter {
@@ -412,10 +374,7 @@ impl UpdateModel {
                 }
             }
             UpdateEvent::Failed(error) => {
-                // A release this computer's system can't run is news only to a person who
-                // asked. A scheduled check finds the same one again.
-                let visible = self.manual_check
-                    || (self.version.is_some() && error != UpdateError::SystemTooOld);
+                let visible = self.manual_check || self.version.is_some();
                 self.install_authorized = false;
                 self.fail(error);
                 return visible.then_some(UpdateNotice::Failed);
@@ -541,10 +500,9 @@ impl Presence for PortablePresence {
     }
 }
 
-/// The platform's [`Presence`]: AppKit on macOS, where every input event can be counted; the
-/// portable one elsewhere and off the main thread.
+/// AppKit's [`Presence`], which counts every input event, or the portable one off the main
+/// thread.
 fn platform_presence() -> Rc<dyn Presence> {
-    #[cfg(target_os = "macos")]
     if let Some(presence) = crate::platform::macos_presence::MacosPresence::install() {
         return Rc::new(presence);
     }
@@ -1235,11 +1193,6 @@ impl ApplicationUpdates {
                 .observe(env!("SPACETERM_VERSION"), version, self.publication, time);
             self.history.last_check = Some(time);
             self.stage = self.history.stage(time);
-            self.save_history();
-        }
-        // The check succeeded: it found only a release this computer's system can't run.
-        if matches!(event, UpdateEvent::Failed(UpdateError::SystemTooOld)) {
-            self.history.last_check = Some(time);
             self.save_history();
         }
         if current {
@@ -2292,30 +2245,6 @@ mod tests {
         let second = unused.adapter.now();
         assert_eq!(unused.step(cx), second + ladder::IDLE_PERIOD);
         assert!(unused.relaunched(cx));
-    }
-
-    /// Where input can't be observed, as with the portable adapter Linux uses, SpaceTerm never
-    /// relaunches by itself and wakes no extra time for it.
-    #[gpui::test]
-    fn a_platform_that_cannot_observe_input_never_relaunches_by_itself(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        assert_eq!(cx.update(|cx| PortablePresence.input(cx)), None);
-        let (adapter, service, _window) =
-            Unused::ready(LAUNCH - ladder::ASK_AFTER, Rc::new(PortablePresence), cx);
-        cx.run_until_parked();
-        assert!(cx.dispatcher.scheduler().advance_clock_to_next_timer());
-        cx.run_until_parked();
-        assert!(
-            adapter.now() >= LAUNCH + ladder::ASK_CADENCE,
-            "the next wake is the next reminder or check, not the idle period"
-        );
-        assert_eq!(adapter.installations.get(), 0);
-        assert!(
-            service
-                .read_with(cx, |updates, _| updates.relaunch_approval())
-                .is_none()
-        );
     }
 
     /// An open alert, sheet or menu, or Settings not saved, holds the relaunch until it ends.

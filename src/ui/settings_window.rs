@@ -68,7 +68,6 @@ use crate::appearance::{
     FontClass, ResetTarget, SystemAppearance, TerminalFontFamily, ThemeCatalog, ThemeId,
     UnavailableWindowEffect, WindowBackgroundChoices,
 };
-use crate::desktop_profile::HostFeature;
 use crate::platform::capture_access::{CaptureAccess, CaptureDevice};
 use crate::platform::permission_access::{PermissionAccess, SystemPermission};
 use crate::platform::window_movement::{OperatingSystemWindowDragPlatform, WindowMovementFactory};
@@ -200,18 +199,7 @@ fn window_options(cx: &gpui::App) -> gpui::WindowOptions {
 
 /// Opens Settings, or activates it when it is already open, showing `section` when one is given.
 pub(crate) fn open_or_activate(section: Option<SettingsSectionId>, cx: &mut App) {
-    open_or_activate_with(section, None, cx);
-}
-
-/// Opens or activates Settings as [`open_or_activate`] does, with the activation `token` of the
-/// click outside SpaceTerm that asked for it, such as a status-area menu item. Wayland brings a
-/// window forward only with one.
-pub(crate) fn open_or_activate_with(
-    section: Option<SettingsSectionId>,
-    token: Option<String>,
-    cx: &mut App,
-) {
-    show(section, token, |_, _, _| {}, cx);
+    show(section, |_, _, _| {}, cx);
 }
 
 /// Opens or activates Settings on `section`, when one is given, then runs `then` on it. An open
@@ -219,7 +207,6 @@ pub(crate) fn open_or_activate_with(
 /// from inside a window. A window still opening runs it once it opens.
 fn show(
     section: Option<SettingsSectionId>,
-    token: Option<String>,
     then: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
     cx: &mut App,
 ) {
@@ -230,13 +217,13 @@ fn show(
         return;
     }
     if let Some(existing) = open_settings_window(cx) {
-        cx.defer(move |cx| activate(existing, section, token, then, cx));
+        cx.defer(move |cx| activate(existing, section, then, cx));
         return;
     }
     if window_opening::is_opening::<SettingsWindow>(cx) {
         window_opening::after_opening(cx, move |settings, cx| {
             if let Ok(settings) = settings {
-                activate(settings, section, token, then, cx);
+                activate(settings, section, then, cx);
             }
         });
         return;
@@ -288,10 +275,6 @@ fn show(
         move |opened, cx| match opened {
             Ok(handle) => {
                 cx.set_global(OpenSettingsWindow(handle));
-                if let Some(token) = token {
-                    let _ =
-                        handle.update(cx, |_, window, _| window.activate_window_with_token(&token));
-                }
                 cx.activate(true);
                 let _ = handle.update(cx, |settings, window, cx| then(settings, window, cx));
             }
@@ -304,7 +287,6 @@ fn show(
 fn activate(
     settings: WindowHandle<SettingsWindow>,
     section: Option<SettingsSectionId>,
-    token: Option<String>,
     then: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>),
     cx: &mut App,
 ) {
@@ -312,10 +294,7 @@ fn activate(
         if let Some(section) = section {
             settings.select_section(section, cx);
         }
-        match &token {
-            Some(token) => window.activate_window_with_token(token),
-            None => window.activate_window(),
-        }
+        window.activate_window();
         then(settings, window, cx);
     });
 }
@@ -349,7 +328,6 @@ pub(crate) fn open_machine_settings(target: crate::ui::MachineTarget, cx: &mut A
     };
     show(
         Some(SettingsSectionId::Machines),
-        None,
         move |settings, _, cx| settings.select_machine(choice, cx),
         cx,
     );
@@ -366,7 +344,6 @@ pub(crate) fn open_add_machine(invitation: Option<String>, host: Option<String>,
     };
     show(
         Some(SettingsSectionId::Machines),
-        None,
         move |settings, window, cx| settings.begin_add_machine(request, window, cx),
         cx,
     );
@@ -583,24 +560,6 @@ pub(super) fn no_results(query: &str, cx: &App) -> spaceterm_ui::EmptyState {
 /// What every search that finds nothing suggests.
 pub(super) const SEARCH_DETAIL: &str = "Check the spelling or try a different term.";
 
-fn section_feature(section: SettingsSectionId) -> Option<HostFeature> {
-    (section == SettingsSectionId::Updates).then_some(HostFeature::Updates)
-}
-
-/// The host feature one row presents, if any.
-fn row_feature(row: SettingsRowId) -> Option<HostFeature> {
-    if let Some(feature) = section_feature(row.descriptor().section) {
-        Some(feature)
-    } else if matches!(
-        row,
-        SettingsRowId::MicrophoneAccess | SettingsRowId::CameraAccess
-    ) {
-        Some(HostFeature::CaptureAccess)
-    } else {
-        permission_access::row_permission(row).map(|_| HostFeature::SystemPermissions)
-    }
-}
-
 /// How one row returns to its default.
 #[derive(Clone, Debug)]
 enum RowReset {
@@ -802,8 +761,7 @@ impl SettingsWindow {
         }
         let direct_routes = crate::ui::direct_machines::installed(cx)
             .map(|connections| direct_routes::DirectRouteRows::new(connections, cx));
-        let presentation = crate::desktop_profile::DesktopPresentation::get(cx);
-        let wording = presentation.wording();
+        let wording = crate::desktop_profile::DesktopPresentation::get(cx).wording();
         let this_computer = wording.this_computer;
         let this_computer_phrase = wording.this_computer_phrase;
         let uninstall_description = wording.uninstall_description;
@@ -811,10 +769,9 @@ impl SettingsWindow {
         let available_sections = SettingsSectionId::ALL
             .into_iter()
             .filter(|section| {
-                section_feature(*section).is_none_or(|feature| presentation.has_feature(feature))
-                    && (*section != SettingsSectionId::Machines
-                        || local_core.is_some()
-                        || direct_routes.is_some())
+                *section != SettingsSectionId::Machines
+                    || local_core.is_some()
+                    || direct_routes.is_some()
             })
             .collect();
         // Only a desktop whose Workspace windows can present a Background Image keeps its copies.
@@ -822,8 +779,7 @@ impl SettingsWindow {
         let omitted_rows = catalog::rows()
             .map(|row| row.id)
             .filter(|row| {
-                row_feature(*row).is_some_and(|feature| !presentation.has_feature(feature))
-                    || (*row == SettingsRowId::BackgroundImage && !presents_background_image)
+                (*row == SettingsRowId::BackgroundImage && !presents_background_image)
                     // Only this computer's service starts a server on its own.
                     || (*row == SettingsRowId::CoreAutoStart
                         && local_core
@@ -1382,7 +1338,7 @@ impl SettingsWindow {
             section_heading(
                 section.selector(),
                 section.title(),
-                self.section_description(section, cx),
+                self.section_description(section),
                 &settings.chrome,
             ),
             &self.window_movement,

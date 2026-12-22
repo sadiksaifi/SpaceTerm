@@ -9,7 +9,7 @@ use thiserror::Error;
 
 use super::{
     Command, KeybindingPreferences, Shortcut, ShortcutRejection, TerminalConvention,
-    TerminalConventions,
+    terminal_reservation,
 };
 
 pub const CUSTOMIZABLE_BINDINGS: KeyBindingMetaIndex = KeyBindingMetaIndex(0x5354_4b42);
@@ -32,16 +32,10 @@ impl DefaultBinding {
     }
 }
 
-#[allow(
-    dead_code,
-    reason = "each desktop reserved-shortcut table constructs only its own reservations"
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SystemReservation {
     Copy,
     Paste,
-    /// Pasting the PRIMARY selection, which desktops that keep one give to Shift+Insert.
-    PasteSelection,
     Cut,
     Undo,
     Redo,
@@ -70,13 +64,6 @@ pub enum SystemReservation {
     Contrast,
     VoiceOver,
     AccessibilityShortcuts,
-    /// Any Super chord, which the desktop shell owns.
-    DesktopShortcut,
-    MoveWindowToWorkspace,
-    ScreenRecording,
-    InputMethod,
-    Restart,
-    ShutDown,
     /// SpaceTerm Development's Develop menu owns these, so no Command can shadow them.
     #[cfg(feature = "developer-tools")]
     DeveloperWorkbench,
@@ -137,7 +124,6 @@ pub struct Reassignment {
 pub struct KeymapProfile {
     layout_adapter: Rc<dyn KeyboardLayoutAdapter>,
     layout: KeyboardLayout,
-    conventions: TerminalConventions,
     defaults: BTreeMap<Command, Vec<Shortcut>>,
     system_reserved_sources: HashMap<Shortcut, SystemReservation>,
     system_reserved: HashMap<Shortcut, SystemReservation>,
@@ -149,7 +135,6 @@ impl KeymapProfile {
     /// Omitted commands have no default. An explicit `None` has the same meaning.
     pub fn new(
         layout_adapter: Rc<dyn KeyboardLayoutAdapter>,
-        conventions: TerminalConventions,
         defaults: impl IntoIterator<Item = (Command, Option<DefaultBinding>)>,
         system_reserved: Vec<SystemReserved>,
         fixed_bindings: Vec<KeyBinding>,
@@ -196,7 +181,6 @@ impl KeymapProfile {
         let profile = Self {
             layout_adapter,
             layout: layout.clone(),
-            conventions,
             defaults: parsed_defaults,
             system_reserved_sources: reservations,
             system_reserved,
@@ -215,11 +199,6 @@ impl KeymapProfile {
             }
         }
         Ok(profile)
-    }
-
-    /// The host division of chords between the terminal and application Shortcuts.
-    pub fn terminal_conventions(&self) -> TerminalConventions {
-        self.conventions
     }
 
     pub(crate) fn layout(&self) -> &KeyboardLayout {
@@ -245,8 +224,8 @@ impl KeymapProfile {
 
     pub fn check(&self, shortcut: &Shortcut) -> Result<(), Reservation> {
         let shortcut = shortcut.resolve(&self.layout);
-        if let Some(reservation) = self.conventions.reservation(&shortcut, &self.layout) {
-            return Err(reservation);
+        if let Some(convention) = terminal_reservation(&shortcut) {
+            return Err(Reservation::Terminal(convention));
         }
         if let Some(reason) = self.system_reservation(&shortcut) {
             return Err(Reservation::System(reason));
@@ -258,9 +237,8 @@ impl KeymapProfile {
         self.system_reserved.get(shortcut).copied()
     }
 
-    /// Applies the retained overrides to the host defaults. An override Reserved on this host,
-    /// such as a Command chord written on another desktop, stays retained but inactive, and its
-    /// Command falls back to the host default when that Shortcut is available.
+    /// Applies the retained overrides to the defaults. A Reserved override stays retained but
+    /// inactive, and its Command falls back to the default when that Shortcut is available.
     pub fn resolve(&self, preferences: &KeybindingPreferences) -> ResolvedKeymap {
         let mut resolved = ResolvedKeymap::default();
         for (command, shortcut) in preferences.iter() {
@@ -499,7 +477,7 @@ pub struct ResolvedKeymap {
 }
 
 impl ResolvedKeymap {
-    /// Why the Command's retained override is inactive on this host, when it is. The Command
+    /// Why the Command's retained override is inactive, when it is. The Command
     /// then resolves as if it had no override; the retained spelling is left unchanged.
     pub fn inactive_override(&self, command: Command) -> Option<Reservation> {
         self.inactive_overrides.get(&command).copied()

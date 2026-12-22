@@ -60,10 +60,7 @@ impl SettingsSectionId {
         }
     }
 
-    pub(super) fn description(
-        self,
-        desktop: &crate::desktop_profile::DesktopPresentation,
-    ) -> &'static str {
+    pub(super) const fn description(self) -> &'static str {
         match self {
             Self::Interface => "Density, opacity, blur, sidebar, and tabs.",
             Self::Font => "Terminal typeface and text rendering.",
@@ -71,12 +68,7 @@ impl SettingsSectionId {
             Self::Keybindings => {
                 "Click a Shortcut and press its new keys, or press Delete to remove it."
             }
-            Self::Privacy
-                if desktop.has_feature(crate::desktop_profile::HostFeature::SystemPermissions) =>
-            {
-                "System permissions, notifications, and clipboard access."
-            }
-            Self::Privacy => "Notifications and clipboard access.",
+            Self::Privacy => "System permissions, notifications, and clipboard access.",
             Self::Git => "Repository Status, Pull Requests, and Worktrees.",
             Self::Machines => "Machines run Workspaces and Terminal Sessions.",
             // The rows say what each update changes, and Restart Core asks before it ends a
@@ -1178,21 +1170,6 @@ mod tests {
     use std::collections::HashSet;
 
     use super::*;
-
-    #[gpui::test]
-    fn privacy_description_promises_only_host_features(cx: &mut gpui::TestAppContext) {
-        let desktop = cx.read(crate::desktop_profile::testing_presentation);
-        assert_eq!(
-            SettingsSectionId::Privacy.description(&desktop),
-            "System permissions, notifications, and clipboard access."
-        );
-        let desktop =
-            desktop.without_features(&[crate::desktop_profile::HostFeature::SystemPermissions]);
-        assert_eq!(
-            SettingsSectionId::Privacy.description(&desktop),
-            "Notifications and clipboard access."
-        );
-    }
 
     /// Searches as on macOS 27 and later; the naming tests below cover earlier systems.
     fn matching_rows(query: &str) -> Vec<SettingsRowId> {

@@ -997,7 +997,7 @@ fn a_menu_command_that_activates_settings_cancels_the_originating_windows_restor
     );
 }
 
-#[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+#[cfg(all(test, feature = "native-tests"))]
 #[path = "../../platform/macos_adapter_tests/remembered_menu.rs"]
 mod macos_adapter_tests;
 

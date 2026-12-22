@@ -141,9 +141,6 @@ pub(crate) struct RecordedCall {
 pub(crate) struct TestTerminalSessionRecords {
     starts: Rc<RefCell<Vec<RecordedStart>>>,
     selection_copies: Rc<RefCell<VecDeque<Option<SelectionCopy>>>>,
-    selection_receivers: Rc<
-        RefCell<BTreeMap<usize, crate::terminal::session::RecordingAccessibilitySelectionReceiver>>,
-    >,
     event_senders: Rc<RefCell<BTreeMap<usize, async_channel::Sender<TerminalSessionEvent>>>>,
     accessibility_senders:
         Rc<RefCell<BTreeMap<usize, async_channel::Sender<Arc<TerminalAccessibilityModel>>>>>,
@@ -458,12 +455,8 @@ impl TerminalSessionFactory for TestTerminalSessionFactory {
             .borrow_mut()
             .insert(session_id, accessibility_sender);
 
-        let (selection_sender, selection_receiver) =
-            crate::terminal::AccessibilitySelectionSender::recording_channel();
-        self.records
-            .selection_receivers
-            .borrow_mut()
-            .insert(session_id, selection_receiver);
+        let selection_sender =
+            crate::terminal::AccessibilitySelectionSender::core(Arc::new(|_| {}));
         let (_, clipboard) = async_channel::bounded(1);
         self.records
             .set_interactive_input(session_id, self.interactive_input);
@@ -528,10 +521,6 @@ impl TestTerminalSessionHandle {
 
 impl Drop for TestTerminalSessionHandle {
     fn drop(&mut self) {
-        self.records
-            .selection_receivers
-            .borrow_mut()
-            .remove(&self.session_id);
         self.records
             .dropped_session_ids
             .borrow_mut()

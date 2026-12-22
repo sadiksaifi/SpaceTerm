@@ -1,7 +1,6 @@
 //! Turns a termination signal into a quit request, so `brew uninstall` and the system end
 //! SpaceTerm through its ordinary quit, which saves Settings and the client views, instead of
 //! killing the process.
-#![cfg(unix)]
 
 use std::io;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -92,16 +91,9 @@ extern "C" fn wake(signal: libc::c_int) {
     unsafe { *errno() = saved };
 }
 
-#[cfg(target_os = "macos")]
 fn errno() -> *mut libc::c_int {
     // SAFETY: __error returns this thread's errno location.
     unsafe { libc::__error() }
-}
-
-#[cfg(not(target_os = "macos"))]
-fn errno() -> *mut libc::c_int {
-    // SAFETY: __errno_location returns this thread's errno location.
-    unsafe { libc::__errno_location() }
 }
 
 #[cfg(test)]

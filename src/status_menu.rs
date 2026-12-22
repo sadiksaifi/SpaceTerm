@@ -1,5 +1,5 @@
 //! The client's native status item: the desktop's own update status and every Machine's
-//! SpaceTerm Core status and actions, in the menu bar or status area, owned by the same process as
+//! SpaceTerm Core status and actions, in the menu bar, owned by the same process as
 //! the client's windows. Each independently supervised Core keeps running whether the client is
 //! windowed, menu-only, exited, or crashed.
 mod controller;
@@ -16,10 +16,9 @@ use std::rc::Rc;
 /// What the client's window lifecycle needs from its status item.
 #[derive(Default)]
 pub(crate) struct StatusArea {
-    /// Whether the session shows the item. Without it, a client with no windows would be
-    /// unreachable, so closing every window exits the client instead.
+    /// Whether the session shows the item, so a client with no windows stays reachable.
     available: bool,
-    /// Shows or removes the client's Dock presence, where the platform has one.
+    /// Shows or removes the client's Dock presence.
     dock: Option<Rc<dyn Fn(bool)>>,
 }
 
@@ -35,37 +34,12 @@ pub(crate) fn available(cx: &App) -> bool {
         .is_some_and(|status| status.available)
 }
 
-/// Records whether the session shows the item. Losing it while no window is open leaves nothing
-/// that can reach the client, so the client exits through its quit policy.
-pub(crate) fn set_available(cx: &mut App, available: bool) {
-    let lost = {
-        let status = cx.default_global::<StatusArea>();
-        let lost = status.available && !available;
-        status.available = available;
-        lost
-    };
-    if lost {
-        quit_if_unreachable(cx);
-    }
+/// Records that the session shows the item.
+pub(crate) fn set_available(cx: &mut App) {
+    update(cx, |status| status.available = true);
 }
 
-/// Quits a client that has neither a window nor its status item. A regular window still opening
-/// may reach the client, so the choice waits until every one has opened or failed to.
-fn quit_if_unreachable(cx: &mut App) {
-    if !cx.windows().is_empty() || available(cx) {
-        return;
-    }
-    if crate::ui::window_opening::after_regular_windows_open(cx, quit_if_unreachable) {
-        return;
-    }
-    cx.dispatch_action(&crate::app::QuitApplication);
-}
-
-/// Installs the platform's Dock presence switch. Only a platform with a Dock has one.
-#[cfg_attr(
-    not(any(target_os = "macos", test)),
-    allow(dead_code, reason = "only macOS has a Dock presence to switch")
-)]
+/// Installs the switch for the client's Dock presence.
 pub(crate) fn set_dock(cx: &mut App, dock: Rc<dyn Fn(bool)>) {
     update(cx, |status| status.dock = Some(dock));
 }

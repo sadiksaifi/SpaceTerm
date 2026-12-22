@@ -7,14 +7,7 @@
     )
 )]
 pub(crate) mod app_directories;
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "desktop composition owns this host capability"
-    )
-)]
+#[cfg(feature = "desktop")]
 pub(crate) mod app_paths;
 #[cfg(feature = "desktop")]
 pub(crate) mod appearance;
@@ -22,7 +15,6 @@ pub(crate) mod appearance;
 pub(crate) mod application_activity;
 #[cfg(feature = "desktop")]
 pub(crate) mod application_menu;
-#[cfg(any(target_os = "macos", test))]
 #[cfg(feature = "desktop")]
 pub(crate) mod application_menu_model;
 #[cfg(feature = "desktop")]
@@ -39,32 +31,24 @@ pub(crate) mod https_transport;
 pub(crate) mod keyboard_layout;
 #[cfg(target_os = "macos")]
 pub(crate) mod kqueue_watch;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_appearance;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 #[cfg_attr(
     all(not(spaceterm_sparkle), not(test)),
     expect(dead_code, reason = "only the Sparkle adapter observes the clock")
 )]
 pub(crate) mod macos_clock_changes;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_keyboard_layout;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_launch_alerts;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 pub(crate) mod macos_presence;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_quick_look_window;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_text_input_focus;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 pub(crate) mod macos_updates;
 #[cfg(feature = "desktop")]
@@ -83,23 +67,14 @@ pub(crate) mod quit_policy;
 /// A Linux server's Git facts watch, through `notify`.
 #[cfg(target_os = "linux")]
 pub(crate) mod repository_watch;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod unix_desktop_channel;
-#[cfg(all(unix, feature = "desktop"))]
+#[cfg(feature = "desktop")]
 pub(crate) mod unix_quit_signal;
 
 /// Whether the operating system opened SpaceTerm at login rather than the person opening it.
-/// Only macOS reports how it opened an application, so this is always false on Linux.
 #[cfg(feature = "desktop")]
 pub(crate) fn launched_at_login() -> bool {
-    #[cfg(target_os = "macos")]
-    {
-        macos_application::launched_at_login()
-    }
-    #[cfg(not(target_os = "macos"))]
-    {
-        false
-    }
+    macos_application::launched_at_login()
 }
 
 /// Identifies a directory for watch replacement only. A watch follows the original
@@ -125,17 +100,9 @@ pub(crate) fn core_watch_sets() -> std::sync::Arc<dyn crate::repository_status::
 }
 #[cfg(feature = "desktop")]
 mod account_launcher_files;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_file_viewer;
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "desktop composition owns this host capability"
-    )
-)]
+#[cfg(feature = "desktop")]
 pub(crate) mod secure_filesystem;
 #[cfg(feature = "desktop")]
 pub(crate) mod selected_file;
@@ -143,7 +110,6 @@ pub(crate) mod selected_file;
 pub(crate) mod settings_file;
 #[cfg(feature = "desktop")]
 pub(crate) mod setup_guide_host;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[cfg(feature = "desktop")]
 mod unix_selected_file;
 #[cfg(feature = "desktop")]
@@ -153,169 +119,86 @@ pub(crate) mod window_frame;
 #[cfg(feature = "desktop")]
 pub(crate) mod window_visibility;
 
-#[cfg_attr(
-    not(target_os = "linux"),
-    allow(
-        dead_code,
-        reason = "selected by Linux composition and portable accessibility tests"
-    )
-)]
-#[cfg(feature = "desktop")]
-pub(crate) mod accesskit_terminal_accessibility;
 pub(crate) mod local_filesystem;
 pub(crate) mod native_pty;
 #[cfg(feature = "desktop")]
 pub(crate) mod terminal_accessibility;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_attention;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_attention;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_application;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_application;
 
-#[cfg(all(target_os = "macos", not(test)))]
-#[cfg(feature = "desktop")]
-mod macos_application_menu;
-#[cfg(all(target_os = "macos", test))]
 #[cfg(feature = "desktop")]
 pub(crate) mod macos_application_menu;
 
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_alert;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_application_quit;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_application_quit;
 
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_setup_guide_host;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_accessibility;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_accessibility;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_keyboard;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_keyboard;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_locale;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_locale;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_notification;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_notification;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_pasteboard;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_pasteboard;
 
-#[cfg(all(target_os = "macos", not(test)))]
-#[cfg(feature = "desktop")]
-mod macos_quick_look;
-#[cfg(all(target_os = "macos", test))]
 #[cfg(feature = "desktop")]
 pub(crate) mod macos_quick_look;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_render_lifecycle;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_render_lifecycle;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_secure_input;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_secure_input;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_scroll;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_scroll;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_services;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_services;
 
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 pub(crate) mod core_permission_access;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 pub(crate) mod macos_app_location;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 pub(crate) mod macos_login_items;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 pub(crate) mod macos_system_settings;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_window_drag;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_window_drag;
 
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_image_inspector;
 
-#[cfg(all(target_os = "macos", not(test)))]
 #[cfg(feature = "desktop")]
 mod macos_window_backdrop;
-#[cfg(all(target_os = "macos", test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod macos_window_backdrop;
 
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_window_frame;
 
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_status_menu;
 
 pub(crate) mod shell_integration;
 pub(crate) mod shell_launch;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[cfg_attr(
     not(feature = "desktop"),
     allow(
@@ -329,18 +212,15 @@ pub(crate) mod launch_host;
 #[cfg(not(any(target_os = "macos", target_os = "linux")))]
 compile_error!("SpaceTerm supports macOS and Linux only");
 
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_composition;
 #[cfg(feature = "desktop")]
 pub(crate) mod services_registration;
 #[cfg(feature = "desktop")]
 pub(crate) mod window_movement;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 pub(crate) use macos_composition::main;
 /// Runs a helper role this process was started for, returning its exit code.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[cfg(feature = "desktop")]
 pub(crate) fn dispatch_helper_from_environment() -> Option<i32> {
     unix_askpass_transport::dispatch_helper_from_environment()
@@ -349,170 +229,67 @@ pub(crate) fn dispatch_helper_from_environment() -> Option<i32> {
 #[cfg(feature = "desktop")]
 pub(crate) mod locale;
 
-#[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+#[cfg(all(test, feature = "desktop", feature = "native-tests"))]
 #[path = "macos_adapter_tests/mod.rs"]
 pub(crate) mod macos_adapter_tests;
 
-#[cfg(all(
-    test,
-    any(target_os = "macos", target_os = "linux"),
-    feature = "native-tests"
-))]
+#[cfg(all(test, feature = "native-tests"))]
 #[path = "unix_adapter_tests/mod.rs"]
 pub(crate) mod unix_adapter_tests;
 
-#[cfg_attr(
-    all(target_os = "macos", not(feature = "native-tests")),
-    allow(dead_code, reason = "only macOS native tests start a peer process")
-)]
-#[cfg(all(any(target_os = "macos", target_os = "linux"), test))]
+#[cfg(all(test, feature = "desktop", feature = "native-tests"))]
 mod unix_peer_credentials_tests;
 
-#[cfg(test)]
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        reason = "desktop connections consume peer checks and host test adapters"
-    )
-)]
+#[cfg(all(test, feature = "desktop"))]
 pub(crate) mod testing;
 
-#[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+#[cfg(all(test, feature = "desktop", feature = "native-tests"))]
 #[allow(dead_code)]
-#[cfg(feature = "desktop")]
 pub(crate) mod native_main_thread_tests;
 
 #[cfg(target_os = "macos")]
 pub(crate) mod macos_repository_tools;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_reserved_shortcuts;
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
-mod macos_shortcut_glyphs;
+pub(crate) mod macos_shortcut_glyphs;
 
-// POSIX mechanics shared by macOS and Linux.
-#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
 #[cfg(feature = "desktop")]
 mod unix_askpass_transport;
-#[cfg(all(any(target_os = "macos", target_os = "linux"), test))]
-#[cfg(feature = "desktop")]
-pub(crate) mod unix_askpass_transport;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
-#[cfg(feature = "desktop")]
-mod unix_host_config_filesystem;
-#[cfg(all(any(target_os = "macos", target_os = "linux"), test))]
 #[cfg(feature = "desktop")]
 pub(crate) mod unix_host_config_filesystem;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
-mod unix_local_identity;
-#[cfg(all(any(target_os = "macos", target_os = "linux"), test))]
 pub(crate) mod unix_local_identity;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "desktop composition owns this host capability"
-    )
-)]
+#[cfg(feature = "desktop")]
 mod unix_local_socket;
-#[cfg(all(any(target_os = "macos", target_os = "linux"), test))]
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "desktop composition owns this host capability"
-    )
-)]
-pub(crate) mod unix_local_socket;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
-mod unix_pty;
-#[cfg(all(any(target_os = "macos", target_os = "linux"), test))]
 pub(crate) mod unix_pty;
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod repository_marker_reader;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 #[cfg(feature = "desktop")]
 mod repository_status_host;
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(crate) mod unix_repository_program;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "desktop composition owns this host capability"
-    )
-)]
-mod unix_secure_filesystem;
-#[cfg(all(any(target_os = "macos", target_os = "linux"), test))]
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "desktop composition owns this host capability"
-    )
-)]
+#[cfg(feature = "desktop")]
 pub(crate) mod unix_secure_filesystem;
 
-#[cfg(all(any(target_os = "macos", target_os = "linux"), not(test)))]
-#[cfg(feature = "desktop")]
-mod unix_ssh_process;
-#[cfg(all(any(target_os = "macos", target_os = "linux"), test))]
 #[cfg(feature = "desktop")]
 pub(crate) mod unix_ssh_process;
 
-// Irreducible macOS differences inside the shared POSIX mechanics.
-#[cfg(target_os = "macos")]
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "desktop composition owns this host capability"
-    )
-)]
+#[cfg(feature = "desktop")]
 mod macos_atomic_rename;
 
 #[cfg(target_os = "macos")]
 #[cfg_attr(
     not(feature = "desktop"),
-    allow(
-        dead_code,
-        reason = "desktop connections consume peer checks and host test adapters"
-    )
+    allow(dead_code, reason = "only AskPass checks the peer process")
 )]
 mod macos_peer_credentials;
 
 #[cfg(target_os = "macos")]
 mod macos_pty_host;
-
-// Linux host adapters.
-
-#[cfg(target_os = "linux")]
-mod linux_atomic_rename;
-
-#[cfg(target_os = "linux")]
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        reason = "desktop connections consume peer checks and host test adapters"
-    )
-)]
-mod linux_peer_credentials;
 
 #[cfg(target_os = "linux")]
 mod linux_pty_host;
@@ -520,35 +297,27 @@ mod linux_pty_host;
 #[cfg(target_os = "linux")]
 mod linux_service_pty;
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 mod bounded_path;
-#[cfg(any(target_os = "linux", test))]
-#[cfg_attr(
-    not(target_os = "linux"),
-    allow(dead_code, reason = "Linux adapter tests also run on macOS")
-)]
+
+#[cfg(target_os = "linux")]
 pub(crate) mod linux_repository_tools;
 
-#[cfg(target_os = "macos")]
 #[cfg(feature = "desktop")]
 mod macos_service_watch;
 
-/// The watch Machine updates learn of local service changes through: kqueue on macOS and
-/// inotify with a pidfd on Linux.
+/// The kqueue watch Machine updates learn of local service changes through.
 #[cfg(feature = "desktop")]
 pub(crate) fn service_watch(
     directories: &[std::path::PathBuf],
     process: Option<u32>,
     stop: std::os::fd::BorrowedFd<'_>,
 ) -> Option<Box<dyn crate::updates::machines::live::service_changes::Watch>> {
-    #[cfg(target_os = "macos")]
-    return macos_service_watch::start(directories, process, stop);
-    #[cfg(target_os = "linux")]
-    linux_service_watch::start(directories, process, stop)
+    macos_service_watch::start(directories, process, stop)
 }
 #[cfg(feature = "desktop")]
 #[cfg_attr(
-    not(any(target_os = "linux", spaceterm_sparkle)),
+    not(spaceterm_sparkle),
     allow(
         dead_code,
         reason = "only builds with a signed updater keep update history"
@@ -586,5 +355,5 @@ pub(crate) fn runtime_local_filesystem() -> local_filesystem::LocalFilesystemAut
     )
 }
 
-#[cfg(all(feature = "desktop", any(target_os = "macos", target_os = "linux")))]
+#[cfg(feature = "desktop")]
 mod unix_local_time;

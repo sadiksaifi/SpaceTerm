@@ -59,21 +59,6 @@ impl KeyboardLayout {
     }
 }
 
-impl KeyboardLayout {
-    pub(crate) fn is_shifted_symbol(&self, command: bool, key: &str) -> bool {
-        !self.shifted[usize::from(command)].contains_key(key)
-            && self.unshifted(command, key).is_some()
-    }
-
-    /// The unshifted key that produces a shifted symbol, such as `1` for `!` on US English.
-    pub(crate) fn unshifted(&self, command: bool, key: &str) -> Option<&str> {
-        self.shifted[usize::from(command)]
-            .iter()
-            .find(|(base, shifted)| *shifted == key && *base != key)
-            .map(|(base, _)| base.as_str())
-    }
-}
-
 impl KeyboardLayoutAdapter for KeyboardLayout {
     fn snapshot(
         &self,
@@ -101,62 +86,5 @@ pub(crate) mod testing {
         fn name(&self) -> &str {
             "Unknown"
         }
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn de() -> KeyboardLayout {
-        pairs(&[
-            ("1", "!"),
-            ("2", "\""),
-            ("3", "§"),
-            ("4", "$"),
-            ("5", "%"),
-            ("6", "&"),
-            ("7", "/"),
-            ("8", "("),
-            ("9", ")"),
-            ("0", "="),
-            ("ß", "?"),
-            ("+", "*"),
-            ("#", "'"),
-            (",", ";"),
-            (".", ":"),
-            ("-", "_"),
-            ("<", ">"),
-        ])
-    }
-
-    #[cfg(target_os = "linux")]
-    pub(crate) fn fr_azerty() -> KeyboardLayout {
-        pairs(&[
-            ("&", "1"),
-            ("é", "2"),
-            ("\"", "3"),
-            ("'", "4"),
-            ("(", "5"),
-            ("-", "6"),
-            ("è", "7"),
-            ("_", "8"),
-            ("ç", "9"),
-            ("à", "0"),
-            (")", "°"),
-            ("=", "+"),
-            (",", "?"),
-            (";", "."),
-            (":", "/"),
-            ("!", "§"),
-            ("<", ">"),
-        ])
-    }
-
-    #[cfg(target_os = "linux")]
-    fn pairs(pairs: &[(&str, &str)]) -> KeyboardLayout {
-        let mut layout = KeyboardLayout::default();
-        for &(base, shifted) in pairs {
-            for command in [false, true] {
-                layout.insert(command, base, shifted);
-            }
-        }
-        layout
     }
 }

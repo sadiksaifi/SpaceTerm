@@ -50,23 +50,13 @@ fn appearance_policy_and_terminal_consumers_keep_their_injected_boundaries() {
                 "gpui::",
                 "cocoa::",
                 "objc::",
-                "gpui_platform_linux",
-                "zbus::",
                 "std::env::",
                 "crate::ui::",
             ],
         ),
         (
             "src/settings",
-            &[
-                "gpui::",
-                "cocoa::",
-                "objc::",
-                "gpui_platform_linux",
-                "zbus::",
-                "std::env::",
-                "crate::ui::",
-            ],
+            &["gpui::", "cocoa::", "objc::", "std::env::", "crate::ui::"],
         ),
         (
             "src/terminal",
@@ -249,9 +239,9 @@ fn portable_verification_cannot_select_native_adapters_or_host_mechanics() {
             continue;
         }
         let source = std::fs::read_to_string(&path).unwrap();
-        if NativeSuitePlatform::ALL
+        if NATIVE_SUITES
             .iter()
-            .any(|platform| source.contains(&format!("{}/", platform.suite())))
+            .any(|suite| source.contains(&format!("{suite}/")))
         {
             files.push(path);
         }
@@ -265,9 +255,7 @@ fn portable_verification_cannot_select_native_adapters_or_host_mechanics() {
             Some("conformance.rs" | "testing.rs")
         ) {
             assert!(
-                !NativeSuitePlatform::ALL
-                    .iter()
-                    .any(|platform| source.contains(platform.suite())),
+                !NATIVE_SUITES.iter().any(|suite| source.contains(suite)),
                 "{} mounts native tests in shared facilities",
                 path.display()
             );
@@ -337,62 +325,34 @@ fn is_test_source(path: &std::path::Path) -> bool {
         || path.components().any(|part| part.as_os_str() == "tests")
 }
 
-/// The Operating-System family whose isolated Adapter suite a shared owner mounts.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum NativeSuitePlatform {
-    Macos,
-    Linux,
-    Unix,
-}
-
-impl NativeSuitePlatform {
-    const ALL: [Self; 3] = [Self::Macos, Self::Linux, Self::Unix];
-
-    const fn suite(self) -> &'static str {
-        match self {
-            Self::Macos => "macos_adapter_tests",
-            Self::Linux => "linux_adapter_tests",
-            Self::Unix => "unix_adapter_tests",
-        }
-    }
-}
+/// The isolated Adapter suites a shared owner can mount.
+const NATIVE_SUITES: [&str; 2] = ["macos_adapter_tests", "unix_adapter_tests"];
 
 fn is_native_suite_source(root: &std::path::Path, path: &std::path::Path) -> bool {
-    NativeSuitePlatform::ALL
+    NATIVE_SUITES
         .iter()
-        .any(|platform| path.starts_with(root.join("platform").join(platform.suite())))
+        .any(|suite| path.starts_with(root.join("platform").join(suite)))
 }
 
 pub(crate) fn portable_verification_source(source: &str) -> String {
-    let source = without_host_lint_allowances(source);
     let lines: Vec<_> = source.lines().collect();
     let mut portable = Vec::new();
     let mut index = 0;
     while index < lines.len() {
         let mounted = source_attribute(&lines, index).and_then(|(attribute, length)| {
-            let platform = native_suite_gate(&attribute)?;
-            let suite = platform.suite();
-            let end = index + length;
-            let path_mount = lines.get(end).is_some_and(|next| {
-                native_suite_declaration(next.trim(), "#[path = \"", "\"]", platform)
-            }) && lines.get(end + 1).is_some_and(|next| {
-                let next = next.trim();
-                next == format!("mod {suite};") || next == format!("pub(crate) mod {suite};")
-            });
-            let include_mount = lines
-                .get(end)
-                .is_some_and(|next| next.trim() == format!("mod {suite} {{"))
-                && lines.get(end + 1).is_some_and(|next| {
-                    native_suite_declaration(next.trim(), "include!(\"", "\");", platform)
-                })
-                && lines.get(end + 2).is_some_and(|next| next.trim() == "}");
-            if path_mount {
-                Some(length + 2)
-            } else if include_mount {
-                Some(length + 3)
-            } else {
-                None
+            if ![
+                "#[cfg(all(test,feature=\"native-tests\"))]",
+                "#[cfg(all(test,feature=\"desktop\",feature=\"native-tests\"))]",
+            ]
+            .contains(&attribute.as_str())
+            {
+                return None;
             }
+            let end = index + length;
+            NATIVE_SUITES
+                .into_iter()
+                .find_map(|suite| native_suite_mount(&lines[end..], suite))
+                .map(|mount| length + mount)
         });
         if let Some(length) = mounted {
             index += length;
@@ -404,30 +364,30 @@ pub(crate) fn portable_verification_source(source: &str) -> String {
     portable.join("\n")
 }
 
-/// Removes only the exact lint attribute that lets a shared facility stay unused on desktops
-/// whose Adapters do not consume it. The attribute selects no code, so it is not host selection.
-fn without_host_lint_allowances(source: &str) -> String {
-    let lines: Vec<_> = source.lines().collect();
-    let mut kept = Vec::new();
-    let mut index = 0;
-    while index < lines.len() {
-        let attribute = source_attribute(&lines, index)
-            .and_then(|(compact, length)| is_host_lint_allowance(&compact).then_some(length));
-        if let Some(length) = attribute {
-            index += length;
-        } else {
-            kept.push(lines[index]);
-            index += 1;
-        }
+/// The length of the `suite` mount `lines` starts with.
+fn native_suite_mount(lines: &[&str], suite: &str) -> Option<usize> {
+    let line = |index: usize| lines.get(index).map_or("", |line| line.trim());
+    if native_suite_declaration(line(0), "#[path = \"", "\"]", suite)
+        && [format!("mod {suite};"), format!("pub(crate) mod {suite};")]
+            .iter()
+            .any(|declaration| line(1) == declaration)
+    {
+        Some(2)
+    } else if line(0) == format!("mod {suite} {{")
+        && native_suite_declaration(line(1), "include!(\"", "\");", suite)
+        && line(2) == "}"
+    {
+        Some(3)
+    } else {
+        None
     }
-    kept.join("\n")
 }
 
 /// Read a complete source attribute without depending on rustfmt's line wrapping. Consumers
-/// still accept only exact approved attributes; unrecognized attributes leave the source intact.
+/// still accept only the exact approved attributes; others leave the source intact.
 fn source_attribute(lines: &[&str], index: usize) -> Option<(String, usize)> {
     let first = lines.get(index)?.trim();
-    if !first.starts_with("#[") && !first.starts_with("#![") {
+    if !first.starts_with("#[") {
         return None;
     }
     let length = lines[index..]
@@ -438,60 +398,19 @@ fn source_attribute(lines: &[&str], index: usize) -> Option<(String, usize)> {
         .concat()
         .chars()
         .filter(|character| !character.is_whitespace())
-        .collect();
+        .collect::<String>()
+        .replace(",)", ")");
     Some((compact, length))
 }
 
-fn is_host_lint_allowance(compact: &str) -> bool {
-    let compact = compact.replace(",)", ")");
-    let Some(rest) = compact
-        .strip_prefix("#[")
-        .or_else(|| compact.strip_prefix("#!["))
-    else {
-        return false;
-    };
-    [
-        "cfg_attr(not(target_os=\"macos\"),allow(dead_code,reason=\"",
-        "cfg_attr(target_os=\"macos\",allow(dead_code,reason=\"",
-    ]
-    .into_iter()
-    .find_map(|prefix| rest.strip_prefix(prefix))
-    .and_then(|reason| reason.strip_suffix("\"))]"))
-    .is_some_and(|reason| !reason.is_empty() && !reason.contains(['"', '\\']))
-}
-
-fn native_suite_gate(line: &str) -> Option<NativeSuitePlatform> {
-    let compact: String = line
-        .chars()
-        .filter(|character| !character.is_whitespace())
-        .collect();
-    match compact.replace(",)", ")").as_str() {
-        "#[cfg(all(test,target_os=\"macos\",feature=\"native-tests\"))]" => {
-            Some(NativeSuitePlatform::Macos)
-        }
-        "#[cfg(all(test,target_os=\"linux\",feature=\"native-tests\"))]" => {
-            Some(NativeSuitePlatform::Linux)
-        }
-        "#[cfg(all(test,any(target_os=\"macos\",target_os=\"linux\"),feature=\"native-tests\"))]" => {
-            Some(NativeSuitePlatform::Unix)
-        }
-        _ => None,
-    }
-}
-
-fn native_suite_declaration(
-    line: &str,
-    prefix: &str,
-    suffix: &str,
-    platform: NativeSuitePlatform,
-) -> bool {
+fn native_suite_declaration(line: &str, prefix: &str, suffix: &str, suite: &str) -> bool {
     let Some(path) = line
         .strip_prefix(prefix)
         .and_then(|value| value.strip_suffix(suffix))
     else {
         return false;
     };
-    let Some((directory, file)) = path.split_once(&format!("{}/", platform.suite())) else {
+    let Some((directory, file)) = path.split_once(&format!("{suite}/")) else {
         return false;
     };
     matches!(
@@ -517,17 +436,6 @@ fn native_verification_dependency(source: &str) -> Option<&'static str> {
             "ExplicitComboBoxProfile",
         )
         .replace("TextInputKeybindingProfile::MacOs", "ExplicitTextProfile")
-        .replace("ModalKeybindingProfile::Linux", "ExplicitModalProfile")
-        .replace("MenuKeybindingProfile::Linux", "ExplicitMenuProfile")
-        .replace(
-            "CommandPaletteKeybindingProfile::Linux",
-            "ExplicitCommandPaletteProfile",
-        )
-        .replace(
-            "ComboBoxKeybindingProfile::Linux",
-            "ExplicitComboBoxProfile",
-        )
-        .replace("TextInputKeybindingProfile::Linux", "ExplicitTextProfile")
         // Remote server facts and their display names select no client adapter.
         .replace("Platform::MacosArm64", "ExplicitUpdatePlatform")
         .replace("Platform::LinuxX86_64", "ExplicitUpdatePlatform")
@@ -549,11 +457,6 @@ fn native_verification_dependency(source: &str) -> Option<&'static str> {
         "platform::unix_",
         "std::os::unix",
         "std::os::linux",
-        "gpui_platform_linux",
-        "gpui_renderer_wgpu",
-        "zbus::",
-        "accesskit_unix",
-        "std::os::windows",
         "libc::",
         "launch_host::",
         "current_exe()",
@@ -597,16 +500,10 @@ fn portable_verification_guard_rejects_native_dependencies_and_allows_suite_wiri
         "use crate::platform::linux_pty::LinuxPtyHost;",
         "use crate::platform::LinuxAdapter;",
         "use crate::platform::unix_pty::UnixNativePtyAdapterFactory;",
-        "let profile = crate::keybindings::TerminalConventions::Linux;",
         "use std::os::linux::fs::MetadataExt;",
-        "let connection = zbus::Connection::session();",
-        "#[cfg(all(test, target_os = \"linux\", feature = \"native-tests\"))]\n#[path = \"../platform/macos_adapter_tests/session.rs\"]\nmod macos_adapter_tests;",
-        "#[cfg(all(test, target_os = \"macos\", feature = \"native-tests\"))]\nmod linux_adapter_tests {\ninclude!(\"../platform/linux_adapter_tests/session.rs\");\n}",
-        "#[cfg(all(test, target_os = \"linux\", feature = \"native-tests\"))]\n#[path = \"../platform/unix_adapter_tests/session.rs\"]\nmod unix_adapter_tests;",
-        "#[cfg_attr(not(target_os = \"macos\"), path = \"linux.rs\")]\nmod host;",
-        "#[cfg_attr(not(target_os = \"macos\"), allow(dead_code, reason = \"x\"))] use libc::kill;",
-        "#[cfg_attr(not(target_os = \"linux\"), allow(dead_code, reason = \"host\"))]\nstruct Host;",
-        "#[cfg_attr(not(target_os = \"macos\"), allow(dead_code, reason = \"a\\\"))] use libc::kill; //\"))]",
+        "#[cfg(all(test, feature = \"native-tests\"))]\n#[path = \"../platform/macos_adapter_tests/session.rs\"]\nmod unix_adapter_tests;",
+        "#[cfg(all(test, target_os = \"macos\", feature = \"native-tests\"))]\n#[path = \"../platform/macos_adapter_tests/session.rs\"]\nmod macos_adapter_tests;",
+        "#[cfg_attr(target_os = \"macos\", allow(dead_code, reason = \"host\"))]\nstruct Host;",
     ] {
         assert!(
             native_verification_dependency(&portable_verification_source(source)).is_some(),
@@ -614,19 +511,10 @@ fn portable_verification_guard_rejects_native_dependencies_and_allows_suite_wiri
         );
     }
     for wiring in [
-        "#[cfg(all(\n    test,\n    any(target_os = \"macos\", target_os = \"linux\"),\n    feature = \"native-tests\",\n))]\n#[path = \"../platform/unix_adapter_tests/session.rs\"]\nmod unix_adapter_tests;",
-        "#[cfg_attr(\n    not(target_os = \"macos\"),\n    allow(\n        dead_code,\n        reason = \"only a native Adapter consumes it\",\n    )\n)]\nstruct Endpoint;",
-        "#[cfg(all(test, target_os = \"macos\", feature = \"native-tests\"))]\n#[path = \"../platform/macos_adapter_tests/session.rs\"]\nmod macos_adapter_tests;",
-        "#[cfg(all(test, target_os = \"macos\", feature = \"native-tests\"))]\nmod macos_adapter_tests {\ninclude!(\"../platform/macos_adapter_tests/session.rs\");\n}",
-        "#[cfg(all(test, target_os = \"macos\", feature = \"native-tests\"))]\nmod macos_adapter_tests {\ninclude!(\"platform/macos_adapter_tests/traffic_lights.rs\");\n}",
-        "#[cfg(all(test, target_os = \"linux\", feature = \"native-tests\"))]\n#[path = \"../platform/linux_adapter_tests/session.rs\"]\nmod linux_adapter_tests;",
-        "#[cfg(all(test, any(target_os = \"macos\", target_os = \"linux\"), feature = \"native-tests\"))]\n#[path = \"../platform/unix_adapter_tests/session.rs\"]\nmod unix_adapter_tests;",
-        "#[cfg(all(test, any(target_os = \"macos\", target_os = \"linux\"), feature = \"native-tests\"))]\nmod unix_adapter_tests {\ninclude!(\"../platform/unix_adapter_tests/session.rs\");\n}",
-        "#[cfg_attr(not(target_os = \"macos\"), allow(dead_code, reason = \"only a native Adapter consumes it\"))]\nstruct Endpoint;",
-        "#[cfg_attr(target_os = \"macos\", allow(dead_code, reason = \"only a native Adapter consumes it\"))]\nstruct Endpoint;",
-        "#[cfg_attr(\n    not(target_os = \"macos\"),\n    allow(dead_code, reason = \"only a native Adapter consumes it\")\n)]\nstruct Endpoint;",
-        "#![cfg_attr(not(target_os = \"macos\"), allow(dead_code, reason = \"only a native Adapter consumes it\"))]",
-        "let profile = TextInputKeybindingProfile::Linux;",
+        "#[cfg(all(\n    test,\n    feature = \"native-tests\",\n))]\n#[path = \"../platform/unix_adapter_tests/session.rs\"]\nmod unix_adapter_tests;",
+        "#[cfg(all(test, feature = \"native-tests\"))]\n#[path = \"../platform/macos_adapter_tests/session.rs\"]\nmod macos_adapter_tests;",
+        "#[cfg(all(test, feature = \"native-tests\"))]\nmod macos_adapter_tests {\ninclude!(\"platform/macos_adapter_tests/traffic_lights.rs\");\n}",
+        "#[cfg(all(test, feature = \"native-tests\"))]\nmod unix_adapter_tests {\ninclude!(\"../platform/unix_adapter_tests/session.rs\");\n}",
         "let platform = Platform::MacosArm64;",
         "let platform = Platform::LinuxX86_64;",
         r#"let facts = json!({"operating_system": "Linux"});"#,
@@ -642,16 +530,15 @@ fn portable_verification_guard_rejects_native_dependencies_and_allows_suite_wiri
     }
     for wiring in [
         "#[cfg(test)]\n#[path = \"../platform/macos_adapter_tests/session.rs\"]\nmod macos_adapter_tests;",
-        "#[cfg(target_os = \"macos\")]\nmod macos_adapter_tests {\ninclude!(\"../platform/macos_adapter_tests/session.rs\");\n}",
-        "#[cfg(all(target_os = \"macos\", feature = \"native-tests\"))]\nmod macos_adapter_tests {\ninclude!(\"../platform/macos_adapter_tests/session.rs\");\n}",
-        "#[cfg(any(test, target_os = \"macos\", feature = \"native-tests\"))]\nmod macos_adapter_tests {\ninclude!(\"../platform/macos_adapter_tests/session.rs\");\n}",
+        "#[cfg(feature = \"native-tests\")]\nmod macos_adapter_tests {\ninclude!(\"../platform/macos_adapter_tests/session.rs\");\n}",
+        "#[cfg(any(test, feature = \"native-tests\"))]\nmod macos_adapter_tests {\ninclude!(\"../platform/macos_adapter_tests/session.rs\");\n}",
     ] {
         assert!(native_verification_dependency(&portable_verification_source(wiring)).is_some());
     }
 }
 
 #[test]
-fn every_native_suite_mount_requires_test_target_and_feature_gates() {
+fn every_native_suite_mount_requires_test_and_feature_gates() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut files = Vec::new();
     collect_rust_sources(&root, &mut files);
@@ -661,8 +548,8 @@ fn every_native_suite_mount_requires_test_target_and_feature_gates() {
         }
         let source = std::fs::read_to_string(&path).unwrap();
         let portable = portable_verification_source(&source);
-        for platform in NativeSuitePlatform::ALL {
-            let mount = format!("{}/", platform.suite());
+        for suite in NATIVE_SUITES {
+            let mount = format!("{suite}/");
             assert!(
                 !source.contains(&mount) || !portable.contains(&mount),
                 "{} mounts native evidence without the complete gate",
@@ -703,10 +590,6 @@ fn workspace_presentation_violation(source: &str) -> Option<&'static str> {
         "this Mac",
         "macOS",
         "Ctrl+",
-        "Super+",
-        "GNOME",
-        "Nautilus",
-        "Sushi",
         "Linux",
         "Menlo",
         ".SystemUIFont",
@@ -790,19 +673,11 @@ fn local_interaction_policy_cannot_discover_the_host_or_embed_desktop_branding()
             "env::split_paths",
             "env::join_paths",
             "target_os",
-            "cfg!(unix)",
             "Finder",
             "finder",
             "QuickLook",
             "Quick Look",
             "quick_look",
-            "Nautilus",
-            "nautilus",
-            "Sushi",
-            "sushi",
-            "NautilusPreviewer",
-            "xdg-open",
-            "gio ",
         ] {
             assert!(!source.contains(forbidden), "{name} contains {forbidden}");
         }
@@ -876,7 +751,7 @@ fn main_thread_runner_lists_every_native_platform_fixture() {
     let mut fixture_count = 0;
     for path in files {
         let module = path.file_stem().unwrap().to_str().unwrap();
-        // The runner owns the AppKit main thread; other desktops run fixtures under libtest.
+        // The runner owns the AppKit main thread.
         if !module.starts_with("macos_") {
             continue;
         }
