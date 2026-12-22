@@ -39,6 +39,8 @@ mod macos_appearance;
     expect(dead_code, reason = "only the Sparkle adapter observes the clock")
 )]
 pub(crate) mod macos_clock_changes;
+#[cfg(target_os = "macos")]
+pub(crate) mod macos_desktop_channel;
 #[cfg(feature = "desktop")]
 mod macos_keyboard_layout;
 #[cfg(feature = "desktop")]
@@ -67,7 +69,6 @@ pub(crate) mod quit_policy;
 /// A Linux server's Git facts watch, through `notify`.
 #[cfg(target_os = "linux")]
 pub(crate) mod repository_watch;
-pub(crate) mod unix_desktop_channel;
 #[cfg(feature = "desktop")]
 pub(crate) mod unix_quit_signal;
 

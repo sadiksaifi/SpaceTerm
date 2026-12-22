@@ -134,20 +134,29 @@ fn local_only_commands_reject_a_paired_machine_before_contacting_it() {
             "permissions.settings",
         ),
         (&["internal", "build-info"][..], "internal.build-info"),
-        (&["open", "notes.md"][..], "open"),
-        (&["show"][..], "show"),
-        (&["diagnostics"][..], "diagnostics"),
     ] {
-        let mut argv = vec!["--machine", "remote-fixture"];
-        argv.extend(args);
-        argv.push("--json");
-        let output = spaceterm(&argv);
-        assert_eq!(output.status.code(), Some(5), "{args:?}");
-        let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-        assert_eq!(envelope["error"]["code"], "local_only");
-        assert_eq!(envelope["command"], command);
-        assert_eq!(envelope["machine"], serde_json::Value::Null);
+        assert_local_only(args, command);
     }
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn desktop_commands_reject_a_paired_machine() {
+    assert_local_only(&["open", "notes.md"], "open");
+    assert_local_only(&["show"], "show");
+    assert_local_only(&["diagnostics"], "diagnostics");
+}
+
+fn assert_local_only(args: &[&str], command: &str) {
+    let mut argv = vec!["--machine", "remote-fixture"];
+    argv.extend(args);
+    argv.push("--json");
+    let output = spaceterm(&argv);
+    assert_eq!(output.status.code(), Some(5), "{args:?}");
+    let envelope: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(envelope["error"]["code"], "local_only");
+    assert_eq!(envelope["command"], command);
+    assert_eq!(envelope["machine"], serde_json::Value::Null);
 }
 
 #[test]

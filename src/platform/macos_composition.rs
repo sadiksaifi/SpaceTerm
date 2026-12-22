@@ -194,7 +194,7 @@ fn compose(
             direct_machines,
             core_context_paths,
             command_line_tool,
-            desktop_channel: super::unix_desktop_channel::DesktopChannelListener::bind(
+            desktop_channel: super::macos_desktop_channel::DesktopChannelListener::bind(
                 identity.directory_name(),
             )
             .ok()

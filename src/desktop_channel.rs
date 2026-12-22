@@ -16,6 +16,9 @@
 //! The client's request carries the instant it stops waiting, on the host's monotonic clock that
 //! every process on the machine reads alike. The desktop performs no effect after that instant,
 //! however long the request waited in its queue, so a request the client gave up on never acts.
+
+#![cfg(target_os = "macos")]
+
 use spaceterm_protocol::desktop_channel::{
     ChannelHello, ChannelOffer, InvalidMessage, MAX_MESSAGE_BYTES, ReplyEnvelope, RequestEnvelope,
     decode, encode, offered,
@@ -254,9 +257,8 @@ pub(crate) trait DesktopChannelEndpoint: Send + Sync {
 
 /// Nanoseconds on the host's monotonic clock, the one `Instant` reads, which counts from boot and
 /// so means the same in every process on this machine.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 fn host_clock() -> u64 {
-    crate::platform::unix_desktop_channel::monotonic_nanoseconds()
+    crate::platform::macos_desktop_channel::monotonic_nanoseconds()
 }
 
 /// The instant a request received at `received` stops acting: [`REPLY_MARGIN`] before its
@@ -351,19 +353,17 @@ fn write_by(
 }
 
 /// The directory holding this account's endpoint of the desktop of `identity`.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn endpoint_directory(identity: &str) -> Result<PathBuf, ChannelError> {
-    crate::platform::unix_desktop_channel::directory(identity)
+    crate::platform::macos_desktop_channel::directory(identity)
 }
 
 /// Connects to this account's desktop of `identity` and asks it one request by `deadline`.
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 pub fn request(
     identity: &str,
     request: &Request,
     deadline: Deadline<'_>,
 ) -> Result<Reply, ChannelError> {
-    let stream = crate::platform::unix_desktop_channel::connect(identity, deadline)?;
+    let stream = crate::platform::macos_desktop_channel::connect(identity, deadline)?;
     exchange(stream, identity, request, deadline)
 }
 
