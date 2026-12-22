@@ -1279,7 +1279,8 @@ struct DefaultWorkspaceWindowHost(Rc<HostComposition>);
 impl gpui::Global for DefaultWorkspaceWindowHost {}
 
 /// Reopening belongs to application lifecycle, including when only Settings remains open. Brings
-/// the front Workspace Window forward, opening the default one when none is open, then runs `then` once that is done or the window failed to open.
+/// the front Workspace Window forward, opening the default one when none is open, then runs `then`
+/// once that is done or the window failed to open.
 pub(crate) fn activate_default_window(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     leave_menu_only(cx);
     let activate = move |cx: &mut App| {
