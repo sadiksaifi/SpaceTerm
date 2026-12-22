@@ -138,7 +138,7 @@ class Core:
         if line != READY:
             self.stop()
             raise TaskError(
-                "the Development server did not start: another Development server runs, or this account's Development service state forbids a foreground server, as it does for mise run development"
+                "the Development server did not start: another Development server runs, or this account's Development service state forbids a foreground server, as it does for mise run development:macos"
             )
         self.pid = self.find(executable)
 

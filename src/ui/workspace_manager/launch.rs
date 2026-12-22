@@ -17,11 +17,11 @@ use gpui::{App, Context, SharedString, Task, Window, div};
 use spaceterm_ui::{Button, ProgressRing, ProgressSize, ProgressState};
 
 use super::WorkspaceManager;
+use crate::desktop_profile::THIS_MAC;
 use crate::machine_connection::{CoreError, MachineConnection};
 use crate::platform::local_filesystem::LocalFilesystemAuthority;
 use crate::ui::chrome_typography::ChromeTextStyleExt as _;
 use crate::ui::pane_lifecycle::PaneConstruction;
-use crate::ui::settings_window::{AuthorizationPrompt, AuthorizedRequest};
 use crate::ui::workspaces::{WorkspaceEditSource, WorkspacePaneSessions};
 use crate::updates::copy::pane::{AppRelease, BlockedAction};
 pub(crate) use spaceterm_core::LaunchIntent;
@@ -29,7 +29,6 @@ use spaceterm_core::protocol::version::Incompatible;
 
 pub(super) const LAUNCH_SELECTOR: &str = "server-launch";
 pub(super) const LAUNCH_START_SELECTOR: &str = "server-launch-start";
-pub(super) const LAUNCH_AUTHORIZE_SELECTOR: &str = "server-launch-authorize";
 pub(super) const LAUNCH_RETRY_SELECTOR: &str = "server-launch-retry";
 pub(super) const LAUNCH_SETTINGS_SELECTOR: &str = "server-launch-settings";
 pub(super) const LAUNCH_RESTART_CORE_SELECTOR: &str = "server-launch-restart-core";
@@ -54,8 +53,6 @@ pub(crate) enum LaunchOutcome {
     Ready,
     /// The person stopped the server, and it stays stopped until they start it.
     Stopped,
-    /// The host needs one administrator authorization before the service can run at boot.
-    AuthorizationRequired,
     /// Another service operation, such as Update, Restart or Stop, is running. Launch waits for
     /// it, then runs again.
     ServiceBusy,
@@ -66,7 +63,7 @@ pub(crate) enum LaunchOutcome {
 /// The blocking steps of local launch. Each runs on a background thread.
 pub(crate) trait LocalLaunch: Send + Sync {
     /// Prepares or reuses the account's service and connects. Only a
-    /// [`LaunchIntent::Foreground`] run reverses Stop, and no run asks for authorization. It may
+    /// [`LaunchIntent::Foreground`] run reverses Stop. It may
     /// install, enable and start the service, except one off in Login Items, which it refuses
     /// with [`CoreError::LoginItemOff`]. `starting` runs once, right before it installs or
     /// starts the server.
@@ -91,8 +88,6 @@ pub(crate) trait LocalLaunch: Send + Sync {
     /// The person's explicit Start Server, which reverses their Stop. It refuses with
     /// [`CoreError::LoginItemOff`] and changes nothing while the item is off in Login Items.
     fn start(&self) -> Result<(), CoreError>;
-    /// The person's explicit startup authorization. Cancelling the system prompt changes nothing.
-    fn authorize(&self) -> Result<(), CoreError>;
     /// Waits for the service operation a run answered `ServiceBusy` for. It fails with
     /// `ServiceBusy` only when the operation outlasts the server's bounded wait.
     fn wait_for_service(&self, cancelled: &(dyn Fn() -> bool + Sync)) -> Result<(), CoreError>;
@@ -191,13 +186,6 @@ impl LocalLaunch for AccountLaunch {
     fn start(&self) -> Result<(), CoreError> {
         Self::service()?.start().map(drop)
     }
-
-    fn authorize(&self) -> Result<(), CoreError> {
-        // The service asks the operating system for its one fixed authorization, for this
-        // account only. No SpaceTerm code runs as root.
-        Self::service()?
-            .enable_linger(crate::machine_connection::service::LingerAuthorization::Desktop)
-    }
 }
 
 /// What the window presents of one startup outcome.
@@ -206,7 +194,6 @@ fn launch_outcome(outcome: spaceterm_core::StartupOutcome) -> LaunchOutcome {
     match outcome {
         StartupOutcome::Ready { .. } => LaunchOutcome::Ready,
         StartupOutcome::Stopped => LaunchOutcome::Stopped,
-        StartupOutcome::AuthorizationRequired => LaunchOutcome::AuthorizationRequired,
         StartupOutcome::ServiceBusy => LaunchOutcome::ServiceBusy,
         StartupOutcome::Cancelled => LaunchOutcome::Cancelled,
     }
@@ -226,15 +213,7 @@ impl WorkspaceCoreConnector for AccountConnector {
         let core = client.core.clone();
         Some(WorkspaceMachineConnection {
             edits: client.source,
-            sessions: WorkspacePaneSessions::new(
-                core.clone(),
-                client.controls,
-                local_files,
-                panes,
-                crate::desktop_profile::DesktopPresentation::get(cx)
-                    .wording()
-                    .this_computer,
-            ),
+            sessions: WorkspacePaneSessions::new(core.clone(), client.controls, local_files, panes),
             retained: Some(core),
         })
     }
@@ -252,7 +231,6 @@ impl WorkspaceCoreConnector for AccountConnector {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum LaunchStep {
     Start,
-    Authorize,
     /// Says another server operation is running, and opens the Workspaces once it ends, without
     /// asking the person to act.
     WaitForService,
@@ -266,10 +244,6 @@ pub(super) enum LaunchState {
     Starting,
     Working(LaunchStep),
     Stopped,
-    /// `declined` is whether the person's last authorization did not complete.
-    AuthorizationRequired {
-        declined: bool,
-    },
     Failed(CoreError),
     /// SpaceTerm Core's background item is off in Login Items: the person turned it off, or
     /// macOS waits for them to approve it. System Settings shows both the same way, and the
@@ -285,7 +259,6 @@ pub(super) enum LaunchState {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum LaunchAction {
     Start,
-    Authorize,
     Retry,
     Settings,
     /// Restarts this computer's SpaceTerm Core into its downloaded version, after its fresh
@@ -305,7 +278,6 @@ impl LaunchAction {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Start => "Start SpaceTerm Core",
-            Self::Authorize => "Authorize\u{2026}",
             Self::Retry => "Try Again",
             Self::Settings => "Machine Settings\u{2026}",
             Self::RestartCore { asks } => BlockedAction::RestartCore { asks }.label(),
@@ -318,7 +290,6 @@ impl LaunchAction {
     pub(super) const fn selector(self) -> &'static str {
         match self {
             Self::Start => LAUNCH_START_SELECTOR,
-            Self::Authorize => LAUNCH_AUTHORIZE_SELECTOR,
             Self::Retry => LAUNCH_RETRY_SELECTOR,
             Self::Settings => LAUNCH_SETTINGS_SELECTOR,
             Self::RestartCore { .. } => LAUNCH_RESTART_CORE_SELECTOR,
@@ -334,8 +305,6 @@ impl LaunchAction {
 pub(super) enum LaunchIcon {
     /// The person stopped the server.
     Stopped,
-    /// Launch waits for the person's authorization.
-    Authorization,
     /// Launch could not finish.
     Failure,
 }
@@ -345,7 +314,6 @@ impl LaunchIcon {
         use spaceterm_ui::{EmptyStateTone, IconName};
         match self {
             Self::Stopped => (IconName::Pause, EmptyStateTone::Quiet),
-            Self::Authorization => (IconName::Lock, EmptyStateTone::Warning),
             Self::Failure => (IconName::CircleAlert, EmptyStateTone::Error),
         }
     }
@@ -377,21 +345,11 @@ const OPENING_DETAIL: &str = "SpaceTerm is waiting for SpaceTerm Core.";
 pub(super) const STOPPED_TITLE: &str = "SpaceTerm Core is stopped";
 pub(super) const STARTING_TITLE: &str = "Starting SpaceTerm Core\u{2026}";
 
-/// What the window waits for while SpaceTerm Core starts. `place` is the host's name for this
-/// computer, such as "This Mac".
-fn starting_detail(place: &str) -> SharedString {
-    format!("Your Workspaces on {place} open as soon as it\u{2019}s ready.").into()
-}
+/// What the window waits for while SpaceTerm Core starts.
+const STARTING_DETAIL: &str = "Your Workspaces on This Mac open as soon as it\u{2019}s ready.";
 
-/// Why this computer's Workspaces are closed while its server is stopped. `place` is the host's
-/// name for this computer, such as "This Mac".
-pub(super) fn stopped_detail(place: &str) -> SharedString {
-    format!("Workspaces on {place} open when it starts.").into()
-}
-pub(super) const AUTHORIZATION_TITLE: &str = "Run SpaceTerm Core at Startup";
-const AUTHORIZATION_DECLINED: &str = "Authorization didn\u{2019}t finish.";
-const AUTHORIZING_DETAIL: &str =
-    "Enter an administrator password in the system prompt to continue.";
+/// Why This Mac's Workspaces are closed while its server is stopped.
+pub(super) const STOPPED_DETAIL: &str = "Workspaces on This Mac open when it starts.";
 pub(super) const BUSY_TITLE: &str = "Waiting for SpaceTerm Core";
 const BUSY_DETAIL: &str =
     "Another SpaceTerm Core operation is running. Your Workspaces open when it finishes.";
@@ -461,9 +419,8 @@ const fn failed(error: CoreError) -> LaunchState {
     }
 }
 
-/// `place` is the host's name for this computer, such as "This Mac".
-pub(super) fn present(state: LaunchState, place: &str) -> LaunchPresentation {
-    use LaunchAction::{Authorize, OpenLoginItems, Retry, Settings, Start};
+pub(super) fn present(state: LaunchState) -> LaunchPresentation {
+    use LaunchAction::{OpenLoginItems, Retry, Settings, Start};
     let failure = Some(LaunchIcon::Failure);
     let fixed = SharedString::new_static;
     match state {
@@ -479,17 +436,8 @@ pub(super) fn present(state: LaunchState, place: &str) -> LaunchPresentation {
         // Starting SpaceTerm Core is progress the person waits for, so it shows at once.
         LaunchState::Starting | LaunchState::Working(LaunchStep::Start) => LaunchPresentation {
             title: STARTING_TITLE,
-            detail: starting_detail(place),
+            detail: fixed(STARTING_DETAIL),
             progress: Some(STARTING_TITLE),
-            actions: &[],
-            icon: None,
-            waiting: false,
-            blocked: None,
-        },
-        LaunchState::Working(LaunchStep::Authorize) => LaunchPresentation {
-            title: AUTHORIZATION_TITLE,
-            detail: fixed(AUTHORIZING_DETAIL),
-            progress: Some("Waiting for authorization\u{2026}"),
             actions: &[],
             icon: None,
             waiting: false,
@@ -507,7 +455,7 @@ pub(super) fn present(state: LaunchState, place: &str) -> LaunchPresentation {
         },
         LaunchState::Stopped => LaunchPresentation {
             title: STOPPED_TITLE,
-            detail: stopped_detail(place),
+            detail: fixed(STOPPED_DETAIL),
             progress: None,
             actions: &[Start],
             icon: Some(LaunchIcon::Stopped),
@@ -518,29 +466,10 @@ pub(super) fn present(state: LaunchState, place: &str) -> LaunchPresentation {
         // approved it. Either way it is a state to change, not a fault, so nothing warns.
         LaunchState::LoginItemOff => LaunchPresentation {
             title: LOGIN_ITEM_OFF_TITLE,
-            detail: format!("Workspaces on {place} open when you turn it on.").into(),
+            detail: fixed("Workspaces on This Mac open when you turn it on."),
             progress: None,
             actions: &[OpenLoginItems],
             icon: Some(LaunchIcon::Stopped),
-            waiting: false,
-            blocked: None,
-        },
-        LaunchState::AuthorizationRequired { declined } => LaunchPresentation {
-            title: if declined {
-                "Startup Authorization"
-            } else {
-                AUTHORIZATION_TITLE
-            },
-            detail: if declined {
-                fixed(AUTHORIZATION_DECLINED)
-            } else {
-                // The same explanation every other authorization surface gives.
-                let prompt = AuthorizationPrompt::for_request(&AuthorizedRequest::Start, None);
-                format!("{} {}", prompt.message, prompt.detail).into()
-            },
-            progress: None,
-            actions: &[Authorize, Settings],
-            icon: Some(LaunchIcon::Authorization),
             waiting: false,
             blocked: None,
         },
@@ -551,7 +480,7 @@ pub(super) fn present(state: LaunchState, place: &str) -> LaunchPresentation {
             title: failure_title(CoreError::IncompatibleProtocol(incompatible)),
             detail: crate::updates::copy::pane::blocked(
                 incompatible,
-                place,
+                THIS_MAC,
                 None,
                 AppRelease::None,
             )
@@ -585,8 +514,6 @@ pub(super) fn present(state: LaunchState, place: &str) -> LaunchPresentation {
 pub(super) struct LocalLaunchState {
     adapters: LocalCoreAdapters,
     pub(super) state: LaunchState,
-    /// The host's name for this computer, such as "This Mac".
-    place: &'static str,
     /// The window went inactive while it said SpaceTerm Core is off in Login Items.
     away: bool,
     /// The last launch or connection loss found this computer's SpaceTerm Core turned off in
@@ -703,15 +630,13 @@ impl LocalCoreReading {
 }
 
 impl LocalLaunchState {
-    /// `place` is the host's name for this computer, such as "This Mac".
-    pub(super) fn new(adapters: LocalCoreAdapters, place: &'static str) -> Self {
+    pub(super) fn new(adapters: LocalCoreAdapters) -> Self {
         Self {
             intent: adapters.intent,
             landing: adapters.intent == LaunchIntent::Foreground,
             landing_seen: false,
             adapters,
             state: LaunchState::Launching,
-            place,
             away: false,
             turned_off: false,
             background_item_read: None,
@@ -790,8 +715,6 @@ impl Drop for LocalLaunchState {
 enum StepResult {
     Outcome(LaunchOutcome),
     Failed(CoreError),
-    /// The person's authorization did not complete.
-    Declined,
 }
 
 /// The person's explicit Start Server from a Pane whose server they stopped. The window runs its
@@ -825,7 +748,6 @@ fn resume_waiting(resume: Resume, cx: &mut App) {
             if matches!(
                 manager.launch.state,
                 LaunchState::Stopped
-                    | LaunchState::AuthorizationRequired { .. }
                     | LaunchState::Failed(_)
                     | LaunchState::LoginItemOff
                     | LaunchState::Incompatible(_)
@@ -984,12 +906,6 @@ impl WorkspaceManager {
             // Start nor launch turns it back on.
             let refused = match step {
                 Some(LaunchStep::Start) => adapter.start().err().map(StepResult::Failed),
-                // Only a cancelled or refused prompt leaves startup unchanged. Any other failure
-                // says what went wrong and claims nothing about what the system changed.
-                Some(LaunchStep::Authorize) => adapter.authorize().err().map(|error| match error {
-                    CoreError::AuthorizationRequired => StepResult::Declined,
-                    error => StepResult::Failed(error),
-                }),
                 Some(LaunchStep::WaitForService) => adapter
                     .wait_for_service(&|| cancelled.load(Ordering::Acquire))
                     .err()
@@ -1072,11 +988,6 @@ impl WorkspaceManager {
                 self.reach_local_core(Some(LaunchStep::WaitForService), connect, window, cx);
                 return;
             }
-            StepResult::Outcome(LaunchOutcome::AuthorizationRequired)
-            | StepResult::Failed(CoreError::AuthorizationRequired) => {
-                LaunchState::AuthorizationRequired { declined: false }
-            }
-            StepResult::Declined => LaunchState::AuthorizationRequired { declined: true },
             StepResult::Failed(CoreError::Stopped) => LaunchState::Stopped,
             StepResult::Failed(error) => failed(error),
             // Only a closing window cancels, so there is nothing left to present.
@@ -1099,7 +1010,6 @@ impl WorkspaceManager {
             && matches!(
                 state,
                 LaunchState::Stopped
-                    | LaunchState::AuthorizationRequired { .. }
                     | LaunchState::Failed(_)
                     | LaunchState::LoginItemOff
                     | LaunchState::Incompatible(_)
@@ -1126,8 +1036,7 @@ impl WorkspaceManager {
             && (was_turned_off || self.local_core_turned_off_presented());
         if self.launch_presentation().is_none()
             && !said
-            && let Some(presentation) =
-                (state != LaunchState::Ready).then(|| present(state, self.launch.place))
+            && let Some(presentation) = (state != LaunchState::Ready).then(|| present(state))
         {
             Self::present_launch_alert(presentation, window, cx);
         }
@@ -1318,22 +1227,17 @@ impl WorkspaceManager {
                     LaunchState::Launching | LaunchState::Ready
                 ) =>
             {
-                Some(present(self.launch.state, self.launch.place))
+                Some(present(self.launch.state))
             }
-            Some(binding) => Some(present(
-                match binding.connection_error() {
-                    Some(CoreError::Stopped) => LaunchState::Stopped,
-                    // The connection waits for the operation again by itself.
-                    Some(CoreError::ServiceBusy) => {
-                        LaunchState::Working(LaunchStep::WaitForService)
-                    }
-                    Some(error) if ends_opening(error) => failed(error),
-                    // The connection retries an interruption by itself, so opening goes on.
-                    _ => LaunchState::Launching,
-                },
-                self.launch.place,
-            )),
-            None => Some(present(self.launch.state, self.launch.place)),
+            Some(binding) => Some(present(match binding.connection_error() {
+                Some(CoreError::Stopped) => LaunchState::Stopped,
+                // The connection waits for the operation again by itself.
+                Some(CoreError::ServiceBusy) => LaunchState::Working(LaunchStep::WaitForService),
+                Some(error) if ends_opening(error) => failed(error),
+                // The connection retries an interruption by itself, so opening goes on.
+                _ => LaunchState::Launching,
+            })),
+            None => Some(present(self.launch.state)),
         }
     }
 
@@ -1417,13 +1321,7 @@ impl WorkspaceManager {
         incompatible: Incompatible,
         cx: &App,
     ) -> crate::updates::copy::pane::Blocked {
-        crate::ui::core_pane::blocked_surface(
-            incompatible,
-            self.launch.place,
-            |machine| machine.local,
-            cx,
-        )
-        .0
+        crate::ui::core_pane::blocked_surface(incompatible, THIS_MAC, |machine| machine.local, cx).0
     }
 
     /// This computer's Machine in the shared update store.
@@ -1731,11 +1629,8 @@ impl WorkspaceManager {
             LaunchAction::Start if ready => {
                 self.run_local_launch(Some(LaunchStep::Start), window, cx);
             }
-            LaunchAction::Authorize if ready => {
-                self.run_local_launch(Some(LaunchStep::Authorize), window, cx);
-            }
             LaunchAction::Retry if ready => self.run_local_launch(None, window, cx),
-            LaunchAction::Start | LaunchAction::Authorize | LaunchAction::Retry => {}
+            LaunchAction::Start | LaunchAction::Retry => {}
         }
     }
 }
@@ -1847,7 +1742,6 @@ pub(crate) mod testing {
         runs: Mutex<VecDeque<Result<LaunchOutcome, CoreError>>>,
         steps: Mutex<Vec<&'static str>>,
         start: Mutex<Option<CoreError>>,
-        authorize: Mutex<Option<CoreError>>,
         /// Each background item read in order. It is on once the queue is empty.
         background_item_off: Mutex<VecDeque<bool>>,
         /// The intent of each run, in order.
@@ -1869,12 +1763,7 @@ pub(crate) mod testing {
         pub(crate) fn refuse_start(&self, error: CoreError) {
             *self.start.lock().unwrap() = Some(error);
         }
-        /// Answers the next authorization with `error`. `AuthorizationRequired` is a prompt
-        /// that was cancelled or refused.
-        pub(crate) fn refuse_authorization(&self, error: CoreError) {
-            *self.authorize.lock().unwrap() = Some(error);
-        }
-        /// Every step in order: `run`, `connect`, `start`, `authorize`, `wait_for_service`, and
+        /// Every step in order: `run`, `connect`, `start`, `wait_for_service`, and
         /// `open_login_items`.
         pub(crate) fn steps(&self) -> Vec<&'static str> {
             self.steps.lock().unwrap().clone()
@@ -1937,10 +1826,6 @@ pub(crate) mod testing {
         fn start(&self) -> Result<(), CoreError> {
             self.steps.lock().unwrap().push("start");
             self.start.lock().unwrap().take().map_or(Ok(()), Err)
-        }
-        fn authorize(&self) -> Result<(), CoreError> {
-            self.steps.lock().unwrap().push("authorize");
-            self.authorize.lock().unwrap().take().map_or(Ok(()), Err)
         }
         fn wait_for_service(&self, _: &(dyn Fn() -> bool + Sync)) -> Result<(), CoreError> {
             self.steps.lock().unwrap().push("wait_for_service");

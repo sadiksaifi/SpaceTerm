@@ -82,8 +82,6 @@ pub(super) const fn permission_text(permission: SystemPermission) -> &'static Pe
 /// What SpaceTerm currently knows about one permission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum PermissionAccessStatus {
-    /// No capability is composed, so access is neither readable nor changeable here.
-    Unsupported,
     Authorization(PermissionAuthorization),
     /// Authorization could not be read.
     Failed(PermissionAccessError),
@@ -92,7 +90,6 @@ pub(super) enum PermissionAccessStatus {
 /// What the latest recovery step reported, kept beside the status it tried to change.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum RecoveryNotice {
-    OpenFailed,
     Resetting,
     ResetFailed,
 }
@@ -107,10 +104,10 @@ enum ResetDecision {
 /// Owns one permission's injected capability, last known status, and pending reset.
 pub(super) struct PermissionAccessRow {
     permission: SystemPermission,
-    access: Option<Rc<dyn PermissionAccess>>,
+    access: Rc<dyn PermissionAccess>,
     status: PermissionAccessStatus,
-    /// The permission's Permission Setup, or `None` when the host composes none.
-    setup: Option<PermissionSetupStatus>,
+    /// Where the permission's Permission Setup stands.
+    setup: PermissionSetupStatus,
     notice: Option<RecoveryNotice>,
     /// Returns the reset result to GPUI. Dropping the window drops the bridge.
     _reset: Option<Task<()>>,
@@ -119,19 +116,17 @@ pub(super) struct PermissionAccessRow {
 impl PermissionAccessRow {
     fn new(
         permission: SystemPermission,
-        access: Option<Rc<dyn PermissionAccess>>,
-        setup: Option<PermissionSetupStatus>,
+        access: Rc<dyn PermissionAccess>,
+        setup: PermissionSetupStatus,
     ) -> Self {
-        let mut row = Self {
+        Self {
             permission,
+            status: read(access.as_ref(), permission),
             access,
-            status: PermissionAccessStatus::Unsupported,
             setup,
             notice: None,
             _reset: None,
-        };
-        row.refresh();
-        row
+        }
     }
 
     /// Names the permission as System Settings does on the running system.
@@ -141,17 +136,7 @@ impl PermissionAccessRow {
 
     /// Reads the current authorization, which can change in System Settings at any time.
     pub(super) fn refresh(&mut self) {
-        self.apply(self.read());
-    }
-
-    fn read(&self) -> PermissionAccessStatus {
-        match &self.access {
-            None => PermissionAccessStatus::Unsupported,
-            Some(access) => match access.authorization(self.permission) {
-                Ok(authorization) => PermissionAccessStatus::Authorization(authorization),
-                Err(error) => PermissionAccessStatus::Failed(error),
-            },
-        }
+        self.apply(read(self.access.as_ref(), self.permission));
     }
 
     /// A notice describes the status it was reported against, so a changed status retires it.
@@ -167,30 +152,12 @@ impl PermissionAccessRow {
         matches!(self.status, PermissionAccessStatus::Authorization(_))
     }
 
-    fn open_settings(&mut self) {
-        if !self.readable() {
-            return;
-        }
-        let Some(access) = &self.access else {
-            return;
-        };
-        self.notice = access
-            .open_settings(self.permission)
-            .err()
-            .map(|_| RecoveryNotice::OpenFailed);
-    }
-
     fn resetting(&self) -> bool {
         self.notice == Some(RecoveryNotice::Resetting)
     }
 
     fn can_reset(&self) -> bool {
-        self.readable()
-            && !self.resetting()
-            && self
-                .access
-                .as_ref()
-                .is_some_and(|access| access.can_reset())
+        self.readable() && !self.resetting() && self.access.can_reset()
     }
 
     /// Applies a reset's result and reports whether the reset succeeded. The capability verifies
@@ -207,16 +174,12 @@ impl PermissionAccessRow {
 
     /// What System Settings calls the Accessibility permission, as the server reports it.
     fn naming(&self) -> AccessibilityNaming {
-        self.access
-            .as_ref()
-            .map_or_else(AccessibilityNaming::default, |access| {
-                access.accessibility_naming()
-            })
+        self.access.accessibility_naming()
     }
 
     /// What System Settings lists the grant under, which is what a person turns on.
     fn holder_name(&self) -> String {
-        holder_name(self.access.as_ref().map(|access| access.holder()))
+        holder_name(self.access.holder())
     }
 
     pub(super) fn presentation(&self) -> AccessPresentation {
@@ -240,7 +203,6 @@ impl PermissionAccessRow {
             allowed: false,
         };
         let notice = self.notice.map(|notice| match notice {
-            RecoveryNotice::OpenFailed => (CaptionKind::Error, open_failed(application, pane)),
             RecoveryNotice::Resetting => {
                 (CaptionKind::Waiting, format!("Resetting {name}\u{2026}"))
             }
@@ -254,28 +216,18 @@ impl PermissionAccessRow {
             // A running reset owns the row until it reports, whatever the reads in between say,
             // failed reads included.
             _ if self.resetting() => (waiting, notice.unwrap_or(purpose)),
-            PermissionAccessStatus::Unsupported => (
-                AccessControl::Status {
-                    label: "Unavailable",
-                    allowed: false,
-                },
-                (
-                    CaptionKind::Guidance,
-                    "Unavailable on this platform.".to_owned(),
-                ),
-            ),
             PermissionAccessStatus::Authorization(Authorization::Granted) => {
                 (allowed, notice.unwrap_or(purpose))
             }
             PermissionAccessStatus::Authorization(Authorization::NotGranted) => match self.setup {
-                Some(PermissionSetupStatus::Running) => (
+                PermissionSetupStatus::Running => (
                     AccessControl::Action(AccessAction::Cancel),
                     (
                         CaptionKind::Waiting,
                         "Continue in System Settings.".to_owned(),
                     ),
                 ),
-                Some(status) => {
+                status => {
                     let failure = match status {
                         PermissionSetupStatus::Failed(
                             PermissionSetupFailure::SettingsUnavailable,
@@ -294,10 +246,6 @@ impl PermissionAccessRow {
                         notice.or(failure).unwrap_or(purpose),
                     )
                 }
-                None => (
-                    AccessControl::Action(AccessAction::OpenSettings),
-                    notice.unwrap_or(purpose),
-                ),
             },
             PermissionAccessStatus::Failed(error) => (
                 AccessControl::Action(AccessAction::CheckAgain),
@@ -325,6 +273,13 @@ impl PermissionAccessRow {
     }
 }
 
+fn read(access: &dyn PermissionAccess, permission: SystemPermission) -> PermissionAccessStatus {
+    match access.authorization(permission) {
+        Ok(authorization) => PermissionAccessStatus::Authorization(authorization),
+        Err(error) => PermissionAccessStatus::Failed(error),
+    }
+}
+
 fn open_failed(application: &str, pane: &str) -> String {
     format!("Open System Settings and allow {application} in Privacy & Security > {pane}.")
 }
@@ -338,10 +293,10 @@ pub(super) struct PermissionAccessChanges {
 
 impl PermissionAccessChanges {
     pub(super) fn observe(
-        access: Option<&Rc<dyn PermissionAccess>>,
+        access: &Rc<dyn PermissionAccess>,
         cx: &mut Context<SettingsWindow>,
     ) -> Option<Self> {
-        let observation = access?.observe()?;
+        let observation = access.observe()?;
         let changed = observation.changed;
         let refresh = cx.spawn(async move |settings, cx| {
             while changed.recv().await.is_ok() {
@@ -368,22 +323,16 @@ impl PermissionAccessChanges {
 pub(super) struct PermissionAccessRows {
     screen_recording: PermissionAccessRow,
     accessibility: PermissionAccessRow,
-    setup: Option<Entity<PermissionSetup>>,
+    setup: Entity<PermissionSetup>,
 }
 
 impl PermissionAccessRows {
     pub(super) fn new(
-        access: Option<Rc<dyn PermissionAccess>>,
-        setup: Option<Entity<PermissionSetup>>,
+        access: Rc<dyn PermissionAccess>,
+        setup: Entity<PermissionSetup>,
         cx: &App,
     ) -> Self {
-        // A Permission Setup acts through the access capability, so it applies only beside one.
-        let setup = setup.filter(|_| access.is_some());
-        let status = |permission| {
-            setup
-                .as_ref()
-                .map(|setup| setup.read(cx).status(permission))
-        };
+        let status = |permission| setup.read(cx).status(permission);
         Self {
             screen_recording: PermissionAccessRow::new(
                 SystemPermission::ScreenRecording,
@@ -404,22 +353,16 @@ impl PermissionAccessRows {
         self.accessibility.naming()
     }
 
-    pub(super) fn setup(&self) -> Option<&Entity<PermissionSetup>> {
-        self.setup.as_ref()
-    }
-
     /// Reads each permission's setup and authorization after the Permission Setup changed.
     pub(super) fn synchronize_setup(&mut self, cx: &App) {
-        let Some(setup) = &self.setup else {
-            return;
-        };
+        let setup = self.setup.clone();
         let setup = setup.read(cx);
         for permission in [
             SystemPermission::ScreenRecording,
             SystemPermission::Accessibility,
         ] {
             let row = self.row_mut(permission);
-            row.setup = Some(setup.status(permission));
+            row.setup = setup.status(permission);
             row.refresh();
         }
     }
@@ -459,25 +402,16 @@ impl SettingsWindow {
             return;
         }
         row.notice = None;
-        if let Some(setup) = self.permission_access.setup().cloned() {
-            setup.update(cx, |setup, cx| setup.start(&[permission], cx));
-        }
+        self.permission_access
+            .setup
+            .update(cx, |setup, cx| setup.start(&[permission], cx));
         cx.notify();
     }
 
     pub(super) fn cancel_permission_setup(&mut self, cx: &mut Context<Self>) {
-        if let Some(setup) = self.permission_access.setup().cloned() {
-            setup.update(cx, |setup, cx| setup.cancel(cx));
-        }
-        cx.notify();
-    }
-
-    pub(super) fn open_permission_settings(
-        &mut self,
-        permission: SystemPermission,
-        cx: &mut Context<Self>,
-    ) {
-        self.permission_access.row_mut(permission).open_settings();
+        self.permission_access
+            .setup
+            .update(cx, |setup, cx| setup.cancel(cx));
         cx.notify();
     }
 
@@ -554,9 +488,7 @@ impl SettingsWindow {
         if !row.can_reset() {
             return;
         }
-        let Some(access) = row.access.clone() else {
-            return;
-        };
+        let access = Rc::clone(&row.access);
         let (sender, receiver) = async_channel::bounded(1);
         match access.reset(
             permission,
@@ -574,7 +506,7 @@ impl SettingsWindow {
                             .row_mut(permission)
                             .finish_reset(result);
                         if reset {
-                            settings.allow_permission_again(permission, cx);
+                            settings.set_up_permission(permission, cx);
                         }
                         cx.notify();
                     });
@@ -583,16 +515,6 @@ impl SettingsWindow {
             Err(_) => row.notice = Some(RecoveryNotice::ResetFailed),
         }
         cx.notify();
-    }
-
-    /// Leads to the permission's list after a reset: through a Permission Setup when the host
-    /// composes one, or straight to System Settings otherwise.
-    fn allow_permission_again(&mut self, permission: SystemPermission, cx: &mut Context<Self>) {
-        if self.permission_access.setup().is_some() {
-            self.set_up_permission(permission, cx);
-        } else {
-            self.open_permission_settings(permission, cx);
-        }
     }
 
     /// The row's one trailing control: its next step, or its state.
@@ -616,10 +538,8 @@ impl SettingsWindow {
                 let _ = owner.update(cx, |settings, cx| match action {
                     AccessAction::Allow => settings.set_up_permission(permission, cx),
                     AccessAction::Cancel => settings.cancel_permission_setup(cx),
-                    AccessAction::OpenSettings => {
-                        settings.open_permission_settings(permission, cx);
-                    }
                     AccessAction::CheckAgain => settings.refresh_permission_access(cx),
+                    AccessAction::OpenSettings => {}
                 });
             },
         )

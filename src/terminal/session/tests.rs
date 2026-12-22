@@ -3152,11 +3152,7 @@ fn hidden_worker_should_publish_directory_changes_without_constructing_screens()
                 ),
             )
         } else {
-            TerminalMetadataContext::local(
-                crate::local_path::LocalPathSemantics::Posix,
-                "/home/local",
-                Default::default(),
-            )
+            TerminalMetadataContext::local("/home/local", Default::default())
         };
         let mut worker = TerminalWorker {
             metadata_state: TerminalSessionMetadataState::default(),
@@ -5046,7 +5042,6 @@ fn unshifted_xterm_control_forms_write_exact_pty_bytes() {
         let keystroke = gpui::Keystroke::parse(chord).unwrap();
         let press = gpui::KeyDownEvent {
             keystroke: keystroke.clone(),
-            prefer_character_input: false,
             is_held: false,
         };
         let crate::terminal::KeyTranslation::Encoded(input) = adapter.key_down(&press) else {
@@ -5065,7 +5060,6 @@ fn unshifted_xterm_control_forms_write_exact_pty_bytes() {
     let keystroke = gpui::Keystroke::parse("ctrl-[").unwrap();
     let crate::terminal::KeyTranslation::Encoded(input) = adapter.key_down(&gpui::KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     }) else {
         panic!("enhanced Ctrl+[ must be encoded");
@@ -5442,7 +5436,6 @@ fn idle_worker_on(
     let (events, _receiver) = async_channel::bounded(PTY_OUTPUT_QUEUE_CAPACITY);
     let (accessibility, _accessibility_receiver) = async_channel::bounded(1);
     let context = crate::terminal::metadata::TerminalMetadataContext::local(
-        crate::local_path::LocalPathSemantics::Posix,
         "/initial",
         crate::terminal::metadata::LocalMachine::new(None, Some("mac.local"), None),
     )

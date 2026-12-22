@@ -31,8 +31,8 @@ def verify():
     graphical = {
         name
         for name in packages
-        if name.startswith(("gpui", "objc2-app-kit", "wayland-", "x11", "xcb", "wgpu", "accesskit"))
-        or name in {"spaceterm-ui", "zbus", "font-kit", "fontconfig-sys", "yeslogic-fontconfig-sys"}
+        if name.startswith(("gpui", "objc2-app-kit", "accesskit"))
+        or name in {"spaceterm-ui", "zbus", "font-kit"}
     }
     if graphical:
         raise TaskError(

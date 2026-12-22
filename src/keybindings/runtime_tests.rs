@@ -398,7 +398,7 @@ fn layout_changes_refresh_dispatch_reservations_hints_and_menus_without_editing_
 fn layout_changes_replace_fixed_and_control_bindings_without_changing_their_positions(
     cx: &mut TestAppContext,
 ) {
-    use crate::keybindings::{SystemReservation, SystemReserved, TerminalConventions};
+    use crate::keybindings::{SystemReservation, SystemReserved};
     use crate::platform::keyboard_layout::KeyboardLayout;
     let layout = Rc::new(ChangingLayout(std::cell::RefCell::new(
         KeyboardLayout::us_english(),
@@ -410,29 +410,28 @@ fn layout_changes_replace_fixed_and_control_bindings_without_changing_their_posi
         crate::ui::init(cx).unwrap();
         let profile = KeymapProfile::new(
             layout.clone(),
-            TerminalConventions::ControlShiftShortcuts,
             [],
             vec![SystemReserved {
-                shortcut: Shortcut::parse("ctrl-shift-,").unwrap(),
+                shortcut: Shortcut::parse("cmd-shift-,").unwrap(),
                 reason: SystemReservation::Settings,
             }],
             vec![KeyBinding::new(
-                "ctrl-shift-,",
+                "cmd-shift-,",
                 crate::ui::settings_window::OpenSettings,
                 None,
             )],
             vec![KeyBinding::new(
-                "ctrl-shift-.",
+                "cmd-shift-.",
                 crate::ui::CloseTerminalFind,
                 None,
             )],
         )
         .unwrap();
         cx.clear_key_bindings();
-        cx.bind_keys([KeyBinding::new("ctrl-shift-a", NewTab, None)]);
+        cx.bind_keys([KeyBinding::new("cmd-shift-a", NewTab, None)]);
         cx.bind_keys(profile.control_bindings(cx));
         cx.bind_keys(profile.fixed_bindings(cx));
-        cx.bind_keys([KeyBinding::new("ctrl-shift-b", NewTab, None)]);
+        cx.bind_keys([KeyBinding::new("cmd-shift-b", NewTab, None)]);
         install(profile, cx);
         attach_application_menu(menu.clone(), cx);
         cx.on_action(move |_: &crate::ui::settings_window::OpenSettings, _| {
@@ -440,11 +439,11 @@ fn layout_changes_replace_fixed_and_control_bindings_without_changing_their_posi
         });
     });
     let (_, cx) = cx.add_window_view(|_, _| DispatchView);
-    cx.simulate_keystrokes("ctrl-<");
+    cx.simulate_keystrokes("cmd-<");
     assert_eq!(calls.get(), 1);
     let mut german = KeyboardLayout::default();
-    german.insert(false, ",", ";");
-    german.insert(false, ".", ":");
+    german.insert(true, ",", ";");
+    german.insert(true, ".", ":");
     *layout.0.borrow_mut() = german;
     cx.update(|_, cx| {
         refresh_layout(cx);
@@ -457,12 +456,12 @@ fn layout_changes_replace_fixed_and_control_bindings_without_changing_their_posi
             DesktopPresentation::get(cx)
                 .shortcut(&crate::ui::settings_window::OpenSettings)
                 .as_deref(),
-            Some("Ctrl+;")
+            Some("Primary+;")
         );
     });
-    cx.simulate_keystrokes("ctrl-<");
+    cx.simulate_keystrokes("cmd-<");
     assert_eq!(calls.get(), 1);
-    cx.simulate_keystrokes("ctrl-;");
+    cx.simulate_keystrokes("cmd-;");
     assert_eq!(calls.get(), 2);
     assert_eq!(
         menu.installs(),

@@ -1793,9 +1793,6 @@ impl WorkspaceSidebar {
         let create_workspace_menu = Tooltip::new("create-workspace-tooltip", CREATE_WORKSPACE)
             .debug_selector("create-workspace-tooltip")
             .attach(create_workspace_menu, TooltipTargetVisibility::Visible);
-        let application_menu = (!presentation
-            .has_feature(crate::desktop_profile::HostFeature::ApplicationMenuBar))
-        .then(|| application_menu(presentation, footer_icon_size));
         let sidebar = div()
             .id("workspace-sidebar")
             .debug_selector(|| "workspace-sidebar".to_owned())
@@ -1861,7 +1858,6 @@ impl WorkspaceSidebar {
                             );
                         }),
                     )
-                    .children(application_menu)
                     .child(div().flex_1())
                     .child(create_workspace_menu),
             )
@@ -2061,93 +2057,6 @@ fn new_worktree_entry<A: Clone>(
     }
     .icon(|foreground, size| Icon::new(IconName::GitBranch, size, foreground).into_any_element())
     .debug_selector(selector)
-}
-
-/// An application command the sidebar footer offers in place of a menu bar.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum ApplicationMenuCommand {
-    CommandPalette,
-    AddMachine,
-    KeyboardShortcuts,
-    About,
-}
-
-impl ApplicationMenuCommand {
-    const ALL: [Self; 4] = [
-        Self::CommandPalette,
-        Self::AddMachine,
-        Self::KeyboardShortcuts,
-        Self::About,
-    ];
-
-    const fn label(self) -> &'static str {
-        match self {
-            Self::CommandPalette => "Command Palette\u{2026}",
-            Self::AddMachine => "Add Machine\u{2026}",
-            Self::KeyboardShortcuts => crate::keybindings::Command::KeyboardShortcuts.label(),
-            Self::About => crate::keybindings::Command::About.label(),
-        }
-    }
-
-    const fn selector(self) -> &'static str {
-        match self {
-            Self::CommandPalette => "application-menu-command-palette",
-            Self::AddMachine => "application-menu-add-server",
-            Self::KeyboardShortcuts => "application-menu-keyboard-shortcuts",
-            Self::About => "application-menu-about",
-        }
-    }
-
-    /// The same application action the Shortcut and every other entry point carry.
-    fn action(self) -> Box<dyn gpui::Action> {
-        match self {
-            Self::CommandPalette => Box::new(crate::ui::application_commands::OpenCommandPalette),
-            Self::AddMachine => Box::new(crate::ui::settings_window::AddMachine),
-            Self::KeyboardShortcuts => crate::keybindings::Command::KeyboardShortcuts.action(),
-            Self::About => crate::keybindings::Command::About.action(),
-        }
-    }
-
-    /// Server and help entries start their own groups.
-    const fn starts_group(self) -> bool {
-        matches!(self, Self::KeyboardShortcuts)
-    }
-}
-
-fn application_menu(
-    presentation: &crate::desktop_profile::DesktopPresentation,
-    icon_size: Pixels,
-) -> AnyElement {
-    let mut entries = Vec::new();
-    for command in ApplicationMenuCommand::ALL {
-        if command.starts_group() {
-            entries.push(MenuEntry::separator());
-        }
-        let entry = MenuEntry::action(command.label(), command).debug_selector(command.selector());
-        entries.push(match presentation.shortcut(command.action().as_ref()) {
-            Some(shortcut) => entry.shortcut(shortcut),
-            None => entry,
-        });
-    }
-    let menu = Menu::new("application-menu", "SpaceTerm", entries)
-        .placement(AnchoredPlacementConfig::new(
-            AnchoredPlacement::Top,
-            AnchoredAlignment::Start,
-        ))
-        .icon_trigger(move |foreground| {
-            div()
-                .flex()
-                .child(Icon::new(IconName::Ellipsis, icon_size, foreground))
-                .into_any_element()
-        })
-        .debug_selector("application-menu")
-        .on_activate(|activation, window, cx| {
-            window.dispatch_action(activation.action().action(), cx);
-        });
-    Tooltip::new("application-menu-tooltip", "More")
-        .debug_selector("application-menu-tooltip")
-        .attach(menu, TooltipTargetVisibility::Visible)
-        .into_any_element()
 }
 
 /// The name of the sidebar's footer menu, whose rows are the Workspace creation Commands.

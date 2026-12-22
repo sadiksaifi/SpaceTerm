@@ -1,6 +1,5 @@
 """Development environment checks that `mise doctor project` runs; see [doctor.checks]."""
 
-import ctypes
 import shutil
 import subprocess
 import sys
@@ -22,28 +21,12 @@ def xcode():
     return None
 
 
-def vulkan():
-    try:
-        ctypes.CDLL("libvulkan.so.1")
-    except OSError:
-        return "the Vulkan loader is missing"
-    return None
-
-
-def gio():
-    # Desktop entry tests parse launchers with the system Python's GIO bindings.
-    probe = ["/usr/bin/python3", "-c", "from gi.repository import Gio; assert Gio.DesktopAppInfo"]
-    if subprocess.run(probe, capture_output=True).returncode:
-        return "the system Python cannot import GIO"
-    return None
-
-
 def tools(*names):
     missing = [name for name in names if shutil.which(name) is None]
     return f"missing: {', '.join(missing)}" if missing else None
 
 
-CHECKS = {"xcode": xcode, "vulkan": vulkan, "gio": gio, "tools": tools}
+CHECKS = {"xcode": xcode, "tools": tools}
 
 if __name__ == "__main__":
     failure = CHECKS[sys.argv[1]](*sys.argv[2:])

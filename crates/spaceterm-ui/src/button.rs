@@ -1279,23 +1279,6 @@ impl IconButton {
         self
     }
 
-    /// Paints an icon button inside its larger pointer target, as desktop window controls do.
-    pub fn visual_inset(mut self, inset: Pixels) -> Self {
-        self.core.visual_inset = inset.max(px(0.0));
-        self
-    }
-
-    pub fn border_width(mut self, width: Pixels) -> Self {
-        self.core.border_width = Some(width.max(px(0.0)));
-        self
-    }
-
-    /// Uses a desktop outline instead of the application's AppKit focus band.
-    pub fn focus_outline(mut self, width: Pixels, outset: Pixels, radius: Pixels) -> Self {
-        self.core.focus_outline = Some((width.max(px(0.0)), outset, radius.max(px(0.0))));
-        self
-    }
-
     pub fn shape(mut self, shape: ButtonShape) -> Self {
         self.core.shape = shape;
         self
@@ -1402,9 +1385,6 @@ struct ButtonCore {
     contextual_metrics: Option<ButtonMetrics>,
     icon_button_size: Option<Pixels>,
     corner_radius: Option<Pixels>,
-    visual_inset: Pixels,
-    border_width: Option<Pixels>,
-    focus_outline: Option<(Pixels, Pixels, Pixels)>,
     joined_edge: JoinedEdge,
     even_spacing: bool,
     #[cfg(feature = "control-preview")]
@@ -1439,9 +1419,6 @@ impl ButtonCore {
             contextual_metrics: None,
             icon_button_size: None,
             corner_radius: None,
-            visual_inset: px(0.0),
-            border_width: None,
-            focus_outline: None,
             joined_edge: JoinedEdge::None,
             even_spacing: false,
             #[cfg(feature = "control-preview")]
@@ -1466,9 +1443,6 @@ impl ButtonCore {
         }
         if let Some(corner_radius) = self.corner_radius {
             style.corner_radius = corner_radius;
-        }
-        if let Some(border_width) = self.border_width {
-            style.border_width = border_width;
         }
         style
     }
@@ -1643,7 +1617,6 @@ impl ButtonCore {
 
         let ring_id = crate::focus_ring::ring_id(&self.id);
         let corner_radii = self.joined_edge.corner_radii(style.corner_radius);
-        let visual_inset = self.visual_inset;
         let accessibility_name = self.accessibility_name.clone();
         let on_accessibility_activate = self.on_activate.clone().filter(|_| enabled);
         let button = div()
@@ -1715,18 +1688,7 @@ impl ButtonCore {
                 button.border_l(px(0.0))
             })
             .border_color(border_color)
-            .when(visual_inset == px(0.0), |button| {
-                button.bg(paint.background)
-            })
-            .when(visual_inset > px(0.0), |button| {
-                button.child(
-                    div()
-                        .absolute()
-                        .inset(visual_inset)
-                        .rounded(style.corner_radius)
-                        .bg(paint.background),
-                )
-            })
+            .bg(paint.background)
             .shadow(paint.shadow.layers())
             .shadow_outside_only()
             .text_color(paint.foreground)
@@ -1786,14 +1748,9 @@ impl ButtonCore {
         let button = crate::Ringed::new(
             button,
             focus_ring.map(|ring_color| {
-                let mut ring =
-                    crate::focus_ring(ring_id, ring_color, style.corner_radius, style.border_width)
-                        .corner_radii(corner_radii)
-                        .debug_selector(focus_selector);
-                if let Some((width, outset, radius)) = self.focus_outline {
-                    ring = ring.outline(width, outset, radius);
-                }
-                ring
+                crate::focus_ring(ring_id, ring_color, style.corner_radius, style.border_width)
+                    .corner_radii(corner_radii)
+                    .debug_selector(focus_selector)
             }),
         );
 
@@ -2933,7 +2890,6 @@ mod tests {
 
         cx.simulate_event(KeyDownEvent {
             keystroke: Keystroke::parse("space").unwrap_or_default(),
-            prefer_character_input: false,
             is_held: false,
         });
         assert_eq!(activations.get(), 0);
@@ -2991,12 +2947,10 @@ mod tests {
         let enter = Keystroke::parse("enter").unwrap_or_default();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: true,
         });
         assert_eq!(activations.get(), 0);
@@ -3030,7 +2984,6 @@ mod tests {
         let enter = Keystroke::parse("enter").unwrap_or_default();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         cx.update(|window, cx| window.focus_next(cx));
@@ -3042,7 +2995,6 @@ mod tests {
 
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: true,
         });
         cx.simulate_event(KeyUpEvent { keystroke: enter });
@@ -3061,7 +3013,6 @@ mod tests {
         let enter = Keystroke::parse("enter").unwrap_or_default();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         let other_focus = root.read_with(cx, |root, _| root.other_focus.clone());
@@ -3085,7 +3036,6 @@ mod tests {
 
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         root.update(cx, |root, cx| {
@@ -3122,7 +3072,6 @@ mod tests {
         });
         cx.simulate_event(KeyDownEvent {
             keystroke: Keystroke::parse("space").unwrap_or_default(),
-            prefer_character_input: false,
             is_held: false,
         });
 
@@ -3220,7 +3169,6 @@ mod tests {
                             .on_activate(|_, _, _| {}),
                         ),
                 )
-                .middle_activation(true)
                 .on_event(move |event, _, _| events.borrow_mut().push(*event))
             }
         }
@@ -3257,11 +3205,5 @@ mod tests {
             assert!(!cx.update(|window, cx| crate::menu::window_menu_is_open(window, cx)));
             assert!(events.borrow().is_empty());
         }
-        let empty = button + gpui::point(px(100.0), px(0.0));
-        cx.simulate_mouse_down(empty, MouseButton::Right, Modifiers::none());
-        assert_eq!(
-            events.borrow().as_slice(),
-            &[crate::WindowDragRegionEvent::SecondaryActivationRequested { position: empty }]
-        );
     }
 }

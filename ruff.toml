@@ -1,7 +1,11 @@
 # Python is used only for mise tasks; see mise-tasks/.
 include = ["mise-tasks/**/*.py"]
-target-version = "py311"
+target-version = "py313"
 line-length = 100
+
+[per-file-target-version]
+# bench:desktop:macos runs it with whichever Python holds the Accessibility permission.
+"mise-tasks/lib/spaceterm_tasks/desktop_input.py" = "py311"
 
 [lint]
 select = ["E", "F", "W", "B", "I", "UP"]

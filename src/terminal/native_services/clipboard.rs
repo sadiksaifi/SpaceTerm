@@ -23,51 +23,20 @@ impl Default for ClipboardPreferences {
     }
 }
 
-/// The independently owned text selection chosen by the host.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum TextClipboardTarget {
-    Clipboard,
-    #[cfg_attr(
-        target_os = "macos",
-        allow(dead_code, reason = "macOS has no PRIMARY selection")
-    )]
-    Primary,
-}
-
 /// A native clipboard read that completes when the selection owner answers or the host's read
 /// deadline passes, without blocking the UI thread. Dropping it discards the result.
 pub(crate) type ClipboardRead<T> = Pin<Box<dyn Future<Output = Result<T, ClipboardError>>>>;
 
-/// Plain text only. Target resolution follows the Terminal Session's focus and Settings checks.
-/// This Interface carries no local file authority and never falls back to another selection.
+/// Plain text only. Access follows the Terminal Session's focus and Settings checks. This
+/// Interface carries no local file authority.
 pub(crate) trait TextClipboard {
-    fn resolve(&self, target: super::osc52::Osc52Target) -> TextClipboardTarget;
-    fn read(&self, target: TextClipboardTarget, cx: &mut App) -> ClipboardRead<Option<String>>;
-    fn write(
-        &self,
-        target: TextClipboardTarget,
-        text: &str,
-        cx: &mut App,
-    ) -> Result<(), ClipboardError>;
+    fn read(&self, cx: &mut App) -> ClipboardRead<Option<String>>;
+    fn write(&self, text: &str, cx: &mut App) -> Result<(), ClipboardError>;
 }
 
 pub(crate) const PLAIN_TEXT_MIME: &str = "text/plain;charset=utf-8";
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native pasteboard Adapter publishes typed representations"
-    )
-)]
 pub(crate) const HTML_MIME: &str = "text/html;charset=utf-8";
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native pasteboard Adapter publishes typed representations"
-    )
-)]
 #[derive(Clone, Eq, PartialEq)]
 pub(crate) struct PasteboardRepresentation<'a> {
     pub(crate) mime: &'static str,
@@ -82,13 +51,6 @@ impl std::fmt::Debug for PasteboardRepresentation<'_> {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native pasteboard Adapter publishes typed representations"
-    )
-)]
 pub(crate) fn selection_representations<'a>(
     plain_text: &'a str,
     html: Option<&'a str>,
@@ -106,13 +68,6 @@ pub(crate) fn selection_representations<'a>(
     representations
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native pasteboard Adapter reports clipboard failures"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum ClipboardError {
     Unavailable,
@@ -128,12 +83,6 @@ pub(crate) trait SelectionClipboard {
 /// Discovers ordered file paths without granting authority to insert them.
 pub(crate) trait FileClipboard {
     fn read_files(&self, cx: &mut App) -> ClipboardRead<Vec<PathBuf>>;
-}
-
-/// The host's optional PRIMARY selection, independent of explicit Copy.
-pub(crate) trait PrimarySelection {
-    fn publish(&self, copy: &SelectionCopy, cx: &mut App);
-    fn read(&self, cx: &mut App) -> ClipboardRead<Option<String>>;
 }
 
 pub(crate) struct SelectionPublication {
@@ -161,7 +110,6 @@ impl PastePayload {
     /// Focus and local authority are checked before consulting either clipboard source, and text
     /// is read only when no file was found.
     pub(crate) async fn clipboard<Files, Text>(
-        policy: super::file_insertion::FileInsertionPolicy,
         files: impl FnOnce() -> Files,
         text: impl FnOnce() -> Text,
         focused: bool,
@@ -181,7 +129,7 @@ impl PastePayload {
                 .map_err(|_| PasteIntakeError::InvalidFiles("clipboard files are unavailable"))?;
             if !paths.is_empty() {
                 return access
-                    .insertion(policy, &paths)
+                    .insertion(&paths)
                     .map(|text| Some(Self { text }))
                     .map_err(PasteIntakeError::InvalidFiles);
             }
@@ -229,7 +177,6 @@ mod tests {
         };
         assert!(
             pollster::block_on(PastePayload::clipboard(
-                crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
                 || files.read_files(),
                 text,
                 false,
@@ -239,7 +186,6 @@ mod tests {
         );
         assert_eq!((files.reads.get(), text_reads.get()), (0, 0));
         let remote = pollster::block_on(PastePayload::clipboard(
-            crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
             || files.read_files(),
             text,
             true,
@@ -250,7 +196,6 @@ mod tests {
         assert!(remote.text() == "fixture");
         assert_eq!((files.reads.get(), text_reads.get()), (0, 1));
         let local = pollster::block_on(PastePayload::clipboard(
-            crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
             || files.read_files(),
             text,
             true,
@@ -270,7 +215,6 @@ mod tests {
             fail: true,
         };
         let result = pollster::block_on(PastePayload::clipboard(
-            crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
             || files.read_files(),
             || -> std::future::Ready<Option<String>> { panic!("unexpected clipboard read") },
             true,

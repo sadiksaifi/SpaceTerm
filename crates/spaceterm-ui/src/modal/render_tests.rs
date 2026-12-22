@@ -21,20 +21,21 @@ use crate::{
     ModalUpdateError, ProgressCancelDecision, ProgressCancellation, ProgressCancellationCompletion,
     ProgressDialog, ProgressDialogOutcome, ProgressDialogUpdate, ProgressMetrics, ProgressPaint,
     ProgressSizes, ProgressState, ProgressTheme, TextInput, TextInputEscapeBehavior,
-    TextInputKeybindingProfile, TextInputMetrics, TextInputPaint, TextInputReturnBehavior,
-    TextInputTheme, TextInputVariants, TooltipLayer, install_modal_keybindings,
-    install_modal_policy, install_modal_theme, install_text_input_keybindings,
+    TextInputMetrics, TextInputPaint, TextInputReturnBehavior, TextInputTheme, TextInputVariants,
+    TooltipLayer, install_modal_keybindings, install_modal_policy, install_modal_theme,
+    install_text_input_keybindings,
 };
 
 #[gpui::test]
-fn portable_modal_keybindings_install_without_a_platform_profile(cx: &mut TestAppContext) {
-    cx.update(install_portable_modal_keybindings);
+fn modal_keybindings_install_traversal_activation_and_cancellation(cx: &mut TestAppContext) {
+    cx.update(install_modal_keybindings);
 
     for (key, action) in [
         ("tab", TraverseForward.name()),
         ("shift-tab", TraverseBackward.name()),
         ("enter", ActivateDefault.name()),
         ("escape", ActivateCancel.name()),
+        ("cmd-.", ActivatePlatformCancel.name()),
     ] {
         let keystroke = Keystroke::parse(key).expect("test key should parse");
         let installed = cx.update(|cx| {
@@ -42,62 +43,8 @@ fn portable_modal_keybindings_install_without_a_platform_profile(cx: &mut TestAp
                 .iter()
                 .any(|binding| binding.action().name() == action)
         });
-        assert!(installed, "missing portable {key} binding for {action}");
+        assert!(installed, "missing {key} binding for {action}");
     }
-
-    let command_period = Keystroke::parse("cmd-.").expect("test key should parse");
-    let has_platform_cancel = cx.update(|cx| {
-        cx.all_bindings_for_input(&[command_period])
-            .iter()
-            .any(|binding| binding.action().name() == ActivatePlatformCancel.name())
-    });
-    assert!(!has_platform_cancel);
-}
-
-#[gpui::test]
-fn linux_modal_keybinding_profile_preserves_portable_bindings_without_command_period(
-    cx: &mut TestAppContext,
-) {
-    cx.update(install_portable_modal_keybindings);
-    cx.update(|cx| install_modal_keybindings(cx, ModalKeybindingProfile::Linux));
-    let command_period = Keystroke::parse("cmd-.").expect("test key should parse");
-
-    let has_platform_cancel = cx.update(|cx| {
-        cx.all_bindings_for_input(&[command_period])
-            .iter()
-            .any(|binding| binding.action().name() == ActivatePlatformCancel.name())
-    });
-
-    assert!(!has_platform_cancel);
-    for (key, action) in [
-        ("tab", TraverseForward.name()),
-        ("shift-tab", TraverseBackward.name()),
-        ("enter", ActivateDefault.name()),
-        ("escape", ActivateCancel.name()),
-    ] {
-        let keystroke = Keystroke::parse(key).expect("test key should parse");
-        let installed = cx.update(|cx| {
-            cx.all_bindings_for_input(&[keystroke])
-                .iter()
-                .any(|binding| binding.action().name() == action)
-        });
-        assert!(installed, "missing portable {key} binding for {action}");
-    }
-}
-
-#[gpui::test]
-fn mac_os_modal_keybinding_profile_installs_command_period(cx: &mut TestAppContext) {
-    cx.update(super::init);
-    cx.update(|cx| install_modal_keybindings(cx, ModalKeybindingProfile::MacOs));
-    let command_period = Keystroke::parse("cmd-.").expect("test key should parse");
-
-    let has_platform_cancel = cx.update(|cx| {
-        cx.all_bindings_for_input(&[command_period])
-            .iter()
-            .any(|binding| binding.action().name() == ActivatePlatformCancel.name())
-    });
-
-    assert!(has_platform_cancel);
 }
 
 fn test_button_theme() -> ButtonTheme {
@@ -332,9 +279,8 @@ fn install_test_catalogs(cx: &mut TestAppContext) {
     cx.update(crate::text_input::init);
     cx.update(crate::tooltip::init);
     cx.update(super::init);
-    cx.update(|cx| install_text_input_keybindings(cx, TextInputKeybindingProfile::MacOs));
+    cx.update(install_text_input_keybindings);
     cx.update(|cx| install_modal_policy(cx, ModalDesktopPolicy::mac_os()));
-    cx.update(|cx| install_modal_keybindings(cx, ModalKeybindingProfile::MacOs));
     cx.update(|cx| {
         install_modal_theme(
             cx,
@@ -346,50 +292,30 @@ fn install_test_catalogs(cx: &mut TestAppContext) {
 struct WindowChromeFixture {
     drag_disabled: bool,
     application_presses: Rc<Cell<usize>>,
-    closes: Rc<Cell<usize>>,
 }
 
 impl Render for WindowChromeFixture {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let closes = self.closes.clone();
-        let close: crate::WindowCloseHandler = Rc::new(move |_, _| closes.set(closes.get() + 1));
         let presses = self.application_presses.clone();
         let titlebar = crate::WindowDragRegion::new(
             "modal-titlebar",
             "Move window",
-            div()
-                .size_full()
-                .flex()
-                .justify_between()
-                .items_end()
-                .child(
-                    crate::ClientWindowControls::new(close.clone())
-                        .side(crate::WindowControlSide::Left),
-                )
-                .child(
-                    Button::new("titlebar-content", "Application control")
-                        .debug_selector("titlebar-content")
-                        .on_activate(move |_, _, _| presses.set(presses.get() + 1)),
-                )
-                .child(crate::ClientWindowControls::new(close)),
+            div().size_full().flex().justify_center().items_end().child(
+                Button::new("titlebar-content", "Application control")
+                    .debug_selector("titlebar-content")
+                    .on_activate(move |_, _, _| presses.set(presses.get() + 1)),
+            ),
         )
         .disabled(self.drag_disabled)
-        .middle_activation(true)
         .debug_selector("modal-titlebar")
         .on_event(|event, window, _| {
             match event {
-                crate::WindowDragRegionEvent::MoveRequested { .. } => {
+                crate::WindowDragRegionEvent::InteractionStarted { .. } => {
                     window.start_window_move();
                     return crate::WindowDragRegionResponse::OperatingSystemWindowMoveStarted;
                 }
                 crate::WindowDragRegionEvent::DoubleActivationRequested => {
                     window.titlebar_double_click()
-                }
-                crate::WindowDragRegionEvent::MiddleActivationRequested => {
-                    window.titlebar_middle_click()
-                }
-                crate::WindowDragRegionEvent::SecondaryActivationRequested { position } => {
-                    window.titlebar_right_click(*position)
                 }
                 _ => {}
             }
@@ -417,206 +343,158 @@ impl Render for WindowChromeFixture {
 fn modal_window_chrome_preserves_pointer_operations_and_focus(cx: &mut TestAppContext) {
     install_test_catalogs(cx);
     for family in ["alert", "dialog", "progress"] {
-        for left in [false, true] {
-            let presses = Rc::new(Cell::new(0));
-            let closes = Rc::new(Cell::new(0));
-            let (root, cx) = cx.add_window_view(|_, _| WindowChromeFixture {
-                drag_disabled: false,
-                application_presses: presses.clone(),
-                closes: closes.clone(),
-            });
-            cx.simulate_decorations(gpui::Decorations::Client {
-                tiling: gpui::Tiling::default(),
-            });
-            let buttons = [
-                Some(gpui::WindowButton::Close),
-                Some(gpui::WindowButton::Minimize),
-                Some(gpui::WindowButton::Maximize),
-            ];
-            cx.simulate_button_layout(Some(gpui::WindowButtonLayout {
-                left: if left { buttons } else { [None; 3] },
-                right: if left { [None; 3] } else { buttons },
-            }));
-            cx.run_until_parked();
-            cx.update(|window, cx| {
-                window.activate_window();
-                root.update(cx, |_, cx| {
-                    let cancel = ModalAction::new(
-                        "cancel",
-                        "Cancel",
-                        ModalActionRole::Cancel,
-                        "chrome-cancel",
-                    );
-                    let proceed = ModalAction::new(
-                        "continue",
-                        "Continue",
-                        ModalActionRole::Affirmative,
-                        "chrome-continue",
-                    );
-                    match family {
-                        "alert" => {
-                            Alert::new(
-                                ModalId::new("chrome-alert"),
-                                "Chrome alert",
-                                "Notice",
-                                "Message",
-                                vec![cancel, proceed],
-                            )
-                            .present(window, cx, |_, _| {})
-                            .unwrap();
-                        }
-                        "dialog" => {
-                            Dialog::new(
-                                ModalId::new("chrome-dialog"),
-                                "Chrome dialog",
-                                "Notice",
-                                vec![cancel, proceed],
-                                DialogInitialFocus::Action("cancel"),
-                            )
-                            .present(
-                                window,
-                                cx,
-                                |_, _, _| DialogCloseDecision::Deny {
-                                    first_invalid: None,
-                                },
-                                |_, _| {},
-                            )
-                            .unwrap();
-                        }
-                        "progress" => {
-                            ProgressDialog::new(
-                                ModalId::new("chrome-progress"),
-                                "Chrome progress",
-                                "Working",
-                                "Working",
-                                ProgressState::Indeterminate,
-                                ProgressCancellation::Cancellable(cancel),
-                            )
-                            .present(
-                                window,
-                                cx,
-                                |_, _, _| ProgressCancelDecision::Deny,
-                                |_, _| {},
-                            )
-                            .unwrap();
-                        }
-                        _ => unreachable!(),
-                    }
-                });
-            });
-            cx.run_until_parked();
-            cx.simulate_keystrokes("tab");
-            cx.run_until_parked();
-            if family != "progress" {
-                assert!(
-                    cx.debug_bounds("modal-action-chrome-continue-keyboard-focus")
-                        .is_some()
+        let presses = Rc::new(Cell::new(0));
+        let (root, cx) = cx.add_window_view(|_, _| WindowChromeFixture {
+            drag_disabled: false,
+            application_presses: presses.clone(),
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| {
+            window.activate_window();
+            root.update(cx, |_, cx| {
+                let cancel =
+                    ModalAction::new("cancel", "Cancel", ModalActionRole::Cancel, "chrome-cancel");
+                let proceed = ModalAction::new(
+                    "continue",
+                    "Continue",
+                    ModalActionRole::Affirmative,
+                    "chrome-continue",
                 );
-            }
-            let focused = cx.update(|window, cx| window.focused(cx).unwrap());
-            for selector in [
-                "window-minimize",
-                "window-maximize",
-                "window-close",
-                "titlebar-content",
-                "application-content",
-            ] {
-                let position = cx.debug_bounds(selector).unwrap().center();
-                cx.simulate_mouse_move(position, None, Modifiers::none());
-                cx.simulate_click(position, Modifiers::none());
-                cx.run_until_parked();
-                assert!(
-                    cx.update(|window, _| focused.is_focused(window)),
-                    "{family}, left={left}, {selector}"
-                );
-            }
-            assert_eq!(
-                cx.window_requests(),
-                [
-                    gpui::TestWindowRequest::Minimize,
-                    gpui::TestWindowRequest::Zoom
-                ]
-            );
-            assert_eq!(closes.get(), 1);
-            assert_eq!(presses.get(), 0);
-            let titlebar = cx.debug_bounds("modal-titlebar").unwrap();
-            let start = point(
-                titlebar.origin.x + titlebar.size.width * 0.25,
-                titlebar.center().y,
-            );
-            let blocked = cx.debug_bounds("titlebar-content").unwrap().center();
-            cx.simulate_mouse_down(blocked, MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
-            assert_eq!(
-                cx.window_requests().len(),
-                2,
-                "blocked content must not start a window move"
-            );
-            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-            // The chrome owns the stream even after the pointer leaves its region.
-            cx.simulate_mouse_move(
-                point(start.x, titlebar.bottom() + px(10.)),
-                MouseButton::Left,
-                Modifiers::none(),
-            );
-            cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
-            for (button, click_count) in [
-                (MouseButton::Left, 2),
-                (MouseButton::Middle, 1),
-                (MouseButton::Right, 1),
-            ] {
-                cx.simulate_event(MouseDownEvent {
-                    position: start,
-                    button,
-                    click_count,
-                    modifiers: Modifiers::none(),
-                    first_mouse: false,
-                });
-                cx.simulate_event(MouseUpEvent {
-                    position: start,
-                    button,
-                    click_count,
-                    modifiers: Modifiers::none(),
-                });
-            }
-            assert!(matches!(
-                cx.window_requests()[2..],
-                [
-                    gpui::TestWindowRequest::StartWindowMove,
-                    gpui::TestWindowRequest::TitlebarDoubleClick { .. },
-                    gpui::TestWindowRequest::TitlebarClick {
-                        button: MouseButton::Middle,
-                        ..
-                    },
-                    gpui::TestWindowRequest::TitlebarClick {
-                        button: MouseButton::Right,
-                        ..
+                match family {
+                    "alert" => {
+                        Alert::new(
+                            ModalId::new("chrome-alert"),
+                            "Chrome alert",
+                            "Notice",
+                            "Message",
+                            vec![cancel, proceed],
+                        )
+                        .present(window, cx, |_, _| {})
+                        .unwrap();
                     }
-                ]
-            ));
-            assert!(cx.update(|window, _| focused.is_focused(window)));
-            assert!(cx.update(|window, cx| crate::window_modal_is_open(window, cx)));
-            let requests = cx.window_requests();
-            root.update(cx, |fixture, cx| {
-                fixture.drag_disabled = true;
-                cx.notify();
+                    "dialog" => {
+                        Dialog::new(
+                            ModalId::new("chrome-dialog"),
+                            "Chrome dialog",
+                            "Notice",
+                            vec![cancel, proceed],
+                            DialogInitialFocus::Action("cancel"),
+                        )
+                        .present(
+                            window,
+                            cx,
+                            |_, _, _| DialogCloseDecision::Deny {
+                                first_invalid: None,
+                            },
+                            |_, _| {},
+                        )
+                        .unwrap();
+                    }
+                    "progress" => {
+                        ProgressDialog::new(
+                            ModalId::new("chrome-progress"),
+                            "Chrome progress",
+                            "Working",
+                            "Working",
+                            ProgressState::Indeterminate,
+                            ProgressCancellation::Cancellable(cancel),
+                        )
+                        .present(
+                            window,
+                            cx,
+                            |_, _, _| ProgressCancelDecision::Deny,
+                            |_, _| {},
+                        )
+                        .unwrap();
+                    }
+                    _ => unreachable!(),
+                }
             });
-            cx.run_until_parked();
-            cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
-            cx.simulate_mouse_move(
-                point(start.x + px(10.), start.y),
-                MouseButton::Left,
-                Modifiers::none(),
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        if family != "progress" {
+            assert!(
+                cx.debug_bounds("modal-action-chrome-continue-keyboard-focus")
+                    .is_some()
             );
-            cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
-            assert_eq!(
-                cx.window_requests(),
-                requests,
-                "a disabled region must withdraw its pointer route"
-            );
-            assert!(cx.update(|window, _| focused.is_focused(window)));
         }
+        let focused = cx.update(|window, cx| window.focused(cx).unwrap());
+        for selector in ["titlebar-content", "application-content"] {
+            let position = cx.debug_bounds(selector).unwrap().center();
+            cx.simulate_mouse_move(position, None, Modifiers::none());
+            cx.simulate_click(position, Modifiers::none());
+            cx.run_until_parked();
+            assert!(
+                cx.update(|window, _| focused.is_focused(window)),
+                "{family}, {selector}"
+            );
+        }
+        assert_eq!(presses.get(), 0);
+        let titlebar = cx.debug_bounds("modal-titlebar").unwrap();
+        let start = point(
+            titlebar.origin.x + titlebar.size.width * 0.25,
+            titlebar.center().y,
+        );
+        let blocked = cx.debug_bounds("titlebar-content").unwrap().center();
+        cx.simulate_mouse_down(blocked, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        assert!(
+            cx.window_requests().is_empty(),
+            "blocked content must not start a window move"
+        );
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        // The chrome owns the stream even after the pointer leaves its region.
+        cx.simulate_mouse_move(
+            point(start.x, titlebar.bottom() + px(10.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        for (button, click_count) in [(MouseButton::Left, 2), (MouseButton::Right, 1)] {
+            cx.simulate_event(MouseDownEvent {
+                position: start,
+                button,
+                click_count,
+                modifiers: Modifiers::none(),
+                first_mouse: false,
+            });
+            cx.simulate_event(MouseUpEvent {
+                position: start,
+                button,
+                click_count,
+                modifiers: Modifiers::none(),
+            });
+        }
+        assert!(matches!(
+            cx.window_requests()[..],
+            [
+                gpui::TestWindowRequest::StartWindowMove,
+                gpui::TestWindowRequest::TitlebarDoubleClick { .. },
+            ]
+        ));
+        assert!(cx.update(|window, _| focused.is_focused(window)));
+        assert!(cx.update(|window, cx| crate::window_modal_is_open(window, cx)));
+        root.update(cx, |fixture, cx| {
+            fixture.drag_disabled = true;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        cx.simulate_mouse_down(start, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            point(start.x + px(10.), start.y),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_up(start, MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            cx.window_requests().len(),
+            2,
+            "a disabled region must withdraw its pointer route"
+        );
+        assert!(cx.update(|window, _| focused.is_focused(window)));
     }
 }
 
@@ -624,16 +502,11 @@ fn modal_window_chrome_preserves_pointer_operations_and_focus(cx: &mut TestAppCo
 fn modal_window_chrome_is_occluded_only_where_the_surface_overlaps(cx: &mut TestAppContext) {
     install_test_catalogs(cx);
     let presses = Rc::new(Cell::new(0));
-    let closes = Rc::new(Cell::new(0));
     let (root, cx) = cx.add_window_view(|_, _| WindowChromeFixture {
         drag_disabled: false,
         application_presses: presses.clone(),
-        closes: closes.clone(),
     });
     cx.simulate_resize(size(px(360.), px(200.)));
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
     let presentation = cx.update(|window, cx| {
         window.activate_window();
         root.update(cx, |_, cx| {
@@ -666,21 +539,13 @@ fn modal_window_chrome_is_occluded_only_where_the_surface_overlaps(cx: &mut Test
     let titlebar = cx.debug_bounds("modal-titlebar").unwrap();
     assert!(!surface.intersect(&titlebar).is_empty());
     let focused = cx.update(|window, cx| window.focused(cx).unwrap());
-    for selector in [
-        "window-minimize",
-        "window-maximize",
-        "window-close",
-        "titlebar-content",
-    ] {
-        let overlap = surface.intersect(&cx.debug_bounds(selector).unwrap());
-        assert!(!overlap.is_empty(), "{selector} must overlap the surface");
-        cx.simulate_click(overlap.center(), Modifiers::none());
-    }
+    let content = surface.intersect(&cx.debug_bounds("titlebar-content").unwrap());
+    assert!(!content.is_empty(), "the surface must overlap the titlebar");
+    cx.simulate_click(content.center(), Modifiers::none());
     let overlap = point(surface.left() + px(5.), surface.top() + px(2.));
     for (button, click_count) in [
         (MouseButton::Left, 1),
         (MouseButton::Left, 2),
-        (MouseButton::Middle, 1),
         (MouseButton::Right, 1),
     ] {
         cx.simulate_event(MouseDownEvent {
@@ -700,15 +565,9 @@ fn modal_window_chrome_is_occluded_only_where_the_surface_overlaps(cx: &mut Test
     }
     assert!(
         cx.window_requests().is_empty(),
-        "surface presses must never reach Window Controls or the drag tracker"
+        "surface presses must never reach the drag tracker"
     );
-    assert_eq!(closes.get(), 0);
     assert_eq!(presses.get(), 0);
-    let minimize = cx.debug_bounds("window-minimize").unwrap();
-    let outside = point(minimize.center().x, surface.top() - px(2.));
-    assert!(minimize.contains(&outside));
-    cx.simulate_click(outside, Modifiers::none());
-    assert_eq!(cx.window_requests(), [gpui::TestWindowRequest::Minimize]);
     let outside = point(surface.left() + px(5.), surface.top() - px(2.));
     cx.simulate_mouse_down(outside, MouseButton::Left, Modifiers::none());
     cx.simulate_mouse_move(
@@ -718,8 +577,8 @@ fn modal_window_chrome_is_occluded_only_where_the_surface_overlaps(cx: &mut Test
     );
     cx.simulate_mouse_up(outside, MouseButton::Left, Modifiers::none());
     assert_eq!(
-        cx.window_requests()[1],
-        gpui::TestWindowRequest::StartWindowMove
+        cx.window_requests(),
+        [gpui::TestWindowRequest::StartWindowMove]
     );
     assert!(cx.update(|window, _| focused.is_focused(window)));
     assert!(cx.update(|window, cx| crate::window_modal_is_open(window, cx)));
@@ -2813,7 +2672,6 @@ fn modal_initial_focus_and_space_activate_the_policy_target(cx: &mut TestAppCont
 
     cx.simulate_event(KeyDownEvent {
         keystroke: Keystroke::parse("space").unwrap_or_default(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent {
@@ -7192,7 +7050,6 @@ fn press_space(cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse("space").unwrap_or_default();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke });
@@ -7203,7 +7060,6 @@ fn press_return(cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse("enter").unwrap_or_default();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke });

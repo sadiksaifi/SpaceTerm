@@ -42,13 +42,13 @@ impl SystemAppearance {
     pub(crate) const fn available(appearance: Appearance) -> Self {
         Self {
             appearance: Some(appearance),
-            composition: super::CompositionCapabilities::new(false, true),
+            composition: super::CompositionCapabilities::new(true),
         }
     }
     pub(crate) const fn unavailable() -> Self {
         Self {
             appearance: None,
-            composition: super::CompositionCapabilities::new(false, true),
+            composition: super::CompositionCapabilities::new(true),
         }
     }
     pub(crate) const fn with_composition(
@@ -70,7 +70,7 @@ impl From<Option<Appearance>> for SystemAppearance {
     fn from(value: Option<Appearance>) -> Self {
         Self {
             appearance: value,
-            composition: super::CompositionCapabilities::new(false, true),
+            composition: super::CompositionCapabilities::new(true),
         }
     }
 }

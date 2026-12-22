@@ -7,18 +7,16 @@ use std::sync::Arc;
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use super::testing::{
-    Prompt, ScriptedCore, ScriptedService, ServiceCall, connected, not_installed, not_running,
-    retained, running, stopped, uninstalled,
+    ScriptedCore, ScriptedService, ServiceCall, connected, not_installed, not_running, retained,
+    running, stopped, uninstalled,
 };
 use super::{
-    AUTHORIZE_CANCEL_SELECTOR, AUTHORIZE_CONFIRM_SELECTOR, AUTHORIZE_INSTALL_SELECTOR,
-    AUTHORIZE_START_SELECTOR, AuthorizationPrompt, AuthorizedRequest, CoreServiceControl,
-    INSTALL_CHOICE_SELECTOR, INSTALL_SELECTOR, InstallChoice, LocalCoreControl,
+    CoreServiceControl, INSTALL_CHOICE_SELECTOR, INSTALL_SELECTOR, InstallChoice, LocalCoreControl,
     LocalCorePresentation, LocalCoreStatus, OPEN_LOGIN_ITEMS_SELECTOR, OfferedLocalMachine,
     OfferedMachine, SERVICE_CHECK_SELECTOR, START_SERVICE_SELECTOR, STOP_CANCEL_SELECTOR,
     STOP_CONFIRM_SELECTOR, STOP_SELECTOR, ServiceAction, ServiceConfirmation, ServicePresentation,
-    ServiceStartup, ServiceState, UNINSTALL_CANCEL_SELECTOR, UNINSTALL_CONFIRM_SELECTOR,
-    UNINSTALL_SELECTOR, present, present_service,
+    ServiceState, UNINSTALL_CANCEL_SELECTOR, UNINSTALL_CONFIRM_SELECTOR, UNINSTALL_SELECTOR,
+    present, present_service,
 };
 use crate::appearance::Appearance;
 use crate::machine_connection::CoreError;
@@ -82,7 +80,7 @@ core_error_cases! {
     ActivationUnresolved => (true, Guidance),
     RuntimeUnavailable => (true, Error),
     CandidateMissing => (false, Error),
-    AuthorizationRequired => (false, Guidance),
+    AuthorizationRequired => (false, Error),
     NotRunning => (true, Guidance),
     StorageUnavailable => (true, Error),
     IncompatibleState => (true, Error),
@@ -141,7 +139,7 @@ pub(in crate::ui::settings_window) fn open_settings(
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             local_core,
             window,
@@ -436,9 +434,9 @@ fn a_development_run_core_is_described_as_ending_with_the_run(cx: &mut TestAppCo
         cx,
     );
     click(NAVIGATION_SELECTOR, cx);
-    let (description, presentation) = window.read_with(cx, |settings, cx| {
+    let (description, presentation) = window.read_with(cx, |settings, _| {
         (
-            settings.section_description(SettingsSectionId::Machines, cx),
+            settings.section_description(SettingsSectionId::Machines),
             settings.local_core_presentation(),
         )
     });
@@ -459,8 +457,8 @@ fn a_development_run_core_is_described_as_ending_with_the_run(cx: &mut TestAppCo
     let (window, cx) = open_settings(offered(&core), cx);
     click(NAVIGATION_SELECTOR, cx);
     assert_eq!(
-        window.read_with(cx, |settings, cx| settings
-            .section_description(SettingsSectionId::Machines, cx)),
+        window.read_with(cx, |settings, _| settings
+            .section_description(SettingsSectionId::Machines)),
         "Machines run Workspaces and Terminal Sessions."
     );
 }
@@ -832,16 +830,12 @@ fn an_unreadable_service_offers_only_another_check() {
 
 #[test]
 fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
-    let login = ServiceStartup::AtLogin;
-    // The authorization steps ask through their own explanation instead.
     for action in [
         ServiceAction::Check,
         ServiceAction::Install,
         ServiceAction::Start,
-        ServiceAction::AuthorizeInstall,
-        ServiceAction::AuthorizeStart,
     ] {
-        assert_eq!(ServiceConfirmation::for_action(action, true, login), None);
+        assert_eq!(ServiceConfirmation::for_action(action, true), None);
     }
     // The wording itself is owned and checked by spaceterm_core::service::control.
     use crate::machine_connection::service::control::{Action, Wording};
@@ -849,9 +843,8 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         (ServiceAction::Stop, Action::Stop),
         (ServiceAction::Restart, Action::Restart),
     ] {
-        let confirmation =
-            ServiceConfirmation::for_action(action, true, login).expect("confirmation");
-        let wording = Wording::local(control, true, login);
+        let confirmation = ServiceConfirmation::for_action(action, true).expect("confirmation");
+        let wording = Wording::local(control, true);
         assert_eq!(
             confirmation.message.as_ref(),
             wording.message(),
@@ -865,12 +858,10 @@ fn only_actions_that_end_sessions_or_remove_the_service_ask_first() {
         );
     }
     // Uninstalling a server that is not running ends no Terminal Session.
-    let idle =
-        ServiceConfirmation::for_action(ServiceAction::Uninstall, false, login).expect("idle");
-    let live =
-        ServiceConfirmation::for_action(ServiceAction::Uninstall, true, login).expect("live");
+    let idle = ServiceConfirmation::for_action(ServiceAction::Uninstall, false).expect("idle");
+    let live = ServiceConfirmation::for_action(ServiceAction::Uninstall, true).expect("live");
     for (confirmation, running) in [(idle, false), (live, true)] {
-        let wording = Wording::local(Action::Uninstall, running, login);
+        let wording = Wording::local(Action::Uninstall, running);
         assert_eq!(
             confirmation.message.as_ref(),
             wording.message(),
@@ -1450,27 +1441,21 @@ fn an_unresolved_service_explains_itself_and_offers_nothing(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn settings_search_reaches_the_service_by_its_startup_names(cx: &mut TestAppContext) {
-    for query in ["launch agent", "systemd", "linger"] {
-        let core = ScriptedCore::new(Ok(connected(2)));
-        let service = if query == "launch agent" {
-            ScriptedService::new(Ok(running()))
-        } else {
-            ScriptedService::with_boot_startup(Ok(running()))
-        };
-        let (window, cx) = open_settings(offered_with_service(&core, &service), cx);
+fn settings_search_reaches_the_service_by_its_startup_name(cx: &mut TestAppContext) {
+    let query = "launch agent";
+    let core = ScriptedCore::new(Ok(connected(2)));
+    let service = ScriptedService::new(Ok(running()));
+    let (window, cx) = open_settings(offered_with_service(&core, &service), cx);
 
-        search(&window, query, cx);
+    search(&window, query, cx);
 
-        assert_eq!(
-            window.read_with(cx, |settings, _| settings.active_section),
-            SettingsSectionId::Machines,
-            "{query}"
-        );
-        assert_eq!(status(&window, cx), "Running", "{query}");
-        assert!(rendered(SERVICE_ROW_SELECTOR, cx), "{query}");
-        assert!(service.changes().is_empty(), "{query}");
-    }
+    assert_eq!(
+        window.read_with(cx, |settings, _| settings.active_section),
+        SettingsSectionId::Machines,
+    );
+    assert_eq!(status(&window, cx), "Running");
+    assert!(rendered(SERVICE_ROW_SELECTOR, cx));
+    assert!(service.changes().is_empty());
 }
 
 #[gpui::test]
@@ -1540,288 +1525,6 @@ fn the_status_menu_offers_stopping_only_a_running_machine(cx: &mut TestAppContex
     assert_ne!(
         tree.node("Uninstall SpaceTerm Core\u{2026}")["aria"]["disabled"],
         true
-    );
-}
-
-#[test]
-fn boot_wording_names_boot_and_logout_and_keeps_lingering_after_uninstall() {
-    let presented = |startup, status| {
-        present_service(ServiceState {
-            startup,
-            status: Some(status),
-            installations: vec![retained("1.4.0", 'a')],
-            ..ServiceState::default()
-        })
-        .explanation
-    };
-    // A stopped server reads the same short line either way: its Stopped state already says
-    // it doesn't run.
-    for startup in [ServiceStartup::AtBoot, ServiceStartup::AtLogin] {
-        assert_eq!(
-            presented(startup, stopped()).as_ref(),
-            "Opening SpaceTerm starts it again."
-        );
-    }
-    for status in [not_installed(), running()] {
-        let linux = presented(ServiceStartup::AtBoot, status);
-        let macos = presented(ServiceStartup::AtLogin, status);
-        assert!(
-            linux.contains("computer starts") || linux.contains("computer restarts"),
-            "{linux}"
-        );
-        assert!(
-            !linux.contains("log in") && !linux.contains("logged in"),
-            "{linux}"
-        );
-        assert!(
-            macos.contains("log in") || macos.contains("logged in"),
-            "{macos}"
-        );
-    }
-    // Lingering can be turned off outside SpaceTerm, and the status does not report it, so a
-    // running server promises boot and logout only while lingering stays on. Surviving
-    // SpaceTerm's quit does not depend on it.
-    assert_eq!(
-        presented(ServiceStartup::AtBoot, running()).as_ref(),
-        "SpaceTerm Core keeps running after SpaceTerm quits. While lingering stays on for your \
-         account, it also starts when the computer starts and keeps running after you log out."
-    );
-    // Installing may need authorization for boot startup, and SpaceTerm says it asks first.
-    let install = presented(ServiceStartup::AtBoot, not_installed());
-    assert!(install.contains("keeps running after you log out"));
-    assert!(install.contains("SpaceTerm asks you first"));
-    assert!(!install.contains("No administrator password is needed"));
-    // Installing a stopped server starts nothing, so it needs no authorization.
-    assert!(
-        presented(ServiceStartup::AtBoot, uninstalled())
-            .contains("Installing keeps it stopped until you start it. No administrator password")
-    );
-
-    let boot = ServiceStartup::AtBoot;
-    let stop = ServiceConfirmation::for_action(ServiceAction::Stop, true, boot).expect("stop");
-    assert_eq!(
-        stop.detail.as_ref(),
-        "All Terminal Sessions on it end for every client. Workspaces are kept, and SpaceTerm Core \
-         stays stopped until you start it again or open SpaceTerm."
-    );
-    let uninstall =
-        ServiceConfirmation::for_action(ServiceAction::Uninstall, false, boot).expect("uninstall");
-    assert_eq!(
-        uninstall.detail.as_ref(),
-        "It no longer starts when the computer starts. Workspaces are kept, so you can install it \
-         again later."
-    );
-}
-
-#[test]
-fn the_authorization_prompt_names_the_required_permission_and_matching_action() {
-    let install = AuthorizationPrompt::for_request(
-        &AuthorizedRequest::Install(retained("1.4.0", 'a').directory),
-        Some("Version 1.4.0 (commit aaaaaaa)"),
-    );
-    assert_eq!(install.confirm, "Authorize and Install");
-    assert_eq!(
-        install.message,
-        "Enter an administrator password so your account\u{2019}s services keep running after you log out."
-    );
-    assert_eq!(
-        install.detail,
-        "This applies to every service your account runs and stays on if you uninstall SpaceTerm Core."
-    );
-    let start = AuthorizationPrompt::for_request(&AuthorizedRequest::Start, None);
-    assert_eq!(start.confirm, "Authorize and Start");
-    assert_eq!(start.message, install.message);
-    assert_eq!(start.detail, install.detail);
-}
-
-#[gpui::test]
-fn a_boot_installation_waits_for_explained_authorization_then_installs_its_build(
-    cx: &mut TestAppContext,
-) {
-    let core = ScriptedCore::new(Ok(connected(2)));
-    let service = ScriptedService::with_boot_startup(Ok(not_installed()));
-    let (window, cx) = open_settings(offered_with_service(&core, &service), cx);
-    click(NAVIGATION_SELECTOR, cx);
-    let build = retained("1.4.0", 'a').directory;
-
-    install(cx);
-
-    // The refusal asks the operating system nothing by itself.
-    assert_eq!(service.changes(), vec![ServiceCall::Install(build.clone())]);
-    assert_eq!(status(&window, cx), "Needs authorization");
-    let presented = service_presentation(&window, cx);
-    assert_eq!(presented.state, "Authorization required");
-    assert_eq!(presented.tone, CaptionTone::Warning);
-    assert_eq!(
-        presented.explanation.as_ref(),
-        "Choose Authorize and Install to run SpaceTerm Core at startup."
-    );
-    assert_eq!(presented.actions, vec![ServiceAction::AuthorizeInstall]);
-
-    click(AUTHORIZE_INSTALL_SELECTOR, cx);
-    assert!(alert_open(AUTHORIZE_CONFIRM_SELECTOR, cx));
-    assert_eq!(service.changes().len(), 1, "the explanation asks nothing");
-    let checks = core.refreshes();
-
-    click_modal(AUTHORIZE_CONFIRM_SELECTOR, cx);
-
-    // Authorization continues with the build the person chose, and nothing more.
-    assert_eq!(
-        service.changes(),
-        vec![
-            ServiceCall::Install(build.clone()),
-            ServiceCall::AuthorizeStartup,
-            ServiceCall::Install(build),
-        ]
-    );
-    assert_eq!(status(&window, cx), "Running");
-    let presented = service_presentation(&window, cx);
-    assert_eq!(presented.authorization, None);
-    assert!(
-        presented
-            .explanation
-            .contains("keeps running after you log out")
-    );
-    assert_eq!(core.refreshes(), checks + 1);
-}
-
-#[gpui::test]
-fn cancelling_the_operating_systems_prompt_changes_nothing_and_keeps_the_stop(
-    cx: &mut TestAppContext,
-) {
-    let core = ScriptedCore::new(Err(CoreError::Stopped));
-    let service = ScriptedService::with_boot_startup(Ok(stopped()));
-    let (window, cx) = open_settings(offered_with_service(&core, &service), cx);
-    click(NAVIGATION_SELECTOR, cx);
-    click(START_SERVICE_SELECTOR, cx);
-    assert_eq!(service.changes(), vec![ServiceCall::Start]);
-    assert_eq!(
-        service_presentation(&window, cx).actions,
-        vec![ServiceAction::AuthorizeStart, ServiceAction::Uninstall]
-    );
-    service.answer_prompt(Prompt::Cancel);
-
-    click(AUTHORIZE_START_SELECTOR, cx);
-    click_modal(AUTHORIZE_CONFIRM_SELECTOR, cx);
-
-    // The cancelled prompt starts nothing, and the server stays stopped.
-    assert_eq!(
-        service.changes(),
-        vec![ServiceCall::Start, ServiceCall::AuthorizeStartup]
-    );
-    let presented = service_presentation(&window, cx);
-    assert_eq!(presented.state, "Authorization required");
-    assert_eq!(
-        presented.explanation.as_ref(),
-        "Authorization didn\u{2019}t finish. Choose Authorize and Start to try again."
-    );
-    assert_eq!(
-        presented.actions,
-        vec![ServiceAction::AuthorizeStart, ServiceAction::Uninstall]
-    );
-    assert!(!presentation(&window, cx).check);
-
-    // Presenting the section again only reads. The Stop stands until an explicit Start.
-    click("settings-navigation-settings-section-interface", cx);
-    click(NAVIGATION_SELECTOR, cx);
-    assert_eq!(
-        service.changes(),
-        vec![ServiceCall::Start, ServiceCall::AuthorizeStartup]
-    );
-    let presented = service_presentation(&window, cx);
-    assert_eq!(presented.state, "Stopped");
-    assert_eq!(
-        presented.actions,
-        vec![ServiceAction::Start, ServiceAction::Uninstall]
-    );
-    assert_eq!(presented.explanation, "Opening SpaceTerm starts it again.");
-}
-
-#[gpui::test]
-fn a_stopped_boot_service_reinstalls_stopped_and_only_start_asks_for_authorization(
-    cx: &mut TestAppContext,
-) {
-    let (window, _core, service, cx) = {
-        let core = ScriptedCore::new(Err(CoreError::Stopped));
-        let service = ScriptedService::with_boot_startup(Ok(uninstalled()));
-        let (window, cx) = open_settings(offered_with_service(&core, &service), cx);
-        click(NAVIGATION_SELECTOR, cx);
-        (window, core, service, cx)
-    };
-    let build = retained("1.4.0", 'a').directory;
-
-    install(cx);
-
-    // Installing keeps the Stop, so it starts nothing and needs no authorization.
-    assert_eq!(service.changes(), vec![ServiceCall::Install(build.clone())]);
-    assert_eq!(service_presentation(&window, cx).state, "Stopped");
-
-    click(START_SERVICE_SELECTOR, cx);
-    click(AUTHORIZE_START_SELECTOR, cx);
-    click_modal(AUTHORIZE_CONFIRM_SELECTOR, cx);
-
-    assert_eq!(
-        service.changes(),
-        vec![
-            ServiceCall::Install(build),
-            ServiceCall::Start,
-            ServiceCall::AuthorizeStartup,
-            ServiceCall::Start,
-        ]
-    );
-    assert_eq!(service_presentation(&window, cx).state, "Running");
-}
-
-#[gpui::test]
-fn assistive_technology_hears_the_authorization_step_and_escape_leaves_it_unasked(
-    cx: &mut TestAppContext,
-) {
-    use gpui::accesskit::Action;
-    use spaceterm_ui::a11y_testing::{A11yTree, perform};
-
-    let (window, _core, service, cx) = {
-        let core = ScriptedCore::new(Ok(connected(2)));
-        let service = ScriptedService::with_boot_startup(Ok(not_running()));
-        let (window, cx) = open_settings(offered_with_service(&core, &service), cx);
-        click(NAVIGATION_SELECTOR, cx);
-        (window, core, service, cx)
-    };
-    click(START_SERVICE_SELECTOR, cx);
-
-    // The status announces why the server did not start.
-    assert!(A11yTree::read(cx).with_role("Status").iter().any(|status| {
-        status["aria"]["label"]
-            .as_str()
-            .is_some_and(|label| label.ends_with(": Needs authorization"))
-    }));
-    // The authorization step is offered from the Server row's ⋯ menu.
-    click(MENU_SELECTOR, cx);
-    let tree = A11yTree::read(cx);
-    let authorize = tree.node("Authorize and Start\u{2026}");
-    assert_ne!(authorize["aria"]["disabled"], true);
-
-    // The explanation opens with Cancel focused, so Return and Escape ask nothing.
-    perform(cx, authorize, Action::Click);
-    cx.run_until_parked();
-    assert!(alert_open(AUTHORIZE_CANCEL_SELECTOR, cx));
-    let tree = A11yTree::read(cx);
-    let prompt = tree.node("Run SpaceTerm Core at Startup?");
-    assert_eq!(prompt["aria"]["role"], "AlertDialog");
-    assert_eq!(
-        prompt["aria"]["description"],
-        "Enter an administrator password so your account\u{2019}s services keep running after you log out."
-    );
-    assert_eq!(
-        tree.focused().map(|node| node["aria"]["label"].clone()),
-        Some("Cancel".into())
-    );
-    cx.simulate_keystrokes("escape");
-    cx.run_until_parked();
-
-    assert_eq!(service.changes(), vec![ServiceCall::Start]);
-    assert_eq!(
-        service_presentation(&window, cx).actions,
-        vec![ServiceAction::AuthorizeStart, ServiceAction::Uninstall]
     );
 }
 
@@ -1953,9 +1656,9 @@ fn a_passive_read_waits_for_an_automatic_start_change(cx: &mut TestAppContext) {
 
     // The switch asks for the change, then the person visits Interface and returns to Servers,
     // all before the change's work runs.
-    cx.update(|presenting, cx| {
+    cx.update(|_, cx| {
         window.update(cx, |settings, cx| {
-            settings.set_local_automatic_start(false, presenting, cx);
+            settings.set_local_automatic_start(false, cx);
             settings.select_section(SettingsSectionId::Interface, cx);
             settings.select_section(SettingsSectionId::Machines, cx);
         });
@@ -2006,10 +1709,10 @@ fn start_automatically_follows_a_read_that_confirms_the_service(cx: &mut TestApp
         })
     };
 
-    cx.update(|presenting, cx| {
+    cx.update(|_, cx| {
         window.update(cx, |settings, cx| {
             settings.check_core_service(cx);
-            settings.set_local_automatic_start(false, presenting, cx);
+            settings.set_local_automatic_start(false, cx);
         });
     });
     assert!(
@@ -2022,10 +1725,10 @@ fn start_automatically_follows_a_read_that_confirms_the_service(cx: &mut TestApp
     assert!(!starts_automatically(cx));
 
     service.report(Err(CoreError::ServiceUnavailable));
-    cx.update(|presenting, cx| {
+    cx.update(|_, cx| {
         window.update(cx, |settings, cx| {
             settings.check_core_service(cx);
-            settings.set_local_automatic_start(true, presenting, cx);
+            settings.set_local_automatic_start(true, cx);
         });
     });
     assert_eq!(shown(cx), Some(true), "the switch moves at once");
@@ -2092,10 +1795,10 @@ fn a_successful_read_makes_a_waiting_change_after_an_earlier_failure(cx: &mut Te
         "the refused Stop explains itself"
     );
 
-    cx.update(|presenting, cx| {
+    cx.update(|_, cx| {
         window.update(cx, |settings, cx| {
             settings.check_core_service(cx);
-            settings.set_local_automatic_start(false, presenting, cx);
+            settings.set_local_automatic_start(false, cx);
         });
     });
     cx.run_until_parked();

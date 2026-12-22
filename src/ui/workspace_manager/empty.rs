@@ -46,12 +46,11 @@ pub(super) struct EmptySidebar {
 impl WorkspaceManager {
     /// The stage presented while the window has no Workspace, beside the sidebar and under the
     /// top-left chrome, with the title bar's trailing controls the Tab strip would carry. Without
-    /// `sidebar` it fills the window and carries the leading Window Controls itself.
+    /// `sidebar` it fills the window.
     pub(super) fn render_empty_workspace(
         &self,
         sidebar: Option<EmptySidebar>,
         update_control: AnyView,
-        close: spaceterm_ui::WindowCloseHandler,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -86,27 +85,13 @@ impl WorkspaceManager {
             hidden_inset + (frame.stage_leading_inset(true) - hidden_inset) * sidebar.reveal;
         let drag_manager = cx.weak_entity();
         let message_manager = cx.weak_entity();
-        let client_controls = matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        ) && !window.is_fullscreen();
-        let edge_margin = px(spaceterm_ui::DesktopWindowStyle::current(cx)
-            .control_metrics()
-            .edge_margin);
         // The band above the stage holds nothing unless window controls or the update pill sit
         // there. Without a sidebar the stage runs under the leading controls, and while the
         // sidebar hides the top-left chrome slides over the stage, so only a shown sidebar frees
         // the band.
-        let band_occupied = recovery
-            || self.update_control.read(cx).shows_pill(cx)
-            || (client_controls
-                && spaceterm_ui::ClientWindowControls::width(
-                    spaceterm_ui::WindowControlSide::Right,
-                    window,
-                    cx,
-                ) > px(0.0));
+        let band_occupied = recovery || self.update_control.read(cx).shows_pill(cx);
         // The band empties and fills on the sidebar's curve, and at once under Reduce Motion, so
-        // the stage never jumps when the update pill or the Window Controls come or go.
+        // the stage never jumps when the update pill comes or goes.
         let band = {
             let mut motion = self.empty_band.borrow_mut();
             let motion = motion.get_or_insert_with(|| SidebarMotion::new(!band_occupied));
@@ -142,18 +127,6 @@ impl WorkspaceManager {
                 .flex()
                 .flex_row()
                 .items_center()
-                // The top-left chrome carries the leading controls, except during recovery.
-                .when(recovery && client_controls, |band| {
-                    band.child(
-                        div().flex_none().pl(edge_margin).child(
-                            spaceterm_ui::ControlHost::TitleBar.mount(
-                                spaceterm_ui::ClientWindowControls::new(close.clone())
-                                    .side(spaceterm_ui::WindowControlSide::Left)
-                                    .surface_color(gpui_color(title_bar)),
-                            ),
-                        ),
-                    )
-                })
                 .child(div().flex_1().min_w_0())
                 .child(
                     div()
@@ -162,22 +135,8 @@ impl WorkspaceManager {
                         .flex()
                         .items_center()
                         .child(update_control),
-                )
-                .when(client_controls, |band| {
-                    band.child(
-                        div().flex_none().pr(edge_margin).child(
-                            spaceterm_ui::ControlHost::TitleBar.mount(
-                                spaceterm_ui::ClientWindowControls::new(close)
-                                    .surface_color(gpui_color(title_bar)),
-                            ),
-                        ),
-                    )
-                }),
+                ),
         )
-        .middle_activation(matches!(
-            window.window_decorations(),
-            gpui::Decorations::Client { .. }
-        ))
         .status(self.window_drag_status.clone())
         // The sidebar's resize target overlaps the band's leading edge only beside the sidebar.
         .pointer_insets(if recovery {
@@ -281,18 +240,14 @@ impl WorkspaceManager {
     ) -> gpui::Stateful<gpui::Div> {
         let presentation = crate::desktop_profile::DesktopPresentation::get(cx);
         let reachable = self.local_core_reachable() && !self.local_core_turned_off();
-        let place = presentation.wording().this_computer_phrase;
         let local = self.binding.local();
         let stopped = local.and_then(|binding| binding.connection_error())
             == Some(spaceterm_core::CoreError::Stopped);
         // macOS keeps SpaceTerm Core off until the person turns it on in Login Items, so the
         // stage says what launch says and offers that list, never a reconnect that can't reach it.
-        let turned_off = self.local_core_turned_off().then(|| {
-            super::launch::present(
-                super::launch::LaunchState::LoginItemOff,
-                presentation.wording().this_computer,
-            )
-        });
+        let turned_off = self
+            .local_core_turned_off()
+            .then(|| super::launch::present(super::launch::LaunchState::LoginItemOff));
         let (title, detail): (&'static str, SharedString) = if let Some(turned_off) = &turned_off {
             (turned_off.title, turned_off.detail.clone())
         } else if reachable {
@@ -302,10 +257,10 @@ impl WorkspaceManager {
         } else if stopped {
             (
                 super::launch::STOPPED_TITLE,
-                super::launch::stopped_detail(presentation.wording().this_computer),
+                super::launch::STOPPED_DETAIL.into(),
             )
         } else {
-            (OFFLINE_TITLE, offline_detail(place))
+            (OFFLINE_TITLE, offline_detail())
         };
         let reconnect = self.reconnect_status(cx);
         let state = if reachable {
@@ -490,11 +445,11 @@ impl Reconnect {
     }
 }
 
-/// `place` is the host's phrase for this computer, such as "this Mac".
-pub(super) fn offline_detail(place: &str) -> SharedString {
+pub(super) fn offline_detail() -> SharedString {
     format!(
-        "SpaceTerm can\u{2019}t reach SpaceTerm Core on {place}, so its Workspaces aren\u{2019}t \
-         available."
+        "SpaceTerm can\u{2019}t reach SpaceTerm Core on {}, so its Workspaces aren\u{2019}t \
+         available.",
+        crate::desktop_profile::THIS_MAC_PHRASE
     )
     .into()
 }

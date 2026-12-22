@@ -39,7 +39,6 @@ fn session_free_command(program: impl AsRef<std::ffi::OsStr>) -> Command {
 
 #[test]
 fn zsh_reports_reserved_and_unicode_metadata_without_changing_protocol_structure() {
-    use crate::local_path::LocalPathSemantics;
     use crate::terminal::metadata::{LocalMachine, MetadataTracker};
     use std::time::Instant;
 
@@ -67,13 +66,7 @@ fn zsh_reports_reserved_and_unicode_metadata_without_changing_protocol_structure
         "metadata must not inject additional OSC reports"
     );
     let now = Instant::now();
-    let mut tracker = MetadataTracker::new(
-        LocalPathSemantics::Posix,
-        "/initial",
-        "zsh",
-        LocalMachine::default(),
-        now,
-    );
+    let mut tracker = MetadataTracker::new("/initial", "zsh", LocalMachine::default(), now);
     assert!(tracker.set_reported_directory(reports[0].strip_prefix("7;").unwrap()));
     assert_eq!(&*tracker.snapshot().directory.path, directory);
     assert!(tracker.apply_semantic_prompt(reports[1].strip_prefix("133;").unwrap(), now));
@@ -239,7 +232,6 @@ fn zsh_encodes_a_nul_byte_and_a_very_long_command_line() {
 
 #[test]
 fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
-    use crate::local_path::LocalPathSemantics;
     use crate::terminal::metadata::{LocalMachine, MetadataTracker};
     use std::time::Instant;
 
@@ -264,13 +256,8 @@ fn bash_reports_reserved_and_unicode_directory_without_losing_exit_status() {
     assert_eq!(reports.len(), 3);
     assert_eq!(reports[0], "133;D;7");
     assert_eq!(reports[2], "133;A;redraw=last");
-    let mut tracker = MetadataTracker::new(
-        LocalPathSemantics::Posix,
-        "/initial",
-        "bash",
-        LocalMachine::default(),
-        Instant::now(),
-    );
+    let mut tracker =
+        MetadataTracker::new("/initial", "bash", LocalMachine::default(), Instant::now());
     assert!(tracker.set_reported_directory(reports[1].strip_prefix("7;").unwrap()));
     assert_eq!(&*tracker.snapshot().directory.path, directory);
 }
@@ -618,20 +605,13 @@ fn fish_reports_reserved_and_unicode_metadata() {
     ]);
     command.arg(integration);
     let reports = assert_directory_report(command);
-    use crate::local_path::LocalPathSemantics;
     use crate::terminal::metadata::{LocalMachine, MetadataTracker};
     let report = reports
         .iter()
         .find_map(|report| report.strip_prefix("133;C;"))
         .unwrap();
     let now = std::time::Instant::now();
-    let mut tracker = MetadataTracker::new(
-        LocalPathSemantics::Posix,
-        "/initial",
-        "fish",
-        LocalMachine::default(),
-        now,
-    );
+    let mut tracker = MetadataTracker::new("/initial", "fish", LocalMachine::default(), now);
     assert!(tracker.apply_semantic_prompt(&format!("C;{report}"), now));
     assert_eq!(
         &*tracker.snapshot().command.as_ref().unwrap().line,
@@ -977,7 +957,6 @@ fn installed_shell(name: &str) -> Option<Command> {
 }
 
 fn assert_directory_report(mut command: Command) -> Vec<String> {
-    use crate::local_path::LocalPathSemantics;
     use crate::terminal::metadata::{LocalMachine, MetadataTracker};
     use std::time::Instant;
 
@@ -998,13 +977,8 @@ fn assert_directory_report(mut command: Command) -> Vec<String> {
         .iter()
         .find_map(|report| report.strip_prefix("7;"))
         .expect("shell must report its directory");
-    let mut tracker = MetadataTracker::new(
-        LocalPathSemantics::Posix,
-        "/initial",
-        "shell",
-        LocalMachine::default(),
-        Instant::now(),
-    );
+    let mut tracker =
+        MetadataTracker::new("/initial", "shell", LocalMachine::default(), Instant::now());
     assert!(
         tracker.set_reported_directory(directory_report),
         "{directory_report}"

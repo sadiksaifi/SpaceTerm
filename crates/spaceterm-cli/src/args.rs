@@ -25,9 +25,27 @@ pub struct Cli {
     pub command: Command,
 }
 
+#[cfg(target_os = "macos")]
+macro_rules! desktop_help {
+    () => {
+        "
+The desktop on this machine. These commands reject --machine.
+  open              Open a local file, or its File Preview, in the desktop showing this Terminal Session
+  show              Bring the desktop's own view to a Workspace, Tab or Pane
+"
+    };
+}
+#[cfg(not(target_os = "macos"))]
+macro_rules! desktop_help {
+    () => {
+        ""
+    };
+}
+
 /// The top-level help. Clap lists subcommands under one heading, so this template groups them by
 /// what they act on. Each line repeats its command's own summary; a test keeps the two equal.
-const HELP: &str = "\
+const HELP: &str = concat!(
+    "\
 {about-with-newline}
 {usage-heading} {usage}
 
@@ -43,7 +61,7 @@ SpaceTerm Core on this machine. [--machine] marks commands that also reach a pai
   unpair            Revoke another Paired Device
   permissions       Show the System Permissions of this machine's Terminal Sessions, or set one up
   end-all-sessions  End every Terminal Session on this machine, keeping Workspaces
-  uninstall         Uninstall SpaceTerm and SpaceTerm Core, keeping their data unless asked
+  uninstall         Uninstall SpaceTerm from this machine, keeping its data unless asked
   reset             Reset this CLI's saved data that this version can't read
 
 Machines this CLI reaches. These commands reject --machine.
@@ -56,17 +74,16 @@ Work on the selected machine:
   tab               Create and close Tabs
   pane              Split, close, run in, type into and read Panes
   cp                Copy files and folders to or from the selected machine
-
-The desktop on this machine. These commands reject --machine.
-  open              Open a local file, or its File Preview, in the desktop showing this Terminal Session
-  show              Bring the desktop's own view to a Workspace, Tab or Pane
-
+",
+    desktop_help!(),
+    "
 Shell:
   completion        Print shell completions
 
 Options:
 {options}{after-help}
-";
+"
+);
 
 /// Flags every command accepts.
 #[derive(Debug, Args)]
@@ -129,18 +146,14 @@ pub enum Command {
     /// copy of the one SOURCE, and its folder must exist. A SOURCE ending in '/' still copies
     /// the folder itself. Existing files are replaced unless -n is given.
     Cp(CpArgs),
-    /// Open a local file, or its File Preview, in the desktop showing this Terminal Session.
-    Open(OpenArgs),
-    /// Bring the desktop's own view to a Workspace, Tab or Pane.
-    Show(ShowArgs),
+    #[cfg(target_os = "macos")]
+    #[command(flatten)]
+    Desktop(crate::desktop::DesktopCommand),
     /// Print shell completions.
     Completion {
         #[arg(value_enum)]
         shell: clap_complete::Shell,
     },
-    /// Report the desktop's Terminal Diagnostics counters.
-    #[command(hide = true)]
-    Diagnostics,
     /// Steps launchd, systemd, the installer, permission probes and SSH Setup run.
     #[command(hide = true, subcommand)]
     Internal(InternalCommand),
@@ -220,10 +233,10 @@ pub enum CoreCommand {
     },
     /// End every Terminal Session on this machine, keeping Workspaces.
     EndAllSessions(Confirm),
-    /// Uninstall SpaceTerm and SpaceTerm Core, keeping their data unless asked.
+    /// Uninstall SpaceTerm from this machine, keeping its data unless asked.
     ///
-    /// Removes the account service, the CLI launcher, every installed version and the SpaceTerm
-    /// app. Workspaces, Machine Settings, pairings and saved machines remain unless
+    /// Removes the account service, the CLI launcher, every installed version and, on a Mac, the
+    /// SpaceTerm app. Workspaces, Machine Settings, pairings and saved machines remain unless
     /// --delete-data is given.
     Uninstall {
         /// Also delete SpaceTerm Core's data on this machine, this CLI's saved machines and
@@ -635,22 +648,6 @@ pub struct CpArgs {
     pub destination: std::ffi::OsString,
 }
 
-#[derive(Debug, Args)]
-pub struct OpenArgs {
-    /// A local file. Relative paths start at the current directory.
-    #[arg(value_name = "PATH")]
-    pub path: PathBuf,
-    /// Show its File Preview instead of opening it.
-    #[arg(long)]
-    pub preview: bool,
-}
-
-#[derive(Debug, Args)]
-pub struct ShowArgs {
-    #[command(flatten)]
-    pub scope: Scope,
-}
-
 #[derive(Debug, Subcommand)]
 pub enum WorktreeCommand {
     /// Create a Worktree as its own Workspace, in the Workspace Group of `--workspace`.
@@ -729,11 +726,19 @@ impl Command {
                 WorktreeCommand::Remove { .. } => "worktree.remove",
             },
             Self::Cp(_) => "cp",
-            Self::Open(_) => "open",
-            Self::Show(_) => "show",
-            Self::Diagnostics => "diagnostics",
+            #[cfg(target_os = "macos")]
+            Self::Desktop(command) => command.path(),
             Self::Completion { .. } => "completion",
             Self::Internal(command) => command.path(),
+        }
+    }
+
+    /// Whether this is `show`, a work command that acts on the desktop rather than SpaceTerm Core.
+    pub fn is_show(&self) -> bool {
+        match self {
+            #[cfg(target_os = "macos")]
+            Self::Desktop(crate::desktop::DesktopCommand::Show(_)) => true,
+            _ => false,
         }
     }
 }
@@ -964,8 +969,6 @@ mod tests {
             &["pane", "read", "--wait-idle", "2s", "--format", "ansi"],
             &["worktree", "create", "feature-y"],
             &["worktree", "remove", "--workspace", "feature-x"],
-            &["open", "notes.md", "--preview"],
-            &["show", "--tab", "id:0be4f3"],
             &["cp", "-r", "-n", "a.png", "b", ":~/assets"],
             &["cp", ":/var/log/app.log", "."],
             &["completion", "zsh"],
@@ -1057,7 +1060,6 @@ mod tests {
             &["tab", "close", "--all"],
             &["worktree", "remove", "--worktree", "feature-x"],
             &["list", "--worktree", "main-worktree"],
-            &["show", "--worktree", "feature-x"],
             &["pane", "split", "--worktree", "feature-x"],
             &[
                 "tab",
@@ -1146,7 +1148,6 @@ mod tests {
     fn grouped_help_lists_each_visible_command_once_with_its_own_summary() {
         let mut command = Cli::command();
         let help = command.render_help().to_string();
-        let mut listed = 0;
         for subcommand in command.get_subcommands() {
             let name = subcommand.get_name();
             let lines: Vec<_> = help
@@ -1160,7 +1161,7 @@ mod tests {
                 continue;
             }
             let about = subcommand.get_about().unwrap().to_string();
-            assert_eq!(lines.len(), 1, "{name} is listed {} times", lines.len());
+            assert_eq!(lines.len(), 1, "{name}");
             assert!(
                 lines[0].trim_start()[name.len()..]
                     .trim_start()
@@ -1168,9 +1169,7 @@ mod tests {
                 "{name}: {:?} does not start with {about:?}",
                 lines[0]
             );
-            listed += 1;
         }
-        assert_eq!(listed, 23);
         assert!(help.contains("--machine <NAME|id:ROUTE>"));
     }
 

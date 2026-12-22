@@ -63,7 +63,7 @@ fn install_theme(cx: &mut TestAppContext) {
     ));
     cx.update(super::init);
     cx.update(crate::menu::init);
-    cx.update(|cx| install_text_input_keybindings(cx, TextInputKeybindingProfile::MacOs));
+    cx.update(install_text_input_keybindings);
 }
 
 fn input<'a>(

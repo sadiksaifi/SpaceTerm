@@ -42,7 +42,7 @@ fn open_updates(cx: &mut TestAppContext) -> (Entity<SettingsWindow>, &mut Visual
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             None,
             window,
@@ -264,7 +264,6 @@ fn the_keyboard_reaches_check_now_between_spaceterms_preferences(cx: &mut TestAp
     let space = gpui::Keystroke::parse("space").unwrap();
     cx.simulate_event(gpui::KeyDownEvent {
         keystroke: space.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(gpui::KeyUpEvent { keystroke: space });

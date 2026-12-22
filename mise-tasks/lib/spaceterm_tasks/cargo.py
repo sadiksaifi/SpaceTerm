@@ -7,7 +7,7 @@ import sys
 from pathlib import Path
 
 from spaceterm_tasks import ROOT, TaskError
-from spaceterm_tasks.processes import OWN_GROUP, stop_group, terminating_signals_raise
+from spaceterm_tasks.processes import stop_group, terminating_signals_raise
 
 
 def build_executable(
@@ -15,7 +15,6 @@ def build_executable(
     binary="spaceterm-desktop",
     example=False,
     env=None,
-    portable_linux=False,
     target=None,
     metadata=None,
 ):
@@ -25,13 +24,6 @@ def build_executable(
     """
     build = ["build"]
     if target is not None:
-        if portable_linux:
-            raise TaskError("select either a headless target or the desktop Linux toolchain")
-        build = ["zigbuild", "--target", target]
-    if portable_linux:
-        from spaceterm_tasks.linux_toolchain import build_environment
-
-        target, env = build_environment(env if env is not None else os.environ)
         build = ["zigbuild", "--target", target]
     command = [
         "cargo",
@@ -48,7 +40,7 @@ def build_executable(
             env=env,
             stdout=subprocess.PIPE,
             text=True,
-            start_new_session=OWN_GROUP,
+            start_new_session=True,
         )
         try:
             packages = {}

@@ -11,21 +11,6 @@ pub(crate) enum TerminalContextMenuCommand {
     FilePreview,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-struct TerminalContextPresentation {
-    copy_shortcut: Option<gpui::SharedString>,
-    file_preview_label: &'static str,
-}
-
-fn terminal_context_presentation(
-    presentation: &crate::desktop_profile::DesktopPresentation,
-) -> TerminalContextPresentation {
-    TerminalContextPresentation {
-        copy_shortcut: presentation.shortcut(&spaceterm_ui::EditCopy),
-        file_preview_label: presentation.wording().file_preview,
-    }
-}
-
 /// Ordinary editing commands use labels and shortcuts without decorative icons.
 pub(crate) fn terminal_context_menu_entries(
     actions: NativeContextActions,
@@ -33,15 +18,15 @@ pub(crate) fn terminal_context_menu_entries(
     local_operations: bool,
     presentation: &crate::desktop_profile::DesktopPresentation,
 ) -> Vec<MenuEntry<TerminalContextMenuCommand>> {
+    let copy_shortcut = presentation.shortcut(&spaceterm_ui::EditCopy);
     let paste_shortcut = presentation.shortcut(&spaceterm_ui::EditPaste);
     let find_shortcut = presentation.shortcut(&crate::ui::OpenTerminalFind);
-    let presentation = terminal_context_presentation(presentation);
     let mut entries = vec![
         menu_entry(
             TerminalContextMenuCommand::Copy,
             "Copy",
             local_operations && actions.copy,
-            presentation.copy_shortcut,
+            copy_shortcut,
         ),
         menu_entry(
             TerminalContextMenuCommand::Paste,
@@ -67,7 +52,7 @@ pub(crate) fn terminal_context_menu_entries(
             ),
             menu_entry(
                 TerminalContextMenuCommand::FilePreview,
-                presentation.file_preview_label,
+                crate::desktop_profile::FILE_PREVIEW,
                 actions.file_preview,
                 None,
             ),
@@ -104,23 +89,5 @@ impl TerminalContextMenuCommand {
             Self::OpenLink => "open-link",
             Self::FilePreview => "file-preview",
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[gpui::test]
-    fn terminal_context_presentation_should_resolve_host_neutral_profile_values(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        assert_eq!(
-            terminal_context_presentation(&cx.read(crate::desktop_profile::testing_presentation)),
-            TerminalContextPresentation {
-                copy_shortcut: Some("Primary+C".into()),
-                file_preview_label: "Preview File",
-            }
-        );
     }
 }

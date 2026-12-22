@@ -1,4 +1,4 @@
-//! The desktop's [`Sources`]: This Mac's or This Computer's account Core through the service
+//! The desktop's [`Sources`]: This Mac's account Core through the service
 //! manager and the account-local lane, and each paired Machine, across every Saved Connection to
 //! it, from the direct connection registry through its own service lane.
 use std::sync::{Arc, Mutex};
@@ -28,10 +28,7 @@ const WAIT_MARGIN: Duration = Duration::from_secs(10);
 /// The thread a cancellable long poll's lane I/O runs on.
 const WAIT_IO: &str = "spaceterm-machine-wait";
 
-#[cfg(target_os = "macos")]
 const THIS_MACHINE: &str = "This Mac";
-#[cfg(not(target_os = "macos"))]
-const THIS_MACHINE: &str = "This Computer";
 
 pub(crate) struct DesktopSources {
     /// The account Core's service and its lane handle. None when the identity has no service
@@ -179,7 +176,7 @@ fn paired_machines(
         .collect()
 }
 
-/// What This Mac's or This Computer's service manager reports and does.
+/// What This Mac's service manager reports and does.
 pub(crate) trait LocalService: Send + Sync {
     fn status(&self) -> Result<ServiceStatus, CoreError>;
     fn start(&self) -> Result<(), CoreError>;
@@ -202,7 +199,7 @@ type Connect = Arc<
         + Sync,
 >;
 
-/// This Mac's or This Computer's account Core.
+/// This Mac's account Core.
 pub(crate) struct LocalMachine {
     pub(crate) service: Arc<dyn LocalService>,
     pub(crate) connect: Connect,

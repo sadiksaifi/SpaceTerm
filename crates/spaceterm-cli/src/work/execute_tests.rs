@@ -99,6 +99,7 @@ fn env() -> Environment<'static> {
         agent: true,
         now: 100,
         confirmation: None,
+        #[cfg(target_os = "macos")]
         desktop: &crate::desktop::NoDesktop,
     }
 }
@@ -1088,6 +1089,7 @@ fn assert_pin_render(output: &Output, name: &str, text: &str, error: &str) {
     );
 }
 
+#[cfg(target_os = "macos")]
 mod show {
     use super::*;
     use spaceterm::desktop_channel::{ChannelError, Refusal, Reply, Request};

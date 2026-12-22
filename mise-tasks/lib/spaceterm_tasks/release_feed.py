@@ -1,4 +1,4 @@
-"""Release asset names and the signed JSON feeds of SpaceTerm Core and the Linux desktop.
+"""Release asset names and the signed JSON feeds of SpaceTerm Core.
 
 A feed is compact UTF-8 JSON of at most 4096 bytes beside a `.sig` of 64 raw Ed25519 bytes over
 the feed's exact bytes. Readers verify that signature before they parse any field, then refuse
@@ -21,11 +21,9 @@ MAX_ARCHIVE = 512 * 1024 * 1024
 APPCAST = "appcast.xml"
 CHECKSUMS = "SHA256SUMS"
 INSTALLER = "install.sh"
-PLATFORMS = {"aarch64-apple-darwin": "macos-arm64", "x86_64-unknown-linux-gnu": "linux-x86_64"}
-# The oldest host each platform's archives run on: macOS, then glibc.
+# Each platform with a feed, and the oldest host its archives run on: macOS, then glibc.
 MINIMUM_SYSTEM = {"macos-arm64": "26.0", "linux-x86_64": "2.35"}
-# Every product and platform with a JSON feed. The macOS desktop has the Sparkle appcast.
-FEEDS = (("core", "macos-arm64"), ("core", "linux-x86_64"), ("desktop", "linux-x86_64"))
+PRODUCT = "core"
 PROTOCOLS = ("work", "service", "desktop_channel")
 # The file that owns this build's protocol versions.
 PROTOCOL_SOURCE = Path("crates/spaceterm-protocol/src/version.rs")
@@ -45,12 +43,12 @@ FEED_KEYS = {
 ARCHIVE_KEYS = {"name", "size", "sha256", "signature"}
 
 
-def feed_name(product, platform):
-    return f"spaceterm-{product}-{platform}.json"
+def feed_name(platform):
+    return f"spaceterm-{PRODUCT}-{platform}.json"
 
 
-def archive_name(product, version, platform):
-    return f"spaceterm-{product}-{version}-{platform}.tar.gz"
+def archive_name(version, platform):
+    return f"spaceterm-{PRODUCT}-{version}-{platform}.tar.gz"
 
 
 def dmg_name(version):
@@ -68,9 +66,9 @@ def download_url(version, name):
 def asset_names(version):
     """Every release asset, SHA256SUMS last because it lists all the others."""
     names = [dmg_name(version), APPCAST]
-    for product, platform in FEEDS:
-        archive = archive_name(product, version, platform)
-        feed = feed_name(product, platform)
+    for platform in MINIMUM_SYSTEM:
+        archive = archive_name(version, platform)
+        feed = feed_name(platform)
         names += [archive, f"{archive}.sig", feed, f"{feed}.sig"]
     return [*names, INSTALLER, CHECKSUMS]
 
@@ -115,7 +113,7 @@ def _u16(value):
     return type(value) is int and 0 <= value <= 65535
 
 
-def check(data, product, platform):
+def check(data, platform):
     """Apply every reader rule to feed bytes and return the document."""
     try:
         if len(data) > MAX_FEED:
@@ -129,8 +127,7 @@ def check(data, product, platform):
         if (
             type(document["schema"]) is not int
             or document["schema"] != SCHEMA
-            or (document["product"], document["platform"]) != (product, platform)
-            or (product, platform) not in FEEDS
+            or (document["product"], document["platform"]) != (PRODUCT, platform)
             or not isinstance(version, str)
             or len(version) > 64
             or not VERSION.fullmatch(version)
@@ -151,7 +148,7 @@ def check(data, product, platform):
             or document["notes"] != notes_url(version)
             or not isinstance(archive, dict)
             or set(archive) != ARCHIVE_KEYS
-            or archive["name"] != archive_name(product, version, platform)
+            or archive["name"] != archive_name(version, platform)
             or type(archive["size"]) is not int
             or not 0 < archive["size"] <= MAX_ARCHIVE
             or not isinstance(archive["sha256"], str)
@@ -164,30 +161,26 @@ def check(data, product, platform):
         if json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode() != data:
             raise ValueError("the feed is not compact JSON")
     except (ValueError, UnicodeError):
-        raise TaskError(
-            f"the {feed_name(product, platform)} feed breaks the feed contract"
-        ) from None
+        raise TaskError(f"the {feed_name(platform)} feed breaks the feed contract") from None
     return document
 
 
-def write(
-    seed, keys, directory, *, product, platform, version, floor, published_at, protocols, archive
-):
+def write(seed, keys, directory, *, platform, version, floor, published_at, protocols, archive):
     """Write `<feed>.json` and its raw signature for `archive`, whose `.sig` lies beside it.
 
-    `floor` is the product's Update Floor, the oldest version that may update to `version`.
+    `floor` is the Core's Update Floor, the oldest version that may update to `version`.
 
     The archive signature must verify under `keys` first. The feed signature is verified after
     signing, so a written feed always verifies under the same trust its readers hold.
     """
     archive = Path(archive)
     signature = archive.with_name(f"{archive.name}.sig")
-    if archive.name != archive_name(product, version, platform):
+    if archive.name != archive_name(version, platform):
         raise TaskError("the feed archive name differs from the release asset name")
     verify(keys, archive, signature)
     document = {
         "schema": SCHEMA,
-        "product": product,
+        "product": PRODUCT,
         "platform": platform,
         "version": version,
         "floor": floor,
@@ -203,8 +196,8 @@ def write(
         },
     }
     data = json.dumps(document, separators=(",", ":"), ensure_ascii=False).encode()
-    check(data, product, platform)
-    feed = Path(directory) / feed_name(product, platform)
+    check(data, platform)
+    feed = Path(directory) / feed_name(platform)
     feed.write_bytes(data)
     feed_signature = feed.with_name(f"{feed.name}.sig")
     sign(seed, feed, feed_signature)

@@ -7,7 +7,7 @@ use spaceterm_core::update::facts::{
     PendingVersion, Platform, Protocols, UpdateCheck, UpdateFacts, Version,
 };
 
-use super::model::{Command, FlatRow, MachineRow, Menu};
+use super::model::{Command, MachineRow, Menu};
 use super::{Alert, AlertButtons, StatusHost, StatusMenu};
 use crate::updates::copy::settings as copy;
 use crate::updates::machines::testing::ScriptedMachines;
@@ -84,7 +84,7 @@ impl StatusHost for Host {
         self.menus.borrow_mut().push(menu.clone());
     }
 
-    fn alert(&self, alert: Alert, _: Option<String>, answered: Answered, _: &mut App) {
+    fn alert(&self, alert: Alert, answered: Answered, _: &mut App) {
         self.alerts.borrow_mut().push(alert);
         let mut answers = self.answers.borrow_mut();
         if answers.is_empty() {
@@ -166,18 +166,6 @@ fn row_action(menu: &Menu, machine: MachineId) -> Command {
         .expect("the row has an action")
 }
 
-/// Every flat row as text: actions in brackets, separators as "-".
-fn flat_text(menu: &Menu) -> Vec<String> {
-    menu.flat()
-        .iter()
-        .map(|row| match row {
-            FlatRow::Text(text) => text.clone(),
-            FlatRow::Separator => "-".to_owned(),
-            FlatRow::Action { title, .. } => format!("[{title}]"),
-        })
-        .collect()
-}
-
 #[gpui::test]
 fn only_this_mac_offers_stop_and_stopping_with_sessions_asks(cx: &mut TestAppContext) {
     let fixture = start(
@@ -199,7 +187,7 @@ fn only_this_mac_offers_stop_and_stopping_with_sessions_asks(cx: &mut TestAppCon
 
     let stop = submenu_command(&menu, LOCAL, copy::STOP_CORE);
     fixture.host.answers.borrow_mut().push(true);
-    cx.update(|cx| fixture.menu.perform(stop, None, cx));
+    cx.update(|cx| fixture.menu.perform(stop, cx));
     cx.run_until_parked();
     assert_eq!(
         fixture.host.alerts.borrow()[0].buttons,
@@ -234,7 +222,7 @@ fn a_stop_without_a_confirmed_outcome_offers_check_status_and_a_failed_one_try_a
         let fixture = start(vec![machine(LOCAL, "This Mac", 2)], cx);
         let stop = submenu_command(&fixture.host.menu(), LOCAL, copy::STOP_CORE);
         fixture.host.answers.borrow_mut().push(true);
-        cx.update(|cx| fixture.menu.perform(stop, None, cx));
+        cx.update(|cx| fixture.menu.perform(stop, cx));
         cx.run_until_parked();
         fixture.machines.emit(MachineUpdatesEvent::Finished {
             machine: LOCAL,
@@ -278,7 +266,7 @@ fn an_approved_stop_shows_its_progress_and_offers_nothing_else_until_it_finishes
     let fixture = start(vec![machine(LOCAL, "This Mac", 2)], cx);
     let stop = submenu_command(&fixture.host.menu(), LOCAL, copy::STOP_CORE);
     fixture.host.answers.borrow_mut().push(true);
-    cx.update(|cx| fixture.menu.perform(stop, None, cx));
+    cx.update(|cx| fixture.menu.perform(stop, cx));
     cx.run_until_parked();
     assert_eq!(
         fixture.machines.executed_actions(),
@@ -341,7 +329,7 @@ fn a_restart_drawn_before_more_sessions_opened_asks_with_the_new_count(cx: &mut 
     // Someone opened another session on penguin after the menu drew its restart.
     changed(&fixture, waiting(machine(PENGUIN, "penguin", 2)), cx);
 
-    cx.update(|cx| fixture.menu.perform(restart, None, cx));
+    cx.update(|cx| fixture.menu.perform(restart, cx));
     cx.run_until_parked();
     assert!(fixture.machines.executed_actions().is_empty());
     let message = fixture
@@ -365,7 +353,7 @@ fn changed(fixture: &Fixture, update: MachineUpdate, cx: &mut TestAppContext) {
 fn sessions_that_change_while_the_alert_is_open_ask_again(cx: &mut TestAppContext) {
     let fixture = start(vec![waiting(machine(PENGUIN, "penguin", 3))], cx);
     let restart = row_action(&fixture.host.menu(), PENGUIN);
-    cx.update(|cx| fixture.menu.perform(restart, None, cx));
+    cx.update(|cx| fixture.menu.perform(restart, cx));
     cx.run_until_parked();
     changed(&fixture, waiting(machine(PENGUIN, "penguin", 4)), cx);
 
@@ -390,7 +378,7 @@ fn sessions_that_change_while_the_alert_is_open_ask_again(cx: &mut TestAppContex
 fn a_new_pending_version_while_the_alert_is_open_asks_again(cx: &mut TestAppContext) {
     let fixture = start(vec![waiting(machine(PENGUIN, "penguin", 3))], cx);
     let restart = row_action(&fixture.host.menu(), PENGUIN);
-    cx.update(|cx| fixture.menu.perform(restart, None, cx));
+    cx.update(|cx| fixture.menu.perform(restart, cx));
     cx.run_until_parked();
     let mut newer = waiting(machine(PENGUIN, "penguin", 3));
     newer
@@ -419,7 +407,7 @@ fn a_new_pending_version_while_the_alert_is_open_asks_again(cx: &mut TestAppCont
 fn sessions_that_all_close_while_the_alert_is_open_restart_at_once(cx: &mut TestAppContext) {
     let fixture = start(vec![waiting(machine(PENGUIN, "penguin", 3))], cx);
     let restart = row_action(&fixture.host.menu(), PENGUIN);
-    cx.update(|cx| fixture.menu.perform(restart, None, cx));
+    cx.update(|cx| fixture.menu.perform(restart, cx));
     cx.run_until_parked();
     changed(&fixture, waiting(machine(PENGUIN, "penguin", 0)), cx);
 
@@ -432,63 +420,18 @@ fn sessions_that_all_close_while_the_alert_is_open_restart_at_once(cx: &mut Test
     );
 }
 
-#[gpui::test]
-fn the_flat_menu_offers_start_for_a_stopped_local_core(cx: &mut TestAppContext) {
-    let mut stopped = machine(LOCAL, "This Computer", 0);
-    stopped.link = MachineLink::Stopped;
-    let fixture = start(vec![stopped, machine(PENGUIN, "penguin", 2)], cx);
-    let menu = fixture.host.menu();
-    let actions: Vec<(String, Command)> = menu
-        .flat()
-        .into_iter()
-        .filter_map(|row| match row {
-            FlatRow::Action { title, command } => Some((title, command)),
-            _ => None,
-        })
-        .collect();
-    assert_eq!(
-        actions[0],
-        (
-            "Start SpaceTerm Core on This Computer".to_owned(),
-            Command::Update(state::Command::Machine(LOCAL, MachineAction::Start))
-        )
-    );
-    assert_eq!(
-        actions[1..],
-        [
-            ("SpaceTerm Settings…".to_owned(), Command::Settings),
-            ("Quit SpaceTerm".to_owned(), Command::Quit),
-        ],
-        "an up-to-date remote Core offers no action"
-    );
-}
-
-/// This computer's SpaceTerm Core is off in Login Items, so the service refuses the menu's Start.
+/// This Mac's SpaceTerm Core is off in Login Items, so the service refuses the menu's Start.
 /// The menu opens Login Items, where the person turns it on, instead of an alert with only OK.
 /// The refused Start never runs by itself: the menu keeps offering Start for the person to choose.
 #[gpui::test]
 fn a_start_refused_by_login_items_opens_that_list_and_never_runs_by_itself(
     cx: &mut TestAppContext,
 ) {
-    let mut stopped = machine(LOCAL, "This Computer", 0);
+    let mut stopped = machine(LOCAL, "This Mac", 0);
     stopped.link = MachineLink::Stopped;
     let fixture = start(vec![stopped], cx);
-    let start_command = fixture
-        .host
-        .menu()
-        .flat()
-        .into_iter()
-        .find_map(|row| match row {
-            FlatRow::Action { command, .. }
-                if command
-                    == Command::Update(state::Command::Machine(LOCAL, MachineAction::Start)) =>
-            {
-                Some(command)
-            }
-            _ => None,
-        })
-        .expect("the menu offers Start");
-    cx.update(|cx| fixture.menu.perform(start_command.clone(), None, cx));
+    let start_command = submenu_command(&fixture.host.menu(), LOCAL, copy::START_CORE);
+    cx.update(|cx| fixture.menu.perform(start_command.clone(), cx));
     cx.run_until_parked();
     fixture.machines.emit(MachineUpdatesEvent::Finished {
         machine: LOCAL,
@@ -538,7 +481,7 @@ fn a_machine_without_facts_stops_only_on_its_cores_preview(cx: &mut TestAppConte
     );
     let executed = fixture.machines.executed().len();
     let command = submenu_command(&fixture.host.menu(), LOCAL, copy::STOP_CORE);
-    cx.update(|cx| fixture.menu.perform(command, None, cx));
+    cx.update(|cx| fixture.menu.perform(command, cx));
     cx.run_until_parked();
     assert_eq!(
         fixture.machines.asked().last(),
@@ -600,7 +543,7 @@ fn a_refused_preview_never_runs_again_without_a_fresh_confirmation(cx: &mut Test
     let fixture = start(vec![waiting(machine(PENGUIN, "penguin", 2))], cx);
     let restart = row_action(&fixture.host.menu(), PENGUIN);
     fixture.host.answers.borrow_mut().push(true);
-    cx.update(|cx| fixture.menu.perform(restart, None, cx));
+    cx.update(|cx| fixture.menu.perform(restart, cx));
     cx.run_until_parked();
     assert_eq!(
         fixture.machines.executed_actions(),
@@ -656,7 +599,7 @@ fn the_alert_names_the_sessions_the_core_previews(cx: &mut TestAppContext) {
     let fixture = start(vec![waiting(machine(PENGUIN, "penguin", 1))], cx);
     fixture.machines.hold_previews();
     let restart = row_action(&fixture.host.menu(), PENGUIN);
-    cx.update(|cx| fixture.menu.perform(restart, None, cx));
+    cx.update(|cx| fixture.menu.perform(restart, cx));
     cx.run_until_parked();
     fixture.machines.answer_preview(|machine, action| {
         Ok(crate::updates::machines::MachinePreview {
@@ -691,7 +634,7 @@ fn the_alert_names_the_sessions_the_core_previews(cx: &mut TestAppContext) {
 fn an_update_that_ran_while_the_alert_was_open_restarts_nothing_more(cx: &mut TestAppContext) {
     let fixture = start(vec![waiting(machine(PENGUIN, "penguin", 3))], cx);
     let restart = row_action(&fixture.host.menu(), PENGUIN);
-    cx.update(|cx| fixture.menu.perform(restart, None, cx));
+    cx.update(|cx| fixture.menu.perform(restart, cx));
     cx.run_until_parked();
     assert_eq!(fixture.host.alerts.borrow().len(), 1);
 
@@ -805,89 +748,19 @@ fn a_settled_machine_shows_its_version_and_terminal_sessions(cx: &mut TestAppCon
 fn the_menu_is_spaceterm_then_its_cores_then_settings_and_quit(cx: &mut TestAppContext) {
     let fixture = start(
         vec![
-            waiting(machine(LOCAL, "This Computer", 2)),
+            waiting(machine(LOCAL, "This Mac", 2)),
             waiting(machine(PENGUIN, "penguin", 3)),
         ],
         cx,
     );
     let menu = fixture.host.menu();
-    let rows = flat_text(&menu);
-    assert_eq!(rows[0], format!("SpaceTerm \u{b7} {}", menu.header));
-    let heading = rows
-        .iter()
-        .position(|row| row == "SpaceTerm Core")
-        .expect("the section has its heading");
-    assert!(
-        rows[heading + 1].starts_with("This Computer \u{b7} "),
-        "{rows:?}"
-    );
-    assert!(rows[heading + 2].starts_with("penguin \u{b7} "), "{rows:?}");
-    assert_eq!(
-        rows[rows.len() - 3..],
-        ["-", "[SpaceTerm Settings\u{2026}]", "[Quit SpaceTerm]"]
-    );
+    let names: Vec<_> = menu.machines.iter().map(|row| row.name.as_ref()).collect();
+    assert_eq!(names, ["This Mac", "penguin"]);
     let commands: Vec<Command> = menu.commands().collect();
     assert_eq!(
         commands[commands.len() - 2..],
         [Command::Settings, Command::Quit]
     );
-    for removed in [
-        "Recent",
-        "Update All",
-        "What\u{2019}s New",
-        "Relaunch to Update SpaceTerm",
-        "Retry",
-        "Open",
-        "Machines",
-        "Update This",
-        "Update penguin",
-    ] {
-        assert!(
-            !rows.iter().any(|row| row.contains(removed)),
-            "{removed}: {rows:?}"
-        );
-    }
-}
-
-/// A flat menu has no submenu to name the Machine, so a Core restart names its subject.
-#[gpui::test]
-fn the_flat_menu_names_the_subject_of_each_machine_action(cx: &mut TestAppContext) {
-    let fixture = start(
-        vec![
-            waiting(machine(LOCAL, "This Computer", 2)),
-            waiting(machine(PENGUIN, "penguin", 3)),
-        ],
-        cx,
-    );
-    let menu = fixture.host.menu();
-    let actions: Vec<(String, Command)> = menu
-        .flat()
-        .into_iter()
-        .filter_map(|row| match row {
-            FlatRow::Action { title, command } => Some((title, command)),
-            _ => None,
-        })
-        .collect();
-    for (id, name) in [(LOCAL, "This Computer"), (PENGUIN, "penguin")] {
-        let restart = row_action(&menu, id);
-        let (title, _) = actions
-            .iter()
-            .find(|(_, command)| *command == restart)
-            .expect("the restart is in the flat menu");
-        assert_eq!(
-            title.trim_end_matches('\u{2026}'),
-            format!("Restart SpaceTerm Core on {name}")
-        );
-    }
-    assert!(
-        actions
-            .iter()
-            .any(|(title, _)| title == "Stop SpaceTerm Core on This Computer\u{2026}"),
-        "{actions:?}"
-    );
-    for (_, command) in &actions {
-        assert!(menu.offers(command), "{command:?}");
-    }
 }
 
 /// A downloaded SpaceTerm update adds Relaunch to Update, which keeps Terminal Sessions running
@@ -925,7 +798,7 @@ fn relaunch_to_update_relaunches_without_asking(cx: &mut TestAppContext) {
         "the step is the SpaceTerm row\u{2019}s action"
     );
 
-    cx.update(|cx| fixture.menu.perform(step.command, None, cx));
+    cx.update(|cx| fixture.menu.perform(step.command, cx));
     cx.run_until_parked();
     assert!(fixture.host.alerts.borrow().is_empty());
     assert_eq!(updater.installations.get(), 1);
@@ -983,7 +856,7 @@ fn download_update_downloads_and_never_relaunches(cx: &mut TestAppContext) {
     assert_eq!(step.title.as_ref(), "Download Update");
     assert_eq!(updater.downloads.get(), 0);
 
-    cx.update(|cx| fixture.menu.perform(step.command, None, cx));
+    cx.update(|cx| fixture.menu.perform(step.command, cx));
     cx.run_until_parked();
     assert_eq!(updater.downloads.get(), 1, "it downloads");
     updater.emit(UpdateEvent::Ready);
@@ -1013,7 +886,7 @@ fn choosing_a_rows_action_asks_that_machines_core(cx: &mut TestAppContext) {
     let first = &row(&menu, PENGUIN).items[0];
     assert_eq!(first.title.as_ref(), "Restart Core\u{2026}");
     assert_eq!(first.subtitle.as_deref(), Some("Ends 3 Terminal Sessions"));
-    cx.update(|cx| fixture.menu.perform(first.command.clone(), None, cx));
+    cx.update(|cx| fixture.menu.perform(first.command.clone(), cx));
     cx.run_until_parked();
     assert_eq!(
         fixture.machines.asked(),
@@ -1030,7 +903,7 @@ fn a_refused_approved_restart_opens_d5_once_and_a_later_failure_none(cx: &mut Te
         let fixture = start(vec![waiting(machine(PENGUIN, "penguin", 2))], cx);
         let restart = row_action(&fixture.host.menu(), PENGUIN);
         fixture.host.answers.borrow_mut().push(true);
-        cx.update(|cx| fixture.menu.perform(restart, None, cx));
+        cx.update(|cx| fixture.menu.perform(restart, cx));
         cx.run_until_parked();
         assert_eq!(
             fixture.machines.executed_actions(),
@@ -1080,7 +953,7 @@ fn ok_on_how_to_update_dismisses_the_step_and_keeps_the_row(cx: &mut TestAppCont
     assert!(cx.update(|cx| state::current(cx).step).is_some());
     let how = row_action(&fixture.host.menu(), PENGUIN);
     fixture.host.answers.borrow_mut().push(false);
-    cx.update(|cx| fixture.menu.perform(how, None, cx));
+    cx.update(|cx| fixture.menu.perform(how, cx));
     cx.run_until_parked();
     assert_eq!(fixture.host.alerts.borrow().len(), 1, "D3f opened");
     assert_eq!(cx.update(|cx| state::current(cx).step), None);
@@ -1126,39 +999,4 @@ fn a_failures_follow_up_is_an_ordinary_action() {
             buttons
         );
     }
-}
-
-/// The flat Linux menu lists each Machine on one short line: its versions and state. When an
-/// update applies itself and how long it waited stay out of it, and its actions still name
-/// SpaceTerm Core and the Machine.
-#[gpui::test]
-fn the_flat_menu_lists_each_machine_on_one_short_line(cx: &mut TestAppContext) {
-    let mut asking = waiting(machine(PENGUIN, "penguin", 3));
-    asking
-        .facts
-        .as_mut()
-        .unwrap()
-        .pending
-        .as_mut()
-        .unwrap()
-        .installed_at = crate::updates::now() - 3 * crate::updates::policy::DAY;
-    let fixture = start(vec![machine(LOCAL, "This Computer", 0), asking], cx);
-    let text = flat_text(&fixture.host.menu());
-    let lines: Vec<&String> = text
-        .iter()
-        .filter(|line| !line.starts_with('[') && line.as_str() != "-")
-        .collect();
-    assert_eq!(
-        lines,
-        [
-            &format!("SpaceTerm \u{b7} {}", env!("SPACETERM_VERSION")),
-            &copy::CORE_HEADING.to_owned(),
-            &"This Computer \u{b7} 0.8.0 \u{b7} No Terminal Sessions".to_owned(),
-            &"penguin \u{b7} 0.8.0 \u{2192} 0.9.0".to_owned(),
-        ]
-    );
-    assert!(
-        text.contains(&"[Restart SpaceTerm Core on penguin\u{2026}]".to_owned()),
-        "{text:?}"
-    );
 }

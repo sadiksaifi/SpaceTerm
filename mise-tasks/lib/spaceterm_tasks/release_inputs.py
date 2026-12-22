@@ -1,9 +1,7 @@
 """Transfer only compiled products between credential-free builds and protected signing."""
 
-import hashlib
 import json
 import os
-import re
 import shutil
 import tarfile
 import tempfile
@@ -12,10 +10,12 @@ from pathlib import Path
 from spaceterm_tasks import TaskError, macos_signing, release, release_plan, sparkle
 from spaceterm_tasks.cargo import build_executable
 from spaceterm_tasks.core_package import (
+    TARGETS,
     compile_unsigned,
     executable_path,
     host_target,
     sign_unsigned,
+    verify_linux_executable,
 )
 from spaceterm_tasks.packaging import (
     DESKTOP_FLOOR,
@@ -27,9 +27,11 @@ from spaceterm_tasks.packaging import (
 )
 from spaceterm_tasks.update_signing import sha256
 
+DARWIN = TARGETS["darwin"]
+
 
 def verify_compiled(executable, target):
-    if target == "aarch64-apple-darwin":
+    if target == DARWIN:
         if checked(
             ["lipo", "-archs", str(executable)], "compiled architecture unavailable", text=True
         ).split() != ["arm64"]:
@@ -42,65 +44,24 @@ def verify_compiled(executable, target):
         if "minos 26.0" not in " ".join(build.split()):
             raise TaskError("compiled macOS products require deployment target 26.0")
     else:
-        from spaceterm_tasks.linux_toolchain import MANIFEST, sysroot_path
-        from spaceterm_tasks.package_linux import verify_glibc_baseline
-
-        if b"elf64-x86-64" not in checked(
-            ["objdump", "-f", str(executable)], "compiled architecture unavailable"
-        ):
-            raise TaskError("compiled Linux products require x86_64 code")
-        verify_glibc_baseline(executable, "compiled Linux product")
+        verify_linux_executable(executable)
         program = checked(["readelf", "-l", str(executable)], "compiled interpreter unavailable")
         if b"[Requesting program interpreter: /lib64/ld-linux-x86-64.so.2]" not in program:
             raise TaskError("compiled Linux products require the glibc dynamic loader")
-        dependencies = checked(
-            ["objdump", "-p", str(executable)], "compiled dependencies unavailable"
-        )
-        root = sysroot_path(MANIFEST, Path(os.environ["SPACETERM_LINUX_PACKAGE_SYSROOT"]))
-        allowed = {path.name for path in root.rglob("*.so*") if path.is_file()}
-        if (
-            not set(name.decode() for name in re.findall(rb"\bNEEDED\s+(\S+)", dependencies))
-            <= allowed
-        ):
-            raise TaskError("compiled Linux products require a library outside the pinned sysroot")
 
 
 def compile_products():
+    """Compile this host's Core, and on a Mac the desktop."""
     plan = release_plan.load()
     target = host_target()
     with tempfile.TemporaryDirectory(dir=DIST, prefix=".compile-") as temporary:
         tree = Path(temporary) / "inputs"
         tree.mkdir()
         core = compile_unsigned("spaceterm", plan["tag"], destination=tree / "core")
-        info = json.loads((core / "build.json").read_bytes())
         verify_compiled(core / executable_path(target, "spaceterm"), target)
-        environment = macos_signing.signing_environment(packaged_environment(plan["tag"]))
-        environment.update(
-            {
-                RELEASE_FLOOR: plan["floors"]["core"],
-                DESKTOP_FLOOR: plan["floors"]["desktop"],
-                RELEASE_NOTES: str(release.NOTES),
-                "SPACETERM_CLI_SOURCE_STATE": info["source_sha256"],
-            }
-        )
-        if target == "aarch64-apple-darwin":
-            environment["SPACETERM_SPARKLE_DIR"] = str(sparkle.directory())
-        executable, metadata = build_executable(
-            "--release",
-            "--locked",
-            "--no-default-features",
-            "--features",
-            "desktop",
-            env=environment,
-            portable_linux=target == "x86_64-unknown-linux-gnu",
-            metadata="desktop-build-info.json",
-        )
-        verify_compiled(executable, target)
-        desktop = tree / "desktop"
-        desktop.mkdir()
-        shutil.copyfile(executable, desktop / "spaceterm-desktop")
-        (desktop / "spaceterm-desktop").chmod(0o755)
-        (desktop / "desktop-build-info.json").write_bytes(metadata)
+        if target == DARWIN:
+            source = json.loads((core / "build.json").read_bytes())["source_sha256"]
+            compile_desktop(plan, source, tree / "desktop")
         (tree / "manifest.json").write_text(
             json.dumps(
                 {
@@ -120,6 +81,33 @@ def compile_products():
         output.mkdir(parents=True, exist_ok=True)
         with tarfile.open(output / "inputs.tar.gz", "w:gz") as archive:
             archive.add(tree, arcname="inputs")
+
+
+def compile_desktop(plan, source, destination):
+    environment = macos_signing.signing_environment(packaged_environment(plan["tag"]))
+    environment.update(
+        {
+            RELEASE_FLOOR: plan["floors"]["core"],
+            DESKTOP_FLOOR: plan["floors"]["desktop"],
+            RELEASE_NOTES: str(release.NOTES),
+            "SPACETERM_CLI_SOURCE_STATE": source,
+            "SPACETERM_SPARKLE_DIR": str(sparkle.directory()),
+        }
+    )
+    executable, metadata = build_executable(
+        "--release",
+        "--locked",
+        "--no-default-features",
+        "--features",
+        "desktop",
+        env=environment,
+        metadata="desktop-build-info.json",
+    )
+    verify_compiled(executable, DARWIN)
+    destination.mkdir()
+    shutil.copyfile(executable, destination / "spaceterm-desktop")
+    (destination / "spaceterm-desktop").chmod(0o755)
+    (destination / "desktop-build-info.json").write_bytes(metadata)
 
 
 def unpack_products(path):
@@ -150,7 +138,6 @@ def unpack_products(path):
         or manifest["files"] != files
     ):
         raise TaskError("compiled inputs differ from the exact release plan")
-    (tree / "desktop/spaceterm-desktop").chmod(0o755)
     return tree
 
 
@@ -186,123 +173,66 @@ def package_desktop(path):
     Publication, not packaging, requires the native Core verification evidence, so packaging
     runs while the Core verifiers run.
     """
+    from spaceterm_tasks import package_macos
+
     tree = unpack_products(path)
     plan = release_plan.load()
     os.environ["SPACETERM_CLI_ARTIFACTS"] = str(release.core_catalog(release.CORE).resolve())
-    if host_target() == "aarch64-apple-darwin":
-        from spaceterm_tasks import package_macos
-
-        package_macos.package(plan["tag"], compiled=tree, execute=False)
-        release.appcast(plan["tag"])
-    else:
-        from spaceterm_tasks import package_linux
-
-        package_linux.package(plan["tag"], compiled=tree, execute=False)
-        release.DESKTOP_LINUX.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(
-            package_linux.archive_path("spaceterm"),
-            release.DESKTOP_LINUX
-            / release.archive_name("desktop", plan["version"], "linux-x86_64"),
-        )
+    package_macos.package(plan["tag"], compiled=tree, execute=False)
+    release.appcast(plan["tag"])
     write_evidence(plan)
 
 
-def write_evidence(plan):
-    """Record equality of both finalized Core archives with each desktop's resources."""
-    if host_target() == "aarch64-apple-darwin":
-        resources = DIST / "SpaceTerm.app/Contents/Resources/core-artifacts"
-        destination = release.DESKTOP_MACOS
-    else:
-        resources = None
-        destination = release.DESKTOP_LINUX
-    expected = {
-        core: sha256(release.CORE / core / "artifact.tar.gz")
-        for core in ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu")
+def core_digests():
+    return {
+        target: sha256(release.CORE / target / "artifact.tar.gz") for target in TARGETS.values()
     }
-    if resources is not None:
-        actual = {core: sha256(resources / core / "artifact.tar.gz") for core in expected}
-    else:
-        archive = destination / release.archive_name("desktop", plan["version"], "linux-x86_64")
-        actual = {}
-        with tarfile.open(archive, "r:gz") as packed:
-            for core in expected:
-                stream = packed.extractfile(
-                    f"spaceterm/share/spaceterm/core-artifacts/{core}/artifact.tar.gz"
-                )
-                if stream is None:
-                    raise TaskError("the Linux desktop lacks a finalized Core archive")
-                digest = hashlib.sha256()
-                while chunk := stream.read(1024 * 1024):
-                    digest.update(chunk)
-                actual[core] = digest.hexdigest()
-    if actual != expected:
+
+
+def desktop_evidence(plan):
+    return {
+        "source": plan["source"],
+        "plan_sha256": sha256(release_plan.PLAN),
+        "core": core_digests(),
+        "files": {
+            path.name: sha256(path)
+            for path in release.DESKTOP.iterdir()
+            if path.name != "evidence.json"
+        },
+    }
+
+
+def write_evidence(plan):
+    """Record equality of both finalized Core archives with the desktop's resources."""
+    resources = DIST / "SpaceTerm.app/Contents/Resources/core-artifacts"
+    evidence = desktop_evidence(plan)
+    if evidence["core"] != {
+        target: sha256(resources / target / "artifact.tar.gz") for target in TARGETS.values()
+    }:
         raise TaskError("the desktop changed its finalized Core archive bytes")
-    (destination / "evidence.json").write_text(
-        json.dumps(
-            {
-                "source": plan["source"],
-                "plan_sha256": sha256(release_plan.PLAN),
-                "core": expected,
-                "files": {
-                    path.name: sha256(path)
-                    for path in destination.iterdir()
-                    if path.name != "evidence.json"
-                },
-            }
-        )
-        + "\n"
-    )
+    (release.DESKTOP / "evidence.json").write_text(json.dumps(evidence) + "\n")
 
 
 def verify_evidence(plan):
     require_core_evidence(plan)
-    expected = {
-        "source": plan["source"],
-        "plan_sha256": sha256(release_plan.PLAN),
-        "core": {
-            target: sha256(release.CORE / target / "artifact.tar.gz")
-            for target in ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu")
-        },
-    }
-    for directory in (release.DESKTOP_MACOS, release.DESKTOP_LINUX):
-        desktop = {
-            **expected,
-            "files": {
-                path.name: sha256(path)
-                for path in directory.iterdir()
-                if path.name != "evidence.json"
-            },
-        }
-        if json.loads((directory / "evidence.json").read_bytes()) != desktop:
-            raise TaskError("the desktop evidence differs from the finalized Core archive bytes")
-        target = (
-            "aarch64-apple-darwin"
-            if directory == release.DESKTOP_MACOS
-            else "x86_64-unknown-linux-gnu"
-        )
-        proof = json.loads((DIST / "desktop-verification" / f"{target}.json").read_bytes())
-        name = (
-            release.dmg_name(plan["version"])
-            if directory == release.DESKTOP_MACOS
-            else release.archive_name("desktop", plan["version"], "linux-x86_64")
-        )
-        native = {
-            "schema": 1,
-            "kind": "desktop-verification",
-            "source_sha": plan["source"],
-            "plan_sha256": sha256(release_plan.PLAN),
-            "asset_sha256": sha256(directory / name),
-            "core_sha256": expected["core"],
-        }
-        if proof != native:
-            raise TaskError(
-                "native desktop verification differs from the final signed bytes and plan"
-            )
+    expected = desktop_evidence(plan)
+    if json.loads((release.DESKTOP / "evidence.json").read_bytes()) != expected:
+        raise TaskError("the desktop evidence differs from the finalized Core archive bytes")
+    proof = json.loads((DIST / "desktop-verification" / f"{DARWIN}.json").read_bytes())
+    if proof != {
+        "schema": 1,
+        "kind": "desktop-verification",
+        "source_sha": plan["source"],
+        "plan_sha256": expected["plan_sha256"],
+        "asset_sha256": sha256(release.DESKTOP / release.dmg_name(plan["version"])),
+        "core_sha256": expected["core"],
+    }:
+        raise TaskError("native desktop verification differs from the final signed bytes and plan")
     smoke = json.loads((DIST / "floor-smoke.json").read_bytes())
     if (
         smoke["source"] != plan["source"]
         or smoke["tag"] != plan["tag"]
-        or smoke["sha256"] != expected["core"]["x86_64-unknown-linux-gnu"]
+        or smoke["sha256"] != expected["core"][TARGETS["linux"]]
     ):
         raise TaskError("the floor smoke did not exercise these exact final Core bytes")
 
@@ -349,32 +279,20 @@ def verify_desktop():
     from spaceterm_tasks.desktop_manifest import verify_desktop_release
 
     plan = release_plan.load()
-    macos = host_target() == "aarch64-apple-darwin"
-    directory = release.DESKTOP_MACOS if macos else release.DESKTOP_LINUX
-    name = (
-        release.dmg_name(plan["version"])
-        if macos
-        else release.archive_name("desktop", plan["version"], "linux-x86_64")
-    )
-    core = {
-        target: sha256(release.CORE / target / "artifact.tar.gz")
-        for target in ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu")
-    }
     proof = verify_desktop_release(
-        directory / name,
+        release.DESKTOP / release.dmg_name(plan["version"]),
         plan["tag"],
-        macos=macos,
         source_sha=plan["source"],
         plan_sha256=sha256(release_plan.PLAN),
-        core_digests=core,
+        core_digests=core_digests(),
     )
     output = DIST / "desktop-verification"
     output.mkdir(exist_ok=True)
-    (output / f"{host_target()}.json").write_text(json.dumps(proof) + "\n")
+    (output / f"{DARWIN}.json").write_text(json.dumps(proof) + "\n")
 
 
 def require_core_evidence(plan):
-    for target in ("aarch64-apple-darwin", "x86_64-unknown-linux-gnu"):
+    for target in TARGETS.values():
         path = DIST / "core-verification" / f"{target}.json"
         if json.loads(path.read_bytes()) != core_evidence(plan, target):
             raise TaskError("native Core verification differs from the final signed bytes and plan")

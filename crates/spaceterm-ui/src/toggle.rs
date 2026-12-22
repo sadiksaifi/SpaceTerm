@@ -1420,7 +1420,6 @@ pub(crate) mod tests {
                         });
                         cx.simulate_event(KeyDownEvent {
                             keystroke: Keystroke::parse("space").unwrap(),
-                            prefer_character_input: false,
                             is_held: false,
                         });
                     } else if state == 2 {
@@ -1755,7 +1754,6 @@ pub(crate) mod tests {
 
         cx.simulate_event(KeyDownEvent {
             keystroke: space.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         assert_eq!(changes.get(), 0);
@@ -1784,7 +1782,6 @@ pub(crate) mod tests {
 
         cx.simulate_event(KeyDownEvent {
             keystroke: space.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         cx.simulate_event(KeyUpEvent {
@@ -1812,7 +1809,6 @@ pub(crate) mod tests {
             );
             cx.simulate_event(KeyDownEvent {
                 keystroke: enter.clone(),
-                prefer_character_input: false,
                 is_held: false,
             });
             cx.simulate_event(KeyUpEvent {

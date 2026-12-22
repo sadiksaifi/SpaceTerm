@@ -1862,7 +1862,7 @@ mod reader_tests {
     }
 }
 
-#[cfg(all(test, feature = "native-tests"))]
+#[cfg(all(test, feature = "desktop", feature = "native-tests"))]
 #[path = "unix_pty_test_program.rs"]
 pub(crate) mod test_program;
 

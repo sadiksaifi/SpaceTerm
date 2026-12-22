@@ -1282,13 +1282,12 @@ fn cancel_on_d7_with_a_held_installer_keeps_relaunch_to_update(cx: &mut gpui::Te
 fn an_installation_that_cant_be_replaced_from_check_for_updates_opens_d8(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::updates::copy::Platform;
     let (_, _, visual) = failed_check(UpdateError::ReadOnly, cx);
     let tree = A11yTree::read(visual);
-    tree.text(dialogs::cant_replace_title(Platform::HOST));
-    tree.text(dialogs::cant_replace_message(Platform::HOST));
+    tree.text(dialogs::CANT_REPLACE_TITLE);
+    tree.text(dialogs::CANT_REPLACE_MESSAGE);
     tree.node("OK");
-    let status = crate::updates::copy::rows::cant_replace(Platform::HOST);
+    let status = crate::updates::copy::rows::CANT_REPLACE;
     assert_eq!(app_shown(visual), failed_step(status, None));
 
     click("modal-action-update-explain-ok", visual);

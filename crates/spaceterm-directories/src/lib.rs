@@ -16,8 +16,6 @@ const XDG_DATA_HOME_ENVIRONMENT_VARIABLE: &str = "XDG_DATA_HOME";
 const XDG_STATE_HOME_ENVIRONMENT_VARIABLE: &str = "XDG_STATE_HOME";
 const XDG_CACHE_HOME_ENVIRONMENT_VARIABLE: &str = "XDG_CACHE_HOME";
 const XDG_RUNTIME_DIR_ENVIRONMENT_VARIABLE: &str = "XDG_RUNTIME_DIR";
-const XDG_DATA_DIRS_ENVIRONMENT_VARIABLE: &str = "XDG_DATA_DIRS";
-const DEFAULT_XDG_DATA_DIRS: [&str; 2] = ["/usr/local/share", "/usr/share"];
 
 #[derive(Clone, Default, Eq, PartialEq)]
 pub struct AppDirectoryEnvironment {
@@ -50,7 +48,7 @@ impl AppDirectoryEnvironment {
     }
 
     /// The XDG data home itself, without an application directory: an absolute
-    /// `XDG_DATA_HOME`, otherwise `~/.local/share`. Desktop entries live in its `applications`.
+    /// `XDG_DATA_HOME`, otherwise `~/.local/share`.
     pub fn data_home(&self) -> Option<PathBuf> {
         absolute_environment_path(self.xdg_data_home.as_deref()).or_else(|| {
             absolute_environment_path(self.home.as_deref()).map(|home| home.join(".local/share"))
@@ -98,7 +96,7 @@ impl AppDirectories {
             app_name,
             &environment,
             os_temporary_directory,
-            &temporary_runtime_name(app_name),
+            temporary_runtime_name(app_name),
         )
     }
 
@@ -226,71 +224,6 @@ pub enum DirectoryError {
     NoAccountDirectory,
 }
 
-/// Read-only freedesktop locations of the host desktop's own resources, such as icon themes and
-/// desktop settings. They name no SpaceTerm directory and are never created or written.
-#[derive(Clone, Default, Eq, PartialEq)]
-pub struct DesktopResourceDirectories {
-    home: Option<PathBuf>,
-    config_home: Option<PathBuf>,
-    data: Vec<PathBuf>,
-}
-
-impl std::fmt::Debug for DesktopResourceDirectories {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("DesktopResourceDirectories(<redacted>)")
-    }
-}
-
-impl DesktopResourceDirectories {
-    pub fn capture() -> Self {
-        Self::resolve(
-            &AppDirectoryEnvironment::capture(),
-            std::env::var_os(XDG_DATA_DIRS_ENVIRONMENT_VARIABLE).as_deref(),
-        )
-    }
-
-    /// Resolve by the XDG Base Directory rules: relative or empty values are ignored, the data home
-    /// precedes the system data directories, and missing values use the specification defaults.
-    pub fn resolve(environment: &AppDirectoryEnvironment, data_dirs: Option<&OsStr>) -> Self {
-        let home = absolute_environment_path(environment.home.as_deref());
-        let config_home = absolute_environment_path(environment.xdg_config_home.as_deref())
-            .or_else(|| home.as_ref().map(|home| home.join(".config")));
-        let data_home = environment.data_home();
-        let mut system_data: Vec<PathBuf> = data_dirs
-            .filter(|value| !value.is_empty())
-            .map(|value| {
-                std::env::split_paths(value)
-                    .filter(|path| path.is_absolute())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if system_data.is_empty() {
-            system_data = DEFAULT_XDG_DATA_DIRS.map(PathBuf::from).to_vec();
-        }
-        Self {
-            home,
-            config_home,
-            data: data_home.into_iter().chain(system_data).collect(),
-        }
-    }
-
-    /// Icon theme base directories in lookup order: the legacy `~/.icons`, then `icons` in each
-    /// data directory.
-    pub fn icon_theme_roots(&self) -> Vec<PathBuf> {
-        self.home
-            .iter()
-            .map(|home| home.join(".icons"))
-            .chain(self.data.iter().map(|data| data.join("icons")))
-            .collect()
-    }
-
-    pub fn kde_globals_file(&self) -> Option<PathBuf> {
-        self.config_home
-            .as_ref()
-            .map(|config| config.join("kdeglobals"))
-    }
-}
-
 fn absolute_environment_path(value: Option<&OsStr>) -> Option<PathBuf> {
     value
         .filter(|value| !value.is_empty())
@@ -298,26 +231,16 @@ fn absolute_environment_path(value: Option<&OsStr>) -> Option<PathBuf> {
         .filter(|path| path.is_absolute())
 }
 
-/// The runtime directory name inside the temporary root. macOS temporary roots are already
-/// per-user. Linux `/tmp` is shared, so an effective UID suffix separates account namespaces.
-/// Ownership and permissions are checked when creating or opening the runtime directory.
-#[cfg(target_os = "macos")]
-fn temporary_runtime_name(app_name: &str) -> String {
-    // Native socket paths include this root and the account's temporary directory.
+/// The runtime directory name inside the account's temporary directory. Native socket paths
+/// include both, so SpaceTerm's own names are short. Ownership and permissions are checked when
+/// creating or opening the runtime directory.
+fn temporary_runtime_name(app_name: &str) -> &str {
     match app_name {
         "spaceterm" => "st",
         "spaceterm-preflight" => "st-p",
         "spaceterm-development" => "st-d",
         other => other,
     }
-    .to_owned()
-}
-
-#[cfg(target_os = "linux")]
-fn temporary_runtime_name(app_name: &str) -> String {
-    // SAFETY: geteuid has no preconditions and cannot fail.
-    let user = unsafe { libc::geteuid() };
-    format!("{app_name}-{user}")
 }
 
 fn os_temporary_directory() -> Option<PathBuf> {
@@ -379,34 +302,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn desktop_resources_follow_xdg_order_and_ignore_relative_values() {
-        let environment = AppDirectoryEnvironment {
-            home: Some("/home/test".into()),
-            xdg_config_home: Some("relative/config".into()),
-            xdg_data_home: Some("/explicit/data".into()),
-            ..Default::default()
-        };
-        let resources = DesktopResourceDirectories::resolve(
-            &environment,
-            Some(OsStr::new("relative/share:/opt/share::/usr/share")),
-        );
-        assert_eq!(
-            resources.icon_theme_roots(),
-            [
-                "/home/test/.icons",
-                "/explicit/data/icons",
-                "/opt/share/icons",
-                "/usr/share/icons",
-            ]
-            .map(PathBuf::from)
-        );
-        assert_eq!(
-            resources.kde_globals_file(),
-            Some(PathBuf::from("/home/test/.config/kdeglobals"))
-        );
-    }
-
-    #[test]
     fn the_data_home_should_use_an_absolute_override_or_the_home_default() {
         let explicit = AppDirectoryEnvironment {
             home: Some("/home/test".into()),
@@ -425,23 +320,6 @@ mod tests {
             );
         }
         assert_eq!(AppDirectoryEnvironment::default().data_home(), None);
-    }
-
-    #[test]
-    fn desktop_resources_use_specification_defaults_without_a_home() {
-        let resources = DesktopResourceDirectories::resolve(
-            &AppDirectoryEnvironment::default(),
-            Some(OsStr::new("relative/share")),
-        );
-        assert_eq!(
-            resources.icon_theme_roots(),
-            ["/usr/local/share/icons", "/usr/share/icons"].map(PathBuf::from)
-        );
-        assert_eq!(resources.kde_globals_file(), None);
-        assert_eq!(
-            format!("{resources:?}"),
-            "DesktopResourceDirectories(<redacted>)"
-        );
     }
 
     fn environment() -> AppDirectoryEnvironment {
@@ -568,7 +446,7 @@ mod tests {
                 fallback_consulted.set(true);
                 None
             },
-            &runtime_name,
+            runtime_name,
         )
         .unwrap();
 
@@ -601,28 +479,6 @@ mod tests {
             AppDirectories::resolve_xdg_for_host(APP_DIR_NAME, &environment, || None, APP_DIR_NAME)
                 .unwrap();
         assert_eq!(directories.runtime, None);
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    fn linux_temporary_runtime_should_be_private_to_the_effective_user() {
-        // SAFETY: geteuid has no preconditions and cannot fail.
-        let user = unsafe { libc::geteuid() };
-        assert_eq!(
-            temporary_runtime_name(APP_DIR_NAME),
-            format!("{APP_DIR_NAME}-{user}")
-        );
-        let directories = AppDirectories::resolve_xdg_for_host(
-            APP_DIR_NAME,
-            &environment(),
-            || Some(PathBuf::from("/tmp")),
-            &temporary_runtime_name(APP_DIR_NAME),
-        )
-        .unwrap();
-        let expected = std::fs::canonicalize("/tmp")
-            .unwrap()
-            .join(format!("{APP_DIR_NAME}-{user}"));
-        assert_eq!(directories.runtime.as_deref(), Some(expected.as_path()));
     }
 
     #[test]
@@ -664,4 +520,8 @@ mod tests {
 }
 
 mod core_directories;
-pub use core_directories::{CoreDirectories, desktop_channel_directory};
+pub use core_directories::CoreDirectories;
+#[cfg(target_os = "macos")]
+mod desktop_channel;
+#[cfg(target_os = "macos")]
+pub use desktop_channel::desktop_channel_directory;

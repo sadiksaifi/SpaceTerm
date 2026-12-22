@@ -110,7 +110,7 @@ fn selected(cli: &Cli, credentials: &CliCredentials<'_>) -> Output {
                     route: selected.key(),
                     agent: agent.as_ref(),
                     deadline,
-                    mutating: !matches!(cli.command, Command::List(_) | Command::Show(_)),
+                    mutating: !cli.command.is_show() && !matches!(cli.command, Command::List(_)),
                 },
                 &mut connect,
             ) {
@@ -139,7 +139,8 @@ fn selected(cli: &Cli, credentials: &CliCredentials<'_>) -> Output {
         },
         |output| prompt(cli, output),
     );
-    if reports_pending_restart(&cli.command) {
+    // `show` acts on the desktop, so it reports nothing about SpaceTerm Core.
+    if !cli.command.is_show() {
         output.notice = crate::notice::for_work(
             crate::notice::Reported::from_link(&link).as_ref(),
             &core,
@@ -148,12 +149,6 @@ fn selected(cli: &Cli, credentials: &CliCredentials<'_>) -> Output {
         );
     }
     output
-}
-
-/// Whether the command ends with the notice about a version that waits for a restart: every
-/// work command but `show`, which acts on the desktop rather than SpaceTerm Core.
-fn reports_pending_restart(command: &Command) -> bool {
-    !matches!(command, Command::Show(_))
 }
 
 /// Each pass owns its writer until it returns. Human input happens between passes, and the
@@ -234,11 +229,11 @@ pub fn run_connected(
 ) -> Output {
     let Route {
         identity,
-        deadline,
         local,
         name: machine_name,
         route,
         agent,
+        ..
     } = *selected;
     let failed = |failure| {
         Output::failed(
@@ -266,7 +261,11 @@ pub fn run_connected(
         agent,
         now: jiff::Timestamp::now().as_second(),
         confirmation,
-        desktop: &crate::desktop::LocalDesktop { identity, deadline },
+        #[cfg(target_os = "macos")]
+        desktop: &crate::desktop::LocalDesktop {
+            identity,
+            deadline: selected.deadline,
+        },
     };
     execute::run(
         &cli.command,
@@ -398,6 +397,7 @@ mod tests {
                             agent: false,
                             now: 100,
                             confirmation,
+                            #[cfg(target_os = "macos")]
                             desktop: &crate::desktop::NoDesktop,
                         },
                         &mut Writer {
@@ -429,24 +429,6 @@ mod tests {
                 assert_eq!(sent.borrow().len(), 1);
             }
             std::fs::remove_dir_all(root).unwrap();
-        }
-    }
-
-    #[test]
-    fn every_work_command_ends_with_the_pending_restart_notice_but_show() {
-        for (argv, reports) in [
-            (&["list"][..], true),
-            (&["workspace", "create", "Notes"][..], true),
-            (&["tab", "create"][..], true),
-            (&["pane", "split"][..], true),
-            (&["worktree", "create", "feature"][..], true),
-            (&["worktree", "remove", "--workspace", "feature"][..], true),
-            (&["show"][..], false),
-        ] {
-            let cli = Cli::try_parse_from(std::iter::once("spaceterm").chain(argv.iter().copied()))
-                .unwrap();
-            assert!(execute::handles(&cli.command), "{argv:?}");
-            assert_eq!(reports_pending_restart(&cli.command), reports, "{argv:?}");
         }
     }
 }

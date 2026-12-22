@@ -31,7 +31,7 @@ use crate::domain::{
     CloseTabOutcome, PaneId, SplitAxis, TabCollection, TabError, TabId, TabStep, WorkspaceId,
 };
 use crate::platform::window_movement::{
-    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform, WindowMoveStart,
+    OperatingSystemWindowDragError, OperatingSystemWindowDragPlatform,
 };
 use crate::terminal::{NativeServiceOrigin, NativeServiceStatus, WorkspaceTerminalSessionFactory};
 use gpui::prelude::*;
@@ -438,7 +438,6 @@ pub(crate) struct TabManager {
     sidebar_width: Pixels,
     top_chrome_width: Pixels,
     trailing_accessory: Option<gpui::AnyView>,
-    window_close_handler: Option<spaceterm_ui::WindowCloseHandler>,
     parent_focus_blocker: Option<TerminalFocusBlocker>,
     tab_selector_pressed: Option<TabId>,
     tab_menu: Option<TabId>,
@@ -541,7 +540,6 @@ impl TabManager {
             sidebar_width: px(WORKSPACE_SIDEBAR_DEFAULT_WIDTH),
             top_chrome_width: px(WORKSPACE_SIDEBAR_DEFAULT_WIDTH),
             trailing_accessory: None,
-            window_close_handler: None,
             parent_focus_blocker: None,
             tab_selector_pressed: None,
             tab_menu: None,
@@ -659,13 +657,6 @@ impl TabManager {
         }
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_status(
         &self,
         workspace_id: WorkspaceId,
@@ -682,13 +673,6 @@ impl TabManager {
         })
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_target(
         &self,
         origin: NativeServiceOrigin,
@@ -843,7 +827,6 @@ impl TabManager {
         &mut self,
         pane: spaceterm_core::hierarchy::Id,
         prepared: crate::terminal::native_services::PreparedFilePreview,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(view) = self
@@ -854,9 +837,7 @@ impl TabManager {
         else {
             return false;
         };
-        view.update(cx, |view, cx| {
-            view.preview_local_file(pane, prepared, window, cx)
-        })
+        view.update(cx, |view, cx| view.preview_local_file(pane, prepared, cx))
     }
 
     pub(crate) fn active_terminal_identity(&self, cx: &App) -> (TabId, PaneId) {
@@ -926,11 +907,6 @@ impl TabManager {
         }
     }
 
-    /// Places the Operating-System Window's own control at the trailing end of the Tab bar.
-    pub(crate) fn set_window_close_handler(&mut self, handler: spaceterm_ui::WindowCloseHandler) {
-        self.window_close_handler = Some(handler);
-    }
-
     pub(crate) fn set_trailing_accessory(
         &mut self,
         accessory: Option<gpui::AnyView>,
@@ -997,59 +973,30 @@ impl TabManager {
             WindowDragRegionEvent::InteractionStarted { .. } => {
                 let response = match self
                     .operating_system_window_drag_platform
-                    .interaction_started(window)
+                    .start_window_move(window)
                 {
-                    Ok(WindowMoveStart::Started) => {
-                        WindowDragRegionResponse::OperatingSystemWindowMoveStarted
-                    }
-                    Ok(WindowMoveStart::AwaitMovement) => WindowDragRegionResponse::Continue,
+                    Ok(()) => WindowDragRegionResponse::OperatingSystemWindowMoveStarted,
                     Err(error) => {
-                        Self::report_operating_system_window_drag_error("begin", error);
+                        Self::report_operating_system_window_drag_error(error);
                         WindowDragRegionResponse::Continue
                     }
                 };
                 self.sync_terminal_focus_blocker(cx);
                 response
             }
-            WindowDragRegionEvent::MoveRequested { .. } => {
-                match self
-                    .operating_system_window_drag_platform
-                    .start_window_move(window)
-                {
-                    Ok(()) => WindowDragRegionResponse::OperatingSystemWindowMoveStarted,
-                    Err(error) => {
-                        Self::report_operating_system_window_drag_error("start", error);
-                        WindowDragRegionResponse::Continue
-                    }
-                }
-            }
-            WindowDragRegionEvent::SecondaryActivationRequested { position } => {
-                self.operating_system_window_drag_platform
-                    .show_window_menu(window, position);
-                WindowDragRegionResponse::Continue
-            }
-            WindowDragRegionEvent::MiddleActivationRequested => {
-                window.titlebar_middle_click();
-                WindowDragRegionResponse::Continue
-            }
             WindowDragRegionEvent::DoubleActivationRequested => {
                 window.titlebar_double_click();
                 WindowDragRegionResponse::Continue
             }
             WindowDragRegionEvent::InteractionFinished { .. } => {
-                self.operating_system_window_drag_platform
-                    .interaction_finished();
                 self.sync_terminal_focus_blocker(cx);
                 WindowDragRegionResponse::Continue
             }
         }
     }
 
-    fn report_operating_system_window_drag_error(
-        operation: &str,
-        error: OperatingSystemWindowDragError,
-    ) {
-        eprintln!("failed to {operation} Operating-System Window drag: {error}");
+    fn report_operating_system_window_drag_error(error: OperatingSystemWindowDragError) {
+        eprintln!("failed to start Operating-System Window drag: {error}");
     }
 
     fn begin_tab_selector(&mut self, tab_id: TabId, cx: &mut Context<Self>) {
@@ -2816,35 +2763,9 @@ impl TabManager {
                         .items_center()
                         .child(accessory),
                 )
-            })
-            .when_some(
-                self.window_close_handler.clone().filter(|_| {
-                    matches!(
-                        window.window_decorations(),
-                        gpui::Decorations::Client { .. }
-                    ) && !window.is_fullscreen()
-                }),
-                |content, close| {
-                    content.child(
-                        div()
-                            .flex_none()
-                            .pr(px(spaceterm_ui::DesktopWindowStyle::current(cx)
-                                .control_metrics()
-                                .edge_margin))
-                            .child(spaceterm_ui::ControlHost::TitleBar.mount(
-                                spaceterm_ui::ClientWindowControls::new(close).surface_color(
-                                    gpui_color(appearance.colors.title_bar_background),
-                                ),
-                            )),
-                    )
-                },
-            );
+            });
 
         let drag_region = WindowDragRegion::new("tab-bar-drag-region", "Move Window", content)
-            .middle_activation(matches!(
-                window.window_decorations(),
-                gpui::Decorations::Client { .. }
-            ))
             .status(self.window_drag_status.clone())
             .pointer_insets(Edges {
                 left: super::control_theme::resize_handle::spacious_target_half_thickness(cx),
@@ -4721,7 +4642,7 @@ mod tests {
                 SystemAppearance::unavailable().with_composition(CompositionCapabilities {
                     increase_contrast,
                     show_borders,
-                    ..CompositionCapabilities::new(true, true)
+                    ..CompositionCapabilities::new(true)
                 }),
                 &AvailableFonts::default(),
             )
@@ -5119,7 +5040,7 @@ mod tests {
                 AppearanceGeneration::INITIAL,
                 &preferences,
                 SystemAppearance::unavailable()
-                    .with_composition(CompositionCapabilities::new(true, true)),
+                    .with_composition(CompositionCapabilities::new(true)),
                 &AvailableFonts::default(),
             )
             .unwrap();
@@ -7803,11 +7724,7 @@ mod tests {
         let context = if remote {
             remote_metadata_context("/srv/app")
         } else {
-            TerminalMetadataContext::local(
-                crate::local_path::LocalPathSemantics::Posix,
-                "/tmp/app",
-                Default::default(),
-            )
+            TerminalMetadataContext::local("/tmp/app", Default::default())
         };
         let mut tracker = MetadataTracker::new_with_context(context, "zsh", epoch);
         let generation = std::cell::Cell::new(0);
@@ -10989,7 +10906,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn tab_chrome_should_forward_threshold_crossing_and_double_activation_to_platform_policy(
+    fn tab_chrome_should_forward_one_press_and_double_activation_to_platform_policy(
         cx: &mut TestAppContext,
     ) {
         let (_manager, platform, cx) = tab_manager_with_operating_system_window_drag_platform(cx);
@@ -11029,14 +10946,26 @@ mod tests {
             click_count: 2,
         });
 
-        assert_eq!(platform.counts(), (1, 1, 1));
+        assert_eq!(platform.move_requests(), 1);
     }
 
     #[gpui::test]
-    fn top_chrome_mouse_down_should_block_until_release_without_changing_focused_pane(
+    fn a_refused_window_move_should_block_until_release_without_changing_focused_pane(
         cx: &mut TestAppContext,
     ) {
-        let (manager, records, cx) = tab_manager(cx);
+        let platform = Rc::new(RecordingOperatingSystemWindowDragPlatform::default());
+        platform.refuse_moves();
+        cx.update(crate::ui::init)
+            .expect("UI initialization should succeed");
+        let records = TestTerminalSessionRecords::default();
+        let (manager, cx) = workspace_window_tabs(
+            records.clone(),
+            crate::ui::WorkspaceManagerAdapters {
+                window_drag: platform,
+                ..crate::ui::workspace_manager::tests::workspace_adapters()
+            },
+            cx,
+        );
         let command_count = records.commands().len();
         let chrome = cx
             .debug_bounds("tab-bar")

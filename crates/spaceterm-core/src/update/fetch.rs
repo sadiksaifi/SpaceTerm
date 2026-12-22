@@ -1,8 +1,8 @@
 //! Fetching a Release Core's feed and the archive it names from the public GitHub releases. The
 //! bytes fetched here grant nothing: [`super::feed::read`] verifies the feed, and the updater
 //! verifies the archive's size, digest and signature before it installs anything.
-use super::facts::Version;
-use super::feed::{FeedTarget, MAX_FEED};
+use super::facts::{Platform, Version};
+use super::feed::{self, MAX_FEED};
 use super::proxy::Proxy;
 use super::trust::SIGNATURE_BYTES;
 use std::io::{Read, Write};
@@ -45,13 +45,13 @@ pub enum FetchError {
 
 /// Where a Release Core's feeds and archives come from.
 pub trait FeedSource: Send + Sync {
-    /// The feed for `target` of `release`, or of the newest release for None, and its
+    /// The feed for `platform` of `release`, or of the newest release for None, and its
     /// signature.
-    fn feed(&self, target: FeedTarget, release: Option<&Version>) -> Result<Signed, FetchError>;
-    /// Writes exactly `size` bytes of the archive of `version` for `target` into `into`.
+    fn feed(&self, platform: Platform, release: Option<&Version>) -> Result<Signed, FetchError>;
+    /// Writes exactly `size` bytes of the archive of `version` for `platform` into `into`.
     fn archive(
         &self,
-        target: FeedTarget,
+        platform: Platform,
         version: &Version,
         size: u64,
         into: &mut dyn Write,
@@ -119,12 +119,12 @@ fn classify(error: &ureq::Error, proxied: bool) -> FetchError {
 }
 
 impl FeedSource for Releases {
-    fn feed(&self, target: FeedTarget, release: Option<&Version>) -> Result<Signed, FetchError> {
+    fn feed(&self, platform: Platform, release: Option<&Version>) -> Result<Signed, FetchError> {
         // One byte over each limit, so the reader refuses an oversized feed or signature as a
         // verification failure instead of a short read.
-        let feed = self.get(&target.feed_url(release), MAX_FEED as u64 + 1)?;
+        let feed = self.get(&feed::feed_url(platform, release), MAX_FEED as u64 + 1)?;
         let signature = self.get(
-            &target.feed_signature_url(release),
+            &feed::feed_signature_url(platform, release),
             SIGNATURE_BYTES as u64 + 1,
         )?;
         Ok(Signed { feed, signature })
@@ -132,14 +132,14 @@ impl FeedSource for Releases {
 
     fn archive(
         &self,
-        target: FeedTarget,
+        platform: Platform,
         version: &Version,
         size: u64,
         into: &mut dyn Write,
     ) -> Result<(), FetchError> {
         let response = self
             .agent
-            .get(&target.archive_url(version))
+            .get(&feed::archive_url(platform, version))
             .config()
             .timeout_global(None)
             .timeout_recv_response(Some(TIMEOUT))
@@ -401,7 +401,7 @@ mod tests {
         let proxy = configured.agent.config().proxy().unwrap();
         assert_eq!((proxy.host(), proxy.port()), ("127.0.0.1", explicit_port));
         assert_eq!(
-            configured.feed(FeedTarget::CORE_LINUX, None),
+            configured.feed(Platform::LinuxX86_64, None),
             Err(FetchError::Proxy)
         );
         assert!(

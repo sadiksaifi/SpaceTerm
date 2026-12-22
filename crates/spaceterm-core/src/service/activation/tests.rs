@@ -90,9 +90,6 @@ type Meddle = Box<dyn FnMut(&Directory) + Send>;
 /// How long this fixture's service manager lets a stopping server finish.
 const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 impl Supervisor for SupervisorFixture {
-    fn startup(&self) -> ServiceStartup {
-        ServiceStartup::AtLogin
-    }
     fn check(&self, runtime: &Path, _: bool) -> Result<(), CoreError> {
         if *self.approved.lock().unwrap() == runtime {
             Ok(())

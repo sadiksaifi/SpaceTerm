@@ -29,9 +29,8 @@ use super::{
     ClearTerminalScreenAndScrollback, CloseTerminalFind, CopySelection, DecreaseTerminalFontSize,
     ExportTerminalDiagnostics, FindNext, FindPrevious, FocusNextTerminalFindControl,
     FocusPreviousTerminalFindControl, IncreaseTerminalFontSize, OpenTerminalFind, PasteClipboard,
-    PasteSelection, ResetTerminalFontSize, ScrollPageDown, ScrollPageUp, ScrollToBottom,
-    ScrollToTop, TERMINAL_FIND_KEY_CONTEXT, TERMINAL_KEY_CONTEXT,
-    TERMINAL_PERMISSION_REQUEST_KEY_CONTEXT,
+    ResetTerminalFontSize, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop,
+    TERMINAL_FIND_KEY_CONTEXT, TERMINAL_KEY_CONTEXT, TERMINAL_PERMISSION_REQUEST_KEY_CONTEXT,
 };
 use super::{DeclinePermissionRequest, SetUpPermissionRequest};
 use crate::appearance::Color;
@@ -572,10 +571,7 @@ pub(crate) struct TerminalPane {
     grid_presentation: TerminalGridPresentation,
     graphics_cache: Entity<TerminalGraphicsCache>,
     selection_pasteboard: SelectionPublication,
-    file_insertion: crate::terminal::native_services::file_insertion::FileInsertionPolicy,
     file_clipboard: Rc<dyn FileClipboard>,
-    primary_selection:
-        Option<Rc<dyn crate::terminal::native_services::clipboard::PrimarySelection>>,
     key_input_adapter: Box<dyn TerminalKeyInputAdapter>,
     ime: TerminalIme,
     preedit_layout: Option<PreeditLayout>,
@@ -609,10 +605,7 @@ pub(crate) struct TerminalPane {
         crate::terminal::PresentationGeneration,
         crate::terminal::HyperlinkTarget,
     )>,
-    file_preview_available: bool,
     file_preview: FilePreviewPresenter<Box<dyn FilePreviewPanel>>,
-    /// Awaits the latest deferred preview request so its failure reaches this Pane.
-    _file_preview_task: Option<Task<()>>,
     context_menu: Option<TerminalContextMenuState>,
     blink_phase_visible: bool,
     blink_generation: u64,
@@ -714,13 +707,11 @@ impl TerminalPane {
             pane.graphics_cache.update(cx, |cache, cx| cache.clear(cx));
         })
         .detach();
-        let screen = ScreenSnapshot::empty_with_appearance(
-            native_service_adapters.file_insertion.paths,
-            &crate::terminal::TerminalAppearanceUpdate::new(
+        let screen =
+            ScreenSnapshot::empty_with_appearance(&crate::terminal::TerminalAppearanceUpdate::new(
                 appearance.generation,
                 Arc::clone(&appearance.terminal),
-            ),
-        );
+            ));
         let accessibility = Arc::new(TerminalAccessibilityModel::from_screen(&screen));
         let accessibility_element = accessibility_adapter_factory.create(
             window,
@@ -891,9 +882,7 @@ impl TerminalPane {
             selection_pasteboard: SelectionPublication::new(
                 native_service_adapters.selection_clipboard,
             ),
-            file_insertion: native_service_adapters.file_insertion,
             file_clipboard: native_service_adapters.file_clipboard,
-            primary_selection: native_service_adapters.primary_selection,
             key_input_adapter,
             ime: TerminalIme::default(),
             preedit_layout: None,
@@ -913,9 +902,7 @@ impl TerminalPane {
             fullscreen_escape: FullscreenEscapeSequence::default(),
             hovered_link: None,
             pressed_link: None,
-            file_preview_available: native_service_adapters.file_preview.is_available(),
             file_preview: FilePreviewPresenter::new(native_service_adapters.file_preview.create()),
-            _file_preview_task: None,
             context_menu: None,
             blink_phase_visible: true,
             blink_generation: 0,
@@ -1834,8 +1821,7 @@ impl TerminalPane {
             self.appearance.generation,
             Arc::clone(&self.appearance.terminal),
         );
-        let mut cleared =
-            (*ScreenSnapshot::empty_with_appearance(self.file_insertion.paths, &update)).clone();
+        let mut cleared = (*ScreenSnapshot::empty_with_appearance(&update)).clone();
         // Keep the accepted generation, so a Screen the server published before this call stays
         // older than every Screen of a later grant.
         if let Some(generation) = self.terminal_session.accepted_screen_generation {
@@ -2895,9 +2881,7 @@ impl TerminalPane {
         } else {
             self.fullscreen_escape.reset();
         }
-        let input = self
-            .key_input_adapter
-            .key_down_with_native(event, window.native_key_event());
+        let input = self.key_input_adapter.key_down(event);
         if self.ime.marked_text().is_some() {
             if !matches!(input, KeyTranslation::Unhandled(_)) {
                 cx.stop_propagation();
@@ -2923,9 +2907,7 @@ impl TerminalPane {
         if !self.synchronize_terminal_input_focus(window, cx) {
             return;
         }
-        let input = self
-            .key_input_adapter
-            .key_up_with_native(event, window.native_key_event());
+        let input = self.key_input_adapter.key_up(event);
         if let KeyTranslation::Encoded(input) = &input
             && !self.delivered_key_presses.release(
                 self.terminal_session.native_service_session_identity,
@@ -2960,10 +2942,7 @@ impl TerminalPane {
         if !self.synchronize_terminal_input_focus(window, cx) {
             return;
         }
-        if let Some(translation) = self
-            .key_input_adapter
-            .modifiers_changed_with_native(event, window.native_key_event())
-        {
+        if let Some(translation) = self.key_input_adapter.modifiers_changed(event) {
             self.send_key_translation(translation, cx);
         }
     }
@@ -3209,23 +3188,8 @@ impl TerminalPane {
             return;
         };
 
-        // Shift overrides application mouse tracking for PRIMARY paste as it does for selection,
-        // so a Selection made with Shift-drag can be pasted the same way.
-        if button == PointerButton::Middle
-            && pointer_uses_text_cursor(
-                self.screen.mouse_tracking,
-                self.pointer_modifiers.shift,
-                self.pointer_selection_policy(),
-            )
-            && self.primary_selection.is_some()
-        {
-            self.paste_primary_selection(cx);
-            cx.stop_propagation();
-            return;
-        }
-
         if button == PointerButton::Left
-            && spaceterm_ui::PointerConventions::get(cx).activates_link(event.modifiers)
+            && event.modifiers.platform
             && let Some(link) = self.link_at(position)
         {
             self.pressed_link = Some((self.screen.generation, link));
@@ -3377,7 +3341,7 @@ impl TerminalPane {
                 &pressed,
                 self.screen.generation,
                 current.as_ref(),
-                spaceterm_ui::PointerConventions::get(cx).activates_link(event.modifiers),
+                event.modifiers.platform,
             ) {
                 cx.open_url(&url);
             }
@@ -3410,11 +3374,6 @@ impl TerminalPane {
             }
         });
         if let Some(copy) = copy {
-            if let Some(primary) = &self.primary_selection
-                && let Ok(Some(copy)) = &copy
-            {
-                primary.publish(copy, cx);
-            }
             self.publish_selection_copy(copy, None, cx);
         }
         cx.stop_propagation();
@@ -3506,10 +3465,7 @@ impl TerminalPane {
         if self.synchronize_terminal_input_focus(window, cx)
             && let Some(session) = self.terminal_session.session.as_ref()
         {
-            let modifiers = crate::keybindings::runtime::KeymapRuntime::profile(cx)
-                .terminal_conventions()
-                .shortcut_modifiers();
-            let result = session.copy_or_forward(input_modifiers(modifiers));
+            let result = session.copy_or_forward(input_modifiers(gpui::Modifiers::command()));
             self.publish_selection_copy(result, None, cx);
         }
     }
@@ -3523,9 +3479,6 @@ impl TerminalPane {
             .map(|session| session.take_prepared_pointer_copy())
         {
             Some(Ok(Some(copy))) => {
-                if let Some(primary) = &self.primary_selection {
-                    primary.publish(&copy, cx);
-                }
                 let recovery = self.deferred_copy_recovery.take();
                 self.publish_selection_copy(Ok(Some(copy)), recovery, cx);
             }
@@ -3576,13 +3529,6 @@ impl TerminalPane {
         }
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     fn ordered_selection_copy(&mut self, cx: &mut Context<Self>) -> Option<SelectionCopy> {
         let session = self.terminal_session.session.as_ref()?;
         self.selection_copy_from_result(session.copy_selection(), cx)
@@ -3617,13 +3563,6 @@ impl TerminalPane {
         }
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_selection(
         &mut self,
         origin: NativeServiceOrigin,
@@ -3642,46 +3581,12 @@ impl TerminalPane {
         }
     }
 
-    fn paste_selection(&mut self, _: &PasteSelection, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus_handle.is_focused(window) && self.synchronize_terminal_input_focus(window, cx)
-        {
-            self.paste_primary_selection(cx);
-        }
-    }
-
-    /// Pastes the PRIMARY selection through the same confirmation and bracketed paste as the
-    /// Clipboard, for both middle-click and Paste Selection.
-    fn paste_primary_selection(&mut self, cx: &mut Context<Self>) {
-        if !self.interactive_input_available() {
-            return;
-        }
-        let Some(primary) = &self.primary_selection else {
-            return;
-        };
-        let read = primary.read(cx);
-        let guard = self.paste_request_guard();
-        self.pending_paste_read = Some(cx.spawn(async move |this, cx| {
-            let Ok(Some(text)) = read.await else {
-                return;
-            };
-            let _ = this.update(cx, |pane, cx| {
-                if pane.paste_request_guard_is_current(guard)
-                    && let Ok(payload) = PastePayload::service_text(text, pane.terminal_input_focus)
-                    && !payload.text().is_empty()
-                {
-                    pane.request_paste_text(payload, cx);
-                }
-            });
-        }));
-    }
-
     fn paste_clipboard(&mut self, _: &PasteClipboard, window: &mut Window, cx: &mut Context<Self>) {
         if !self.interactive_input_available() {
             return;
         }
         let terminal_input_focused = self.synchronize_terminal_input_focus(window, cx);
         let guard = self.paste_request_guard();
-        let policy = self.file_insertion;
         let local = self
             .terminal_session
             .session_factory
@@ -3689,7 +3594,6 @@ impl TerminalPane {
         let files = self.file_clipboard.clone();
         self.pending_paste_read = Some(cx.spawn(async move |this, cx| {
             let Ok(Some(insertion)) = PastePayload::clipboard(
-                policy,
                 || cx.update(|cx| files.read_files(cx)),
                 || {
                     let read = cx.update(|cx| cx.read_from_clipboard_async());
@@ -3710,13 +3614,6 @@ impl TerminalPane {
         }));
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn insert_native_service_text(
         &mut self,
         origin: NativeServiceOrigin,
@@ -3757,7 +3654,6 @@ impl TerminalPane {
             return;
         }
         let insertion = match PastePayload::prepare_dropped_files(
-            self.file_insertion,
             paths,
             self.terminal_session
                 .session_factory
@@ -3802,7 +3698,6 @@ impl TerminalPane {
             .session
             .as_ref()
             .is_some_and(|session| session.selection_copy_ready());
-        actions.file_preview &= self.file_preview_available;
         actions
     }
 
@@ -3851,8 +3746,7 @@ impl TerminalPane {
             false,
             link.as_ref(),
         )
-        .file_preview
-            && self.file_preview_available;
+        .file_preview;
         self.context_menu = Some(TerminalContextMenuState {
             generation: self.screen.generation,
             position,
@@ -3931,7 +3825,7 @@ impl TerminalPane {
             }
             TerminalContextMenuCommand::FilePreview if actions.file_preview => {
                 if let Some(link) = link {
-                    self.preview_context_link(&link, window, cx);
+                    self.preview_context_link(&link, cx);
                 }
             }
             _ => {}
@@ -3941,29 +3835,25 @@ impl TerminalPane {
 
     /// Presents the File Preview of a local file that `spaceterm open --preview` named in this
     /// Pane's Terminal Session, which a worker already revalidated. It touches no file here.
-    /// `false` when the Pane has no local file authority, its desktop has no File Preview, or
-    /// presentation failed at once.
+    /// `false` when the Pane has no local file authority or presentation failed.
     pub(crate) fn preview_prepared_local_file(
         &mut self,
         prepared: crate::terminal::native_services::PreparedFilePreview,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        if !self.file_preview_available
-            || !self.terminal_session.local_file_capabilities.are_enabled()
-        {
+        if !self.terminal_session.local_file_capabilities.are_enabled() {
             return false;
         }
-        let submitted = self
-            .file_preview
-            .preview_prepared_in_window(prepared, window, cx);
-        self.follow_file_preview(submitted, cx)
+        let presented = self.file_preview.preview_prepared(prepared).is_ok();
+        if !presented {
+            self.present_file_preview_failure(cx);
+        }
+        presented
     }
 
     fn preview_context_link(
         &mut self,
         link: &crate::terminal::HyperlinkTarget,
-        window: &Window,
         cx: &mut Context<Self>,
     ) {
         let Some(target) =
@@ -3972,39 +3862,8 @@ impl TerminalPane {
             self.file_preview.dismiss();
             return;
         };
-        let submitted = self.file_preview.preview_in_window(&target, window, cx);
-        self.follow_file_preview(submitted, cx);
-    }
-
-    /// Follows one submitted preview to its deferred failure. Whether the preview was presented
-    /// or handed to a deferred adapter.
-    fn follow_file_preview(
-        &mut self,
-        submitted: Result<
-            Option<crate::terminal::native_services::file_preview::FilePreviewCompletion>,
-            crate::terminal::native_services::file_preview::FilePreviewError,
-        >,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match submitted {
-            Ok(None) => true,
-            Ok(Some(completion)) => {
-                self._file_preview_task = Some(cx.spawn(async move |this, cx| {
-                    let Some(failure) = completion.failure().await else {
-                        return;
-                    };
-                    let _ = this.update(cx, |pane, cx| {
-                        if pane.file_preview.settle(failure).is_some() {
-                            pane.present_file_preview_failure(cx);
-                        }
-                    });
-                }));
-                true
-            }
-            Err(_) => {
-                self.present_file_preview_failure(cx);
-                false
-            }
+        if self.file_preview.preview(&target).is_err() {
+            self.present_file_preview_failure(cx);
         }
     }
 
@@ -4018,13 +3877,6 @@ impl TerminalPane {
             .map(|hovered| &hovered.target)
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_status(
         &mut self,
         workspace_id: WorkspaceId,
@@ -4252,13 +4104,6 @@ impl TerminalPane {
             && self.current_input_generation() == guard.input_generation
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     fn native_service_origin_matches(&self, origin: NativeServiceOrigin) -> bool {
         self.terminal_session.session.is_some()
             && self.terminal_session.native_service_session_identity == origin.session_identity()
@@ -5396,11 +5241,7 @@ impl Render for TerminalPane {
                 active_hovered_link(
                     self.hovered_link.as_ref(),
                     self.screen.generation,
-                    spaceterm_ui::PointerConventions::get(cx).activates_link(gpui::Modifiers {
-                        control: self.pointer_modifiers.control,
-                        platform: self.pointer_modifiers.platform,
-                        ..Default::default()
-                    }),
+                    self.pointer_modifiers.platform,
                 )
                 .cloned()
             })
@@ -5698,7 +5539,6 @@ impl Render for TerminalPane {
             })
             .when(self.interactive_input_available(), |root| {
                 root.on_action(cx.listener(Self::paste_clipboard))
-                    .on_action(cx.listener(Self::paste_selection))
                     .on_action(cx.listener(Self::edit_paste))
             })
             .on_action(cx.listener(Self::show_character_palette))
@@ -5729,7 +5569,7 @@ impl Render for TerminalPane {
                     .bottom_0()
                     .child(context_menu),
             )
-            .child(self.accessibility_element.decorate_text(terminal_text))
+            .child(terminal_text)
             .child(scrollbar)
             .when_some(find_bar, |root, find_bar| root.child(find_bar))
             // A Terminal Failure or a paste confirmation speaks for the Pane first. An exited Pane

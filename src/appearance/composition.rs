@@ -12,11 +12,9 @@ pub(crate) enum WindowBackgroundAppearance {
     Blurred,
 }
 
-/// Independent facts that constrain native-window and in-window composition.
+/// Accessibility facts that constrain native-window and in-window composition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompositionCapabilities {
-    pub(crate) native_window_opacity: bool,
-    pub(crate) native_window_blur: bool,
     pub(crate) require_opaque_surfaces: bool,
     pub(crate) increase_contrast: bool,
     pub(crate) show_borders: bool,
@@ -25,10 +23,8 @@ pub(crate) struct CompositionCapabilities {
 }
 
 impl CompositionCapabilities {
-    pub(crate) const fn new(native_window_opacity: bool, allows_reduced_opacity: bool) -> Self {
+    pub(crate) const fn new(allows_reduced_opacity: bool) -> Self {
         Self {
-            native_window_opacity,
-            native_window_blur: native_window_opacity,
             require_opaque_surfaces: !allows_reduced_opacity,
             increase_contrast: false,
             show_borders: false,
@@ -40,67 +36,11 @@ impl CompositionCapabilities {
     const fn allows_reduced_opacity(self) -> bool {
         !self.require_opaque_surfaces
     }
-
-    /// The missing desktop capability that keeps Opacity and Blur from changing the window.
-    /// Without desktop blur the window stays opaque because an application cannot blur the
-    /// desktop behind its own window.
-    pub(crate) const fn unavailable_window_effect(self) -> Option<UnavailableWindowEffect> {
-        if !self.native_window_opacity {
-            Some(UnavailableWindowEffect::Opacity)
-        } else if !self.native_window_blur {
-            Some(UnavailableWindowEffect::Blur)
-        } else {
-            None
-        }
-    }
-
-    /// The Opacity and Blur that take effect on this desktop. Both take their defaults while
-    /// a window effect is unavailable; the retained choices are untouched.
-    pub(crate) fn window_background(
-        self,
-        preferences: &super::preferences::WindowPreferences,
-    ) -> WindowBackgroundChoices {
-        let unavailable = self.unavailable_window_effect();
-        let defaults = super::preferences::WindowPreferences::default();
-        let source = if unavailable.is_some() {
-            &defaults
-        } else {
-            preferences
-        };
-        WindowBackgroundChoices {
-            opacity: source.opacity,
-            blur: source.blur,
-            unavailable,
-        }
-    }
-}
-
-/// A desktop capability whose absence keeps the window opaque.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum UnavailableWindowEffect {
-    Opacity,
-    Blur,
-}
-
-/// Opacity and Blur as they take effect on one desktop.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(crate) struct WindowBackgroundChoices {
-    pub(crate) opacity: f32,
-    pub(crate) blur: bool,
-    /// Why the retained choices cannot take effect, in which case these are the defaults.
-    pub(crate) unavailable: Option<UnavailableWindowEffect>,
-}
-
-impl WindowBackgroundChoices {
-    /// Whether the retained choices take effect and may be changed.
-    pub(crate) const fn adjustable(self) -> bool {
-        self.unavailable.is_none()
-    }
 }
 
 impl Default for CompositionCapabilities {
     fn default() -> Self {
-        Self::new(false, true)
+        Self::new(true)
     }
 }
 
@@ -452,7 +392,7 @@ pub(crate) struct ResolvedWindowComposition {
     pub(crate) effective: WindowBackgroundAppearance,
     /// Materials resting on the native window sheet.
     pub(crate) materials: SurfaceMaterials,
-    /// In-window floating materials, independent of native-window capability.
+    /// In-window floating materials.
     pub(crate) floating_materials: SurfaceMaterials,
     /// Whether floating shells filter already-painted GPUI content.
     pub(crate) floating_blur: bool,
@@ -464,13 +404,12 @@ impl ResolvedWindowComposition {
         capabilities: CompositionCapabilities,
         tone: ChromeTone,
     ) -> Self {
-        let choices = capabilities.window_background(preferences);
-        let requested = if choices.blur {
+        let requested = if preferences.blur {
             WindowBackgroundAppearance::Blurred
         } else {
             WindowBackgroundAppearance::Transparent
         };
-        let requested_materials = SurfaceMaterials::derive(choices.opacity, tone);
+        let requested_materials = SurfaceMaterials::derive(preferences.opacity, tone);
         let allows_reduced_opacity = capabilities.allows_reduced_opacity();
         let floating_materials = if allows_reduced_opacity {
             requested_materials
@@ -479,8 +418,7 @@ impl ResolvedWindowComposition {
         };
         // A window with no glass keeps its opaque backing, whatever backdrop was asked for: an
         // effect behind a fully painted window costs a backdrop for nothing.
-        let native_enabled =
-            choices.adjustable() && allows_reduced_opacity && !requested_materials.is_opaque();
+        let native_enabled = allows_reduced_opacity && !requested_materials.is_opaque();
         Self {
             capabilities,
             requested,
@@ -495,7 +433,7 @@ impl ResolvedWindowComposition {
                 SurfaceMaterials::OPAQUE
             },
             floating_materials,
-            floating_blur: choices.blur && !floating_materials.is_opaque(),
+            floating_blur: preferences.blur && !floating_materials.is_opaque(),
         }
     }
 }
@@ -687,106 +625,22 @@ mod tests {
     use super::*;
     use crate::appearance::{ChromeColors, Color};
 
-    /// Without desktop opacity control or blur, both choices take their defaults everywhere.
     #[test]
-    fn unavailable_window_effects_resolve_every_material_from_the_defaults() {
-        use WindowBackgroundAppearance::{Blurred, Opaque, Transparent};
-        let defaults = crate::appearance::preferences::WindowPreferences::default();
-        for (native_opacity, blur, unavailable) in [
-            (false, false, Some(UnavailableWindowEffect::Opacity)),
-            (false, true, Some(UnavailableWindowEffect::Opacity)),
-            (true, false, Some(UnavailableWindowEffect::Blur)),
-            (true, true, None),
-        ] {
-            let capabilities = CompositionCapabilities {
-                native_window_opacity: native_opacity,
-                native_window_blur: blur,
-                ..CompositionCapabilities::new(native_opacity, true)
-            };
-            for (retained_opacity, retained_blur) in
-                [(0.2, false), (0.2, true), (1.0, false), (1.0, true)]
-            {
-                let preferences = crate::appearance::preferences::WindowPreferences {
-                    opacity: retained_opacity,
-                    blur: retained_blur,
-                    ..Default::default()
-                };
-                let choices = capabilities.window_background(&preferences);
-                let resolved = ResolvedWindowComposition::resolve(
-                    &preferences,
-                    capabilities,
-                    ChromeTone::Dark,
-                );
-                let case = format!(
-                    "native_opacity={native_opacity} blur={blur} \
-                     retained=({retained_opacity}, {retained_blur})"
-                );
-                assert_eq!(choices.unavailable, unavailable, "{case}");
-                assert_eq!(choices.adjustable(), unavailable.is_none(), "{case}");
-                let (shown_opacity, shown_blur) = if unavailable.is_some() {
-                    (defaults.opacity, defaults.blur)
-                } else {
-                    (retained_opacity, retained_blur)
-                };
-                assert_eq!(
-                    (choices.opacity, choices.blur),
-                    (shown_opacity, shown_blur),
-                    "{case}"
-                );
-                let shown_materials = SurfaceMaterials::derive(shown_opacity, ChromeTone::Dark);
-                let window = match (unavailable, shown_materials.is_opaque(), shown_blur) {
-                    (None, false, true) => Blurred,
-                    (None, false, false) => Transparent,
-                    _ => Opaque,
-                };
-                assert_eq!(
-                    resolved.requested,
-                    if shown_blur { Blurred } else { Transparent },
-                    "{case}"
-                );
-                assert_eq!(resolved.effective, window, "{case}");
-                assert_eq!(
-                    resolved.materials,
-                    if window == Opaque {
-                        SurfaceMaterials::OPAQUE
-                    } else {
-                        shown_materials
-                    },
-                    "{case}"
-                );
-                assert_eq!(resolved.floating_materials, shown_materials, "{case}");
-                assert_eq!(
-                    resolved.floating_blur,
-                    shown_blur && !shown_materials.is_opaque(),
-                    "{case}"
-                );
-                assert_eq!(resolved.capabilities, capabilities, "{case}");
-            }
-        }
-    }
-
-    /// Requiring opaque surfaces keeps every material opaque, whether or not the desktop could
-    /// present the window effects.
-    #[test]
-    fn requiring_opaque_surfaces_keeps_every_material_opaque_with_or_without_window_effects() {
+    fn requiring_opaque_surfaces_keeps_every_material_opaque() {
         let preferences = crate::appearance::preferences::WindowPreferences {
             opacity: 0.2,
             blur: true,
             ..Default::default()
         };
-        for (native_opacity, blur) in [(false, false), (true, false), (true, true)] {
-            let capabilities = CompositionCapabilities {
-                native_window_blur: blur,
-                require_opaque_surfaces: true,
-                ..CompositionCapabilities::new(native_opacity, true)
-            };
-            let resolved =
-                ResolvedWindowComposition::resolve(&preferences, capabilities, ChromeTone::Dark);
-            assert_eq!(resolved.effective, WindowBackgroundAppearance::Opaque);
-            assert!(resolved.materials.is_opaque());
-            assert!(resolved.floating_materials.is_opaque());
-            assert!(!resolved.floating_blur);
-        }
+        let resolved = ResolvedWindowComposition::resolve(
+            &preferences,
+            CompositionCapabilities::new(false),
+            ChromeTone::Dark,
+        );
+        assert_eq!(resolved.effective, WindowBackgroundAppearance::Opaque);
+        assert!(resolved.materials.is_opaque());
+        assert!(resolved.floating_materials.is_opaque());
+        assert!(!resolved.floating_blur);
     }
 
     #[test]
@@ -794,13 +648,13 @@ mod tests {
         let preferences = crate::appearance::preferences::WindowPreferences::default();
         let capabilities = CompositionCapabilities {
             increase_contrast: true,
-            ..CompositionCapabilities::new(true, true)
+            ..CompositionCapabilities::new(true)
         };
         let increased =
             ResolvedWindowComposition::resolve(&preferences, capabilities, ChromeTone::Dark);
         let ordinary = ResolvedWindowComposition::resolve(
             &preferences,
-            CompositionCapabilities::new(true, true),
+            CompositionCapabilities::new(true),
             ChromeTone::Dark,
         );
         assert_eq!(increased.effective, ordinary.effective);
@@ -827,12 +681,10 @@ mod tests {
         let preferences = crate::appearance::preferences::WindowPreferences::default();
         let baseline = ResolvedWindowComposition::resolve(
             &preferences,
-            CompositionCapabilities::new(true, true),
+            CompositionCapabilities::new(true),
             ChromeTone::Dark,
         );
         let capabilities = CompositionCapabilities {
-            native_window_opacity: true,
-            native_window_blur: true,
             require_opaque_surfaces: false,
             increase_contrast: false,
             show_borders: true,

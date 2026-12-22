@@ -1,18 +1,15 @@
 use super::*;
 use crate::protocol::version::ProtocolVersion;
+use crate::service::Supervisor;
 use crate::service::runtime::test_support::{
     no_floor, with_artifact, with_build, with_fixture_trust, with_floor,
 };
 use crate::service::tests::Fixture;
-use crate::service::{ServiceStartup, Supervisor};
 use std::path::PathBuf;
 
 /// A service manager no update step may reach: install and facts never touch the service.
 struct Untouched;
 impl Supervisor for Untouched {
-    fn startup(&self) -> ServiceStartup {
-        ServiceStartup::AtLogin
-    }
     fn check(&self, _: &Path, _: bool) -> Result<(), CoreError> {
         panic!("an install never reaches the service manager")
     }
@@ -1258,7 +1255,7 @@ fn stopping_the_engine_ends_every_wait_for_facts() {
 /// own install, and never takes or ends another install's.
 mod feed_checks {
     use super::*;
-    use crate::update::feed::{Feed, FeedArchive, FeedTarget, SystemVersion};
+    use crate::update::feed::{Feed, FeedArchive, SystemVersion, archive_name};
     use crate::update::fetch::{FeedSource, FetchError, Signed};
     use crate::update::sources::{FeedCheck, Outcome, SourceError};
     use crate::update::trust::testing::{TestKey, trust};
@@ -1270,12 +1267,12 @@ mod feed_checks {
     }
 
     impl FeedSource for Host {
-        fn feed(&self, _: FeedTarget, _: Option<&Version>) -> Result<Signed, FetchError> {
+        fn feed(&self, _: Platform, _: Option<&Version>) -> Result<Signed, FetchError> {
             self.feed.clone().ok_or(FetchError::Network)
         }
         fn archive(
             &self,
-            _: FeedTarget,
+            _: Platform,
             _: &Version,
             size: u64,
             into: &mut dyn std::io::Write,
@@ -1290,16 +1287,16 @@ mod feed_checks {
         let key = TestKey::generate();
         let (archive, signature, _) = archive(machine, text, Protocols::CURRENT);
         let bytes = std::fs::read(archive).unwrap();
-        let target = FeedTarget::core(crate::update::system::PLATFORM);
+        let platform = crate::update::system::PLATFORM;
         let feed = Feed {
-            target,
+            platform,
             version: version(text),
             floor: Floor::parse("0.0.0").unwrap(),
             published_at: now() - 60,
             protocols: Protocols::CURRENT,
             minimum_system: SystemVersion { major: 0, minor: 0 },
             archive: FeedArchive {
-                name: target.archive(&version(text)),
+                name: archive_name(platform, &version(text)),
                 size: bytes.len() as u64,
                 sha256: ring::digest::digest(&ring::digest::SHA256, &bytes)
                     .as_ref()

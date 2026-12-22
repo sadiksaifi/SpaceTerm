@@ -1,7 +1,3 @@
-#[cfg(all(test, target_os = "linux", feature = "native-tests"))]
-#[path = "../platform/linux_adapter_tests/repository_caption.rs"]
-mod linux_adapter_tests;
-
 use super::chrome_geometry::concentric_outset;
 use super::chrome_icons::{IconRole, InteractiveIconRole};
 use super::chrome_typography::{ChromeTextStyleExt as _, ChromeTypography, TextRole};
@@ -988,13 +984,6 @@ impl TabView {
         terminal.update(cx, |terminal, cx| terminal.focus(window, cx));
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_status(
         &mut self,
         workspace_id: WorkspaceId,
@@ -1020,13 +1009,6 @@ impl TabView {
         })
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop Services Adapter queries Services state"
-        )
-    )]
     pub(crate) fn native_service_target(
         &self,
         origin: NativeServiceOrigin,
@@ -3261,7 +3243,6 @@ impl TabView {
         &mut self,
         core: spaceterm_core::hierarchy::Id,
         prepared: crate::terminal::native_services::PreparedFilePreview,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         let Some(terminal) = self
@@ -3273,7 +3254,7 @@ impl TabView {
             return false;
         };
         terminal.update(cx, |terminal, cx| {
-            terminal.preview_prepared_local_file(prepared, window, cx)
+            terminal.preview_prepared_local_file(prepared, cx)
         })
     }
 
@@ -5910,7 +5891,7 @@ mod tests {
                 crate::appearance::AppearanceGeneration::INITIAL,
                 &preferences,
                 crate::appearance::SystemAppearance::available(appearance)
-                    .with_composition(crate::appearance::CompositionCapabilities::new(true, true)),
+                    .with_composition(crate::appearance::CompositionCapabilities::new(true)),
                 &crate::appearance::AvailableFonts::default(),
             )
             .expect("built-in appearance should resolve");
@@ -7550,7 +7531,7 @@ mod tests {
         );
         let construction = PaneConstruction::new(
             Rc::new(crate::terminal::GpuiTerminalKeyInputAdapterFactory::default()),
-            Rc::new(crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory),
+            Rc::new(crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory),
             crate::terminal::native_services::testing::adapters(),
             crate::ui::pane_lifecycle::PaneLifecycleDependencies::testing(),
         );
@@ -7920,7 +7901,6 @@ mod tests {
         for (context, location, host) in [
             (
                 crate::terminal::metadata::TerminalMetadataContext::local(
-                    crate::local_path::LocalPathSemantics::Posix,
                     "/Users/tester",
                     crate::terminal::metadata::LocalMachine::new(
                         Some("tester"),
@@ -8017,7 +7997,6 @@ mod tests {
             ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
         let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
         metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/Users/tester",
             crate::terminal::metadata::LocalMachine::new(
                 Some("tester"),
@@ -8061,7 +8040,6 @@ mod tests {
             ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
         let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
         metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/Users/tester",
             crate::terminal::metadata::LocalMachine::new(
                 Some("tester"),
@@ -8107,7 +8085,6 @@ mod tests {
             ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
         let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
         metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/Users/tester",
             crate::terminal::metadata::LocalMachine::new(
                 Some("tester"),
@@ -8596,7 +8573,6 @@ mod tests {
             ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
         let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
         metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/home/tester",
             crate::terminal::metadata::LocalMachine::new(
                 Some("tester"),

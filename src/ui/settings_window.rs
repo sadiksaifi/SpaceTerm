@@ -66,9 +66,7 @@ use spaceterm_ui::{
 use crate::appearance::{
     Appearance, AppearanceGeneration, AppearanceMode, AvailableFonts, ChromeDensity, Color,
     FontClass, ResetTarget, SystemAppearance, TerminalFontFamily, ThemeCatalog, ThemeId,
-    UnavailableWindowEffect, WindowBackgroundChoices,
 };
-use crate::desktop_profile::HostFeature;
 use crate::platform::capture_access::{CaptureAccess, CaptureDevice};
 use crate::platform::permission_access::{PermissionAccess, SystemPermission};
 use crate::platform::window_movement::{OperatingSystemWindowDragPlatform, WindowMovementFactory};
@@ -96,8 +94,6 @@ pub(crate) use command_line_tool::configure_command_line_tool;
 use editor::{SaveStatus, SettingsEditor};
 use keybindings::ShortcutRows;
 pub(crate) use machine_selection::configure_core_context;
-/// The server control window shares the service row's progress and authorization wording.
-pub(crate) use machines::{AuthorizationPrompt, AuthorizedRequest};
 use permission_access::{PermissionAccessChanges, PermissionAccessRows};
 use theme_gallery::ThemeGallery;
 use theme_store::ThemeStore;
@@ -126,16 +122,45 @@ struct OpenSettingsWindow(WindowHandle<SettingsWindow>);
 impl Global for OpenSettingsWindow {}
 
 /// The system permissions the Privacy section reads and recovers.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct PermissionCapabilities {
     /// The microphone and camera, which programs in a Terminal Session use.
-    pub(crate) capture: Option<Rc<dyn CaptureAccess>>,
-    pub(crate) system_permissions: Option<Rc<dyn PermissionAccess>>,
+    pub(crate) capture: Rc<dyn CaptureAccess>,
+    pub(crate) system_permissions: Rc<dyn PermissionAccess>,
     /// The desktop's own notification authorization, which no Terminal Session inherits.
-    pub(crate) notifications:
-        Option<Rc<dyn crate::platform::notification_access::NotificationAccess>>,
+    pub(crate) notifications: Rc<dyn crate::platform::notification_access::NotificationAccess>,
     /// The application's Permission Setup, shared with every Pane.
-    pub(crate) permission_setup: Option<Entity<super::permission_setup::PermissionSetup>>,
+    pub(crate) permission_setup: Entity<super::permission_setup::PermissionSetup>,
+}
+
+#[cfg(test)]
+impl PermissionCapabilities {
+    /// Every permission held, with nothing left to reset or set up.
+    pub(crate) fn granted(cx: &mut App) -> Self {
+        use crate::platform::{
+            capture_access::{CaptureAuthorization, testing::ScriptedCaptureAccess},
+            notification_access::{NotificationAccessState, testing::ScriptedNotificationAccess},
+            permission_access::{PermissionAuthorization, testing::ScriptedPermissionAccess},
+            setup_guide_host::testing::ScriptedSetupGuideHost,
+        };
+        let capture = ScriptedCaptureAccess::new(Ok(CaptureAuthorization::Authorized));
+        capture.resettable.set(false);
+        let permissions = ScriptedPermissionAccess::new(
+            Ok(PermissionAuthorization::Granted),
+            Ok(PermissionAuthorization::Granted),
+        );
+        permissions.resettable.set(false);
+        Self {
+            capture,
+            system_permissions: permissions.clone(),
+            notifications: ScriptedNotificationAccess::new(Ok(NotificationAccessState::Allowed)),
+            permission_setup: super::permission_setup::PermissionSetup::create(
+                permissions,
+                ScriptedSetupGuideHost::new(),
+                cx,
+            ),
+        }
+    }
 }
 
 /// Host-owned capabilities needed by the Settings window's app-drawn titlebar and Privacy section.
@@ -200,18 +225,7 @@ fn window_options(cx: &gpui::App) -> gpui::WindowOptions {
 
 /// Opens Settings, or activates it when it is already open, showing `section` when one is given.
 pub(crate) fn open_or_activate(section: Option<SettingsSectionId>, cx: &mut App) {
-    open_or_activate_with(section, None, cx);
-}
-
-/// Opens or activates Settings as [`open_or_activate`] does, with the activation `token` of the
-/// click outside SpaceTerm that asked for it, such as a status-area menu item. Wayland brings a
-/// window forward only with one.
-pub(crate) fn open_or_activate_with(
-    section: Option<SettingsSectionId>,
-    token: Option<String>,
-    cx: &mut App,
-) {
-    show(section, token, |_, _, _| {}, cx);
+    show(section, |_, _, _| {}, cx);
 }
 
 /// Opens or activates Settings on `section`, when one is given, then runs `then` on it. An open
@@ -219,7 +233,6 @@ pub(crate) fn open_or_activate_with(
 /// from inside a window. A window still opening runs it once it opens.
 fn show(
     section: Option<SettingsSectionId>,
-    token: Option<String>,
     then: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
     cx: &mut App,
 ) {
@@ -230,13 +243,13 @@ fn show(
         return;
     }
     if let Some(existing) = open_settings_window(cx) {
-        cx.defer(move |cx| activate(existing, section, token, then, cx));
+        cx.defer(move |cx| activate(existing, section, then, cx));
         return;
     }
     if window_opening::is_opening::<SettingsWindow>(cx) {
         window_opening::after_opening(cx, move |settings, cx| {
             if let Ok(settings) = settings {
-                activate(settings, section, token, then, cx);
+                activate(settings, section, then, cx);
             }
         });
         return;
@@ -288,10 +301,6 @@ fn show(
         move |opened, cx| match opened {
             Ok(handle) => {
                 cx.set_global(OpenSettingsWindow(handle));
-                if let Some(token) = token {
-                    let _ =
-                        handle.update(cx, |_, window, _| window.activate_window_with_token(&token));
-                }
                 cx.activate(true);
                 let _ = handle.update(cx, |settings, window, cx| then(settings, window, cx));
             }
@@ -304,7 +313,6 @@ fn show(
 fn activate(
     settings: WindowHandle<SettingsWindow>,
     section: Option<SettingsSectionId>,
-    token: Option<String>,
     then: impl FnOnce(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>),
     cx: &mut App,
 ) {
@@ -312,10 +320,7 @@ fn activate(
         if let Some(section) = section {
             settings.select_section(section, cx);
         }
-        match &token {
-            Some(token) => window.activate_window_with_token(token),
-            None => window.activate_window(),
-        }
+        window.activate_window();
         then(settings, window, cx);
     });
 }
@@ -349,7 +354,6 @@ pub(crate) fn open_machine_settings(target: crate::ui::MachineTarget, cx: &mut A
     };
     show(
         Some(SettingsSectionId::Machines),
-        None,
         move |settings, _, cx| settings.select_machine(choice, cx),
         cx,
     );
@@ -366,7 +370,6 @@ pub(crate) fn open_add_machine(invitation: Option<String>, host: Option<String>,
     };
     show(
         Some(SettingsSectionId::Machines),
-        None,
         move |settings, window, cx| settings.begin_add_machine(request, window, cx),
         cx,
     );
@@ -525,14 +528,6 @@ pub(crate) struct SettingsWindow {
     >,
     /// Each paired server's Status, Stop, Restart and Update work, and its last outcome.
     remote_admin: remote_admin::RemoteAdministration,
-    /// How Servers names the server for this account on this computer.
-    this_computer: &'static str,
-    /// This computer inside a sentence, such as "this computer".
-    this_computer_phrase: &'static str,
-    /// The Uninstall SpaceTerm row's description, in this desktop's wording.
-    uninstall_description: &'static str,
-    /// How the person removes SpaceTerm when Uninstall couldn't, in this desktop's wording.
-    uninstall_app_remedy: &'static str,
 }
 
 impl SidebarOwner for SettingsWindow {
@@ -582,24 +577,6 @@ pub(super) fn no_results(query: &str, cx: &App) -> spaceterm_ui::EmptyState {
 
 /// What every search that finds nothing suggests.
 pub(super) const SEARCH_DETAIL: &str = "Check the spelling or try a different term.";
-
-fn section_feature(section: SettingsSectionId) -> Option<HostFeature> {
-    (section == SettingsSectionId::Updates).then_some(HostFeature::Updates)
-}
-
-/// The host feature one row presents, if any.
-fn row_feature(row: SettingsRowId) -> Option<HostFeature> {
-    if let Some(feature) = section_feature(row.descriptor().section) {
-        Some(feature)
-    } else if matches!(
-        row,
-        SettingsRowId::MicrophoneAccess | SettingsRowId::CameraAccess
-    ) {
-        Some(HostFeature::CaptureAccess)
-    } else {
-        permission_access::row_permission(row).map(|_| HostFeature::SystemPermissions)
-    }
-}
 
 /// How one row returns to its default.
 #[derive(Clone, Debug)]
@@ -789,43 +766,29 @@ impl SettingsWindow {
         let settings_file = advanced::SettingsFileView::new(window, cx);
         let machine_location = machine_location::MachineLocation::new(window, cx);
         let permission_changes =
-            PermissionAccessChanges::observe(permissions.system_permissions.as_ref(), cx);
+            PermissionAccessChanges::observe(&permissions.system_permissions, cx);
         // A Permission Setup reports its progress and the grant it finds while this window waits
         // in the background.
-        let permission_setup = permissions.permission_setup.clone();
-        if let Some(setup) = &permission_setup {
-            cx.observe(setup, |settings, _, cx| {
-                settings.permission_access.synchronize_setup(cx);
-                cx.notify();
-            })
-            .detach();
-        }
+        cx.observe(&permissions.permission_setup, |settings, _, cx| {
+            settings.permission_access.synchronize_setup(cx);
+            cx.notify();
+        })
+        .detach();
         let direct_routes = crate::ui::direct_machines::installed(cx)
             .map(|connections| direct_routes::DirectRouteRows::new(connections, cx));
-        let presentation = crate::desktop_profile::DesktopPresentation::get(cx);
-        let wording = presentation.wording();
-        let this_computer = wording.this_computer;
-        let this_computer_phrase = wording.this_computer_phrase;
-        let uninstall_description = wording.uninstall_description;
-        let uninstall_app_remedy = wording.uninstall_app_remedy;
         let available_sections = SettingsSectionId::ALL
             .into_iter()
             .filter(|section| {
-                section_feature(*section).is_none_or(|feature| presentation.has_feature(feature))
-                    && (*section != SettingsSectionId::Machines
-                        || local_core.is_some()
-                        || direct_routes.is_some())
+                *section != SettingsSectionId::Machines
+                    || local_core.is_some()
+                    || direct_routes.is_some()
             })
             .collect();
-        // Only a desktop whose Workspace windows can present a Background Image keeps its copies.
-        let presents_background_image = super::background_image_runtime::store(cx).is_some();
         let omitted_rows = catalog::rows()
             .map(|row| row.id)
             .filter(|row| {
-                row_feature(*row).is_some_and(|feature| !presentation.has_feature(feature))
-                    || (*row == SettingsRowId::BackgroundImage && !presents_background_image)
-                    // Only this computer's service starts a server on its own.
-                    || (*row == SettingsRowId::CoreAutoStart
+                // Only this computer's service starts a server on its own.
+                (*row == SettingsRowId::CoreAutoStart
                         && local_core
                             .as_ref()
                             .is_none_or(|offered| offered.service.is_none()))
@@ -882,7 +845,7 @@ impl SettingsWindow {
             ),
             permission_access: PermissionAccessRows::new(
                 permissions.system_permissions,
-                permission_setup,
+                permissions.permission_setup,
                 cx,
             ),
             _permission_changes: permission_changes,
@@ -929,10 +892,6 @@ impl SettingsWindow {
             operation_progress: machine_card::DelayedProgress::default(),
             retained_status: std::collections::BTreeMap::new(),
             remote_admin: remote_admin::RemoteAdministration::default(),
-            this_computer,
-            this_computer_phrase,
-            uninstall_description,
-            uninstall_app_remedy,
         };
         // Servers and Git present the retained selection, which loads after the window opens.
         cx.observe_global::<machine_selection::MachineSelection>(|settings, cx| {
@@ -1169,12 +1128,6 @@ impl SettingsWindow {
         if let Some(differs) = self.tab_preference_differs(row) {
             return differs.then_some(RowReset::Tabs);
         }
-        if matches!(row, SettingsRowId::Opacity | SettingsRowId::Blur)
-            && !self.window_background(cx).adjustable()
-        {
-            // The row already shows its default and cannot change, so there is nothing to offer.
-            return None;
-        }
         let target = row.reset_target(self.fixed_appearance())?;
         // Only preferences are copied, because cloning the document every frame would copy the
         // installed theme catalog.
@@ -1343,7 +1296,7 @@ impl SettingsWindow {
             );
         // A failure the person can no longer see goes back to the Workspace Window.
         self.machine_location.release_unless_rendered();
-        ModalLayer::new(super::window_shell::render(content, window, cx)).into_any_element()
+        ModalLayer::new(content).into_any_element()
     }
 }
 
@@ -1352,7 +1305,6 @@ impl SettingsWindow {
     fn render_detail_heading(
         &mut self,
         settings: &SettingsAppearance,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let section = self.active_section;
@@ -1361,17 +1313,7 @@ impl SettingsWindow {
             section,
             SettingsSectionId::Machines | SettingsSectionId::Git
         )
-        .then(|| {
-            let flush = DetailHeading::toolbar_on_gutter(window, cx);
-            self.render_machine_picker(&settings.chrome, flush, cx)
-        });
-        let close_owner = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let handle = window.window_handle();
-            let _ = close_owner.update(cx, |settings, cx| {
-                settings.request_close(CloseIntent::Window(handle), cx)
-            });
-        });
+        .then(|| self.render_machine_picker(&settings.chrome, cx));
         // Content scrolls under a pinned group, not under the heading, so the heading draws no
         // divider then.
         let scrolled = !self.pins_a_group(section)
@@ -1382,36 +1324,22 @@ impl SettingsWindow {
             section_heading(
                 section.selector(),
                 section.title(),
-                self.section_description(section, cx),
+                self.section_description(section),
                 &settings.chrome,
             ),
             &self.window_movement,
-            close,
         )
         .scrolled(scrolled);
         match picker {
             Some(toolbar) => heading.toolbar(toolbar),
             None => heading,
         }
-        .render(settings, window, cx)
+        .render(settings)
     }
 
-    /// The heading band without a section: window movement and Window Controls only.
-    fn render_bare_detail_heading(
-        &mut self,
-        settings: &SettingsAppearance,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let close_owner = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let handle = window.window_handle();
-            let _ = close_owner.update(cx, |settings, cx| {
-                settings.request_close(CloseIntent::Window(handle), cx)
-            });
-        });
-        DetailHeading::new("settings", div(), &self.window_movement, close)
-            .render(settings, window, cx)
+    /// The heading band without a section: window movement only.
+    fn render_bare_detail_heading(&self, settings: &SettingsAppearance) -> AnyElement {
+        DetailHeading::new("settings", div(), &self.window_movement).render(settings)
     }
 
     fn render_sidebar(
@@ -1444,15 +1372,7 @@ impl SettingsWindow {
             })
             .collect();
         let movement = self.window_movement.clone();
-        let closing = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let handle = window.window_handle();
-            let _ = closing.update(cx, |settings, cx| {
-                settings.request_close(CloseIntent::Window(handle), cx)
-            });
-        });
         Sidebar::new("settings", entries, &movement)
-            .window_controls(close)
             .header(
                 SearchField::new("settings-search-frame", self.search.clone())
                     .debug_selectors("settings-search-frame", "settings-search-clear"),
@@ -1488,14 +1408,11 @@ impl SettingsWindow {
         };
         let empty = self.rows_for(self.active_section).is_empty();
         // A search that matches nothing names no section: its result is the canvas's only
-        // content, under a heading band that keeps only window movement and Window Controls.
+        // content, under a heading band that keeps only window movement.
         let (heading, bare_heading) = if empty {
-            (
-                None,
-                Some(self.render_bare_detail_heading(settings, window, cx)),
-            )
+            (None, Some(self.render_bare_detail_heading(settings)))
         } else {
-            (Some(self.render_detail_heading(settings, window, cx)), None)
+            (Some(self.render_detail_heading(settings, cx)), None)
         };
         let revealing = cx.weak_entity();
         div()
@@ -2094,24 +2011,12 @@ impl SettingsWindow {
         .into_any_element()
     }
 
-    /// Opacity and Blur as the window presents them on this desktop. Where a window effect is
-    /// unavailable, both rows show the rendering defaults and the retained choices wait in the
-    /// document.
-    fn window_background(&self, cx: &App) -> WindowBackgroundChoices {
-        super::appearance_runtime::current(cx)
-            .chrome
-            .composition
-            .capabilities
-            .window_background(&self.editor.document().appearance.window)
-    }
-
     fn render_opacity(
         &mut self,
         appearance: &ChromeAppearance,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let background = self.window_background(cx);
-        let value = background.opacity;
+        let value = self.editor.document().appearance.window.opacity;
         let owner = cx.weak_entity();
         Stepper::new(
             "settings-opacity",
@@ -2119,7 +2024,7 @@ impl SettingsWindow {
             format!("{value:.2}"),
         )
         .bounds(value > 0.0, value < 1.0)
-        .enabled(self.editor.editable() && background.adjustable())
+        .enabled(self.editor.editable())
         .on_step(move |delta, _, cx| {
             let _ = owner.update(cx, |settings, cx| {
                 settings.edit(
@@ -2136,12 +2041,12 @@ impl SettingsWindow {
     }
 
     fn render_blur(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        let background = self.window_background(cx);
+        let blur = self.editor.document().appearance.window.blur;
         let owner = cx.weak_entity();
-        Switch::new("settings-blur", "Blur background", background.blur)
+        Switch::new("settings-blur", "Blur background", blur)
             .size(ToggleSize::Regular)
             .label_hidden(true)
-            .disabled(!self.editor.editable() || !background.adjustable())
+            .disabled(!self.editor.editable())
             .debug_selector("settings-blur")
             .on_change(move |change, _, cx| {
                 let blur = change.requested();
@@ -2720,7 +2625,7 @@ impl SettingsWindow {
             // footnote.
             SettingsRowId::CoreStatus => (self.core_subtitle(cx), None),
             SettingsRowId::CoreAutoStart => (
-                self.auto_start_description(),
+                SharedString::new_static("Start at login."),
                 error(self.auto_start_error()),
             ),
             SettingsRowId::EndAllSessions => (
@@ -2752,48 +2657,19 @@ impl SettingsWindow {
         match row {
             SettingsRowId::AppearanceMode => Some("Auto matches the system appearance."),
             SettingsRowId::Opacity | SettingsRowId::Blur => {
-                let background = self.window_background(cx);
-                let fully_opaque = background.opacity == 1.0;
+                let fully_opaque = self.editor.document().appearance.window.opacity == 1.0;
                 let composition = super::appearance_runtime::current(cx).chrome.composition;
                 let accessibility_forced_opaque =
                     !fully_opaque && composition.floating_materials.is_opaque();
                 let opacity = row == SettingsRowId::Opacity;
-                Some(
-                    match (background.unavailable, accessibility_forced_opaque) {
-                        (Some(UnavailableWindowEffect::Opacity), false) if opacity => {
-                            "Window transparency is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Opacity), false) => {
-                            "Window transparency is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Opacity), true) if opacity => {
-                            "Window transparency is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Opacity), true) => {
-                            "Window transparency is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Blur), false) if opacity => {
-                            "Desktop blur is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Blur), false) => {
-                            "Desktop blur is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Blur), true) if opacity => {
-                            "Desktop blur is unavailable on this system."
-                        }
-                        (Some(UnavailableWindowEffect::Blur), true) => {
-                            "Desktop blur is unavailable on this system."
-                        }
-                        (None, _) if opacity && fully_opaque => {
-                            "Decrease below 1 to see through windows."
-                        }
-                        (None, true) if opacity => "Accessibility settings keep windows opaque.",
-                        (None, _) if opacity => "0 is transparent; 1 is opaque.",
-                        (None, _) if fully_opaque => "Decrease Opacity below 1 to see blur.",
-                        (None, true) => "Accessibility settings turn off blur.",
-                        (None, false) => "Soften content behind windows.",
-                    },
-                )
+                Some(match (opacity, fully_opaque, accessibility_forced_opaque) {
+                    (true, true, _) => "Decrease below 1 to see through windows.",
+                    (true, _, true) => "Accessibility settings keep windows opaque.",
+                    (true, _, false) => "0 is transparent; 1 is opaque.",
+                    (false, true, _) => "Decrease Opacity below 1 to see blur.",
+                    (false, _, true) => "Accessibility settings turn off blur.",
+                    (false, _, false) => "Soften content behind windows.",
+                })
             }
             SettingsRowId::BackgroundImage => Some(
                 if super::appearance_runtime::current(cx)
@@ -2836,7 +2712,9 @@ impl SettingsWindow {
             SettingsRowId::ImportSettings => Some(
                 "Replace every setting, keyboard shortcut, and installed theme with an exported file.",
             ),
-            SettingsRowId::UninstallSpaceTerm => Some(self.uninstall_description()),
+            SettingsRowId::UninstallSpaceTerm => {
+                Some(crate::desktop_profile::UNINSTALL_DESCRIPTION)
+            }
             SettingsRowId::ResetAllSettings => Some(
                 "Return every setting and keyboard shortcut to its default and remove installed themes.",
             ),

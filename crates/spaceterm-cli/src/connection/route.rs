@@ -79,7 +79,8 @@ pub fn validate_command(command: &Command, selector: &str) -> Result<(), Failure
         Command::Core(_) | Command::Internal(_) => Err(Code::LocalOnly.into()),
         // The desktop on this machine presents only this machine's SpaceTerm Core to these
         // commands.
-        Command::Open(_) | Command::Show(_) | Command::Diagnostics => Err(Code::LocalOnly.into()),
+        #[cfg(target_os = "macos")]
+        Command::Desktop(_) => Err(Code::LocalOnly.into()),
         _ => Ok(()),
     }
 }

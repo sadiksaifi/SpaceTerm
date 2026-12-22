@@ -16,10 +16,6 @@ use std::time::{Duration, Instant};
 #[path = "prediction_tests.rs"]
 mod tests;
 
-#[cfg(all(
-    test,
-    feature = "native-tests",
-    any(target_os = "macos", target_os = "linux")
-))]
+#[cfg(all(test, feature = "native-tests"))]
 #[path = "prediction_unix_tests.rs"]
 mod unix_tests;

@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 pub mod attachments;
+#[cfg(target_os = "macos")]
 pub mod desktop_channel;
 pub mod diagnostics;
 pub mod direct;

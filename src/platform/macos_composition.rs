@@ -3,12 +3,8 @@ use crate::app::{
     HostComposition, HostCompositionParts, StartupDependencies, StartupDependenciesError,
 };
 use crate::application_identity::{ApplicationIdentity, UpdateSource};
-use crate::desktop_profile::{
-    ControlKeybindingProfiles, DesktopPresentation, DesktopProfile, DesktopProfileError,
-    DesktopWording,
-};
+use crate::desktop_profile::{DesktopPresentation, DesktopProfile, DesktopProfileError};
 use crate::terminal::OptionAsAltPolicy;
-use gpui::TitlebarOptions;
 use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 pub(crate) fn main() {
@@ -58,31 +54,13 @@ fn desktop_profile(
     locale: Rc<dyn super::locale::LocaleDirection>,
 ) -> Result<DesktopProfile, DesktopProfileError> {
     Ok(DesktopProfile::new(
-        spaceterm_ui::ModalDesktopPolicy::mac_os(),
-        ControlKeybindingProfiles::new(
-            spaceterm_ui::ModalKeybindingProfile::MacOs,
-            spaceterm_ui::MenuKeybindingProfile::MacOs,
-            spaceterm_ui::CommandPaletteKeybindingProfile::MacOs,
-            spaceterm_ui::ComboBoxKeybindingProfile::MacOs,
-            spaceterm_ui::TextInputKeybindingProfile::MacOs,
-        ),
         crate::desktop_profile::default_keymap::profile(
             Rc::new(super::macos_keyboard_layout::MacosKeyboardLayout),
             super::macos_reserved_shortcuts::shortcuts(),
         )
         .map_err(|_| DesktopProfileError::InvalidCombination)?,
         DesktopPresentation::new(
-            DesktopWording {
-                file_preview: "Quick Look",
-                this_computer: "This Mac",
-                this_computer_phrase: "this Mac",
-                system_directory_selection: "Choose in Finder…",
-                uninstall_description: "Removes SpaceTerm and SpaceTerm Core from this Mac.",
-                uninstall_app_remedy: "move SpaceTerm to the Trash",
-            },
             Rc::new(super::macos_shortcut_glyphs::MacosShortcutFormatter),
-            crate::desktop_profile::ShortcutSelection::NativeMenu,
-            &[],
             super::unix_local_time::local_time,
         ),
         locale,
@@ -97,7 +75,6 @@ fn desktop_profile(
             "JetBrains Mono",
         ],
         emoji_family: "Apple Color Emoji".into(),
-        bundled_ui_faces: &[],
     }))
 }
 
@@ -131,11 +108,9 @@ fn compose(
         permission_setup: None,
         counters: Arc::default(),
     };
-    let paths = crate::local_path::LocalPathSemantics::Posix;
-    let local_filesystem = super::local_filesystem::LocalFilesystemAuthority::new(
-        paths,
-        Arc::new(super::unix_local_identity::UnixLocalIdentity),
-    );
+    let local_filesystem = super::local_filesystem::LocalFilesystemAuthority::new(Arc::new(
+        super::unix_local_identity::UnixLocalIdentity,
+    ));
     let direct_machines = startup.direct_machines();
     let ssh_setup = startup.ssh_setup_factory(
         Arc::new(super::unix_askpass_transport::AskPassWindowFactory::new(
@@ -187,37 +162,30 @@ fn compose(
             ),
             native_services: crate::terminal::native_services::NativeServiceAdapters {
                 text_clipboard: Rc::new(super::macos_pasteboard::MacosTextClipboard),
-        primary_selection: None,
                 selection_clipboard: Rc::new(super::macos_pasteboard::MacosSelectionClipboard),
-                file_insertion: crate::terminal::native_services::file_insertion::FileInsertionPolicy {
-                    paths,
-                    shell: crate::terminal::native_services::file_insertion::ShellInsertionDialect::Posix,
-                },
-                file_clipboard: Rc::new(super::macos_pasteboard::MacosFileClipboard { paths }),
+                file_clipboard: Rc::new(super::macos_pasteboard::MacosFileClipboard),
                 file_preview: Rc::new(super::macos_quick_look::MacosQuickLookFactory),
             },
             lifecycle,
             // Programs in Terminal Sessions inherit the grants of this machine's server, so the
             // rows read and set up that server's grants.
-            capture_access: Some(Rc::clone(&core_permissions)
-                as Rc<dyn crate::platform::capture_access::CaptureAccess>),
-            permission_access: Some(core_permissions
-                as Rc<dyn crate::platform::permission_access::PermissionAccess>),
+            capture_access: Rc::clone(&core_permissions)
+                as Rc<dyn crate::platform::capture_access::CaptureAccess>,
+            permission_access: core_permissions,
             // The desktop posts notifications under its own authorization, not the server's.
-            notification_access: Some(Rc::new(
-                super::macos_notification::MacosNotificationAccess::new(identity),
+            notification_access: Rc::new(super::macos_notification::MacosNotificationAccess::new(
+                identity,
             )),
-            setup_guide: Some(Arc::new(super::macos_setup_guide_host::MacosSetupGuideHost)
-                as Arc<dyn crate::platform::setup_guide_host::SetupGuideHost>),
+            setup_guide: Arc::new(super::macos_setup_guide_host::MacosSetupGuideHost),
             theme_registry: Arc::new(super::https_transport::HttpsTransport::new()),
             repository_status: Some(repository_status),
-            background_images: Some(background_images),
+            background_images,
             local_core: crate::ui::LocalCoreAdapters::account(),
             ssh_setup,
             direct_machines,
             core_context_paths,
             command_line_tool,
-            desktop_channel: super::unix_desktop_channel::DesktopChannelListener::bind(
+            desktop_channel: super::macos_desktop_channel::DesktopChannelListener::bind(
                 identity.directory_name(),
             )
             .ok()
@@ -225,22 +193,16 @@ fn compose(
                 Arc::new(listener) as Arc<dyn crate::desktop_channel::DesktopChannelEndpoint>
             }),
         },
-        services: Some(Rc::new(super::macos_services::NativeServicesRegistration)),
+        services: Rc::new(super::macos_services::NativeServicesRegistration),
         window_movement: Rc::new(super::macos_window_drag::WindowMovementFactory),
         window_frame: super::macos_window_frame::window_frame_geometry(),
-        window_chrome: super::window_chrome::WindowChrome::native(Some(TitlebarOptions {
-            title: None,
-            appears_transparent: true,
-            traffic_light_position: None,
-        })),
     })
     .map(|host| {
-        host.with_modal_prompts(false)
-            .with_appearance(
-                settings_storage,
-                Rc::new(super::macos_appearance::MacosAppearancePlatform),
-            )
-            .with_status_menu(super::macos_status_menu::install)
+        host.with_appearance(
+            settings_storage,
+            Rc::new(super::macos_appearance::MacosAppearancePlatform),
+        )
+        .with_status_menu(super::macos_status_menu::install)
     })
 }
 
@@ -461,7 +423,6 @@ mod tests {
                 ]
             );
             assert_eq!(fonts.emoji_family, "Apple Color Emoji");
-            assert!(fonts.bundled_ui_faces.is_empty());
             gpui::BorrowAppContext::update_global::<DesktopPresentation, _>(
                 cx,
                 |presentation, cx| presentation.refresh(cx),
@@ -502,11 +463,6 @@ mod tests {
                     .shortcut(&crate::ui::developer_workbench::ToggleAppearancePreview)
                     .as_deref(),
                 Some("⌥⌘C")
-            );
-            assert_eq!(presentation.wording().file_preview, "Quick Look");
-            assert_eq!(
-                presentation.wording().system_directory_selection,
-                "Choose in Finder…"
             );
         });
     }

@@ -1,6 +1,6 @@
 //! Shared policy for local control surfaces. Preparing a confirmation never changes service state.
 
-use super::{LingerAuthorization, Service, ServiceStartup, ServiceStatus};
+use super::{Service, ServiceStatus};
 use crate::CoreError;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -16,55 +16,24 @@ pub struct Confirmation {
     service: Service,
     action: Action,
     running: bool,
-    wording: Wording,
 }
 
 impl Confirmation {
-    pub fn action(&self) -> Action {
-        self.action
-    }
-
     /// Whether the server ran when this confirmation was prepared.
     pub fn running(&self) -> bool {
         self.running
     }
-
-    pub fn wording(&self) -> &Wording {
-        &self.wording
-    }
-
-    pub fn title(&self) -> &'static str {
-        self.wording.title()
-    }
-
-    pub fn confirm_label(&self) -> &'static str {
-        self.wording.confirm_label()
-    }
-
-    pub fn message(&self) -> String {
-        self.wording.message()
-    }
-
-    pub fn detail(&self) -> String {
-        self.wording.detail()
-    }
 }
 
-/// Shared destructive-action copy, without service access or an authority grant. It names this
-/// computer: This Mac on macOS, This Computer elsewhere.
+/// Shared destructive-action copy, without service access or an authority grant.
 pub struct Wording {
     action: Action,
     running: bool,
-    startup: ServiceStartup,
 }
 
 impl Wording {
-    pub fn local(action: Action, running: bool, startup: ServiceStartup) -> Self {
-        Self {
-            action,
-            running,
-            startup,
-        }
+    pub fn local(action: Action, running: bool) -> Self {
+        Self { action, running }
     }
 
     pub fn title(&self) -> &'static str {
@@ -82,12 +51,11 @@ impl Wording {
         }
     }
 
-    pub fn message(&self) -> String {
-        let machine = this_computer();
+    pub fn message(&self) -> &'static str {
         match self.action {
-            Action::Stop => format!("Stop SpaceTerm Core on {machine}?"),
-            Action::Restart => format!("Restart SpaceTerm Core on {machine}?"),
-            Action::Uninstall => format!("Uninstall SpaceTerm Core on {machine}?"),
+            Action::Stop => "Stop SpaceTerm Core on This Mac?",
+            Action::Restart => "Restart SpaceTerm Core on This Mac?",
+            Action::Uninstall => "Uninstall SpaceTerm Core on This Mac?",
         }
     }
 
@@ -104,23 +72,8 @@ impl Wording {
             Action::Uninstall if self.running => {
                 format!("{ENDS} Workspaces are kept, so you can install it again later.")
             }
-            Action::Uninstall => {
-                let startup = match self.startup {
-                    ServiceStartup::AtLogin => "It no longer starts when you log in.",
-                    ServiceStartup::AtBoot => "It no longer starts when the computer starts.",
-                };
-                format!("{startup} Workspaces are kept, so you can install it again later.")
-            }
+            Action::Uninstall => "It no longer starts when you log in. Workspaces are kept, so you can install it again later.".into(),
         }
-    }
-}
-
-/// How confirmations name the computer this process runs on.
-pub fn this_computer() -> &'static str {
-    if cfg!(target_os = "macos") {
-        "This Mac"
-    } else {
-        "This Computer"
     }
 }
 
@@ -143,14 +96,6 @@ pub struct Controller {
 impl Controller {
     pub fn new(service: Service) -> Self {
         Self { service }
-    }
-
-    pub fn display_name(&self) -> &str {
-        display_name(&self.service.identity)
-    }
-
-    pub fn startup(&self) -> ServiceStartup {
-        self.service.startup()
     }
 
     /// Read existing service policy without setup, startup, or credential access.
@@ -176,11 +121,6 @@ impl Controller {
     /// Change automatic startup without changing the running server or deliberate Stop.
     pub fn set_automatic_start(&self, enabled: bool) -> Result<ServiceStatus, CoreError> {
         self.service.set_automatic_start(enabled)
-    }
-
-    /// Request the platform authorization selected by the person's explicit action.
-    pub fn enable_linger(&self, authorization: LingerAuthorization) -> Result<(), CoreError> {
-        self.service.enable_linger(authorization)
     }
 
     /// Observe the selected service and describe an action without changing it.
@@ -221,7 +161,6 @@ impl Controller {
             service: self.service.clone(),
             action,
             running,
-            wording: Wording::local(action, running, self.startup()),
         })
     }
 
@@ -243,17 +182,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_stop_confirmation_names_this_computer_and_says_what_is_kept() {
-        let local = Wording::local(Action::Stop, true, ServiceStartup::AtLogin);
-        let computer = if cfg!(target_os = "macos") {
-            "This Mac"
-        } else {
-            "This Computer"
-        };
-        assert_eq!(
-            local.message(),
-            format!("Stop SpaceTerm Core on {computer}?")
-        );
+    fn a_stop_confirmation_names_this_mac_and_says_what_is_kept() {
+        let local = Wording::local(Action::Stop, true);
+        assert_eq!(local.message(), "Stop SpaceTerm Core on This Mac?");
         assert_eq!(
             local.detail(),
             "All Terminal Sessions on it end for every client. Workspaces are kept, and SpaceTerm \
@@ -263,16 +194,8 @@ mod tests {
 
     #[test]
     fn a_restart_confirmation_says_each_pane_starts_a_new_shell() {
-        let restart = Wording::local(Action::Restart, true, ServiceStartup::AtLogin);
-        let computer = if cfg!(target_os = "macos") {
-            "This Mac"
-        } else {
-            "This Computer"
-        };
-        assert_eq!(
-            restart.message(),
-            format!("Restart SpaceTerm Core on {computer}?")
-        );
+        let restart = Wording::local(Action::Restart, true);
+        assert_eq!(restart.message(), "Restart SpaceTerm Core on This Mac?");
         assert_eq!(
             restart.detail(),
             "All Terminal Sessions on it end for every client. Workspaces are kept, and each Pane \
@@ -282,34 +205,23 @@ mod tests {
 
     #[test]
     fn an_uninstall_confirmation_says_what_is_kept_whether_or_not_the_core_runs() {
-        let computer = if cfg!(target_os = "macos") {
-            "This Mac"
-        } else {
-            "This Computer"
-        };
         // Uninstalling asks the same question whether or not Terminal Sessions would end.
         for running in [false, true] {
             assert_eq!(
-                Wording::local(Action::Uninstall, running, ServiceStartup::AtLogin).message(),
-                format!("Uninstall SpaceTerm Core on {computer}?")
+                Wording::local(Action::Uninstall, running).message(),
+                "Uninstall SpaceTerm Core on This Mac?"
             );
         }
-        let uninstall =
-            |running, startup| Wording::local(Action::Uninstall, running, startup).detail();
+        let uninstall = |running| Wording::local(Action::Uninstall, running).detail();
         assert_eq!(
-            uninstall(true, ServiceStartup::AtLogin),
+            uninstall(true),
             "All Terminal Sessions on it end for every client. Workspaces are kept, so you can \
              install it again later."
         );
         assert_eq!(
-            uninstall(false, ServiceStartup::AtLogin),
+            uninstall(false),
             "It no longer starts when you log in. Workspaces are kept, so you can install it \
              again later."
-        );
-        assert_eq!(
-            uninstall(false, ServiceStartup::AtBoot),
-            "It no longer starts when the computer starts. Workspaces are kept, so you can \
-             install it again later."
         );
     }
 }

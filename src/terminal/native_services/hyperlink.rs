@@ -105,12 +105,7 @@ impl HyperlinkTarget {
                 // This is intentionally action-triggered filesystem I/O. Hover/render/context
                 // eligibility uses the immutable target and never performs synchronous I/O.
                 let path = self.revalidated_local_path(local_file_capabilities)?;
-                Some(
-                    self.local_file
-                        .as_ref()?
-                        .path_semantics()
-                        .file_url(path.to_str()?),
-                )
+                Some(crate::local_path::file_url(path.to_str()?))
             }
         }
     }
@@ -119,13 +114,7 @@ impl HyperlinkTarget {
     /// must not retain this as proof that the filesystem entry is still safe.
     #[cfg(test)]
     pub fn canonical_file_url(&self) -> Option<String> {
-        (self.kind == HyperlinkKind::LocalPath).then(|| {
-            self.local_file
-                .as_ref()
-                .unwrap()
-                .path_semantics()
-                .file_url(&self.value)
-        })
+        (self.kind == HyperlinkKind::LocalPath).then(|| crate::local_path::file_url(&self.value))
     }
 
     /// Transfers authority through opaque, bounded, emulator-owned emission metadata.
@@ -159,11 +148,7 @@ pub(crate) fn has_file_scheme(value: &[u8]) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case(b"file:"))
 }
 
-pub(super) fn parse_local_file_uri(
-    semantics: crate::local_path::LocalPathSemantics,
-    value: &str,
-    local_hostname: Option<&str>,
-) -> Option<String> {
+pub(super) fn parse_local_file_uri(value: &str, local_hostname: Option<&str>) -> Option<String> {
     if !valid_text(value) {
         return None;
     }
@@ -190,7 +175,7 @@ pub(super) fn parse_local_file_uri(
     }
     let path = percent_decode(encoded_path)?;
     valid_text(&path).then_some(())?;
-    semantics.decode_uri_path(path)
+    crate::local_path::decode_uri_path(path)
 }
 
 fn uri_path_byte_is_valid(byte: u8) -> bool {
@@ -243,11 +228,6 @@ const fn hex_digit(byte: u8) -> Option<u8> {
         b'A'..=b'F' => Some(byte - b'A' + 10),
         _ => None,
     }
-}
-
-#[cfg(test)]
-fn file_url(path: &str) -> String {
-    crate::local_path::LocalPathSemantics::Posix.file_url(path)
 }
 
 pub(crate) fn detect_url_cells<'a>(
@@ -378,12 +358,17 @@ mod tests {
 
         assert_eq!(target.kind, HyperlinkKind::LocalPath);
         assert_eq!(target.value, canonical);
-        let absolute =
-            HyperlinkTarget::osc8(&file_url(canonical), &directory, None, LOCAL_FILES).unwrap();
+        let absolute = HyperlinkTarget::osc8(
+            &crate::local_path::file_url(canonical),
+            &directory,
+            None,
+            LOCAL_FILES,
+        )
+        .unwrap();
         assert_eq!(target.identity, absolute.identity);
         assert_eq!(
             target.activation_url(LOCAL_FILES),
-            Some(file_url(canonical))
+            Some(crate::local_path::file_url(canonical))
         );
         fs::remove_dir_all(directory).unwrap();
     }

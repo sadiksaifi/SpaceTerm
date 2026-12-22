@@ -107,13 +107,13 @@ def _seed(compiled_info, environment):
 
 
 def stage_desktop_manifest(
-    staging_tree, packages, compiled_info, *, macos, environment=os.environ, execute: bool = False
+    app, packages, compiled_info, *, environment=os.environ, execute: bool = False
 ):
     """Verify both finalized packages, sign their exact authorization, and stage desktop resources.
 
     `packages` maps both Rust targets to directories with artifact.tar.gz, artifact.sig and
-    artifact.sha256. `compiled_info` is Cargo's decoded desktop-build-info.json. `staging_tree`
-    is the unsigned .app or Linux tar root. This operation never compiles code.
+    artifact.sha256. `compiled_info` is Cargo's decoded desktop-build-info.json. `app` is the
+    unsigned bundle. This operation never compiles code.
     """
     from spaceterm_tasks.core_catalog import FILES, _copy_pair_file, stage_catalog
 
@@ -126,10 +126,10 @@ def stage_desktop_manifest(
             raise TaskError("the desktop manifest requires both finalized Core targets")
         build = compiled_info["build"]
         target = compiled_info["target"]
-        if target != TARGETS["darwin" if macos else "linux"]:
-            raise TaskError("the compiled desktop target differs from its staging tree")
+        if target != TARGETS["darwin"]:
+            raise TaskError("the compiled desktop has another target")
         seed = _seed(compiled_info, environment)
-        resources = Path(staging_tree) / ("Contents/Resources" if macos else "share/spaceterm")
+        resources = Path(app) / "Contents/Resources"
         resources.mkdir(parents=True, exist_ok=True)
         # Prepare everything privately; publish only a completely verified manifest and catalog.
         with tempfile.TemporaryDirectory(dir=resources, prefix=".core-resources-") as temporary:
@@ -198,16 +198,14 @@ def stage_desktop_manifest(
         raise TaskError("the desktop Core manifest could not be staged") from None
 
 
-def prepare_resources(staging_tree, compiled_info, release_tag, *, macos, execute: bool = False):
+def prepare_resources(app, compiled_info, release_tag, *, execute: bool = False):
     """Select finalized release packages or prepare local nonproduction packages after Cargo."""
     from spaceterm_tasks.core_package import TARGETS, prepare_desktop_artifact
 
     source = os.environ.get("SPACETERM_CLI_ARTIFACTS")
     if source:
         packages = {target: Path(source) / target for target in TARGETS.values()}
-        return stage_desktop_manifest(
-            staging_tree, packages, compiled_info, macos=macos, execute=execute
-        )
+        return stage_desktop_manifest(app, packages, compiled_info, execute=execute)
     if release_tag:
         raise TaskError(
             "release desktop packaging needs both Core builds in SPACETERM_CLI_ARTIFACTS"
@@ -221,9 +219,7 @@ def prepare_resources(staging_tree, compiled_info, release_tag, *, macos, execut
             temporary / "local", compiled_info["build"]["identity"], catalog_destination=catalog
         )
         packages = {target: catalog / target for target in TARGETS.values()}
-        return stage_desktop_manifest(
-            staging_tree, packages, compiled_info, macos=macos, execute=execute
-        )
+        return stage_desktop_manifest(app, packages, compiled_info, execute=execute)
 
 
 def require_no_release_secrets(environment=os.environ):
@@ -244,7 +240,7 @@ def verify_embedded_resources(resources, identity, *, execute=False, executable=
     """Static resource authorization; executable probes run only in the no-secret lane."""
     try:
         from spaceterm_tasks.core_catalog import _copy_pair_file, _snapshot, stage_catalog
-        from spaceterm_tasks.core_package import MAX_ARCHIVE, TARGETS, artifact_trust, host_target
+        from spaceterm_tasks.core_package import MAX_ARCHIVE, TARGETS, artifact_trust
 
         if execute:
             require_no_release_secrets()
@@ -290,7 +286,7 @@ def verify_embedded_resources(resources, identity, *, execute=False, executable=
             local.mkdir()
             for name, maximum in (("artifact.tar.gz", MAX_ARCHIVE), ("artifact.sig", 64)):
                 _copy_pair_file(resources / "core-artifact" / name, local / name, maximum)
-            native = host_target()
+            native = TARGETS["darwin"]
             if (
                 update_signing.sha256(local / "artifact.tar.gz") != entries[native]["sha256"]
                 or (local / "artifact.sig").read_bytes()
@@ -322,10 +318,10 @@ def verify_embedded_resources(resources, identity, *, execute=False, executable=
         raise TaskError("desktop artifact verification failed") from None
 
 
-def verify_desktop_release(artifact, release_tag, *, macos, source_sha, plan_sha256, core_digests):
+def verify_desktop_release(dmg, release_tag, *, source_sha, plan_sha256, core_digests):
     """Run final-asset product checks only on a credential-free runner and return evidence."""
     try:
-        from spaceterm_tasks import package_linux, package_macos
+        from spaceterm_tasks import package_macos
 
         require_no_release_secrets()
         from spaceterm_tasks.core_package import TARGETS
@@ -342,17 +338,13 @@ def verify_desktop_release(artifact, release_tag, *, macos, source_sha, plan_sha
             )
         ):
             raise TaskError("the desktop verification inputs are malformed")
-        artifact = Path(artifact)
-        digest = update_signing.sha256(artifact)
-        result = (
-            package_macos.verify(dmg=artifact, release_tag=release_tag, execute=True)
-            if macos
-            else package_linux.verify(archive=artifact, release_tag=release_tag, execute=True)
-        )
+        dmg = Path(dmg)
+        digest = update_signing.sha256(dmg)
+        result = package_macos.verify(dmg=dmg, release_tag=release_tag, execute=True)
         if (
             result["build"]["commit"] != source_sha
             or result["core_sha256"] != core_digests
-            or update_signing.sha256(artifact) != digest
+            or update_signing.sha256(dmg) != digest
         ):
             raise TaskError("the desktop verification evidence differs from the release inputs")
         return {

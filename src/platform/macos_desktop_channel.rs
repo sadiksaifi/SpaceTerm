@@ -1,9 +1,6 @@
-//! The desktop channel's POSIX endpoint: a stream socket in a private directory per application
+//! The Desktop Channel's endpoint: a stream socket in a private directory per application
 //! identity, inside the operating system's own directory for this account, whose peers must run
 //! as this account.
-#[cfg(target_os = "linux")]
-use super::linux_peer_credentials as peer_credentials;
-#[cfg(target_os = "macos")]
 use super::macos_peer_credentials as peer_credentials;
 use crate::desktop_channel::{ChannelError, Deadline};
 use spaceterm_core::{CoreError, Directory};
@@ -46,19 +43,15 @@ fn ready(stream: &UnixStream, events: libc::c_short, wait: Duration) -> std::io:
     Ok(())
 }
 
-/// Nanoseconds since boot on the clock `Instant` reads: `CLOCK_UPTIME_RAW` on macOS and
-/// `CLOCK_MONOTONIC` on Linux. Every process on the machine reads the same value.
+/// Nanoseconds since boot on `CLOCK_UPTIME_RAW`, the clock `Instant` reads. Every process on the
+/// machine reads the same value.
 pub(crate) fn monotonic_nanoseconds() -> u64 {
-    #[cfg(target_os = "macos")]
-    const CLOCK: libc::clockid_t = libc::CLOCK_UPTIME_RAW;
-    #[cfg(target_os = "linux")]
-    const CLOCK: libc::clockid_t = libc::CLOCK_MONOTONIC;
     let mut now = libc::timespec {
         tv_sec: 0,
         tv_nsec: 0,
     };
     // SAFETY: writes only the live timespec above.
-    unsafe { libc::clock_gettime(CLOCK, &mut now) };
+    unsafe { libc::clock_gettime(libc::CLOCK_UPTIME_RAW, &mut now) };
     u64::try_from(now.tv_sec)
         .unwrap_or(0)
         .saturating_mul(1_000_000_000)

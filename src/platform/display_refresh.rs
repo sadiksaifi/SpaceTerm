@@ -24,19 +24,12 @@ fn protocol_rate(hz: isize) -> u8 {
     if hz >= 120 { 120 } else { 60 }
 }
 
-#[cfg(target_os = "macos")]
 fn fastest_display() -> Option<isize> {
     let main_thread = objc2::MainThreadMarker::new()?;
     objc2_app_kit::NSScreen::screens(main_thread)
         .iter()
         .map(|screen| screen.maximumFramesPerSecond())
         .max()
-}
-
-/// GPUI does not report display refresh rates on Linux.
-#[cfg(not(target_os = "macos"))]
-fn fastest_display() -> Option<isize> {
-    None
 }
 
 #[cfg(test)]

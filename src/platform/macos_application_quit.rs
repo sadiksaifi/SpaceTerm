@@ -167,15 +167,17 @@ impl ApplicationQuitAdapter for MacosApplicationQuitAdapter {
         &self,
         prompt: &QuitPrompt,
         cx: &mut gpui::App,
-    ) -> Option<gpui::Task<Option<QuitAnswer>>> {
-        let mtm = MainThreadMarker::new()?;
+    ) -> gpui::Task<Option<QuitAnswer>> {
+        let Some(mtm) = MainThreadMarker::new() else {
+            return gpui::Task::ready(None);
+        };
         let answers = ask_by_itself(
             quit_alert(prompt, mtm),
             prompt.buttons,
             self.activation,
             mtm,
         );
-        Some(cx.spawn(async move |_| answers.recv().await.ok()))
+        cx.spawn(async move |_| answers.recv().await.ok())
     }
 
     fn follow_termination_signals(&self, handler: &ApplicationQuitHandler) {

@@ -6,26 +6,21 @@ use std::rc::Rc;
 use crate::keybindings::{KeybindingPreferences, KeymapProfile, Shortcut};
 use crate::platform::keyboard_layout::KeyboardLayout;
 use gpui::{Action, App, KeyContext, Keymap, Modifiers, OperatingSystem, SharedString};
-use spaceterm_ui::{
-    ComboBoxKeybindingProfile, CommandPaletteKeybindingProfile, MenuKeybindingProfile,
-    ModalDesktopPolicy, ModalKeybindingProfile, TextInputKeybindingProfile,
-};
+use spaceterm_ui::ModalDesktopPolicy;
 
-#[derive(Clone, Copy)]
-pub(crate) struct DesktopWording {
-    pub(crate) file_preview: &'static str,
-    /// This computer's name beside other machines, as the sidebar heads its Workspaces.
-    pub(crate) this_computer: &'static str,
-    /// This computer inside a sentence, such as "this Mac".
-    pub(crate) this_computer_phrase: &'static str,
-    /// The command that opens System Directory Selection.
-    pub(crate) system_directory_selection: &'static str,
-    /// What Settings > Uninstall SpaceTerm removes from this computer, as its row's description.
-    pub(crate) uninstall_description: &'static str,
-    /// What the person does to remove SpaceTerm after Uninstall removed SpaceTerm Core but not
-    /// the app, inside a sentence, such as "move SpaceTerm to the Trash".
-    pub(crate) uninstall_app_remedy: &'static str,
-}
+/// This Mac's name beside other Machines, as the sidebar heads its Workspaces.
+pub(crate) const THIS_MAC: &str = "This Mac";
+/// This Mac inside a sentence.
+pub(crate) const THIS_MAC_PHRASE: &str = "this Mac";
+pub(crate) const FILE_PREVIEW: &str = "Quick Look";
+/// The command that opens System Directory Selection.
+pub(crate) const SYSTEM_DIRECTORY_SELECTION: &str = "Choose in Finder\u{2026}";
+/// What Settings > Uninstall SpaceTerm removes, as its row's description.
+pub(crate) const UNINSTALL_DESCRIPTION: &str =
+    "Removes SpaceTerm and SpaceTerm Core from this Mac.";
+/// What the person does to remove SpaceTerm after Uninstall removed SpaceTerm Core but not the
+/// app, inside a sentence.
+pub(crate) const UNINSTALL_APP_REMEDY: &str = "move SpaceTerm to the Trash";
 
 pub(crate) trait ShortcutFormatter {
     /// Presents one key with its modifiers. The key is GPUI's lowercase key name, such as `k`,
@@ -49,39 +44,6 @@ pub(crate) fn uppercase_shortcut_key(key: &str) -> String {
     }
 }
 
-/// Which installed binding a desktop presents for an action.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum ShortcutSelection {
-    /// The binding GPUI's native application menu shows, so hints agree with the menu bar.
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a desktop with a native menu bar composes this selection"
-        )
-    )]
-    NativeMenu,
-    /// The binding that reaches the terminal first, for a desktop without a native menu whose
-    /// text fields use other chords than the terminal.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "only the Linux desktop, which has no native menu bar, composes this selection"
-        )
-    )]
-    TerminalSurface,
-}
-
-/// A desktop capability supplied by host composition.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum HostFeature {
-    ApplicationMenuBar,
-    Updates,
-    CaptureAccess,
-    SystemPermissions,
-}
-
 /// A local calendar time: year, month from 0, day of the month, hour and minute.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct LocalTime {
@@ -94,14 +56,9 @@ pub(crate) struct LocalTime {
 
 #[derive(Clone)]
 pub(crate) struct DesktopPresentation {
-    wording: DesktopWording,
     formatter: Rc<dyn ShortcutFormatter>,
-    selection: ShortcutSelection,
     shortcuts: Vec<PresentedShortcut>,
     layout: KeyboardLayout,
-    /// Features this desktop has no equivalent for; their surfaces are omitted rather than shown
-    /// as unavailable.
-    absent_features: &'static [HostFeature],
     local_time: fn(u64) -> Option<LocalTime>,
 }
 
@@ -121,34 +78,15 @@ impl Clone for PresentedShortcut {
 
 impl DesktopPresentation {
     pub(crate) fn new(
-        wording: DesktopWording,
         formatter: Rc<dyn ShortcutFormatter>,
-        selection: ShortcutSelection,
-        absent_features: &'static [HostFeature],
         local_time: fn(u64) -> Option<LocalTime>,
     ) -> Self {
         Self {
-            wording,
             formatter,
-            selection,
             shortcuts: Vec::new(),
             layout: KeyboardLayout::default(),
-            absent_features,
             local_time,
         }
-    }
-
-    /// Replaces the features this desktop has no equivalent for.
-    #[cfg(test)]
-    pub(crate) const fn without_features(mut self, absent: &'static [HostFeature]) -> Self {
-        self.absent_features = absent;
-        self
-    }
-
-    /// Whether this desktop has `feature`. A present feature keeps its surfaces even while its
-    /// capability is unavailable, so they can explain why.
-    pub(crate) fn has_feature(&self, feature: HostFeature) -> bool {
-        !self.absent_features.contains(&feature)
     }
 
     pub(crate) fn get(cx: &App) -> &Self {
@@ -157,10 +95,6 @@ impl DesktopPresentation {
 
     pub(crate) fn local_time(&self, unix_seconds: u64) -> Option<LocalTime> {
         (self.local_time)(unix_seconds)
-    }
-
-    pub(crate) const fn wording(&self) -> DesktopWording {
-        self.wording
     }
 
     pub(crate) fn shortcut(&self, action: &dyn Action) -> Option<SharedString> {
@@ -208,13 +142,7 @@ impl DesktopPresentation {
             {
                 continue;
             }
-            let shortcut = match self.selection {
-                ShortcutSelection::NativeMenu => installed_shortcut(keymap, action, os),
-                ShortcutSelection::TerminalSurface => {
-                    selected_shortcut(keymap, action, Some(crate::ui::TERMINAL_KEY_CONTEXT), os)
-                }
-            };
-            if let Some(shortcut) = shortcut {
+            if let Some(shortcut) = installed_shortcut(keymap, action, os) {
                 self.shortcuts.push(PresentedShortcut {
                     action: action.boxed_clone(),
                     display: self.format(&shortcut),
@@ -233,18 +161,8 @@ pub(crate) fn installed_shortcut(
     action: &dyn Action,
     os: OperatingSystem,
 ) -> Option<Shortcut> {
-    selected_shortcut(keymap, action, None, os)
-}
-
-/// The native menu selection with `surface` joining GPUI's default contexts.
-fn selected_shortcut(
-    keymap: &Keymap,
-    action: &dyn Action,
-    surface: Option<&str>,
-    os: OperatingSystem,
-) -> Option<Shortcut> {
     let mut context = KeyContext::new_with_defaults(os);
-    for name in ["Workspace", "Pane", "Editor"].into_iter().chain(surface) {
+    for name in ["Workspace", "Pane", "Editor"] {
         context.add(name);
     }
     let contexts = [context];
@@ -254,7 +172,7 @@ fn selected_shortcut(
         };
         let shortcut = Shortcut::from_keystroke(keystroke.inner()).ok()?;
         (binding.meta() == Some(crate::keybindings::FIXED_BINDINGS)
-            || crate::keybindings::is_presentable(&shortcut))
+            || crate::keybindings::terminal_reservation(&shortcut).is_none())
         .then_some((binding, shortcut))
     });
     let first = bindings.next()?;
@@ -276,38 +194,9 @@ impl gpui::Global for DesktopPresentation {}
 
 pub(crate) struct DesktopProfile {
     presentation: DesktopPresentation,
-    modal_policy: ModalDesktopPolicy,
-    control_keys: ControlKeybindingProfiles,
     keymap: KeymapProfile,
     locale: std::rc::Rc<dyn crate::platform::locale::LocaleDirection>,
     fonts: crate::host_fonts::HostFonts,
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct ControlKeybindingProfiles {
-    modal: ModalKeybindingProfile,
-    menu: MenuKeybindingProfile,
-    command_palette: CommandPaletteKeybindingProfile,
-    combo_box: ComboBoxKeybindingProfile,
-    text_input: TextInputKeybindingProfile,
-}
-
-impl ControlKeybindingProfiles {
-    pub(crate) const fn new(
-        modal: ModalKeybindingProfile,
-        menu: MenuKeybindingProfile,
-        command_palette: CommandPaletteKeybindingProfile,
-        combo_box: ComboBoxKeybindingProfile,
-        text_input: TextInputKeybindingProfile,
-    ) -> Self {
-        Self {
-            modal,
-            menu,
-            command_palette,
-            combo_box,
-            text_input,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, thiserror::Error)]
@@ -317,16 +206,12 @@ pub(crate) enum DesktopProfileError {
 }
 impl DesktopProfile {
     pub(crate) fn new(
-        modal_policy: ModalDesktopPolicy,
-        control_keys: ControlKeybindingProfiles,
         keymap: KeymapProfile,
         presentation: DesktopPresentation,
         locale: std::rc::Rc<dyn crate::platform::locale::LocaleDirection>,
     ) -> Self {
         Self {
             presentation,
-            modal_policy,
-            control_keys,
             keymap,
             locale,
             fonts: crate::host_fonts::HostFonts::default(),
@@ -346,30 +231,16 @@ impl DesktopProfile {
         let mut presentation = self.presentation.clone();
         presentation.layout = keymap.layout().clone();
         cx.set_global(presentation);
-        spaceterm_ui::install_pointer_conventions(
-            cx,
-            match keymap.terminal_conventions() {
-                crate::keybindings::TerminalConventions::CommandShortcuts => {
-                    spaceterm_ui::PointerConventions::ControlClickSecondary
-                }
-                crate::keybindings::TerminalConventions::ControlShiftShortcuts => {
-                    spaceterm_ui::PointerConventions::SecondaryButton
-                }
-            },
-        );
         spaceterm_ui::install_modal_policy(
             cx,
-            self.modal_policy
-                .with_text_direction(self.locale.text_direction()),
+            ModalDesktopPolicy::mac_os().with_text_direction(self.locale.text_direction()),
         );
-        spaceterm_ui::install_menu_keybindings(cx, self.control_keys.menu);
-        spaceterm_ui::install_command_palette_keybindings(cx, self.control_keys.command_palette);
-        spaceterm_ui::install_portable_combo_box_keybindings(cx);
-        spaceterm_ui::install_combo_box_keybindings(cx, self.control_keys.combo_box);
-        spaceterm_ui::install_portable_modal_keybindings(cx);
-        spaceterm_ui::install_modal_keybindings(cx, self.control_keys.modal);
-        spaceterm_ui::install_text_input_keybindings(cx, self.control_keys.text_input);
-        spaceterm_ui::install_text_area_keybindings(cx, self.control_keys.text_input);
+        spaceterm_ui::install_menu_keybindings(cx);
+        spaceterm_ui::install_command_palette_keybindings(cx);
+        spaceterm_ui::install_combo_box_keybindings(cx);
+        spaceterm_ui::install_modal_keybindings(cx);
+        spaceterm_ui::install_text_input_keybindings(cx);
+        spaceterm_ui::install_text_area_keybindings(cx);
         cx.bind_keys(
             keymap
                 .resolve(&KeybindingPreferences::default())
@@ -425,29 +296,10 @@ fn testing_reserved_shortcuts() -> Vec<crate::keybindings::SystemReserved> {
     }]
 }
 
-/// The test desktop's wording.
-#[cfg(test)]
-pub(crate) fn testing_wording() -> DesktopWording {
-    DesktopWording {
-        file_preview: "Preview File",
-        this_computer: "This Computer",
-        this_computer_phrase: "this computer",
-        system_directory_selection: "Choose Directory…",
-        uninstall_description: "Removes SpaceTerm and SpaceTerm Core from this computer.",
-        uninstall_app_remedy: "remove SpaceTerm the way you installed it",
-    }
-}
-
 /// The test desktop's presentation before it reads any installed binding, as a host composes it.
 #[cfg(test)]
 fn unrefreshed_testing_presentation() -> DesktopPresentation {
-    DesktopPresentation::new(
-        testing_wording(),
-        Rc::new(TestingShortcutFormatter),
-        ShortcutSelection::NativeMenu,
-        &[],
-        |_| None,
-    )
+    DesktopPresentation::new(Rc::new(TestingShortcutFormatter), |_| None)
 }
 
 /// The test desktop's presentation of its default bindings.
@@ -475,14 +327,6 @@ pub(crate) fn testing_presentation(cx: &App) -> DesktopPresentation {
 #[cfg(test)]
 pub(crate) fn testing_profile(direction: spaceterm_ui::TextDirection) -> DesktopProfile {
     DesktopProfile::new(
-        ModalDesktopPolicy::mac_os(),
-        ControlKeybindingProfiles::new(
-            ModalKeybindingProfile::MacOs,
-            MenuKeybindingProfile::MacOs,
-            CommandPaletteKeybindingProfile::MacOs,
-            ComboBoxKeybindingProfile::MacOs,
-            TextInputKeybindingProfile::MacOs,
-        ),
         default_keymap::profile(
             crate::platform::keyboard_layout::testing::us(),
             testing_reserved_shortcuts(),
@@ -645,44 +489,6 @@ mod tests {
                 .shortcuts(Command::NewScratchWorkspace)
                 .contains(&workbench)
         );
-    }
-
-    #[gpui::test]
-    fn terminal_surface_selection_presents_the_terminal_binding_over_text_field_chords(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        cx.update(|cx| {
-            cx.bind_keys([
-                KeyBinding::new(
-                    "ctrl-insert",
-                    NewScratchWorkspace,
-                    Some("SpaceTermTextInput"),
-                ),
-                KeyBinding::new(
-                    "ctrl-shift-y",
-                    NewScratchWorkspace,
-                    Some(crate::ui::TERMINAL_KEY_CONTEXT),
-                ),
-            ]);
-            let mut native = testing_presentation(cx);
-            native.refresh(cx);
-            assert_eq!(
-                native.shortcut(&NewScratchWorkspace).as_deref(),
-                Some("Ctrl+INSERT")
-            );
-            let mut terminal = DesktopPresentation::new(
-                native.wording(),
-                Rc::new(TestingShortcutFormatter),
-                ShortcutSelection::TerminalSurface,
-                &[],
-                |_| None,
-            );
-            terminal.refresh(cx);
-            assert_eq!(
-                terminal.shortcut(&NewScratchWorkspace).as_deref(),
-                Some("Ctrl+Shift+Y")
-            );
-        });
     }
 
     #[gpui::test]

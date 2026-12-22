@@ -1,11 +1,11 @@
 #!/usr/bin/env python
-# MISE description="Sign the feeds and Linux desktop archive and assemble the release assets"
+# MISE description="Sign the feeds and assemble the release assets"
 # USAGE arg "<tag>" help="Annotated stable release tag at HEAD, for example v1.2.3"
 # USAGE flag "--partial" help="Dry run only: omit the products this host did not build"
-"""Sign the feeds and the Linux desktop archive and assemble the release assets.
+"""Sign the feeds and assemble the release assets.
 
-Reads dist/release-core, dist/release-desktop-macos and dist/release-desktop-linux, and writes
-every release asset with SHA256SUMS into dist/release.
+Reads dist/release-core and dist/release-desktop, and writes every release asset with
+SHA256SUMS into dist/release.
 """
 
 import argparse

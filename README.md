@@ -7,10 +7,10 @@
 
 <h1 align="center">SpaceTerm</h1>
 
-<p align="center">A fast native terminal multiplexer for macOS and Linux. Quit the app, and your terminals keep running.</p>
+<p align="center">A fast native terminal multiplexer for macOS. Quit the app, and your terminals keep running.</p>
 
 <p align="center">
-  <a href="https://github.com/sadiksaifi/SpaceTerm/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download-macOS-10B981?style=for-the-badge&labelColor=1F2937&logo=apple&logoColor=white"></a>&emsp;<a href="https://github.com/sadiksaifi/SpaceTerm/releases/latest"><img alt="Download for Linux" src="https://img.shields.io/badge/Download-Linux-10B981?style=for-the-badge&labelColor=1F2937&logo=linux&logoColor=white"></a>
+  <a href="https://github.com/sadiksaifi/SpaceTerm/releases/latest"><img alt="Download for macOS" src="https://img.shields.io/badge/Download-macOS-10B981?style=for-the-badge&labelColor=1F2937&logo=apple&logoColor=white"></a>
 </p>
 
 <p align="center">
@@ -35,25 +35,27 @@
 - **Keyboard control**: Everything works from the keyboard, and you can change any key binding in Settings.
 - **Handoff**: Pick up a live Pane on another device right where you left it, and it fits that device's size.
 - **Kitty graphics protocol**: We support the Kitty graphics protocol for both local and remote Machines.
-- **Accessibility**: We support VoiceOver on macOS and Orca on Linux.
+- **Accessibility**: We support VoiceOver.
 - **Git worktrees**: We support Git worktrees right inside the app.
 - **CLI**: `spaceterm` ships with SpaceTerm Core and can do almost everything the app can. Run `spaceterm --help` to see what it offers.
 
 ## Install
 
-SpaceTerm runs on Apple silicon Macs with macOS 26 or later, and on x86_64 Linux with glibc 2.35 or newer.
+SpaceTerm is for Apple silicon Macs with macOS 26 or later. Download it from the [latest release](https://github.com/sadiksaifi/SpaceTerm/releases/latest), or install it with Homebrew:
 
-- On a Mac, download the app from the [latest release](https://github.com/sadiksaifi/SpaceTerm/releases/latest), or install it with Homebrew:
+```sh
+brew install --cask sadiksaifi/tap/spaceterm
+```
 
-  ```sh
-  brew install --cask sadiksaifi/tap/spaceterm
-  ```
+### Linux Machines
 
-- On Linux, download the `.tar.gz` from the [latest release](https://github.com/sadiksaifi/SpaceTerm/releases/latest), or install it with curl:
+Your Mac can connect to x86_64 Linux Machines with glibc 2.35 or newer. Add Machine installs SpaceTerm Core there over SSH, or you can install it on the Machine yourself:
 
-  ```sh
-  curl -fsSL https://github.com/sadiksaifi/SpaceTerm/releases/latest/download/install.sh | sh -s -- --desktop
-  ```
+```sh
+curl -fsSL https://github.com/sadiksaifi/SpaceTerm/releases/latest/download/install.sh | sh
+```
+
+Then run `spaceterm setup` and `spaceterm pair`.
 
 ## Architecture
 
@@ -63,7 +65,7 @@ SpaceTerm has two parts:
   - It owns that Machine's Workspaces, Tabs, Panes and terminals.
   - It keeps them running while no client is connected.
   - It includes `spaceterm`, the CLI that controls Core from your shell.
-- **SpaceTerm Client**: Desktop app that connects to your local and remote Machines and manages them.
+- **SpaceTerm Client**: The macOS app that connects to your local and remote Machines and manages them.
 
 How they connect:
 

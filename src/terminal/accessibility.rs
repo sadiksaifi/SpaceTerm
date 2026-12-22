@@ -275,7 +275,7 @@ impl AccessibilityNotification {
 pub(crate) struct AccessibilityNotifications(u8);
 
 #[cfg_attr(
-    any(not(target_os = "macos"), not(feature = "desktop")),
+    not(feature = "desktop"),
     allow(
         dead_code,
         reason = "only a native accessibility Adapter posts notifications"
@@ -695,18 +695,10 @@ impl AccessibilityRowBlock {
     }
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native accessibility Adapter materializes document text"
-    )
-)]
 #[derive(Debug)]
 struct AccessibilityDocument {
-    topology: Arc<[AccessibilityRowId]>,
     /// Rows grouped by page in document order. A block whose rows did not change is shared with
-    /// the previous document, so publishers find changed rows without visiting retained history.
+    /// the previous document, so a change rebuilds only the pages it touches.
     blocks: Arc<[Arc<AccessibilityRowBlock>]>,
     /// Block indices ordered by their `(screen_generation, node_serial)` key, then by position.
     /// With each block's page row order it forms the identity-to-line index.
@@ -721,7 +713,6 @@ struct AccessibilityDocument {
 impl AccessibilityDocument {
     fn empty() -> Arc<Self> {
         Arc::new(Self {
-            topology: Arc::from([]),
             blocks: Arc::from([]),
             blocks_by_key: Box::new([]),
             block_row_prefix: Arc::from([0]),
@@ -855,13 +846,6 @@ impl AccessibilityDocument {
         Some(text)
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter materializes document text"
-        )
-    )]
     fn text(&self) -> &str {
         self.materialized
             .get_or_init(|| self.text_for_range(0..self.len_utf16).unwrap_or_default())
@@ -1042,40 +1026,6 @@ impl TerminalAccessibilityModel {
             len_utf16: row.len_utf16(),
             row,
         })
-    }
-
-    /// None means row identities or order changed and the publisher must rebuild topology.
-    pub fn changed_rows_since(&self, previous: &Self) -> Option<Vec<usize>> {
-        let document = &self.data.document;
-        let old = &previous.data.document;
-        if self.shares_document(previous) {
-            return Some(Vec::new());
-        }
-        if !Arc::ptr_eq(&document.topology, &old.topology) {
-            return None;
-        }
-        // One topology groups its rows into the same blocks.
-        let mut lines = Vec::new();
-        for ((block, old_block), start) in document
-            .blocks
-            .iter()
-            .zip(old.blocks.iter())
-            .zip(document.block_row_prefix.iter())
-        {
-            if Arc::ptr_eq(block, old_block) {
-                continue;
-            }
-            lines.extend(
-                block
-                    .rows
-                    .iter()
-                    .zip(old_block.rows.iter())
-                    .enumerate()
-                    .filter(|(_, (row, old_row))| !Arc::ptr_eq(row, old_row))
-                    .map(|(local, _)| start + local),
-            );
-        }
-        Some(lines)
     }
 
     pub fn visible_lines(&self) -> Range<usize> {
@@ -1305,13 +1255,6 @@ impl TerminalAccessibilityModel {
         self.data.selection_refs
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter answers text queries"
-        )
-    )]
     pub fn text(&self) -> &str {
         self.data.document.text()
     }
@@ -1352,13 +1295,6 @@ impl TerminalAccessibilityModel {
         self.data.document.row_for_id(id).map(|(line, _)| line)
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter answers text queries"
-        )
-    )]
     pub fn range_for_index(&self, index: usize) -> Option<Range<usize>> {
         if index >= self.len_utf16() {
             return None;
@@ -1517,13 +1453,6 @@ impl TerminalAccessibilityModel {
             .map(|cell| row_start + cell.utf16.start)
     }
 
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only a native accessibility Adapter answers text queries"
-        )
-    )]
     pub fn range_for_point(
         &self,
         x: f32,
@@ -1980,13 +1909,6 @@ fn build_document(
         return Arc::clone(previous);
     }
 
-    // Publishers compare topologies by identity, so an equal topology keeps the previous one.
-    let topology = previous
-        .filter(|document| document.topology == rows.topology)
-        .map_or_else(
-            || Arc::clone(&rows.topology),
-            |document| Arc::clone(&document.topology),
-        );
     let previous_blocks = previous
         .into_iter()
         .flat_map(|document| document.blocks.iter())
@@ -1996,7 +1918,7 @@ fn build_document(
         row.as_ref()
             .map(|row| (row.id.screen_generation, row.id.node_serial))
     };
-    let last_row = topology.len() - 1;
+    let last_row = ordered.len() - 1;
     let mut blocks = Vec::new();
     let mut row_start = 0_usize;
     while row_start < ordered.len() {
@@ -2039,7 +1961,6 @@ fn build_document(
         block_utf16_prefix.push(total_utf16);
     }
     Arc::new(AccessibilityDocument {
-        topology,
         blocks: Arc::from(blocks),
         blocks_by_key: blocks_by_key.into_boxed_slice(),
         block_row_prefix: Arc::from(block_row_prefix),

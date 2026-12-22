@@ -30,19 +30,20 @@ pub struct Environment<'a> {
     pub now: i64,
     pub confirmation: Option<&'a str>,
     /// The desktop on this machine, which `show` asks.
+    #[cfg(target_os = "macos")]
     pub desktop: &'a dyn crate::desktop::Desktop,
 }
 
 pub fn handles(command: &Command) -> bool {
-    matches!(
-        command,
-        Command::List(_)
-            | Command::Show(_)
-            | Command::Workspace(_)
-            | Command::Tab(_)
-            | Command::Worktree(_)
-            | Command::Pane(PaneCommand::Split { .. } | PaneCommand::Close { .. })
-    )
+    command.is_show()
+        || matches!(
+            command,
+            Command::List(_)
+                | Command::Workspace(_)
+                | Command::Tab(_)
+                | Command::Worktree(_)
+                | Command::Pane(PaneCommand::Split { .. } | PaneCommand::Close { .. })
+        )
 }
 
 /// Route-dependent usage errors precede admission, recovery and every effect.
@@ -301,7 +302,8 @@ fn execute(
                 &scope::target_steps(&initial, &target),
             ))
         }
-        Command::Show(_) => {
+        #[cfg(target_os = "macos")]
+        Command::Desktop(crate::desktop::DesktopCommand::Show(_)) => {
             // The deepest explicit level is shown. Without one, the current Pane is.
             let want = if args.pane.is_some() || (args.workspace.is_none() && args.tab.is_none()) {
                 scope::Want::Pane
@@ -896,7 +898,8 @@ fn tab_ref(tab: &hierarchy::Tab) -> Ref {
 fn command_scope(command: &Command) -> ScopeArgs {
     match command {
         Command::List(args) => args.scope.args(),
-        Command::Show(args) => args.scope.args(),
+        #[cfg(target_os = "macos")]
+        Command::Desktop(crate::desktop::DesktopCommand::Show(args)) => args.scope.args(),
         Command::Workspace(
             WorkspaceCommand::Rename { workspace, .. }
             | WorkspaceCommand::Pin { workspace, .. }

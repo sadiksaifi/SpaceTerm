@@ -25,7 +25,7 @@ pub(crate) type MachineId = [u8; 32];
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MachineUpdate {
     pub(crate) machine: MachineId,
-    /// "This Mac", "This Computer" or the paired name.
+    /// "This Mac" or the paired name.
     pub(crate) name: SharedString,
     pub(crate) local: bool,
     pub(crate) link: MachineLink,
@@ -116,7 +116,7 @@ pub(crate) enum MachineLink {
     Connected,
     /// No shared work major. Facts arrive over the service lane when it admits.
     Incompatible(Incompatible),
-    /// This Mac's or This Computer's Core is deliberately stopped.
+    /// This Mac's Core is deliberately stopped.
     Stopped,
     /// No route answers.
     Offline { since: u64 },
@@ -272,7 +272,7 @@ pub(crate) enum MachineUpdatesError {
 }
 
 /// The adapter the desktop composes: in a `developer-tools` build the preview
-/// `SPACETERM_MACHINE_PREVIEW` names, otherwise This Mac or This Computer and each paired
+/// `SPACETERM_MACHINE_PREVIEW` names, otherwise This Mac and each paired
 /// Machine over its SpaceTerm Core's service lane.
 pub(crate) fn composed(
     identity: &str,

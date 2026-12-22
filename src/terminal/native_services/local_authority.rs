@@ -2,7 +2,7 @@
 //! this private proof instead of repeatedly interpreting metadata in each caller.
 #[cfg(feature = "desktop")]
 use super::clipboard::ClipboardError;
-use super::file_insertion::{FileInsertionPolicy, prepare_file_insertion};
+use super::file_insertion::prepare_file_insertion;
 use super::hyperlink::{HyperlinkKind, HyperlinkTarget, parse_local_file_uri, stable_identity};
 use crate::platform::local_filesystem::{LocalFileEmissionRegistry, LocalFilesystemAuthority};
 use crate::terminal::TerminalLocalFileCapabilities;
@@ -27,12 +27,8 @@ impl LocalFileAccess {
         clipboard().await
     }
 
-    pub(super) fn insertion(
-        self,
-        policy: FileInsertionPolicy,
-        paths: &[PathBuf],
-    ) -> Result<String, &'static str> {
-        prepare_file_insertion(policy, paths).map(|insertion| insertion.text)
+    pub(super) fn insertion(self, paths: &[PathBuf]) -> Result<String, &'static str> {
+        prepare_file_insertion(paths).map(|insertion| insertion.text)
     }
 
     pub(super) fn resolve(
@@ -42,7 +38,7 @@ impl LocalFileAccess {
         hostname: Option<&str>,
         filesystem: &LocalFilesystemAuthority,
     ) -> Option<HyperlinkTarget> {
-        let path = parse_local_file_uri(filesystem.path_semantics(), value, hostname)?;
+        let path = parse_local_file_uri(value, hostname)?;
         HyperlinkTarget::from_local_file(filesystem.local_file(&path, directory)?)
     }
 

@@ -33,103 +33,40 @@ pub fn notes(version: &Version) -> String {
     format!("{RELEASES}/tag/v{version}")
 }
 
-/// A product with release assets. JSON: `"core"`, `"desktop"`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+/// The product every feed names. JSON: `"core"`.
+#[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum Product {
+enum Product {
     Core,
-    Desktop,
 }
 
-/// A product and platform that publish a JSON feed. The macOS desktop publishes [`APPCAST`]
-/// instead, so no target names it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub struct FeedTarget {
-    product: Product,
-    platform: Platform,
+/// Where a reader fetches the SpaceTerm Core feed for `platform` of `release`, or of the newest
+/// release for None. The macOS desktop publishes [`APPCAST`] instead.
+pub fn feed_url(platform: Platform, release: Option<&Version>) -> String {
+    format!(
+        "{}/spaceterm-core-{}.json",
+        download(release),
+        platform.name()
+    )
 }
 
-impl FeedTarget {
-    pub const CORE_MACOS: Self = Self {
-        product: Product::Core,
-        platform: Platform::MacosArm64,
-    };
-    pub const CORE_LINUX: Self = Self {
-        product: Product::Core,
-        platform: Platform::LinuxX86_64,
-    };
-    pub const DESKTOP_LINUX: Self = Self {
-        product: Product::Desktop,
-        platform: Platform::LinuxX86_64,
-    };
+/// Where a reader fetches the detached signature of the feed at [`feed_url`].
+pub fn feed_signature_url(platform: Platform, release: Option<&Version>) -> String {
+    format!("{}.sig", feed_url(platform, release))
+}
 
-    /// None for the macOS desktop, which has no JSON feed.
-    pub const fn new(product: Product, platform: Platform) -> Option<Self> {
-        match (product, platform) {
-            (Product::Desktop, Platform::MacosArm64) => None,
-            _ => Some(Self { product, platform }),
-        }
-    }
+/// `spaceterm-core-<version>-<platform>.tar.gz`.
+pub fn archive_name(platform: Platform, version: &Version) -> String {
+    format!("spaceterm-core-{version}-{}.tar.gz", platform.name())
+}
 
-    /// The SpaceTerm Core feed of `platform`.
-    pub const fn core(platform: Platform) -> Self {
-        Self {
-            product: Product::Core,
-            platform,
-        }
-    }
-
-    pub const fn product(self) -> Product {
-        self.product
-    }
-
-    pub const fn platform(self) -> Platform {
-        self.platform
-    }
-
-    fn stem(self) -> String {
-        let product = match self.product {
-            Product::Core => "core",
-            Product::Desktop => "desktop",
-        };
-        format!("spaceterm-{product}")
-    }
-
-    /// `spaceterm-<product>-<platform>.json`.
-    pub fn feed(self) -> String {
-        format!("{}-{}.json", self.stem(), self.platform.name())
-    }
-
-    /// The feed's detached signature.
-    pub fn feed_signature(self) -> String {
-        format!("{}.sig", self.feed())
-    }
-
-    /// `spaceterm-<product>-<version>-<platform>.tar.gz`.
-    pub fn archive(self, version: &Version) -> String {
-        format!("{}-{version}-{}.tar.gz", self.stem(), self.platform.name())
-    }
-
-    /// The archive's detached signature.
-    pub fn archive_signature(self, version: &Version) -> String {
-        format!("{}.sig", self.archive(version))
-    }
-
-    /// Where a reader fetches the feed of `release`, or of the newest release for None.
-    pub fn feed_url(self, release: Option<&Version>) -> String {
-        format!("{}/{}", download(release), self.feed())
-    }
-
-    /// Where a reader fetches the signature of the feed of `release`, or of the newest release
-    /// for None.
-    pub fn feed_signature_url(self, release: Option<&Version>) -> String {
-        format!("{}/{}", download(release), self.feed_signature())
-    }
-
-    /// Where a reader fetches `version`'s archive.
-    pub fn archive_url(self, version: &Version) -> String {
-        format!("{RELEASES}/download/v{version}/{}", self.archive(version))
-    }
+/// Where a reader fetches `version`'s archive for `platform`.
+pub fn archive_url(platform: Platform, version: &Version) -> String {
+    format!(
+        "{}/{}",
+        download(Some(version)),
+        archive_name(platform, version)
+    )
 }
 
 /// Where the assets of `release` live, or of the newest release for None.
@@ -205,7 +142,7 @@ impl SystemVersion {
 /// A verified feed whose fields all keep their rules.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Feed {
-    pub target: FeedTarget,
+    pub platform: Platform,
     /// A Release version: `MAJOR.MINOR.PATCH`.
     pub version: Version,
     /// The release's Update Floor, never newer than `version`.
@@ -219,7 +156,7 @@ pub struct Feed {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FeedArchive {
-    /// [`FeedTarget::archive`] of the feed's version.
+    /// [`archive_name`] of the feed's version.
     pub name: String,
     /// Bytes, 1 to [`MAX_ARCHIVE`].
     pub size: u64,
@@ -239,7 +176,7 @@ pub enum FeedError {
     Malformed,
     #[error("the feed's schema is unknown")]
     Schema,
-    #[error("the feed names another product or platform")]
+    #[error("the feed names another platform")]
     Target,
     #[error("the feed's version is not a release version")]
     Version,
@@ -289,9 +226,9 @@ struct DocumentArchive {
     signature: String,
 }
 
-/// Verifies and reads the feed fetched for `target`, at `now` in Unix seconds.
+/// Verifies and reads the feed fetched for `platform`, at `now` in Unix seconds.
 pub fn read(
-    target: FeedTarget,
+    platform: Platform,
     feed: &[u8],
     signature: &[u8],
     trust: &UpdateTrust,
@@ -307,7 +244,7 @@ pub fn read(
     if document.schema != SCHEMA {
         return Err(FeedError::Schema);
     }
-    if FeedTarget::new(document.product, document.platform) != Some(target) {
+    if document.platform != platform {
         return Err(FeedError::Target);
     }
     let version = Version::parse(&document.version)
@@ -331,7 +268,7 @@ pub fn read(
         return Err(FeedError::Notes);
     }
     let archive = document.archive;
-    if archive.name != target.archive(&version) {
+    if archive.name != archive_name(platform, &version) {
         return Err(FeedError::ArchiveName);
     }
     if !(1..=MAX_ARCHIVE).contains(&archive.size) {
@@ -344,7 +281,7 @@ pub fn read(
         .and_then(|bytes| bytes.try_into().ok())
         .ok_or(FeedError::ArchiveSignature)?;
     Ok(Feed {
-        target,
+        platform,
         version,
         floor,
         published_at: document.published_at,
@@ -376,8 +313,8 @@ impl Feed {
             .collect();
         let document = Document {
             schema: SCHEMA,
-            product: self.target.product,
-            platform: self.target.platform,
+            product: Product::Core,
+            platform: self.platform,
             version: self.version.to_string(),
             floor: self.floor.to_string(),
             published_at: self.published_at,
@@ -448,9 +385,9 @@ mod tests {
             Self { key, trust }
         }
 
-        fn read(&self, target: FeedTarget, feed: &Value) -> Result<Feed, FeedError> {
+        fn read(&self, platform: Platform, feed: &Value) -> Result<Feed, FeedError> {
             let bytes = serde_json::to_vec(feed).unwrap();
-            read(target, &bytes, &self.key.sign(&bytes), &self.trust, NOW)
+            read(platform, &bytes, &self.key.sign(&bytes), &self.trust, NOW)
         }
     }
 
@@ -486,7 +423,7 @@ mod tests {
                     .ok_or("unpublished")?,
             };
             let mut feed = Signer::new()
-                .read(FeedTarget::CORE_LINUX, &example())
+                .read(Platform::LinuxX86_64, &example())
                 .unwrap();
             feed.version = version(text);
             feed.floor = Floor::parse(floor).unwrap();
@@ -571,12 +508,12 @@ mod tests {
     #[test]
     fn a_signed_feed_reads_as_its_fields() {
         let feed = Signer::new()
-            .read(FeedTarget::CORE_LINUX, &example())
+            .read(Platform::LinuxX86_64, &example())
             .unwrap();
         assert_eq!(
             feed,
             Feed {
-                target: FeedTarget::CORE_LINUX,
+                platform: Platform::LinuxX86_64,
                 version: version("1.4.0"),
                 floor: Floor::parse("1.2.0").unwrap(),
                 published_at: NOW,
@@ -608,7 +545,7 @@ mod tests {
         let feed = b"not json";
         assert_eq!(
             read(
-                FeedTarget::CORE_LINUX,
+                Platform::LinuxX86_64,
                 feed,
                 &TestKey::generate().sign(feed),
                 &signer.trust,
@@ -618,7 +555,7 @@ mod tests {
         );
         assert_eq!(
             read(
-                FeedTarget::CORE_LINUX,
+                Platform::LinuxX86_64,
                 feed,
                 &signer.key.sign(feed),
                 &signer.trust,
@@ -636,7 +573,7 @@ mod tests {
             bytes.resize(length, b' ');
             let signature = signer.key.sign(&bytes);
             read(
-                FeedTarget::CORE_LINUX,
+                Platform::LinuxX86_64,
                 &bytes,
                 &signature,
                 &signer.trust,
@@ -679,7 +616,7 @@ mod tests {
             (|f| f["floor"] = "dev.0123456789ab".into(), FeedError::Floor),
             (|f| f["floor"] = "1.4.1".into(), FeedError::Floor),
             (|f| f["schema"] = 2.into(), FeedError::Schema),
-            (|f| f["product"] = "desktop".into(), FeedError::Target),
+            (|f| f["product"] = "desktop".into(), FeedError::Malformed),
             (
                 |f| f["version"] = "dev.0123456789ab".into(),
                 FeedError::Version,
@@ -721,23 +658,23 @@ mod tests {
         for (edit, error) in refused {
             let feed = edited(edit);
             assert_eq!(
-                signer.read(FeedTarget::CORE_LINUX, &feed),
+                signer.read(Platform::LinuxX86_64, &feed),
                 Err(error),
                 "{feed}"
             );
         }
         let largest = edited(|f| f["archive"]["size"] = MAX_ARCHIVE.into());
-        assert!(signer.read(FeedTarget::CORE_LINUX, &largest).is_ok());
+        assert!(signer.read(Platform::LinuxX86_64, &largest).is_ok());
         let oversized = edited(|f| f["archive"]["size"] = (MAX_ARCHIVE + 1).into());
         assert_eq!(
-            signer.read(FeedTarget::CORE_LINUX, &oversized),
+            signer.read(Platform::LinuxX86_64, &oversized),
             Err(FeedError::ArchiveSize)
         );
         let skewed = edited(|f| f["published_at"] = (NOW + MAX_CLOCK_SKEW).into());
-        assert!(signer.read(FeedTarget::CORE_LINUX, &skewed).is_ok());
+        assert!(signer.read(Platform::LinuxX86_64, &skewed).is_ok());
         let own = edited(|f| f["floor"] = "1.4.0".into());
         assert!(
-            signer.read(FeedTarget::CORE_LINUX, &own).is_ok(),
+            signer.read(Platform::LinuxX86_64, &own).is_ok(),
             "the first release with floors names itself as its floor"
         );
     }
@@ -746,20 +683,7 @@ mod tests {
     fn a_feed_must_name_the_feed_file_it_was_fetched_as() {
         let signer = Signer::new();
         assert_eq!(
-            signer.read(FeedTarget::CORE_MACOS, &example()),
-            Err(FeedError::Target)
-        );
-        let desktop = edited(|f| {
-            f["product"] = "desktop".into();
-            f["archive"]["name"] = "spaceterm-desktop-1.4.0-linux-x86_64.tar.gz".into();
-        });
-        assert!(signer.read(FeedTarget::DESKTOP_LINUX, &desktop).is_ok());
-        let macos_desktop = edited(|f| {
-            f["product"] = "desktop".into();
-            f["platform"] = "macos-arm64".into();
-        });
-        assert_eq!(
-            signer.read(FeedTarget::CORE_MACOS, &macos_desktop),
+            signer.read(Platform::MacosArm64, &example()),
             Err(FeedError::Target)
         );
     }
@@ -769,47 +693,35 @@ mod tests {
         let v = version("1.4.0");
         let expected = [
             (
-                FeedTarget::CORE_MACOS,
+                Platform::MacosArm64,
                 "spaceterm-core-macos-arm64.json",
                 "spaceterm-core-1.4.0-macos-arm64.tar.gz",
             ),
             (
-                FeedTarget::CORE_LINUX,
+                Platform::LinuxX86_64,
                 "spaceterm-core-linux-x86_64.json",
                 "spaceterm-core-1.4.0-linux-x86_64.tar.gz",
             ),
-            (
-                FeedTarget::DESKTOP_LINUX,
-                "spaceterm-desktop-linux-x86_64.json",
-                "spaceterm-desktop-1.4.0-linux-x86_64.tar.gz",
-            ),
         ];
-        for (target, feed, archive) in expected {
-            assert_eq!(target.feed(), feed);
-            assert_eq!(target.feed_signature(), format!("{feed}.sig"));
-            assert_eq!(target.archive(&v), archive);
-            assert_eq!(target.archive_signature(&v), format!("{archive}.sig"));
+        for (platform, feed, archive) in expected {
+            assert_eq!(archive_name(platform, &v), archive);
             assert_eq!(
-                target.feed_url(None),
+                feed_url(platform, None),
                 format!("https://github.com/sadiksaifi/SpaceTerm/releases/latest/download/{feed}")
             );
             assert_eq!(
-                target.feed_signature_url(Some(&v)),
+                feed_signature_url(platform, Some(&v)),
                 format!(
                     "https://github.com/sadiksaifi/SpaceTerm/releases/download/v1.4.0/{feed}.sig"
                 )
             );
             assert_eq!(
-                target.archive_url(&v),
+                archive_url(platform, &v),
                 format!(
                     "https://github.com/sadiksaifi/SpaceTerm/releases/download/v1.4.0/{archive}"
                 )
             );
         }
-        assert_eq!(
-            FeedTarget::new(Product::Desktop, Platform::MacosArm64),
-            None
-        );
         assert_eq!(desktop_dmg(&v), "SpaceTerm-1.4.0-macos-arm64.dmg");
     }
 }

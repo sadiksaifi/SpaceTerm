@@ -92,14 +92,14 @@ class InstallerContractTests(unittest.TestCase):
             (("--version", "v1.4.0"), "--version takes a version, such as 1.4.0"),
             (("--version", "1.04.0"), "--version takes a version, such as 1.4.0"),
             (("--version", "1.4"), "--version takes a version, such as 1.4.0"),
-            (("--uninstall", "--linger"), "--uninstall takes only --desktop"),
-            (("--uninstall", "--no-modify-path"), "--uninstall takes only --desktop"),
-            (("--uninstall", "--version", "1.4.0"), "--uninstall takes only --desktop"),
+            (("--uninstall", "--linger"), "--uninstall takes no other options"),
+            (("--uninstall", "--no-modify-path"), "--uninstall takes no other options"),
+            (("--uninstall", "--version", "1.4.0"), "--uninstall takes no other options"),
         ):
             with self.subTest(arguments=arguments):
                 result = self.run_installer(installer, *arguments)
                 self.assert_refused_untouched(result, message)
-                self.assertIn("Options: --desktop, --version VERSION", result.stderr)
+                self.assertIn("Options: --version VERSION", result.stderr)
 
 
 if __name__ == "__main__":

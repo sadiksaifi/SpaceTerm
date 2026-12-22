@@ -22,6 +22,7 @@ use spaceterm_ui::{
 };
 
 use crate::application_identity::ApplicationIdentity;
+use crate::desktop_profile::{THIS_MAC_PHRASE, UNINSTALL_APP_REMEDY};
 use crate::direct_connections::{ConnectionStore, DirectConnections, StoreKind};
 use crate::installed_app::{InstalledApp, remove_directory};
 use crate::machine_connection::CoreError;
@@ -162,29 +163,30 @@ impl UninstallRow {
 }
 
 /// The alert's message before anything is removed.
-pub(super) fn confirmation_message(sessions: usize, here: &str) -> String {
+pub(super) fn confirmation_message(sessions: usize) -> String {
     match sessions {
-        0 => format!("This will remove SpaceTerm and SpaceTerm Core from {here}."),
-        1 => format!("This will close your 1 running session on {here}."),
-        count => format!("This will close your {count} running sessions on {here}."),
+        0 => format!("This will remove SpaceTerm and SpaceTerm Core from {THIS_MAC_PHRASE}."),
+        1 => format!("This will close your 1 running session on {THIS_MAC_PHRASE}."),
+        count => format!("This will close your {count} running sessions on {THIS_MAC_PHRASE}."),
     }
 }
 
 /// What the person reads when an uninstall stops while SpaceTerm Core stays.
-pub(super) fn failure_message(failure: RemovalFailure, here: &str) -> String {
+pub(super) fn failure_message(failure: RemovalFailure) -> String {
     match failure {
         RemovalFailure::Changed => format!(
-            "The running sessions on {here} changed, so nothing was uninstalled. Try again."
+            "The running sessions on {THIS_MAC_PHRASE} changed, so nothing was uninstalled. Try again."
         ),
         RemovalFailure::Core => {
-            format!("SpaceTerm couldn\u{2019}t remove SpaceTerm Core from {here}, so try again.")
+            format!(
+                "SpaceTerm couldn\u{2019}t remove SpaceTerm Core from {THIS_MAC_PHRASE}, so try again."
+            )
         }
     }
 }
 
-/// The last alert's title and message once SpaceTerm Core is gone. `app_remedy` is how the
-/// person removes SpaceTerm themselves, in this desktop's wording.
-pub(super) fn ended_message(ended: Ended, here: &str, app_remedy: &str) -> (&'static str, String) {
+/// The last alert's title and message once SpaceTerm Core is gone.
+pub(super) fn ended_message(ended: Ended) -> (&'static str, String) {
     const PARTLY: &str = "Couldn\u{2019}t Uninstall SpaceTerm";
     match ended {
         Ended {
@@ -199,7 +201,7 @@ pub(super) fn ended_message(ended: Ended, here: &str, app_remedy: &str) -> (&'st
             (
                 "SpaceTerm Was Uninstalled",
                 format!(
-                    "SpaceTerm and SpaceTerm Core were removed from {here}. Workspaces, paired \
+                    "SpaceTerm and SpaceTerm Core were removed from {THIS_MAC_PHRASE}. Workspaces, paired \
                      devices and settings were {what}."
                 ),
             )
@@ -211,7 +213,7 @@ pub(super) fn ended_message(ended: Ended, here: &str, app_remedy: &str) -> (&'st
         } => (
             PARTLY,
             format!(
-                "SpaceTerm and SpaceTerm Core were removed from {here}, but SpaceTerm \
+                "SpaceTerm and SpaceTerm Core were removed from {THIS_MAC_PHRASE}, but SpaceTerm \
                  couldn\u{2019}t delete all of its Workspaces, paired devices and settings."
             ),
         ),
@@ -222,7 +224,7 @@ pub(super) fn ended_message(ended: Ended, here: &str, app_remedy: &str) -> (&'st
         } => {
             let mut message = format!(
                 "SpaceTerm Core was removed, but SpaceTerm couldn\u{2019}t remove itself, so \
-                 {app_remedy}."
+                 {UNINSTALL_APP_REMEDY}."
             );
             if data_kept {
                 message
@@ -234,15 +236,6 @@ pub(super) fn ended_message(ended: Ended, here: &str, app_remedy: &str) -> (&'st
 }
 
 impl SettingsWindow {
-    fn here(&self) -> String {
-        self.this_computer_phrase.to_owned()
-    }
-
-    /// The Advanced row's description.
-    pub(super) fn uninstall_description(&self) -> &'static str {
-        self.uninstall_description
-    }
-
     pub(super) fn render_uninstall(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let owner = cx.weak_entity();
         let enabled = self.uninstall.as_ref().is_some_and(|row| !row.working);
@@ -292,7 +285,7 @@ impl SettingsWindow {
             ModalId::new("settings-uninstall-spaceterm"),
             "Uninstall SpaceTerm",
             "Uninstall SpaceTerm?",
-            confirmation_message(observed.count(), &self.here()),
+            confirmation_message(observed.count()),
             vec![
                 ModalAction::new(
                     true,
@@ -346,7 +339,6 @@ impl SettingsWindow {
         };
         let removal = Arc::clone(&row.removal);
         let retained = row.cli.clone();
-        let here = self.here();
         // The registry is read here, on the window's thread, and used in the background.
         let machines = self
             .direct_routes
@@ -356,7 +348,7 @@ impl SettingsWindow {
             ModalId::new("settings-uninstall-spaceterm-progress"),
             "Uninstalling SpaceTerm",
             "Uninstalling SpaceTerm\u{2026}",
-            format!("Removing SpaceTerm Core from {here}\u{2026}"),
+            format!("Removing SpaceTerm Core from {THIS_MAC_PHRASE}\u{2026}"),
             ProgressState::Indeterminate,
             ProgressCancellation::programmatic_only(DEADLINE),
         )
@@ -404,7 +396,7 @@ impl SettingsWindow {
             };
             let _ = settings.update_in(cx, |settings, window, cx| {
                 settings.uninstall_progress(
-                    format!("Removing SpaceTerm from {here}\u{2026}"),
+                    format!("Removing SpaceTerm from {THIS_MAC_PHRASE}\u{2026}"),
                     window,
                     cx,
                 );
@@ -467,7 +459,7 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         self.close_uninstall_progress(window, cx);
-        let message = failure_message(failure, &self.here());
+        let message = failure_message(failure);
         self.present_uninstall_end(
             "Couldn\u{2019}t Uninstall SpaceTerm",
             message,
@@ -481,7 +473,7 @@ impl SettingsWindow {
     /// left to run, so it quits.
     fn uninstalled(&mut self, ended: Ended, window: &mut Window, cx: &mut Context<Self>) {
         self.close_uninstall_progress(window, cx);
-        let (title, message) = ended_message(ended, &self.here(), self.uninstall_app_remedy);
+        let (title, message) = ended_message(ended);
         self.present_uninstall_end(title, message, true, window, cx);
     }
 

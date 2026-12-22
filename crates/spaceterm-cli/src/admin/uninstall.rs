@@ -1,6 +1,6 @@
 //! `uninstall [--delete-data]`: remove SpaceTerm Core's account service, its managed CLI
-//! launcher and every installed version from this machine, then the SpaceTerm app as
-//! [`spaceterm::installed_app`] finds it. Workspaces, Machine Settings,
+//! launcher and every installed version from this machine, then, on a Mac, the SpaceTerm app as
+//! `spaceterm::installed_app` finds it. Workspaces, Machine Settings,
 //! pairings and saved machines remain unless `--delete-data` is given. Then this CLI's
 //! credential items go first, and SpaceTerm Core's data root, which holds this CLI's state, goes
 //! after them. The SpaceTerm app's own settings and saved machines remain either way. Without
@@ -9,6 +9,7 @@
 //! refuses before it previews or removes anything.
 use super::{Context, Reply};
 use crate::contract::{self, Code, Confirmation, Empty, Envelope, Failure, ServiceEffects};
+#[cfg(target_os = "macos")]
 use spaceterm::installed_app::{Account, AppIdentity, InstalledApp};
 use spaceterm_client::credentials::Interaction;
 use spaceterm_client::enrollment::CredentialProvider;
@@ -29,9 +30,13 @@ const APP_DATA_AFTER: &str =
 /// What `uninstall` needs from this machine. Tests script it.
 trait Removal {
     /// Whether an installed SpaceTerm app was found to remove.
-    fn has_app(&self) -> bool;
+    fn has_app(&self) -> bool {
+        false
+    }
     /// Whether one of the installed SpaceTerm apps runs now.
-    fn app_running(&self) -> bool;
+    fn app_running(&self) -> bool {
+        false
+    }
     /// Previews or confirms SpaceTerm Core's uninstall. A confirmed [`Data::Delete`] runs
     /// `forget` first, under the service lock, and removes nothing when it fails.
     fn uninstall(
@@ -43,7 +48,9 @@ trait Removal {
     /// Removes the credential item of every saved, unpairing and enrolling machine of this CLI.
     fn forget_credentials(&self) -> Result<(), Failure>;
     /// Removes every installed SpaceTerm app.
-    fn remove_apps(&self) -> Result<(), Failure>;
+    fn remove_apps(&self) -> Result<(), Failure> {
+        Ok(())
+    }
 }
 
 pub fn run(context: &Context<'_>, delete_data: bool, token: Option<&str>) -> Reply {
@@ -58,6 +65,7 @@ pub fn run(context: &Context<'_>, delete_data: bool, token: Option<&str>) -> Rep
         Err(error) => return Reply::failure(COMMAND, None, contract::from_core_error(error)),
     };
     // Found before SpaceTerm Core goes, while its data root still marks what must stay.
+    #[cfg(target_os = "macos")]
     let apps = Account::current(context.identity).map_or_else(Vec::new, |account| {
         InstalledApp::installed(&AppIdentity::for_identity(context.identity), &account)
     });
@@ -65,6 +73,7 @@ pub fn run(context: &Context<'_>, delete_data: bool, token: Option<&str>) -> Rep
         &Native {
             context,
             service,
+            #[cfg(target_os = "macos")]
             apps,
         },
         delete_data,
@@ -145,18 +154,21 @@ fn uninstall(removal: &dyn Removal, delete_data: bool, token: Option<&str>) -> R
     }
 }
 
-/// This machine's SpaceTerm Core, this CLI's credential items and the installed apps.
+/// This machine's SpaceTerm Core, this CLI's credential items and, on a Mac, the installed apps.
 struct Native<'a> {
     context: &'a Context<'a>,
     service: Service,
+    #[cfg(target_os = "macos")]
     apps: Vec<InstalledApp>,
 }
 
 impl Removal for Native<'_> {
+    #[cfg(target_os = "macos")]
     fn has_app(&self) -> bool {
         !self.apps.is_empty()
     }
 
+    #[cfg(target_os = "macos")]
     fn app_running(&self) -> bool {
         self.apps.iter().any(InstalledApp::is_running)
     }
@@ -197,6 +209,7 @@ impl Removal for Native<'_> {
         Ok(())
     }
 
+    #[cfg(target_os = "macos")]
     fn remove_apps(&self) -> Result<(), Failure> {
         if self.apps.iter().filter(|app| app.remove().is_err()).count() > 0 {
             return Err(Failure::new(Code::AppNotRemoved));

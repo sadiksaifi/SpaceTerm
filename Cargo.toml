@@ -19,27 +19,22 @@ default-members = [".", "crates/spaceterm-directories", "crates/spaceterm-core",
 resolver = "2"
 
 [patch.crates-io]
-accesskit = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
-accesskit_consumer = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
-accesskit_atspi_common = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
-accesskit_macos = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
-accesskit_unix = { git = "https://github.com/sadiksaifi/accesskit", rev = "6cd2324ac683c5cb329e62378183daf2a8f7e1bc" }
+accesskit = { git = "https://github.com/sadiksaifi/accesskit", rev = "f18fae16876a7fa481ad1a80dfa7493c448197a6" }
+accesskit_consumer = { git = "https://github.com/sadiksaifi/accesskit", rev = "f18fae16876a7fa481ad1a80dfa7493c448197a6" }
+accesskit_macos = { git = "https://github.com/sadiksaifi/accesskit", rev = "f18fae16876a7fa481ad1a80dfa7493c448197a6" }
 
 [features]
 # Every build outside the packaging script is SpaceTerm Development and carries its developer tools.
 default = ["desktop", "developer-tools"]
-# Native fixtures also exercise the desktop adapters.
-native-tests = ["desktop-tests", "spaceterm-core/native-tests"]
+native-tests = ["spaceterm-core/native-tests"]
 developer-tools = ["desktop-tests", "spaceterm-ui/control-preview", "spaceterm-core/developer-tools"]
 desktop-tests = [
     "spaceterm-client/test-support",
     "desktop",
     "gpui/test-support",
     "spaceterm-ui/test-support",
-    "dep:accesskit_consumer",
     "dep:jsonschema",
     "gpui_platform_macos/test-support",
-    "dep:gpui_renderer_wgpu",
 ]
 desktop = [
     "dep:spaceterm-client",
@@ -56,12 +51,8 @@ desktop = [
     "dep:ureq",
     "dep:tar",
     "dep:flate2",
-    "dep:ring",
     "dep:base64",
     "dep:qrcodegen",
-    "dep:fontconfig_sys",
-    "dep:zbus",
-    "dep:roxmltree",
     "dep:block2",
     "dep:dispatch2",
     "dep:objc2",
@@ -84,13 +75,13 @@ required-features = ["desktop"]
 name = "macos_quick_look_ownership"
 path = "tests/macos_quick_look_ownership.rs"
 harness = false
-required-features = ["native-tests"]
+required-features = ["desktop-tests", "native-tests"]
 
 [[test]]
 name = "macos_native_main_thread"
 path = "tests/macos_native_main_thread.rs"
 harness = false
-required-features = ["native-tests"]
+required-features = ["desktop-tests", "native-tests"]
 
 [build-dependencies]
 serde_json = "1.0"
@@ -105,8 +96,8 @@ anyhow = "1.0.100"
 async-channel = "2.5.0"
 futures-lite = { version = "=2.6.1", optional = true }
 getrandom = "=0.4.3"
-gpui = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", optional = true }
-gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", features = ["font-kit"], optional = true }
+gpui = { git = "https://github.com/sadiksaifi/gpui", rev = "00fb1ead30b4392111cdcd45b438666b88fed90e", optional = true }
+gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "00fb1ead30b4392111cdcd45b438666b88fed90e", features = ["font-kit"], optional = true }
 image = { version = "=0.25.10", default-features = false, optional = true }
 libghostty-vt = { path = "third_party/libghostty-vt", default-features = false, features = ["kitty-graphics", "png"] }
 libc = "=0.2.189"
@@ -129,23 +120,18 @@ socket2 = "=0.6.5"
 ureq = { version = "=3.4.2", default-features = false, features = ["rustls", "platform-verifier"], optional = true }
 tar = { version = "=0.4.46", default-features = false, optional = true }
 flate2 = { version = "=1.1.10", optional = true }
-ring = { version = "=0.17.14", optional = true }
 base64 = { version = "=0.22.1", optional = true }
 qrcodegen = { version = "=1.8.0", optional = true }
 serde_json_lenient = "=0.2.4"
 
-accesskit_consumer = { version = "=0.39.3", optional = true }
 jsonschema = { version = "=0.56.0", default-features = false, optional = true }
 
 [dev-dependencies]
+ring = "=0.17.14"
 spaceterm-core = { path = "crates/spaceterm-core", features = ["test-support", "developer-tools"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
 notify = { version = "=8.2.0", default-features = false }
-fontconfig_sys = { package = "yeslogic-fontconfig-sys", version = "=6.0.1", optional = true }
-zbus = { version = "=5.19.0", features = ["blocking-api"], optional = true }
-roxmltree = { version = "=0.21.1", optional = true }
-gpui_platform = { git = "https://github.com/sadiksaifi/gpui", rev = "eacf4c793ad3be8b1e378f85be47617fbccab400", features = ["wayland", "x11"], optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 core-foundation = { version = "=0.10.1", optional = true }
@@ -160,13 +146,8 @@ raw-window-handle = { version = "=0.6.2", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies.gpui_platform_macos]
 git = "https://github.com/sadiksaifi/gpui"
-rev = "eacf4c793ad3be8b1e378f85be47617fbccab400"
+rev = "00fb1ead30b4392111cdcd45b438666b88fed90e"
 features = ["font-kit"]
-optional = true
-
-[target.'cfg(target_os = "linux")'.dependencies.gpui_renderer_wgpu]
-git = "https://github.com/sadiksaifi/gpui"
-rev = "eacf4c793ad3be8b1e378f85be47617fbccab400"
 optional = true
 
 # Keep local feature-matrix builds compact. SpaceTerm retains line tables for its

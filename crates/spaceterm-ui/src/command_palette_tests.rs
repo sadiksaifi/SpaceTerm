@@ -486,12 +486,7 @@ fn install_control_themes(cx: &mut TestAppContext) {
             px(20.0),
         ),
     ));
-    cx.update(|cx| {
-        crate::text_input::install_text_input_keybindings(
-            cx,
-            crate::text_input::TextInputKeybindingProfile::MacOs,
-        );
-    });
+    cx.update(crate::text_input::install_text_input_keybindings);
 }
 
 fn editor_is_focused(palette: &Entity<CommandPalette<u8>>, window: &Window, cx: &App) -> bool {
@@ -512,7 +507,7 @@ fn palette_window(cx: &mut TestAppContext) -> PaletteWindow<'_> {
     install_control_themes(cx);
     cx.update(crate::text_input::init);
     cx.update(super::init);
-    cx.update(|cx| install_command_palette_keybindings(cx, CommandPaletteKeybindingProfile::MacOs));
+    cx.update(install_command_palette_keybindings);
     let events = Rc::new(RefCell::new(Vec::new()));
     let underlay = Rc::new(RefCell::new(0));
     let root_events = events.clone();
@@ -737,7 +732,7 @@ fn non_geometry_updates_should_not_clone_offscreen_items(cx: &mut TestAppContext
     install_control_themes(cx);
     cx.update(crate::text_input::init);
     cx.update(super::init);
-    cx.update(|cx| install_command_palette_keybindings(cx, CommandPaletteKeybindingProfile::MacOs));
+    cx.update(install_command_palette_keybindings);
     let offscreen_clones = Rc::new(Cell::new(0));
     let tracked_clones = Rc::clone(&offscreen_clones);
     let (root, cx) = cx.add_window_view(move |window, cx| {
@@ -2529,43 +2524,12 @@ fn pointer_click_should_emit_typed_pointer_activation_for_any_visible_row(cx: &m
 }
 
 #[gpui::test]
-fn pointer_policy_should_classify_and_disarm_mounted_row_gestures(cx: &mut TestAppContext) {
-    use crate::PointerConventions::{ControlClickSecondary, SecondaryButton};
-
-    for (policy, press, release, activates) in [
-        (
-            ControlClickSecondary,
-            Modifiers::none(),
-            Modifiers::none(),
-            true,
-        ),
-        (SecondaryButton, Modifiers::none(), Modifiers::none(), true),
-        (
-            ControlClickSecondary,
-            Modifiers::control(),
-            Modifiers::control(),
-            false,
-        ),
-        (
-            SecondaryButton,
-            Modifiers::control(),
-            Modifiers::control(),
-            true,
-        ),
-        (
-            ControlClickSecondary,
-            Modifiers::none(),
-            Modifiers::control(),
-            false,
-        ),
-        (
-            SecondaryButton,
-            Modifiers::none(),
-            Modifiers::control(),
-            true,
-        ),
+fn control_click_should_never_activate_a_mounted_row(cx: &mut TestAppContext) {
+    for (press, release, activates) in [
+        (Modifiers::none(), Modifiers::none(), true),
+        (Modifiers::control(), Modifiers::control(), false),
+        (Modifiers::none(), Modifiers::control(), false),
     ] {
-        cx.update(|cx| crate::install_pointer_conventions(cx, policy));
         let (root, palette, events, _, cx) = palette_window(cx);
         open_palette(&root, &palette, cx);
         events.borrow_mut().clear();
@@ -2581,7 +2545,7 @@ fn pointer_policy_should_classify_and_disarm_mounted_row_gestures(cx: &mut TestA
         assert_eq!(
             palette.read_with(cx, |palette, _| palette.is_open()),
             !activates,
-            "policy={policy:?}, press={press:?}, release={release:?}"
+            "press={press:?}, release={release:?}"
         );
         if activates {
             assert_eq!(
@@ -2884,79 +2848,58 @@ fn removing_an_open_palette_should_preserve_a_successor_focus(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn client_frame_palette_edge_clicks_activate_the_visible_item(cx: &mut TestAppContext) {
+fn palette_edge_clicks_activate_the_visible_item(cx: &mut TestAppContext) {
     let (root, palette, events, underlay, cx) = palette_window(cx);
-    // SpaceTerm's client shell publishes this inset and removes it at tiled edges.
-    cx.update(|window, _| window.set_client_inset(px(24.0)));
-    for tiling in [
-        gpui::Tiling::default(),
-        gpui::Tiling {
-            top: true,
-            right: true,
-            ..Default::default()
-        },
-    ] {
-        cx.simulate_decorations(gpui::Decorations::Client { tiling });
-        for bottom_edge in [false, true] {
-            open_palette(&root, &palette, cx);
-            events.borrow_mut().clear();
-            let row = cx.debug_bounds("row-close").expect("last item is visible");
-            let position = if bottom_edge {
-                point(row.center().x, row.bottom() - px(2.0))
-            } else {
-                point(row.right() - px(2.0), row.center().y)
-            };
-            cx.simulate_mouse_move(position, None, Modifiers::none());
-            cx.simulate_click(position, Modifiers::none());
-            cx.run_until_parked();
+    for bottom_edge in [false, true] {
+        open_palette(&root, &palette, cx);
+        events.borrow_mut().clear();
+        let row = cx.debug_bounds("row-close").expect("last item is visible");
+        let position = if bottom_edge {
+            point(row.center().x, row.bottom() - px(2.0))
+        } else {
+            point(row.right() - px(2.0), row.center().y)
+        };
+        cx.simulate_mouse_move(position, None, Modifiers::none());
+        cx.simulate_click(position, Modifiers::none());
+        cx.run_until_parked();
 
-            assert!(
-                events.borrow().contains(&CommandPaletteEvent::Activated(
-                    CommandPaletteActivation {
-                        item_id: 3,
-                        source: CommandPaletteActivationSource::Pointer,
-                    }
-                )),
-                "clicking visible item {row:?} at {position:?} must activate it: {:?}",
-                events.borrow()
-            );
-            assert!(!palette.read_with(cx, |palette, _| palette.is_open()));
-            assert_eq!(*underlay.borrow(), 0);
-        }
+        assert!(
+            events
+                .borrow()
+                .contains(&CommandPaletteEvent::Activated(CommandPaletteActivation {
+                    item_id: 3,
+                    source: CommandPaletteActivationSource::Pointer,
+                })),
+            "clicking visible item {row:?} at {position:?} must activate it: {:?}",
+            events.borrow()
+        );
+        assert!(!palette.read_with(cx, |palette, _| palette.is_open()));
+        assert_eq!(*underlay.borrow(), 0);
     }
 }
 
 #[gpui::test]
 fn outside_press_should_close_without_reaching_underlay(cx: &mut TestAppContext) {
     let (root, palette, _, underlay, cx) = palette_window(cx);
-    cx.update(|window, _| window.set_client_inset(px(24.0)));
-    for decorations in [
-        gpui::Decorations::Server,
-        gpui::Decorations::Client {
-            tiling: gpui::Tiling::default(),
-        },
-    ] {
-        cx.simulate_decorations(decorations);
-        for above_left in [false, true] {
-            open_palette(&root, &palette, cx);
-            let panel = cx
-                .debug_bounds("command-palette-panel")
-                .expect("visible panel");
-            let outside = if above_left {
-                point(panel.left() - px(8.0), panel.top() - px(8.0))
-            } else {
-                point(panel.left() - px(8.0), panel.bottom() + px(8.0))
-            };
+    for above_left in [false, true] {
+        open_palette(&root, &palette, cx);
+        let panel = cx
+            .debug_bounds("command-palette-panel")
+            .expect("visible panel");
+        let outside = if above_left {
+            point(panel.left() - px(8.0), panel.top() - px(8.0))
+        } else {
+            point(panel.left() - px(8.0), panel.bottom() + px(8.0))
+        };
 
-            cx.simulate_click(outside, Modifiers::default());
-            cx.run_until_parked();
+        cx.simulate_click(outside, Modifiers::default());
+        cx.run_until_parked();
 
-            assert!(
-                !palette.read_with(cx, |palette, _| palette.is_open()),
-                "click {outside:?} outside visible panel {panel:?} must dismiss it"
-            );
-            assert_eq!(*underlay.borrow(), 0);
-        }
+        assert!(
+            !palette.read_with(cx, |palette, _| palette.is_open()),
+            "click {outside:?} outside visible panel {panel:?} must dismiss it"
+        );
+        assert_eq!(*underlay.borrow(), 0);
     }
 }
 
@@ -3256,7 +3199,7 @@ fn install_modal_palette_catalogs(cx: &mut TestAppContext) {
     cx.update(crate::text_input::init);
     cx.update(crate::menu::init);
     cx.update(super::init);
-    cx.update(|cx| install_command_palette_keybindings(cx, CommandPaletteKeybindingProfile::MacOs));
+    cx.update(install_command_palette_keybindings);
     cx.update(crate::tooltip::init);
     cx.update(crate::modal::init);
     cx.update(|cx| {

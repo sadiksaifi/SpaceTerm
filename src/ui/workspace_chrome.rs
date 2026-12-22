@@ -52,7 +52,6 @@ pub(super) struct WorkspaceChromeLayout {
     /// once it is hidden. Without an identity none ever shows.
     identity_presence: f32,
     fullscreen: bool,
-    client_controls_width: Pixels,
 }
 
 impl WorkspaceChromeLayout {
@@ -81,11 +80,6 @@ impl WorkspaceChromeLayout {
                 1.0
             },
             fullscreen: window.is_fullscreen(),
-            client_controls_width: spaceterm_ui::ClientWindowControls::width(
-                spaceterm_ui::WindowControlSide::Left,
-                window,
-                cx,
-            ),
         }
     }
 
@@ -241,22 +235,7 @@ impl WorkspaceChromeLayout {
     fn collapsed_width_around(switcher_width: Pixels, window: &Window, cx: &App) -> Pixels {
         let appearance = chrome(cx);
         let edge_reserve = trailing_reserve(appearance, cx);
-        let client_controls_width = spaceterm_ui::ClientWindowControls::width(
-            spaceterm_ui::WindowControlSide::Left,
-            window,
-            cx,
-        );
-        let leading_width = if client_controls_width > px(0.0) {
-            // The group width already includes the native window margin. Reserve its gap to
-            // the toggle separately from the toggle's gap to the switcher.
-            spaceterm_ui::reserve_measured_width(
-                px(0.0),
-                [client_controls_width, edge_reserve],
-                window,
-            )
-        } else {
-            leading_clearance(window.is_fullscreen(), edge_reserve, cx)
-        };
+        let leading_width = leading_clearance(window.is_fullscreen(), edge_reserve, cx);
         spaceterm_ui::reserve_measured_width(
             px(0.0),
             [
@@ -274,7 +253,6 @@ impl WorkspaceChromeLayout {
         self,
         toggle: impl IntoElement,
         switcher: impl IntoElement,
-        leading_controls: impl IntoElement,
         cx: &App,
     ) -> AnyElement {
         let appearance = chrome(cx);
@@ -298,13 +276,7 @@ impl WorkspaceChromeLayout {
             // use.
             .top(window_edge)
             .bottom_0()
-            .left(if self.client_controls_width > px(0.0) {
-                px(spaceterm_ui::DesktopWindowStyle::current(cx)
-                    .control_metrics()
-                    .edge_margin)
-            } else {
-                leading_clearance(self.fullscreen, edge_reserve, cx)
-            })
+            .left(leading_clearance(self.fullscreen, edge_reserve, cx))
             // Whichever control ends the top-left chrome stops where a selected sidebar row's chip
             // stops, so the identity area and the list under it share one trailing edge.
             .right(self.width - self.controls_width + edge_reserve)
@@ -313,9 +285,6 @@ impl WorkspaceChromeLayout {
             // The toggle keeps the frame's edge air on its right as well, in every mode, so it
             // never hugs the switcher beside it.
             .gap(edge_reserve)
-            .when(self.client_controls_width > px(0.0), |controls| {
-                controls.child(leading_controls)
-            })
             .child(toggle)
             .child(
                 div()
@@ -662,7 +631,7 @@ mod tests {
                 AppearanceGeneration::INITIAL,
                 &preferences,
                 SystemAppearance::available(Appearance::Light)
-                    .with_composition(CompositionCapabilities::new(true, true)),
+                    .with_composition(CompositionCapabilities::new(true)),
                 &AvailableFonts::default(),
             )
             .unwrap();

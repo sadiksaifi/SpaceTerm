@@ -113,7 +113,7 @@ fn open_with(
     let (settings, visual) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(crate::platform::window_movement::RecordingOperatingSystemWindowDragPlatform::default()),
-            Default::default(), crate::theme_registry::testing::offline(), Some(offered), window, cx)
+            crate::ui::settings_window::PermissionCapabilities::granted(cx), crate::theme_registry::testing::offline(), Some(offered), window, cx)
     });
     visual.update(|window, cx| {
         window.activate_window();

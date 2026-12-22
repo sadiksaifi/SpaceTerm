@@ -26,16 +26,11 @@ const RECHECK: Duration = Duration::from_secs(60 * 60);
 /// between two SpaceTerm windows deactivates one before the other activates.
 pub(crate) const LEFT_SPACETERM: Duration = Duration::from_millis(500);
 
-/// A clicked notification's key, with the activation token the notification server passed for
-/// the click, if any.
-pub(crate) type ReminderClick = (String, Option<String>);
-
 /// Shows operating-system notifications.
 pub(crate) trait UpdateReminderAdapter {
-    /// Sends the `key` of each notification the person clicks to `activated`, with the activation
-    /// token the notification server passed for the click, if any. Called once, before the first
-    /// notification.
-    fn activations(&self, activated: async_channel::Sender<ReminderClick>);
+    /// Sends the `key` of each notification the person clicks to `activated`. Called once,
+    /// before the first notification.
+    fn activations(&self, activated: async_channel::Sender<String>);
     /// Shows `title` and `body`, replacing an earlier notification with the same `key`.
     fn notify(&self, key: &str, title: &str, body: &str);
     /// Seconds since the Unix epoch, the clock Machine reminders are timed by.
@@ -44,12 +39,10 @@ pub(crate) trait UpdateReminderAdapter {
     }
 }
 
-/// The person clicked the notification about this item. `token` lets the window that answers
-/// the click come forward where the desktop requires one, such as Wayland.
+/// The person clicked the notification about this item.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReminderActivated {
     pub(crate) key: Target,
-    pub(crate) token: Option<String>,
 }
 
 pub(crate) struct UpdateReminders {
@@ -129,10 +122,10 @@ impl UpdateReminders {
             let (activated, clicks) = async_channel::unbounded();
             adapter.activations(activated);
             cx.spawn(async move |this, cx| {
-                while let Ok((key, token)) = clicks.recv().await {
+                while let Ok(key) = clicks.recv().await {
                     let Some(key) = parse_key(&key) else { continue };
                     if this
-                        .update(cx, |_, cx| cx.emit(ReminderActivated { key, token }))
+                        .update(cx, |_, cx| cx.emit(ReminderActivated { key }))
                         .is_err()
                     {
                         return;
@@ -332,7 +325,7 @@ pub(crate) mod testing {
     #[derive(Default)]
     pub(crate) struct RecordingReminders {
         pub(crate) shown: RefCell<Vec<(String, String, String)>>,
-        activated: RefCell<Option<async_channel::Sender<super::ReminderClick>>>,
+        activated: RefCell<Option<async_channel::Sender<String>>>,
         /// Replaces the system clock, in seconds since the Unix epoch.
         pub(crate) clock: std::cell::Cell<Option<u64>>,
     }
@@ -344,13 +337,13 @@ pub(crate) mod testing {
                 .borrow()
                 .as_ref()
                 .expect("the scheduler started")
-                .try_send((key.to_owned(), None))
+                .try_send(key.to_owned())
                 .expect("the scheduler listens");
         }
     }
 
     impl super::UpdateReminderAdapter for RecordingReminders {
-        fn activations(&self, activated: async_channel::Sender<super::ReminderClick>) {
+        fn activations(&self, activated: async_channel::Sender<String>) {
             *self.activated.borrow_mut() = Some(activated);
         }
 

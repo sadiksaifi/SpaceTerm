@@ -22,7 +22,6 @@ pub enum StartupOutcome {
         status: AuthenticatedStatus,
     },
     Stopped,
-    AuthorizationRequired,
     /// Another service operation, such as Update, Restart or Stop, holds the service. Present
     /// it, call [`LocalStartup::wait_for_service`], then run launch again.
     ServiceBusy,
@@ -55,8 +54,8 @@ impl LocalStartup {
     /// and after provisioning. Once registration/start begins, this operation reports its result
     /// without rolling it back. A cancelled provisioning callback may leave a staged artifact.
     ///
-    /// AuthorizationRequired never opens an authorization prompt. Resume by explicitly calling
-    /// Service::enable_linger with the chosen authorization surface, then running launch again.
+    /// CoreError::AuthorizationRequired never opens an authorization prompt. Resume by explicitly
+    /// calling Service::enable_linger, then running launch again.
     pub fn run(
         &self,
         provision: impl FnOnce() -> Result<PathBuf, CoreError>,
@@ -109,7 +108,6 @@ impl LocalStartup {
         })();
         match result {
             Err(CoreError::Stopped) => Ok(StartupOutcome::Stopped),
-            Err(CoreError::AuthorizationRequired) => Ok(StartupOutcome::AuthorizationRequired),
             Err(CoreError::ServiceBusy) => Ok(StartupOutcome::ServiceBusy),
             other => other,
         }

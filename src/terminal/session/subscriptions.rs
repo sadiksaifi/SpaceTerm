@@ -301,7 +301,7 @@ mod tests {
     fn replacement_replays_completion_before_worker_teardown_closes_the_publisher() {
         let (events, _receiver) = async_channel::bounded(2);
         let publisher = TerminalEventPublisher::from(events);
-        let screen = ScreenSnapshot::empty(crate::local_path::LocalPathSemantics::Posix);
+        let screen = ScreenSnapshot::empty();
         publisher
             .force_send(TerminalSessionEvent::Screen(Arc::clone(&screen)))
             .unwrap();
@@ -332,7 +332,7 @@ mod tests {
         let (receiver, _) = publisher.subscribe(Some(Arc::new(move || {
             counter.fetch_add(1, Ordering::Relaxed);
         })));
-        let screen = ScreenSnapshot::empty(crate::local_path::LocalPathSemantics::Posix);
+        let screen = ScreenSnapshot::empty();
         publisher
             .force_send(TerminalSessionEvent::Screen(Arc::clone(&screen)))
             .unwrap();
@@ -362,7 +362,7 @@ mod tests {
             counter.fetch_add(1, Ordering::Relaxed);
         })));
 
-        let screen = ScreenSnapshot::empty(crate::local_path::LocalPathSemantics::Posix);
+        let screen = ScreenSnapshot::empty();
         publisher
             .force_send(TerminalSessionEvent::Screen(screen))
             .unwrap();

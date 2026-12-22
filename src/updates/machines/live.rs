@@ -1,4 +1,4 @@
-//! The production Machine updates: This Mac or This Computer over the account-local service
+//! The production Machine updates: This Mac over the account-local service
 //! lane, and each paired Machine over its own service lane.
 //!
 //! One follower thread per Machine reads `Facts` and then long-polls `WaitFacts`, which answers
@@ -135,7 +135,7 @@ pub(crate) struct ExecuteReport {
 
 /// How a Machine can be reached now.
 pub(crate) enum Reach {
-    /// This Mac's or This Computer's Core is deliberately stopped.
+    /// This Mac's Core is deliberately stopped.
     Stopped,
     /// No route answers.
     Offline,
@@ -192,7 +192,7 @@ pub(crate) trait Machine: Send + Sync {
 #[derive(Clone)]
 pub(crate) struct Known {
     pub(crate) id: MachineId,
-    /// "This Mac", "This Computer" or the paired name.
+    /// "This Mac" or the paired name.
     pub(crate) name: SharedString,
     pub(crate) local: bool,
     pub(crate) machine: Arc<dyn Machine>,
@@ -207,7 +207,7 @@ pub(crate) type Watching = Box<dyn Send>;
 
 /// Where the Machines come from.
 pub(crate) trait Sources: Send + Sync {
-    /// Every Machine now, one per Machine ID: This Mac or This Computer first, when its Core is
+    /// Every Machine now, one per Machine ID: This Mac first, when its Core is
     /// installed, then each paired Machine.
     fn known(&self) -> Vec<Known>;
     /// Starts calling `changed` after each change, until it returns false or the returned
@@ -439,7 +439,7 @@ fn change_of(local: bool, action: &MachineAction) -> Result<LaneChange, ActionFa
     match action {
         MachineAction::Restart => Ok(LaneChange::Restart),
         MachineAction::Stop if local => Ok(LaneChange::Stop),
-        // Stop is This Mac's or This Computer's alone; nothing else is previewed.
+        // Stop is This Mac's alone; nothing else is previewed.
         _ => Err(ActionFailure::Failed),
     }
 }
@@ -570,7 +570,7 @@ fn act(target: &Target, action: &MachineAction) -> Result<(), ActionFailure> {
         MachineAction::DismissFailure(_) => return Ok(()),
         MachineAction::Start if target.known.local => return target.known.machine.start(),
         // Restart and Stop run only through `execute`, on a preview the person confirmed. Start
-        // reverses a deliberate local Stop, so it is This Mac's or This Computer's alone.
+        // reverses a deliberate local Stop, so it is This Mac's alone.
         MachineAction::Restart | MachineAction::Stop | MachineAction::Start => {
             return Err(ActionFailure::Failed);
         }

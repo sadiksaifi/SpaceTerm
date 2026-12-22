@@ -2,7 +2,6 @@
 
 include!("../src/application_modules.rs");
 
-#[cfg(target_os = "macos")]
 fn main() {
     use objc2::rc::autoreleasepool;
 
@@ -21,6 +20,3 @@ fn main() {
     dispatcher.drain_tasks();
     println!("1 native Quick Look ownership test passed");
 }
-
-#[cfg(not(target_os = "macos"))]
-fn main() {}

@@ -209,7 +209,7 @@ fn notification_settings_uri(identity: ApplicationIdentity) -> String {
 
 /// What the reminder delegate reports clicks to.
 struct ReminderDelegateIvars {
-    activated: async_channel::Sender<crate::updates::reminders::ReminderClick>,
+    activated: async_channel::Sender<String>,
 }
 
 define_class!(
@@ -249,7 +249,7 @@ define_class!(
         ) {
             let identifier = response.notification().request().identifier().to_string();
             if let Some(key) = reminder_key(&identifier) {
-                let _ = self.ivars().activated.try_send((key.to_owned(), None));
+                let _ = self.ivars().activated.try_send(key.to_owned());
             }
             completion.call(());
         }
@@ -278,10 +278,7 @@ impl MacosUpdateReminders {
 }
 
 impl crate::updates::reminders::UpdateReminderAdapter for MacosUpdateReminders {
-    fn activations(
-        &self,
-        activated: async_channel::Sender<crate::updates::reminders::ReminderClick>,
-    ) {
+    fn activations(&self, activated: async_channel::Sender<String>) {
         let Some(center) = notification_center() else {
             return;
         };

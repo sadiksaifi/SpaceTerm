@@ -24,7 +24,6 @@ from spaceterm_tasks import ROOT, TaskError
 BRAND = Path("assets/brand")
 DOCUMENT = BRAND / "apple" / "SpaceTerm.icon"
 MANIFEST = BRAND / "manifest.json"
-APPLICATION_ID = "com.peblon.spaceterm"
 # Files people write by hand. Every other file under assets/brand is generated.
 HANDWRITTEN = (BRAND / "README.md", DOCUMENT / "icon.json")
 ICON_GROUP_LIMIT = 4
@@ -364,8 +363,8 @@ def image_stack(width, height, palette):
     }
 
 
-# The tile that carries the mark outside Apple platforms, on a 128-unit canvas: Flathub's square
-# grid shape, a flat top surface, and a darker front profile along the bottom, as GNOME asks.
+# The tile that carries the mark outside Apple platforms, on a 128-unit canvas: a rounded square
+# with a flat top surface and a darker front profile along the bottom.
 TILE_CANVAS = 128
 TILE_ORIGIN = 12.5
 TILE_SIZE = 103
@@ -526,20 +525,6 @@ def maskable(palette, size):
     )
 
 
-def plated(palette, width, height, mark_share):
-    """The tile centered on a transparent canvas, for Windows tiles and splash screens."""
-    side = height * mark_share
-    defs, body = tile_body(palette, LIGHT_SURFACE)
-    scale = side / TILE_CANVAS
-    return svg(
-        width,
-        height,
-        f'<g transform="translate({number((width - side) / 2)} {number((height - side) / 2)}) '
-        f'scale({number(scale)})">{body}</g>',
-        defs,
-    )
-
-
 # The disk image window in points: its size, the icon size, and the centers of the app and the
 # Applications link. Packaging lays the window out with these, so the art lines up with the icons.
 DMG_WINDOW = (600, 400)
@@ -607,7 +592,7 @@ def social_preview(root, palettes):
     name, _ = outlined_text(root / WORDMARK_FONT, "SpaceTerm", 112, 540, 318, "#FFFFFF")
     tagline, _ = outlined_text(
         root / TAGLINE_FONT,
-        "A terminal multiplexer for macOS and Linux",
+        "A terminal multiplexer for macOS",
         34,
         544,
         386,
@@ -626,7 +611,7 @@ def social_preview(root, palettes):
 
 # ------------------------------------------------------------------------------------- encoders
 def ico(images):
-    """An ICO file holding each (size, PNG bytes) entry, as Windows Vista and later read."""
+    """An ICO file holding each (size, PNG bytes) entry."""
     header = struct.pack("<HHH", 0, 1, len(images))
     offset = len(header) + 16 * len(images)
     entries, data = b"", b""
@@ -712,26 +697,7 @@ SYSTEM_RENDERERS = Renderers(resvg, ictool, tiffutil, social_preview)
 
 # ----------------------------------------------------------------------------------------- plan
 APPEARANCES = ("Default", "Dark", "ClearLight", "ClearDark", "TintedLight", "TintedDark")
-HICOLOR_SIZES = (16, 22, 24, 32, 48, 64, 128, 256, 512)
-
-
-def hicolor_index():
-    """The hicolor theme index for exactly the folders generation writes."""
-    sections = [(f"{size}x{size}/apps", f"Size={size}\nType=Fixed") for size in HICOLOR_SIZES] + [
-        ("scalable/apps", "Size=128\nMinSize=8\nMaxSize=512\nType=Scalable"),
-        ("symbolic/apps", "Size=16\nMinSize=8\nMaxSize=512\nType=Scalable"),
-    ]
-    header = (
-        "[Icon Theme]\nName=Hicolor\nComment=Fallback icon theme\nHidden=true\n"
-        f"Directories={','.join(folder for folder, _ in sections)}\n"
-    )
-    return header + "".join(
-        f"\n[{folder}]\n{body}\nContext=Applications\n" for folder, body in sections
-    )
-
-
 ANDROID_DENSITIES = (("mdpi", 1), ("hdpi", 1.5), ("xhdpi", 2), ("xxhdpi", 3), ("xxxhdpi", 4))
-WINDOWS_ICO_SIZES = (16, 20, 24, 32, 40, 48, 64, 256)
 FAVICON_SIZES = (16, 32, 48)
 
 
@@ -793,49 +759,6 @@ def outputs(root, renderers):
         png(f"tvos/top-shelf/{name}.png", drawing, width, 720)
         png(f"tvos/top-shelf/{name}@2x.png", drawing, width * 2, 1440)
 
-    # Linux: hicolor icons for the application ID, and the symbolic icon for small sizes and the
-    # status area. The index makes the folder an icon theme, which status-area hosts need to look
-    # up a name inside an installation's own icon directory.
-    text("linux/hicolor/index.theme", hicolor_index())
-    scalable = tile(light)
-    text(f"linux/hicolor/scalable/apps/{APPLICATION_ID}.svg", scalable)
-    for size in HICOLOR_SIZES:
-        png(f"linux/hicolor/{size}x{size}/apps/{APPLICATION_ID}.png", scalable, size)
-    text(f"linux/hicolor/symbolic/apps/{APPLICATION_ID}-symbolic.svg", glyph(16, "#2e3436"))
-    text(
-        f"linux/hicolor/symbolic/apps/{APPLICATION_ID}-attention-symbolic.svg",
-        glyph(16, "#2e3436", badge=True),
-    )
-
-    # Windows: the application icon, and the MSIX package logos.
-    files["windows/SpaceTerm.ico"] = ico(
-        [(size, renderers.rasterize(scalable, size, size)) for size in WINDOWS_ICO_SIZES]
-    )
-    for size in (16, 24, 32, 48, 256):
-        png(
-            f"windows/msix/Square44x44Logo.targetsize-{size}_altform-unplated.png",
-            scalable,
-            size,
-        )
-    for name, width, height, share in (
-        ("Square44x44Logo", 44, 44, 1.0),
-        ("Square71x71Logo", 71, 71, 0.75),
-        ("Square150x150Logo", 150, 150, 0.6),
-        ("Wide310x150Logo", 310, 150, 0.6),
-        ("Square310x310Logo", 310, 310, 0.6),
-        ("StoreLogo", 50, 50, 1.0),
-        ("SplashScreen", 620, 300, 0.5),
-    ):
-        drawing = plated(light, width, height, share)
-        for scale in (100, 200):
-            factor = scale / 100
-            png(
-                f"windows/msix/{name}.scale-{scale}.png",
-                drawing,
-                round(width * factor),
-                round(height * factor),
-            )
-
     # Android: the adaptive and themed launcher icon, older launchers' icons, and Google Play's.
     text("android/res/mipmap-anydpi-v26/ic_launcher.xml", ADAPTIVE_ICON)
     text("android/res/mipmap-anydpi-v26/ic_launcher_round.xml", ADAPTIVE_ICON)
@@ -853,6 +776,7 @@ def outputs(root, renderers):
     png("android/play-store-512.png", full_bleed(512, 512, light, mark_height=512 * 0.62), 512)
 
     # Web: a favicon that follows the color scheme, the touch icon, and web app icons.
+    scalable = tile(light)
     text("web/favicon.svg", favicon(light, dark))
     files["web/favicon.ico"] = ico(
         [(size, renderers.rasterize(scalable, size, size)) for size in FAVICON_SIZES]

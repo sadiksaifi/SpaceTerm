@@ -1,9 +1,8 @@
 #!/bin/sh
-# Install SpaceTerm Core on x86_64 Linux; --desktop also installs the desktop app.
+# Install SpaceTerm Core on x86_64 Linux.
 # Download install.sh from the desired tagged release, then run it with sh.
 # Each published installer pins that release; --version selects another explicit version.
-# Core lives in ~/.local/share/spaceterm/core, the desktop in ~/.local/lib/spaceterm,
-# and their launchers in ~/.local/bin. SPACETERM_INSTALL_DIR overrides the desktop parent.
+# Core lives in ~/.local/share/spaceterm/core and its launcher in ~/.local/bin.
 # --uninstall retains user data. --no-modify-path leaves shell profiles unchanged.
 # --linger enables systemd linger without prompting. Downloads must pass both their
 # SHA-256 checksum and an Ed25519 signature before extraction or execution.
@@ -20,16 +19,11 @@ readonly UPDATE_KEY_BACKUP='EprlnUGQNGvhtuT8fhIGmVMJpAm1rjGfgkmts2Beesk='
 readonly RELEASES="https://github.com/sadiksaifi/SpaceTerm/releases"
 readonly MINIMUM_GLIBC_MAJOR=2
 readonly MINIMUM_GLIBC_MINOR=35
-# Linux application ID.
-readonly DESKTOP_ID=com.peblon.spaceterm
+readonly PLATFORM=linux-x86_64
+readonly CORE_EXECUTABLE=bin/spaceterm
 readonly PROFILE_COMMENT="# Added by the SpaceTerm installer"
 
 work=""
-legacy_launcher=""
-legacy_tree=false
-staging=""
-previous=""
-target=""
 
 step() {
     printf '==> %s\n' "$1"
@@ -49,23 +43,13 @@ die() {
 }
 
 cleanup() {
-    if [ -n "$legacy_launcher" ] && [ ! -e "$bin_dir/spaceterm" ] && [ ! -L "$bin_dir/spaceterm" ]; then
-        mv "$legacy_launcher" "$bin_dir/spaceterm" || true
-    fi
-    if [ -n "$staging" ]; then
-        # Restore the previous desktop app when the replacement did not finish.
-        if [ -n "$previous" ] && [ -e "$staging/$previous" ] && [ ! -e "$target" ]; then
-            mv "$staging/$previous" "$target" || true
-        fi
-        rm -rf "$staging"
-    fi
     if [ -n "$work" ]; then
         rm -rf "$work"
     fi
 }
 
 usage_error() {
-    die "$1. Options: --desktop, --version VERSION, --uninstall, --no-modify-path, --linger"
+    die "$1. Options: --version VERSION, --uninstall, --no-modify-path, --linger"
 }
 
 download() {
@@ -137,30 +121,23 @@ require_prepared() {
 
 require_linux() {
     [ "$(uname -s)" = Linux ] || die "this installer requires Linux; on macOS use the notarized DMG or Homebrew cask"
-    platform=linux-x86_64
 }
 
-detect_platform() {
-    case "$(uname -s)" in
-        Linux)
-            platform=linux-x86_64
-            [ "$(uname -m)" = x86_64 ] || die "SpaceTerm for Linux requires an x86_64 computer"
-            # musl and other C libraries do not answer, so they are refused with old glibc releases.
-            glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
-            case "$glibc" in
-                "glibc "[0-9]*.[0-9]*) glibc="${glibc#glibc }" ;;
-                *) die "SpaceTerm for Linux requires glibc $MINIMUM_GLIBC_MAJOR.$MINIMUM_GLIBC_MINOR or newer" ;;
-            esac
-            major="${glibc%%.*}"
-            minor="${glibc#*.}"
-            minor="${minor%%.*}"
-            if [ "$major" -lt "$MINIMUM_GLIBC_MAJOR" ] \
-                || { [ "$major" -eq "$MINIMUM_GLIBC_MAJOR" ] && [ "$minor" -lt "$MINIMUM_GLIBC_MINOR" ]; }; then
-                die "SpaceTerm for Linux requires glibc $MINIMUM_GLIBC_MAJOR.$MINIMUM_GLIBC_MINOR or newer"
-            fi
-            ;;
-        *) die "this installer requires Linux" ;;
+require_supported_host() {
+    [ "$(uname -m)" = x86_64 ] || die "SpaceTerm Core requires an x86_64 computer"
+    # musl and other C libraries do not answer, so they are refused with old glibc releases.
+    glibc="$(getconf GNU_LIBC_VERSION 2>/dev/null || true)"
+    case "$glibc" in
+        "glibc "[0-9]*.[0-9]*) glibc="${glibc#glibc }" ;;
+        *) die "SpaceTerm Core requires glibc $MINIMUM_GLIBC_MAJOR.$MINIMUM_GLIBC_MINOR or newer" ;;
     esac
+    major="${glibc%%.*}"
+    minor="${glibc#*.}"
+    minor="${minor%%.*}"
+    if [ "$major" -lt "$MINIMUM_GLIBC_MAJOR" ] \
+        || { [ "$major" -eq "$MINIMUM_GLIBC_MAJOR" ] && [ "$minor" -lt "$MINIMUM_GLIBC_MINOR" ]; }; then
+        die "SpaceTerm Core requires glibc $MINIMUM_GLIBC_MAJOR.$MINIMUM_GLIBC_MINOR or newer"
+    fi
 }
 
 require_home() {
@@ -185,7 +162,7 @@ json_field() {
 find_release() {
     work="$(mktemp -d "${TMPDIR:-/tmp}/spaceterm-install.XXXXXX")"
     version="${requested_version:-$DEFAULT_VERSION}"
-    step "Finding SpaceTerm $version"
+    step "Finding SpaceTerm Core $version"
     download --silent --show-error "$RELEASES/download/v$version/SHA256SUMS" --output "$work/SHA256SUMS" \
         || die "could not download the release checksums"
 }
@@ -223,11 +200,6 @@ verify_signature() {
     die "$(basename "$1") does not carry a valid SpaceTerm signature"
 }
 
-# Every Core command takes --machine local regardless of SPACETERM_MACHINE.
-core_executable() {
-    printf '%s' bin/spaceterm
-}
-
 # Prints the newest installed SpaceTerm Core version, or nothing. Each version lives in its own
 # installations/<sha256> directory beside the others.
 installed_core_version() {
@@ -246,22 +218,21 @@ installed_core_version() {
     printf '%s' "$newest"
 }
 
-# Refuses a downgrade of product $1 from installed version $2 to version $3. Prints install or
-# skip.
-plan_product() {
-    if [ -z "$2" ]; then
+# Refuses a downgrade from installed version $1 to version $2. Prints install or skip.
+plan_core() {
+    if [ -z "$1" ]; then
         say install
         return
     fi
-    case "$(compare_versions "$3" "$2")" in
+    case "$(compare_versions "$2" "$1")" in
         newer) say install ;;
         same) say skip ;;
-        older) die "$1 $2 is installed, which is newer than $3; the installer never downgrades" ;;
+        older) die "SpaceTerm Core $1 is installed, which is newer than $2; the installer never downgrades" ;;
     esac
 }
 
 install_core() {
-    archive="spaceterm-core-$version-$platform.tar.gz"
+    archive="spaceterm-core-$version-$PLATFORM.tar.gz"
     step "Downloading SpaceTerm Core $version"
     fetch "$archive"
     fetch "$archive.sig" quiet
@@ -290,32 +261,26 @@ install_core() {
     if [ -n "$core_running" ] && [ "$(compare_versions "$core_running" "$floor")" = older ]; then
         die "SpaceTerm Core $core_running is older than $floor, the oldest version that updates directly to SpaceTerm Core $version; install SpaceTerm Core $floor first with --version $floor"
     fi
-    executable="$runtime/$(core_executable)"
+    executable="$runtime/$CORE_EXECUTABLE"
     [ -f "$executable" ] && [ -x "$executable" ] || die "$archive has no SpaceTerm Core executable"
     cp "$work/$archive" "$runtime/artifact.tar.gz"
     cp "$work/$archive.sig" "$runtime/artifact.sig"
     step "Installing SpaceTerm Core $version"
-    # The legacy desktop occupied the CLI's launcher path. Move only its exact link.
-    if is_legacy_launcher; then
-        legacy_launcher="$work/legacy-launcher"
-        mv "$bin_dir/spaceterm" "$legacy_launcher"
-    fi
+    # Every Core command takes --machine local regardless of SPACETERM_MACHINE.
     "$executable" --machine local internal retain "$runtime" || die "SpaceTerm Core $version could not be installed"
-    legacy_launcher=""
 }
 
 # Resolves the installed SpaceTerm Core executable through its launcher, or through the service
 # record when another tool owns the launcher path. Sets core_installed to the executable or "".
 locate_installed_core() {
     core_installed=""
-    relative="$(core_executable)"
     root="$core_data"
     launcher="$bin_dir/spaceterm"
     runtime=""
     if [ -L "$launcher" ]; then
         linked="$(readlink "$launcher")"
         case "$linked" in
-            "$root/installations/"*/"$relative") runtime="${linked%/"$relative"}" ;;
+            "$root/installations/"*/"$CORE_EXECUTABLE") runtime="${linked%/"$CORE_EXECUTABLE"}" ;;
         esac
     fi
     if [ -z "$runtime" ] && [ -f "$root/service.json" ] && [ ! -L "$root/service.json" ]; then
@@ -331,7 +296,7 @@ locate_installed_core() {
         [ ! -L "$directory" ] || die "the SpaceTerm Core installation has unsafe links"
     done
     executable="$runtime"
-    rest="$relative"
+    rest="$CORE_EXECUTABLE"
     while [ -n "$rest" ]; do
         executable="$executable/${rest%%/*}"
         [ ! -L "$executable" ] || die "the SpaceTerm Core installation has unsafe links"
@@ -391,7 +356,7 @@ uninstall_core() {
     "$core_installed" --machine local uninstall --confirm "$token" || die "SpaceTerm Core could not be uninstalled"
 }
 
-# Linux only. Without linger, systemd stops the account's SpaceTerm Core at logout.
+# Without linger, systemd stops the account's SpaceTerm Core at logout.
 offer_linger() {
     command -v loginctl >/dev/null 2>&1 || {
         say "This computer has no systemd login manager, so SpaceTerm Core stops when you log out."
@@ -455,323 +420,27 @@ modify_path() {
     say "Added $bin_dir to PATH in $profile. Open a new terminal to run spaceterm."
 }
 
-# A running process keeps its executable open, and its name in /proc/PID/exe, so the check
-# matches the installed executable whichever launcher or symlink started it. A process the
-# updater replaced but has not relaunched runs from the updater's staging directory.
-ensure_not_running_linux() {
-    executable="$target/bin/spaceterm-desktop"
-    replaced="$(dirname "$target")/.$(basename "$target").update/"
-    for link in /proc/[0-9]*/exe; do
-        case "$(readlink "$link" 2>/dev/null || true)" in
-            "$executable" | "$target/bin/spaceterm" | "$replaced"*) die "quit SpaceTerm, then run the installer again" ;;
-        esac
-    done
-}
-
-has_vulkan() {
-    for ldconfig in ldconfig /sbin/ldconfig /usr/sbin/ldconfig; do
-        if command -v "$ldconfig" >/dev/null 2>&1; then
-            "$ldconfig" -p 2>/dev/null | grep -q 'libvulkan\.so\.1 '
-            return
-        fi
-    done
-    return 1
-}
-
-# GIO looks up a launcher's program before it expands field codes, so an escaped percent sign
-# in the path never matches the file.
-require_launchable() {
-    case "$1" in
-        *[[:cntrl:]%]*) die "the install path contains characters desktop launchers cannot run" ;;
-    esac
-}
-
-# Desktop Entry Exec quoting, then string value escaping.
-exec_value() {
-    quoted="$(printf '%s' "$1" | sed -e 's/[\\"`$]/\\&/g' -e 's/\\/\\\\/g')"
-    printf '"%s"' "$quoted"
-}
-
-linux_desktop_locations() {
-    install_dir="${SPACETERM_INSTALL_DIR:-$HOME/.local/lib}"
-    case "$install_dir" in
-        /*) ;;
-        *) die "SPACETERM_INSTALL_DIR must be an absolute path" ;;
-    esac
-    require_launchable "$install_dir"
-    case "${XDG_DATA_HOME:-}" in
-        /*) data_home="$XDG_DATA_HOME" ;;
-        *) data_home="$HOME/.local/share" ;;
-    esac
-    if [ -d "$install_dir" ]; then
-        target="$(cd "$install_dir" && pwd -P)/spaceterm"
-    else
-        target="$install_dir/spaceterm"
-    fi
-    # A custom parent must not turn program replacement into deletion of retained data.
-    config_home="${XDG_CONFIG_HOME:-$HOME/.config}"
-    state_home="${XDG_STATE_HOME:-$HOME/.local/state}"
-    cache_home="${XDG_CACHE_HOME:-$HOME/.cache}"
-    case "$config_home" in /*) ;; *) config_home="$HOME/.config" ;; esac
-    case "$state_home" in /*) ;; *) state_home="$HOME/.local/state" ;; esac
-    case "$cache_home" in /*) ;; *) cache_home="$HOME/.cache" ;; esac
-    for removed in "$target" "$install_dir/.spaceterm.update"; do
-        resolved="$(readlink -m "$removed")"
-        for root in "$config_home/spaceterm" "$state_home/spaceterm" "$cache_home/spaceterm" \
-            "$data_home/spaceterm" "$HOME/.local/share/spaceterm"; do
-            retained="$(readlink -m "$root")"
-            case "$resolved/" in
-                "$retained/"*) die "the install path overlaps retained SpaceTerm data" ;;
-            esac
-            case "$retained/" in
-                "$resolved/"*) die "the install path overlaps retained SpaceTerm data" ;;
-            esac
-        done
-    done
-}
-
-# The installed desktop app was verified when it was installed or updated, so it may answer.
-installed_desktop_version_linux() {
-    [ -e "$target" ] || return 0
-    [ "$legacy_tree" = false ] || return 0
-    found="$("$target/bin/spaceterm-desktop" --build-info 2>/dev/null </dev/null | json_field version)" || true
-    valid_version "$found" || die "the version of the SpaceTerm desktop app in $target could not be read"
-    printf '%s' "$found"
-}
-
-refresh_desktop_database() {
-    if command -v update-desktop-database >/dev/null 2>&1; then
-        update-desktop-database "$data_home/applications" >/dev/null 2>&1 || true
-    fi
-}
-
-install_desktop_linux() {
-    archive="spaceterm-desktop-$version-linux-x86_64.tar.gz"
-    step "Downloading SpaceTerm $version"
-    fetch "$archive"
-    fetch "$archive.sig" quiet
-    verify_signature "$work/$archive" "$work/$archive.sig"
-
-    mkdir -p "$install_dir" || die "could not create $install_dir"
-    install_dir="$(cd "$install_dir" && pwd -P)"
-    require_launchable "$install_dir"
-    target="$install_dir/spaceterm"
-    # Stage beside the destination so the final replacement is a rename on one filesystem.
-    staging="$(mktemp -d "$install_dir/.spaceterm.install.XXXXXX")" \
-        || die "could not write to $install_dir"
-    tar -xzf "$work/$archive" -C "$staging" --no-same-owner --no-same-permissions \
-        || die "could not unpack $archive"
-    set -- "$staging"/*
-    [ "$#" -eq 1 ] && [ "$(basename "$1")" = spaceterm ] && [ -x "$1/bin/spaceterm-desktop" ] \
-        && [ -f "$1/share/applications/$DESKTOP_ID.desktop" ] \
-        || die "$archive does not contain one SpaceTerm installation"
-    mv "$1" "$staging/new"
-    # The signature authenticates these bytes, not the version their asset name claims, so the
-    # verified build itself must be the selected release. An older signed archive served under a
-    # newer name is a downgrade.
-    candidate="$("$staging/new/bin/spaceterm-desktop" --build-info 2>/dev/null </dev/null)" \
-        || die "$archive does not report its build"
-    candidate_version="$(printf '%s\n' "$candidate" | json_field version)"
-    if ! valid_version "$candidate_version" \
-        || [ "$(printf '%s\n' "$candidate" | json_field identity)" != spaceterm ] \
-        || [ "$(printf '%s\n' "$candidate" | json_field target)" != x86_64-unknown-linux-gnu ]; then
-        die "$archive does not hold a SpaceTerm release for this computer"
-    fi
-    candidate_plan="$(plan_product SpaceTerm "$desktop_before" "$candidate_version")"
-    if [ "$candidate_plan" != install ] || [ "$candidate_version" != "$version" ]; then
-        die "$archive holds SpaceTerm $candidate_version, not the SpaceTerm $version release"
-    fi
-
-    step "Installing SpaceTerm $version to $target"
-    ensure_not_running_linux
-    if [ -e "$target" ]; then
-        previous=previous
-        mv "$target" "$staging/$previous" || die "could not move the existing installation aside"
-    fi
-    mv "$staging/new" "$target" || die "could not install SpaceTerm"
-    # The updater's leftovers belong to the replaced installation.
-    rm -rf "$install_dir/.spaceterm.update"
-
-    mkdir -p "$bin_dir" "$data_home/applications"
-    launcher="$bin_dir/spaceterm-desktop"
-    if [ -e "$launcher" ] && [ ! -L "$launcher" ]; then
-        warn "$launcher exists and is not a link, so it was left in place"
-    else
-        ln -sfn "$target/bin/spaceterm-desktop" "$launcher"
-    fi
-    exec="$(exec_value "$target/bin/spaceterm-desktop")"
-    # The entry names the installation's own icon, so it follows every update without links.
-    icon="$target/share/icons/hicolor/scalable/apps/$DESKTOP_ID.svg"
-    entry="$data_home/applications/$DESKTOP_ID.desktop"
-    while IFS= read -r line || [ -n "$line" ]; do
-        case "$line" in
-            Exec=*) printf 'Exec=%s %%u\n' "$exec" ;;
-            Icon=*) printf 'Icon=%s\n' "$(printf '%s' "$icon" | sed 's/\\/\\\\/g')" ;;
-            *) printf '%s\n' "$line" ;;
-        esac
-    done <"$target/share/applications/$DESKTOP_ID.desktop" >"$staging/entry"
-    mv "$staging/entry" "$entry" || die "could not install the desktop entry"
-    refresh_desktop_database
-    step "Installed SpaceTerm $version to $target"
-}
-
-uninstall_desktop_linux() {
-    linux_desktop_locations
-    ensure_not_running_linux
-    launcher="$bin_dir/spaceterm-desktop"
-    if [ -L "$launcher" ] && [ "$(readlink "$launcher")" = "$target/bin/spaceterm-desktop" ]; then
-        rm -f "$launcher"
-    fi
-    rm -f "$data_home/applications/$DESKTOP_ID.desktop"
-    refresh_desktop_database
-    rm -rf "$target" "$(dirname "$target")/.spaceterm.update"
-    step "Removed SpaceTerm. Settings and other user data remain."
-}
-
-# Legacy releases installed no Core. Recognize their packaged desktop entry without
-# executing the old desktop as a CLI or reading any retained application data.
-legacy_desktop_entry() {
-    cat <<'ENTRY'
-[Desktop Entry]
-Type=Application
-Name=SpaceTerm
-Comment=Terminal multiplexer
-Exec=spaceterm
-Icon=io.github.sadiksaifi.spaceterm
-Terminal=false
-StartupNotify=true
-StartupWMClass=io.github.sadiksaifi.spaceterm
-Categories=System;TerminalEmulator;
-ENTRY
-}
-
-locate_legacy_desktop() {
-    legacy_tree=false
-    [ -e "$target" ] || [ -L "$target" ] || return 0
-    unrecognized="the existing desktop directory is not a recognized SpaceTerm installation"
-    for directory in "$target" "$target/bin" "$target/share" "$target/share/applications"; do
-        [ -d "$directory" ] && [ ! -L "$directory" ] || die "$unrecognized"
-    done
-    if [ -f "$target/bin/spaceterm-desktop" ] && [ -x "$target/bin/spaceterm-desktop" ] \
-        && [ ! -L "$target/bin/spaceterm-desktop" ]; then
-        return
-    fi
-    [ ! -e "$target/bin/spaceterm-desktop" ] && [ ! -L "$target/bin/spaceterm-desktop" ] \
-        || die "$unrecognized"
-    [ -d "$target/share/spaceterm" ] && [ ! -L "$target/share/spaceterm" ] \
-        || die "$unrecognized"
-    for member in "$target/bin/spaceterm" \
-        "$target/share/applications/io.github.sadiksaifi.spaceterm.desktop"; do
-        [ -f "$member" ] && [ ! -L "$member" ] || die "$unrecognized"
-    done
-    [ -x "$target/bin/spaceterm" ] || die "$unrecognized"
-    [ "$(cat "$target/share/applications/io.github.sadiksaifi.spaceterm.desktop")" = "$(legacy_desktop_entry)" ] \
-        || die "$unrecognized"
-    legacy_tree=true
-}
-
-is_legacy_launcher() {
-    [ "$legacy_tree" = true ] && [ -L "$bin_dir/spaceterm" ] \
-        && [ "$(readlink "$bin_dir/spaceterm")" = "$target/bin/spaceterm" ]
-}
-
-clean_legacy_launchers() {
-    [ "$legacy_tree" = true ] || return 0
-    entry="$data_home/applications/io.github.sadiksaifi.spaceterm.desktop"
-    # Only the old installer's exact registration grants cleanup authority. Preserve custom
-    # entries, regular icons and paths reached through symlinked registry directories.
-    if [ -f "$entry" ] && [ ! -L "$entry" ] \
-        && [ "$(readlink -m "$data_home/applications")" = "$data_home/applications" ]; then
-        legacy_exec="$(exec_value "$target/bin/spaceterm")"
-        expected_entry="$(legacy_desktop_entry | while IFS= read -r line; do
-            case "$line" in
-                Exec=*) printf 'Exec=%s\n' "$legacy_exec" ;;
-                *) printf '%s\n' "$line" ;;
-            esac
-        done)"
-        if [ "$(cat "$entry")" = "$expected_entry" ]; then
-            rm -f "$entry"
-        fi
-    fi
-    icon_parent="$data_home/icons/hicolor/scalable/apps"
-    icon="$icon_parent/io.github.sadiksaifi.spaceterm.svg"
-    if [ -L "$icon" ] && [ "$(readlink -m "$icon_parent")" = "$icon_parent" ] \
-        && [ "$(readlink "$icon")" = "$target/share/icons/hicolor/scalable/apps/io.github.sadiksaifi.spaceterm.svg" ]; then
-        rm -f "$icon"
-    fi
-    refresh_desktop_database
-}
-
 uninstall() {
     require_linux
     require_home
-    if [ "$desktop" = true ]; then
-        linux_desktop_locations
-        locate_legacy_desktop
-        ensure_not_running_linux
-    fi
     uninstall_core
-    if [ "$desktop" = true ]; then
-        if is_legacy_launcher; then
-            rm -f "$bin_dir/spaceterm"
-        fi
-        uninstall_desktop_linux
-        clean_legacy_launchers
-    fi
 }
 
 install() {
     require_linux
     require_prepared
-    detect_platform
+    require_supported_host
     require_home
     require_commands curl tar gzip sed grep mktemp sha256sum openssl readlink
-    if [ "$desktop" = true ] && ! has_vulkan; then
-        warn "no Vulkan loader (libvulkan.so.1) was found; install your GPU's Vulkan driver before opening SpaceTerm"
-    fi
 
     core_before="$(installed_core_version)"
     running_core_version
-    desktop_before=""
-    linux_desktop_locations
-    locate_legacy_desktop
-    if [ "$legacy_tree" = true ]; then
-        ensure_not_running_linux
-    fi
-    if [ "$desktop" = true ]; then
-        desktop_before="$(installed_desktop_version_linux)"
-    fi
     find_release
-    core_plan="$(plan_product "SpaceTerm Core" "$core_before" "$version")"
-    # Re-admit the verified Core when an obsolete desktop still owns its launcher.
-    if is_legacy_launcher; then
-        core_plan=install
-    fi
-    desktop_plan=skip
-    if [ "$desktop" = true ]; then
-        desktop_plan="$(plan_product SpaceTerm "$desktop_before" "$version")"
-        if [ "$desktop_plan" = install ]; then
-            ensure_not_running_linux
-        fi
-    fi
-
+    core_plan="$(plan_core "$core_before" "$version")"
     if [ "$core_plan" = install ]; then
         install_core
     else
         step "SpaceTerm Core $version is already installed"
-    fi
-    if [ "$desktop" = true ]; then
-        if [ "$desktop_plan" = skip ]; then
-            step "SpaceTerm $version is already installed"
-        else
-            install_desktop_linux
-        fi
-        clean_legacy_launchers
-    elif [ "$legacy_tree" = true ]; then
-        # A Core-only installation replaces the obsolete desktop with the Core CLI.
-        ensure_not_running_linux
-        rm -rf "$target" "$install_dir/.spaceterm.update"
-        clean_legacy_launchers
     fi
     offer_linger
     modify_path
@@ -787,14 +456,12 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 
-desktop=false
 requested_version=""
 remove=false
 modify_path=true
 linger=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
-        --desktop) desktop=true ;;
         --version)
             [ "$#" -ge 2 ] || usage_error "--version takes a version, such as 1.4.0"
             valid_version "$2" || usage_error "--version takes a version, such as 1.4.0"
@@ -811,7 +478,7 @@ done
 
 if [ "$remove" = true ]; then
     [ -z "$requested_version" ] && [ "$modify_path" = true ] && [ "$linger" = false ] \
-        || usage_error "--uninstall takes only --desktop"
+        || usage_error "--uninstall takes no other options"
     uninstall
 else
     install

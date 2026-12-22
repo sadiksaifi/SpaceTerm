@@ -22,7 +22,7 @@ class InstallTests(unittest.TestCase):
             requests = root / "requests"
             fake(root, "curl", CURL)
             installer = render(root)
-            for arguments in ((), ("--desktop",), ("--uninstall",), ("--uninstall", "--desktop")):
+            for arguments in ((), ("--uninstall",)):
                 with self.subTest(arguments=arguments):
                     result = subprocess.run(
                         ["sh", installer, *arguments],

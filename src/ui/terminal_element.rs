@@ -3102,13 +3102,9 @@ mod tests {
         }
     }
 
-    #[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+    #[cfg(all(test, feature = "native-tests"))]
     mod macos_adapter_tests {
         include!("../platform/macos_adapter_tests/terminal_glyphs.rs");
-    }
-    #[cfg(all(test, target_os = "linux", feature = "native-tests"))]
-    mod linux_adapter_tests {
-        include!("../platform/linux_adapter_tests/terminal_glyphs.rs");
     }
 
     #[derive(Clone, Debug, PartialEq)]
@@ -6769,8 +6765,7 @@ mod tests {
         test_window
             .update(cx, |_, window, _| {
                 let fonts = test_terminal_fonts(&"Menlo".into());
-                let mut screen =
-                    ScreenSnapshot::empty(crate::local_path::LocalPathSemantics::Posix);
+                let mut screen = ScreenSnapshot::empty();
                 Arc::make_mut(&mut screen).rows = Arc::from([
                     Arc::<[CellSnapshot]>::from([cell("a")]),
                     Arc::<[CellSnapshot]>::from([cell("b")]),

@@ -783,7 +783,7 @@ impl DeveloperWorkbench {
                     .child(self.render_detail(&surface, window, cx))
                     .child(self.render_footer(&surface, cx)),
             );
-        ModalLayer::new(super::window_shell::render(content, window, cx))
+        ModalLayer::new(content)
             .transient(self.palette.clone())
             .into_any_element()
     }
@@ -805,15 +805,7 @@ impl DeveloperWorkbench {
             })
             .collect();
         let movement = self.window_movement.clone();
-        let closing = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let _ = closing.update(cx, |workbench, cx| {
-                workbench.close(&CloseDeveloperWorkbench, window, cx)
-            });
-        });
-        Sidebar::new(PREFIX, entries, &movement)
-            .window_controls(close)
-            .render(self, surface, window, cx)
+        Sidebar::new(PREFIX, entries, &movement).render(self, surface, window, cx)
     }
 
     /// Window-wide controls: the previewed Appearance Mode and simulated system settings.
@@ -904,12 +896,6 @@ impl DeveloperWorkbench {
             WorkbenchSection::Document => self.document.render(surface, window, cx),
         };
         let scrolled = self.scroll.max_offset().y > px(0.0) && self.scroll.offset().y < px(-0.5);
-        let closing = cx.weak_entity();
-        let close: spaceterm_ui::WindowCloseHandler = Rc::new(move |window, cx| {
-            let _ = closing.update(cx, |workbench, cx| {
-                workbench.close(&CloseDeveloperWorkbench, window, cx);
-            });
-        });
         let heading = DetailHeading::new(
             PREFIX,
             section_heading(
@@ -919,11 +905,10 @@ impl DeveloperWorkbench {
                 appearance,
             ),
             &self.window_movement,
-            close,
         )
         .toolbar(self.render_toolbar(cx))
         .scrolled(scrolled)
-        .render(surface, window, cx);
+        .render(surface);
         let revealing = cx.weak_entity();
         div()
             .debug_selector(|| "workbench-canvas".to_owned())

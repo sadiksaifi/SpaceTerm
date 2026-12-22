@@ -49,31 +49,8 @@ actions!(
     ]
 );
 
-/// Platform-specific ComboBox bindings layered over the portable bindings.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ComboBoxKeybindingProfile {
-    /// Conventional macOS Control-N and Control-P navigation. Selecting this profile is explicit
-    /// and performs no operating-system detection.
-    MacOs,
-    /// The same Control-N and Control-P navigation on Linux desktops.
-    Linux,
-}
-
-/// Installs the platform-specific bindings for `profile`.
-///
-/// Applications explicitly install the portable navigation, acceptance, and dismissal bindings
-/// before calling this function. Both sets remain scoped to an open ComboBox.
-pub fn install_combo_box_keybindings(cx: &mut App, profile: ComboBoxKeybindingProfile) {
-    match profile {
-        ComboBoxKeybindingProfile::MacOs | ComboBoxKeybindingProfile::Linux => cx.bind_keys([
-            KeyBinding::new("ctrl-p", MoveUp, Some(KEY_CONTEXT)),
-            KeyBinding::new("ctrl-n", MoveDown, Some(KEY_CONTEXT)),
-        ]),
-    }
-}
-
-/// Installs platform-neutral ComboBox navigation, acceptance, and dismissal bindings.
-pub fn install_portable_combo_box_keybindings(cx: &mut App) {
+/// Installs ComboBox navigation, acceptance, and dismissal bindings, scoped to an open ComboBox.
+pub fn install_combo_box_keybindings(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("up", MoveUp, Some(KEY_CONTEXT)),
         KeyBinding::new("down", MoveDown, Some(KEY_CONTEXT)),
@@ -83,6 +60,8 @@ pub fn install_portable_combo_box_keybindings(cx: &mut App) {
         KeyBinding::new("end", MoveEnd, Some(KEY_CONTEXT)),
         KeyBinding::new("enter", Accept, Some(KEY_CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-p", MoveUp, Some(KEY_CONTEXT)),
+        KeyBinding::new("ctrl-n", MoveDown, Some(KEY_CONTEXT)),
     ]);
 }
 
@@ -2447,8 +2426,7 @@ impl<I: Clone + Eq + 'static, C: Clone + Eq + 'static> RenderOnce for ComboBox<I
                 let hitbox = hitbox.clone();
                 window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                     if !phase.capture()
-                        || !crate::PointerConventions::get(cx)
-                            .primary(event.button, event.modifiers)
+                        || !crate::pointer::is_primary(event.button, event.modifiers)
                         || !hitbox.is_hovered(window)
                         || !enabled
                     {
@@ -2845,8 +2823,7 @@ fn render_overlay<I: Clone + Eq + 'static, C: Clone + Eq + 'static>(
     let Some(target) = snapshot.trigger_bounds else {
         return div().into_any_element();
     };
-    let content_viewport = crate::content_viewport(window);
-    let viewport = content_viewport.size;
+    let viewport = window.viewport_size();
     let choices_note = presented_choices_note(snapshot);
     let note_height = choices_note
         .as_ref()
@@ -2897,9 +2874,7 @@ fn render_overlay<I: Clone + Eq + 'static, C: Clone + Eq + 'static>(
         viewport,
         snapshot.placement.viewport_margin,
     );
-    let local_target = Bounds::new(target.origin - content_viewport.origin, target.size);
-    let mut bounds = place_anchored(local_target, panel_size, viewport, snapshot.placement);
-    bounds.origin += content_viewport.origin;
+    let bounds = place_anchored(target, panel_size, viewport, snapshot.placement);
     let popup_focus = snapshot.popup_focus.clone();
     let outside_state = state.downgrade();
     let outside = canvas(
@@ -3520,8 +3495,7 @@ fn render_row<I: Clone + Eq + 'static, C: Clone + Eq + 'static>(
                     let down_hitbox = hitbox.clone();
                     window.on_mouse_event(move |event: &MouseDownEvent, phase, window, cx| {
                         if !phase.capture()
-                            || !crate::PointerConventions::get(cx)
-                                .primary(event.button, event.modifiers)
+                            || !crate::pointer::is_primary(event.button, event.modifiers)
                             || !down_hitbox.is_hovered(window)
                         {
                             return;
@@ -3540,8 +3514,7 @@ fn render_row<I: Clone + Eq + 'static, C: Clone + Eq + 'static>(
                         {
                             return;
                         }
-                        let primary = crate::PointerConventions::get(cx)
-                            .primary(event.button, event.modifiers);
+                        let primary = crate::pointer::is_primary(event.button, event.modifiers);
                         let accepted = up_state
                             .update(cx, |state, _| {
                                 state.pointer_up(&up_id, primary && up_hitbox.is_hovered(window))

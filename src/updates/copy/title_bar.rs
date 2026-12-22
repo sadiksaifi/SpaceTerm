@@ -253,7 +253,6 @@ fn app_failed(app: &AppRow) -> String {
     match &app.stage {
         AppStage::DownloadFailed { version, error, .. } => {
             let why = match error {
-                UpdateError::DiskFull => "Free some disk space, then try again.",
                 UpdateError::Verification => "The download didn\u{2019}t pass verification.",
                 _ => "Check your network, then try again.",
             };
@@ -344,10 +343,6 @@ mod tests {
             (
                 UpdateError::Download,
                 "Couldn\u{2019}t download SpaceTerm 0.11.5. Check your network, then try again.",
-            ),
-            (
-                UpdateError::DiskFull,
-                "Couldn\u{2019}t download SpaceTerm 0.11.5. Free some disk space, then try again.",
             ),
             (
                 UpdateError::Verification,

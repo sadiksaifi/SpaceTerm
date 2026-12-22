@@ -1,4 +1,4 @@
-//! Finds git and the GitHub CLI on the PATH captured from the desktop launch environment.
+//! Finds git and the GitHub CLI on the PATH captured from the launch environment.
 
 use super::bounded_path::{directories, is_executable_file};
 use std::ffi::{OsStr, OsString};

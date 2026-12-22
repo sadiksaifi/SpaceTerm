@@ -74,7 +74,7 @@ jobs:
             sudo chmod go-w "$directory"
           done
           test -z "$(zsh -fc 'autoload -Uz compaudit; compaudit')"
-      # Native tests use the account's systemd user manager and session bus, as on a desktop.
+      # Native tests use the account's systemd user manager and session bus.
       - name: Start this account's user session
         run: |
           sudo apt-get install --no-install-recommends -y dbus-user-session

@@ -6,7 +6,7 @@ use gpui::{AnyElement, Window, div};
 use spaceterm_ui::{Menu, MenuEntry, SegmentedControl, SegmentedOption, Switch, ToggleSize};
 
 use super::DeveloperWorkbench;
-use crate::appearance::{Appearance, ChromeDensity, ResetTarget, UnavailableWindowEffect};
+use crate::appearance::{Appearance, ChromeDensity, ResetTarget};
 use crate::settings::SettingsDocument;
 use crate::ui::appearance::gpui_color;
 use crate::ui::appearance::settings::SettingsAppearance;
@@ -110,16 +110,6 @@ pub(super) fn render(
     let appearance = &surface.chrome;
     let document = workbench.preview.document();
     let window_preferences = &document.appearance.window;
-    let background = appearance_runtime::current(cx)
-        .chrome
-        .composition
-        .capabilities
-        .window_background(window_preferences);
-    let background_description = background.unavailable.map(|effect| match effect {
-        UnavailableWindowEffect::Opacity => "Window opacity adjustment is unavailable on this system, so the window stays opaque. Opacity and Blur use their defaults.",
-        UnavailableWindowEffect::Blur => "Desktop blur is unavailable on this system, so the window stays opaque. Opacity and Blur use their defaults.",
-    });
-
     let owner = cx.weak_entity();
     let density = SegmentedControl::new(
         "workbench-density",
@@ -148,7 +138,7 @@ pub(super) fn render(
     let opacity = SegmentedControl::new(
         "workbench-opacity",
         "Opacity",
-        &OpacityStop::of(background.opacity),
+        &OpacityStop::of(window_preferences.opacity),
         OpacityStop::ALL
             .into_iter()
             .map(|stop| {
@@ -157,7 +147,6 @@ pub(super) fn render(
             .collect(),
     )
     .expect("three stops are within the bounded option set")
-    .disabled(!background.adjustable())
     .debug_selector("workbench-opacity")
     .on_change(move |change, _, cx| {
         let Some(stop) = *change.requested() else {
@@ -172,10 +161,9 @@ pub(super) fn render(
         });
     });
     let owner = cx.weak_entity();
-    let blur = Switch::new("workbench-blur", "Blur", background.blur)
+    let blur = Switch::new("workbench-blur", "Blur", window_preferences.blur)
         .size(ToggleSize::Regular)
         .label_hidden(true)
-        .disabled(!background.adjustable())
         .debug_selector("workbench-blur")
         .on_change(move |change, _, cx| {
             let blur = change.requested();
@@ -231,22 +219,14 @@ pub(super) fn render(
             });
         });
 
-    let describe_background = |row: FormRow| match background_description {
-        Some(description) => row.description(description),
-        None => row,
-    };
     let window_rows = vec![
         FormRow::new("workbench-row-appearance-density", "Density", density)
             .render(appearance, window, cx)
             .into_any_element(),
-        describe_background(FormRow::new(
-            "workbench-row-appearance-opacity",
-            "Opacity",
-            opacity,
-        ))
-        .render(appearance, window, cx)
-        .into_any_element(),
-        describe_background(FormRow::new("workbench-row-appearance-blur", "Blur", blur))
+        FormRow::new("workbench-row-appearance-opacity", "Opacity", opacity)
+            .render(appearance, window, cx)
+            .into_any_element(),
+        FormRow::new("workbench-row-appearance-blur", "Blur", blur)
             .render(appearance, window, cx)
             .into_any_element(),
     ];

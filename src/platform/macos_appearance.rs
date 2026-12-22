@@ -112,10 +112,6 @@ impl AppearancePlatform for MacosAppearancePlatform {
         NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion()
     }
 
-    fn supports_native_window_opacity(&self) -> bool {
-        true
-    }
-
     fn accessibility_display_options(&self) -> AccessibilityDisplayOptions {
         let workspace = NSWorkspace::sharedWorkspace();
         let contrast = workspace.accessibilityDisplayShouldIncreaseContrast();

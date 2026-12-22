@@ -18,7 +18,7 @@ runs:
       shell: bash
       run: |
         sudo apt-get update
-        sudo apt-get install --no-install-recommends -y build-essential pkg-config cmake clang libclang-dev ncurses-bin
+        sudo apt-get install --no-install-recommends -y build-essential ncurses-bin
     - name: Select Xcode and Metal
       if: runner.os == 'macOS'
       shell: bash
@@ -41,26 +41,9 @@ runs:
     - uses: Swatinem/rust-cache@v2
       with:
         prefix-key: release-v1
-        shared-key: ${{ runner.os }}-${{ runner.arch }}-release-${{ steps.native.outputs.key }}-${{ hashFiles('.cargo/config.toml', '**/build.rs', 'third_party/**/patches/*.patch', '.gitmodules', 'packaging/linux/toolchain.json', 'mise.lock', 'rust-toolchain.toml') }}
+        shared-key: ${{ runner.os }}-${{ runner.arch }}-release-${{ steps.native.outputs.key }}-${{ hashFiles('.cargo/config.toml', '**/build.rs', 'third_party/**/patches/*.patch', '.gitmodules', 'mise.lock', 'rust-toolchain.toml') }}
         workspaces: '. -> target/release-build'
         save-if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
-    - name: Restore pinned Linux sysroot
-      if: runner.os == 'Linux'
-      id: sysroot
-      uses: actions/cache/restore@v6
-      with:
-        path: target/linux-sysroots
-        key: release-sysroot-v1-${{ hashFiles('packaging/linux/toolchain.json', 'mise-tasks/lib/spaceterm_tasks/linux_toolchain.py') }}
-    - name: Prepare pinned Linux sysroot
-      if: runner.os == 'Linux'
-      shell: bash
-      run: mise run setup:linux-toolchain
-    - name: Save pinned Linux sysroot
-      if: runner.os == 'Linux' && steps.sysroot.outputs.cache-hit != 'true' && github.ref == 'refs/heads/main'
-      uses: actions/cache/save@v6
-      with:
-        path: target/linux-sysroots
-        key: ${{ steps.sysroot.outputs.cache-primary-key }}
     - name: Restore Zig dependencies
       id: zig
       uses: actions/cache/restore@v6

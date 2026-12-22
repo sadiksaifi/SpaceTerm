@@ -49,7 +49,7 @@ fn open_keybindings_on(
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             None,
             window,
@@ -273,104 +273,6 @@ fn a_terminal_reserved_chord_is_refused_and_recording_continues(cx: &mut TestApp
     assert_eq!(description(&window, Command::NewScratchWorkspace, cx), None);
 }
 
-/// Replaces the key bindings with a Keymap Profile on US English that follows the Control-Shift
-/// conventions and reserves the chords those desktops keep for themselves.
-fn install_control_shift_profile(cx: &mut gpui::App) {
-    use crate::keybindings::{
-        KeymapProfile, Shortcut, SystemReservation, SystemReserved, TerminalConventions,
-    };
-    let reserved = |chord: &str, reason| SystemReserved {
-        shortcut: Shortcut::parse(chord).expect("the reserved chord parses"),
-        reason,
-    };
-    let profile = KeymapProfile::new(
-        crate::platform::keyboard_layout::testing::us(),
-        TerminalConventions::ControlShiftShortcuts,
-        [],
-        vec![
-            reserved("ctrl-shift-u", SystemReservation::InputMethod),
-            reserved("ctrl-insert", SystemReservation::Copy),
-            reserved("shift-insert", SystemReservation::PasteSelection),
-            reserved("ctrl-,", SystemReservation::Settings),
-        ],
-        vec![],
-        vec![],
-    )
-    .expect("the Control-Shift profile is valid");
-    cx.clear_key_bindings();
-    cx.bind_keys(profile.control_bindings(cx));
-    cx.bind_keys(profile.fixed_bindings(cx));
-    crate::keybindings::runtime::install(profile, cx);
-}
-
-#[gpui::test]
-fn control_shift_recording_accepts_and_refuses_chords_by_its_conventions(cx: &mut TestAppContext) {
-    let (window, cx) = open_keybindings_on(
-        MemoryStorage::with_document(&SettingsDocument::default()),
-        install_control_shift_profile,
-        cx,
-    );
-    // The profile has no defaults, so each recording only replaces the previous one.
-    for chord in [
-        "alt-1",
-        "ctrl-alt-1",
-        "ctrl-pageup",
-        "ctrl-=",
-        "ctrl-0",
-        "ctrl--",
-        "ctrl-f5",
-        "shift-pageup",
-        "shift-home",
-        "f9",
-        "shift-f3",
-        "ctrl-shift-y",
-    ] {
-        record(&window, Command::KillWorkspace, chord, cx);
-        assert_eq!(
-            retained(&window, Command::KillWorkspace, cx),
-            Some(Some(shortcut(chord))),
-            "{chord}"
-        );
-    }
-
-    let accepted = retained(&window, Command::KillWorkspace, cx);
-    for (chord, refusal) in [
-        ("ctrl-c", "Ctrl+C is reserved for terminal programs."),
-        (
-            "shift-left",
-            "Add Ctrl+Shift to use Shift+LEFT as a shortcut.",
-        ),
-        (
-            "ctrl-shift-u",
-            "Ctrl+Shift+U is reserved for the input method.",
-        ),
-        ("ctrl-insert", "Ctrl+INSERT is reserved for Copy."),
-        (
-            "shift-insert",
-            "Shift+INSERT is reserved for Paste Selection.",
-        ),
-        ("ctrl-,", "Ctrl+, is reserved for Settings."),
-        ("cmd-t", "Primary+T is reserved for desktop shortcuts."),
-    ] {
-        record(&window, Command::KillWorkspace, chord, cx);
-        assert_eq!(
-            description(&window, Command::KillWorkspace, cx),
-            Some(ShortcutDescription {
-                text: refusal.into(),
-                tone: CaptionTone::Error,
-            }),
-            "{chord}"
-        );
-        cx.simulate_keystrokes("escape");
-        cx.run_until_parked();
-        assert_eq!(
-            retained(&window, Command::KillWorkspace, cx),
-            accepted,
-            "{chord}"
-        );
-    }
-}
-
 #[gpui::test]
 fn a_system_reserved_chord_is_refused_without_being_performed(cx: &mut TestAppContext) {
     let (window, cx) = open_keybindings(SettingsDocument::default(), cx);
@@ -537,45 +439,20 @@ fn a_displaced_default_is_explained_and_its_reset_reclaims_it(cx: &mut TestAppCo
 
 #[gpui::test]
 fn a_displaced_default_and_its_inactive_override_are_both_explained(cx: &mut TestAppContext) {
-    let document = with_keybindings(r#"{"new_tab":"cmd-t","split_right":"ctrl-shift-t"}"#);
-    let (window, cx) = open_keybindings_on(
-        MemoryStorage::with_document(&document),
-        |cx| {
-            use crate::keybindings::{DefaultBinding, KeymapProfile, TerminalConventions};
-            let profile = KeymapProfile::new(
-                crate::platform::keyboard_layout::testing::us(),
-                TerminalConventions::ControlShiftShortcuts,
-                [
-                    (
-                        Command::NewTab,
-                        Some(DefaultBinding::new("ctrl-shift-t", &[])),
-                    ),
-                    (
-                        Command::SplitRight,
-                        Some(DefaultBinding::new("ctrl-shift-d", &[])),
-                    ),
-                ],
-                vec![],
-                vec![],
-                vec![],
-            )
-            .unwrap();
-            cx.clear_key_bindings();
-            crate::keybindings::runtime::install(profile, cx);
-        },
-        cx,
-    );
+    let document = with_keybindings(r#"{"new_tab":"cmd-q","split_right":"cmd-t"}"#);
+    let (window, cx) = open_keybindings(document, cx);
 
     assert_eq!(
         description(&window, Command::NewTab, cx),
         Some(ShortcutDescription {
-            text: "Primary+T is reserved for desktop shortcuts. Default shortcut assigned to Split Right.".into(),
+            text: "Primary+Q is reserved for Quit. Default shortcut assigned to Split Right."
+                .into(),
             tone: CaptionTone::Warning,
         })
     );
     assert_eq!(
         retained(&window, Command::NewTab, cx),
-        Some(Some(shortcut("cmd-t")))
+        Some(Some(shortcut("cmd-q")))
     );
     assert_eq!(
         window.read_with(cx, |settings, cx| settings
@@ -596,7 +473,7 @@ fn a_displaced_default_and_its_inactive_override_are_both_explained(cx: &mut Tes
             .resolved_keymap(cx)
             .shortcut(Command::NewTab)
             .cloned()),
-        Some(shortcut("ctrl-shift-t"))
+        Some(shortcut("cmd-t"))
     );
     assert_eq!(
         window.read_with(cx, |settings, cx| settings

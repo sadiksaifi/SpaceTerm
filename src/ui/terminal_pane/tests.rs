@@ -17,7 +17,7 @@ use crate::appearance::Color;
 use crate::terminal::native_services::clipboard::{
     ClipboardError, ClipboardRead, SelectionClipboard,
 };
-use crate::terminal::native_services::file_preview::{FilePreviewError, FilePreviewSubmission};
+use crate::terminal::native_services::file_preview::FilePreviewError;
 use crate::terminal::testing::{
     RecordedCommand, TestTerminalSessionFactory, TestTerminalSessionRecords, text_screen,
 };
@@ -145,31 +145,14 @@ impl FilePreviewPanel for RecordingFilePreviewPanel {
     }
 }
 
-/// A deferred adapter whose failure the test sends after the request returns.
-struct DeferredFilePreviewPanel {
-    pending: Rc<std::cell::RefCell<Vec<async_channel::Sender<FilePreviewError>>>>,
-    dismissals: Rc<Cell<usize>>,
-}
+struct FailingFilePreviewPanel;
 
-impl FilePreviewPanel for DeferredFilePreviewPanel {
+impl FilePreviewPanel for FailingFilePreviewPanel {
     fn preview_file(&mut self, _: &std::path::Path) -> Result<(), FilePreviewError> {
-        unreachable!("the deferred adapter previews in a window")
+        Err(FilePreviewError::PlatformUnavailable)
     }
 
-    fn preview_file_in_window(
-        &mut self,
-        _: FilePreviewTarget,
-        _: &Window,
-        _: &mut App,
-    ) -> Result<FilePreviewSubmission, FilePreviewError> {
-        let (failure, pending) = async_channel::bounded(1);
-        self.pending.borrow_mut().push(failure);
-        Ok(FilePreviewSubmission::Pending(pending))
-    }
-
-    fn dismiss(&mut self) {
-        self.dismissals.set(self.dismissals.get() + 1);
-    }
+    fn dismiss(&mut self) {}
 }
 
 impl Render for KeyPropagationProbe {
@@ -1120,9 +1103,7 @@ fn clearing_a_core_presentation_forgets_the_former_screen_and_text(cx: &mut Test
 }
 
 #[gpui::test]
-fn accesskit_core_pane_keeps_frozen_text_but_refuses_native_focus_while_interrupted(
-    cx: &mut TestAppContext,
-) {
+fn core_pane_keeps_frozen_text_but_refuses_native_focus_while_interrupted(cx: &mut TestAppContext) {
     use gpui::accesskit::Action;
     use spaceterm_ui::a11y_testing::{A11yTree, perform};
 
@@ -1135,7 +1116,7 @@ fn accesskit_core_pane_keeps_frozen_text_but_refuses_native_focus_while_interrup
         TerminalPane::with_adapters(
             session_factory,
             crate::terminal::testing::test_terminal_key_input_adapter(),
-            &crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory,
+            &crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory,
             crate::terminal::native_services::testing::adapters(),
             PaneLifecycleDependencies::testing(),
             window,
@@ -1276,9 +1257,7 @@ fn accessibility_model(index: usize) -> Arc<TerminalAccessibilityModel> {
 }
 
 #[gpui::test]
-fn accesskit_terminal_pane_activation_publishes_text_focus_and_retires_hidden_panes(
-    cx: &mut TestAppContext,
-) {
+fn terminal_pane_activation_publishes_text_focus_and_retires_hidden_panes(cx: &mut TestAppContext) {
     use gpui::accesskit::Action;
     use spaceterm_ui::a11y_testing::{A11yTree, perform};
 
@@ -1290,7 +1269,7 @@ fn accesskit_terminal_pane_activation_publishes_text_focus_and_retires_hidden_pa
         TerminalPane::with_adapters(
             session_factory,
             crate::terminal::testing::test_terminal_key_input_adapter(),
-            &crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory,
+            &crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory,
             crate::terminal::native_services::testing::adapters(),
             PaneLifecycleDependencies::testing(),
             window,
@@ -1316,8 +1295,7 @@ fn accesskit_terminal_pane_activation_publishes_text_focus_and_retires_hidden_pa
         .find(|(_, node)| node["aria"]["role"] == "Terminal")
         .expect("the Pane must publish a Terminal node after activation");
     assert_eq!(terminal["aria"]["label"], "Terminal Pane");
-    // The Pane holds keyboard focus; its Terminal is the focus reported to assistive clients.
-    assert_eq!(tree["active_descendant_focus"], *terminal_id);
+    assert_eq!(tree["gpui_focus"], *terminal_id);
     let runs: Vec<_> = nodes
         .values()
         .filter(|node| node["aria"]["role"] == "TextRun")
@@ -1782,9 +1760,11 @@ fn terminal_pane_with_session_options(
         TerminalPane::with_adapters(
             session_factory,
             crate::terminal::testing::test_terminal_key_input_adapter(),
-            &crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory,
+            &crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory,
             crate::terminal::native_services::testing::adapters(),
-            PaneLifecycleDependencies::testing(), window, cx,
+            PaneLifecycleDependencies::testing(),
+            window,
+            cx,
         )
     });
     cx.update(|window, cx| {
@@ -2099,11 +2079,6 @@ fn core_pane_forwards_active_drag_after_program_tracking_ends(cx: &mut TestAppCo
 #[gpui::test]
 fn core_pane_shift_right_and_middle_clicks_reach_tracking_programs(cx: &mut TestAppContext) {
     let (pane, cx, records) = core_terminal_pane(cx, true);
-    let (owner, answer) = async_channel::unbounded();
-    owner.try_send("must not paste".to_owned()).unwrap();
-    pane.update(cx, |pane, _| {
-        pane.primary_selection = Some(Rc::new(SlowPrimary(answer)))
-    });
     let mut screen = context_action_screen(None, false);
     Arc::make_mut(&mut screen).mouse_tracking = true;
     records
@@ -2161,7 +2136,6 @@ fn core_pane_shift_right_and_middle_clicks_reach_tracking_programs(cx: &mut Test
         );
         assert!(requested_pastes(&records).is_empty());
     }
-    assert_eq!(owner.len(), 1, "tracking clicks never read PRIMARY");
 }
 
 #[gpui::test]
@@ -3591,7 +3565,6 @@ fn terminal_find_return_activates_each_focused_button(cx: &mut TestAppContext) {
         let enter = Keystroke::parse("enter").unwrap_or_default();
         cx.simulate_event(KeyDownEvent {
             keystroke: enter.clone(),
-            prefer_character_input: false,
             is_held: false,
         });
         cx.simulate_event(KeyUpEvent { keystroke: enter });
@@ -5649,7 +5622,6 @@ fn unsafe_paste_prompt_enter_should_confirm_and_restore_responder_focus(cx: &mut
     let enter = Keystroke::parse("enter").unwrap();
     cx.simulate_event(KeyDownEvent {
         keystroke: enter.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke: enter });
@@ -5674,7 +5646,6 @@ fn kitty_event_reports_receive_only_releases_of_delivered_presses(cx: &mut TestA
         if pressed {
             cx.simulate_event(KeyDownEvent {
                 keystroke,
-                prefer_character_input: false,
                 is_held: false,
             });
         } else {
@@ -5977,10 +5948,7 @@ fn ime_owned_escape_should_break_fullscreen_exit_pair(cx: &mut TestAppContext) {
 fn closed_combo_box_control_navigation_bindings_reach_terminal_input(cx: &mut TestAppContext) {
     let (_pane, cx, records) = connected_terminal_pane(cx);
     cx.update(|_, cx| {
-        spaceterm_ui::install_combo_box_keybindings(
-            cx,
-            spaceterm_ui::ComboBoxKeybindingProfile::MacOs,
-        );
+        spaceterm_ui::install_combo_box_keybindings(cx);
     });
     let key_count_before = records
         .commands()
@@ -6366,7 +6334,6 @@ fn event(key: &str, key_char: Option<&str>, modifiers: Modifiers) -> KeyDownEven
             key_char: key_char.map(ToOwned::to_owned),
             modifiers,
         },
-        prefer_character_input: false,
         is_held: false,
     }
 }
@@ -7502,7 +7469,6 @@ fn terminal_context_menu_without_pointer_does_not_target_the_bottom_left_link(
         cells[usize::from(rows - 1)] = bottom;
         Arc::make_mut(&mut screen).rows = cells.into();
         pane.screen = screen;
-        pane.file_preview_available = true;
         cx.notify();
     });
     let tree = A11yTree::read(cx);
@@ -7510,11 +7476,7 @@ fn terminal_context_menu_without_pointer_does_not_target_the_bottom_left_link(
     let tree = A11yTree::read(cx);
     assert_eq!(tree.with_role("Menu").len(), 1);
     assert_eq!(tree.node("Open Link")["aria"]["disabled"], true);
-    let preview_name = cx.update(|_, cx| {
-        crate::desktop_profile::DesktopPresentation::get(cx)
-            .wording()
-            .file_preview
-    });
+    let preview_name = crate::desktop_profile::FILE_PREVIEW;
     assert_eq!(tree.node(preview_name)["aria"]["disabled"], true);
     cx.simulate_keystrokes("escape");
     A11yTree::read(cx);
@@ -7618,9 +7580,9 @@ fn file_preview_command_revalidates_then_calls_the_retained_presenter(cx: &mut T
 }
 
 #[gpui::test]
-fn deferred_file_preview_failure_reaches_the_pane_unless_superseded(cx: &mut TestAppContext) {
+fn a_failed_file_preview_reaches_the_pane(cx: &mut TestAppContext) {
     let directory = std::env::temp_dir().join(format!(
-        "spaceterm-deferred-file-preview-{}",
+        "spaceterm-failed-file-preview-{}",
         std::process::id()
     ));
     std::fs::create_dir_all(&directory).unwrap();
@@ -7632,71 +7594,16 @@ fn deferred_file_preview_failure_reaches_the_pane_unless_superseded(cx: &mut Tes
         TerminalLocalFileCapabilities::Enabled,
     )
     .unwrap();
-    let pending = Rc::new(std::cell::RefCell::new(Vec::new()));
-    let dismissals = Rc::new(Cell::new(0));
     let (pane, cx, _records) = connected_terminal_pane(cx);
-    let preview = |cx: &mut gpui::VisualTestContext| {
-        cx.update(|window, cx| {
-            pane.update(cx, |pane, cx| {
-                pane.preview_context_link(&link, window, cx);
-            });
-        });
-    };
-    let failure = |pane: &Entity<TerminalPane>, cx: &mut gpui::VisualTestContext| {
-        pane.read_with(cx, |pane, _| pane.pane_state.failure().cloned())
-    };
-    cx.update(|_, cx| {
-        pane.update(cx, |pane, _| {
-            pane.file_preview = FilePreviewPresenter::new(Box::new(DeferredFilePreviewPanel {
-                pending: Rc::clone(&pending),
-                dismissals: Rc::clone(&dismissals),
-            }));
-        });
+
+    pane.update(cx, |pane, cx| {
+        pane.file_preview = FilePreviewPresenter::new(Box::new(FailingFilePreviewPanel));
+        pane.preview_context_link(&link, cx);
     });
 
-    preview(cx);
-    preview(cx);
-    pending.borrow()[0]
-        .try_send(FilePreviewError::PlatformUnavailable)
-        .unwrap();
-    cx.run_until_parked();
-    assert_eq!(failure(&pane, cx), None, "a superseded request stays quiet");
-    assert_eq!(dismissals.get(), 0);
-
-    pending.borrow()[1]
-        .try_send(FilePreviewError::PlatformUnavailable)
-        .unwrap();
-    cx.run_until_parked();
     assert_eq!(
-        failure(&pane, cx),
+        pane.read_with(cx, |pane, _| pane.pane_state.failure().cloned()),
         Some(TerminalFailure::platform("preview-local-file"))
-    );
-    assert_eq!(
-        dismissals.get(),
-        1,
-        "a failed request releases its presentation"
-    );
-
-    preview(cx);
-    pane.update(cx, |pane, _| pane.file_preview.dismiss());
-    let dismissed_state = pane.read_with(cx, |pane, _| {
-        (pane.pane_state.failure().cloned(), pane.status.clone())
-    });
-    pending.borrow()[2]
-        .try_send(FilePreviewError::PlatformUnavailable)
-        .unwrap();
-    cx.run_until_parked();
-    assert_eq!(
-        dismissals.get(),
-        2,
-        "only the explicit dismissal releases it"
-    );
-    assert_eq!(
-        pane.read_with(cx, |pane, _| (
-            pane.pane_state.failure().cloned(),
-            pane.status.clone()
-        )),
-        dismissed_state
     );
     std::fs::remove_dir_all(directory).unwrap();
 }
@@ -8581,11 +8488,7 @@ fn native_platform_retry_requires_a_successful_selection_write_to_clear_failure(
     );
 }
 
-#[cfg(all(
-    test,
-    any(target_os = "macos", target_os = "linux"),
-    feature = "native-tests"
-))]
+#[cfg(all(test, feature = "native-tests"))]
 mod unix_adapter_tests {
     include!("../../platform/unix_adapter_tests/terminal_pane.rs");
 }
@@ -8790,7 +8693,6 @@ fn graphics_without_presented_images_reserves_zero_bytes_and_releases_previous_i
 #[test]
 fn local_origin_should_present_the_account_and_machine_without_its_mdns_suffix() {
     let context = crate::terminal::metadata::TerminalMetadataContext::local(
-        crate::local_path::LocalPathSemantics::Posix,
         "/Users/tester",
         crate::terminal::metadata::LocalMachine::new(
             Some("tester"),
@@ -8948,204 +8850,31 @@ fn error_notices_change_glyph_when_differentiate_without_color_turns_on(cx: &mut
     assert_eq!(glyph(StatusIntent::Error, cx), ["CircleAlert"]);
 }
 
-#[gpui::test]
-fn primary_selection_publishes_selection_and_middle_click_obeys_terminal_mouse_tracking(
-    cx: &mut TestAppContext,
-) {
-    struct Primary(Rc<std::cell::RefCell<Option<String>>>);
-    impl crate::terminal::native_services::clipboard::PrimarySelection for Primary {
-        fn publish(&self, copy: &SelectionCopy, _: &mut App) {
-            *self.0.borrow_mut() = Some(copy.plain_text.to_string());
-        }
-        fn read(&self, _: &mut App) -> ClipboardRead<Option<String>> {
-            Box::pin(std::future::ready(Ok(self.0.borrow().clone())))
-        }
-    }
-    let primary = Rc::new(std::cell::RefCell::new(None));
-    let (pane, cx, records) = terminal_pane_with_selection_copy(
-        cx,
-        SelectionCopy {
-            plain_text: "primary selection".into(),
-            html: None,
-        },
-    );
-    pane.update(cx, |pane, _| {
-        pane.primary_selection = Some(Rc::new(Primary(primary.clone())))
-    });
-    let position = pane.read_with(cx, |pane, _| pane.grid_bounds.unwrap().center());
-    cx.simulate_mouse_down(position, MouseButton::Left, Modifiers::none());
-    cx.simulate_mouse_up(position, MouseButton::Left, Modifiers::none());
-    assert_eq!(primary.borrow().as_deref(), Some("primary selection"));
-    let before = records.commands().len();
-    cx.simulate_mouse_down(position, MouseButton::Middle, Modifiers::none());
-    cx.simulate_mouse_up(position, MouseButton::Middle, Modifiers::none());
-    assert!(
-        records
-            .commands()
-            .iter()
-            .skip(before)
-            .any(|record| record.command
-                == RecordedCommand::RequestPaste("primary selection".into()))
-    );
-    pane.update(cx, |pane, _| {
-        Arc::make_mut(&mut pane.screen).mouse_tracking = true
-    });
-    let before = records.commands().len();
-    cx.simulate_mouse_down(position, MouseButton::Middle, Modifiers::none());
-    cx.simulate_mouse_up(position, MouseButton::Middle, Modifiers::none());
-    assert!(
-        !records
-            .commands()
-            .iter()
-            .skip(before)
-            .any(|record| matches!(record.command, RecordedCommand::RequestPaste(_)))
-    );
-    assert!(
-        records
-            .commands()
-            .iter()
-            .skip(before)
-            .any(|record| matches!(
-                record.command,
-                RecordedCommand::Pointer(PointerInput {
-                    button: Some(PointerButton::Middle),
-                    ..
-                })
-            ))
-    );
-}
+/// A clipboard that answers each read only when the test sends its files.
+struct SlowFileClipboard(async_channel::Receiver<PathBuf>);
 
-#[gpui::test]
-fn paste_selection_pastes_primary_through_the_paste_path_like_middle_click(
-    cx: &mut TestAppContext,
-) {
-    struct Primary;
-    impl crate::terminal::native_services::clipboard::PrimarySelection for Primary {
-        fn publish(&self, _: &SelectionCopy, _: &mut App) {}
-        fn read(&self, _: &mut App) -> ClipboardRead<Option<String>> {
-            Box::pin(std::future::ready(Ok(Some("primary selection".into()))))
-        }
-    }
-    let (pane, cx, records) = connected_terminal_pane(cx);
-    let paste_selection = |cx: &mut VisualTestContext| {
-        let before = records.commands().len();
-        cx.dispatch_action(crate::ui::PasteSelection);
-        cx.run_until_parked();
-        records
-            .commands()
-            .into_iter()
-            .skip(before)
-            .map(|record| record.command)
-            .filter(|command| !matches!(command, RecordedCommand::Focus(_)))
-            .collect::<Vec<_>>()
-    };
-
-    assert_eq!(
-        paste_selection(cx),
-        [],
-        "a host without PRIMARY pastes nothing"
-    );
-    pane.update(cx, |pane, _| {
-        pane.primary_selection = Some(Rc::new(Primary));
-    });
-    let position = pane.read_with(cx, |pane, _| pane.grid_bounds.unwrap().center());
-    cx.simulate_mouse_down(position, MouseButton::Middle, Modifiers::none());
-    cx.simulate_mouse_up(position, MouseButton::Middle, Modifiers::none());
-    cx.run_until_parked();
-    assert_eq!(
-        requested_pastes(&records),
-        [RecordedCommand::RequestPaste("primary selection".into())]
-    );
-    assert!(
-        records
-            .commands()
-            .iter()
-            .all(|call| !matches!(call.command, RecordedCommand::Pointer(_)))
-    );
-    pane.update(cx, |pane, _| {
-        // Mouse tracking changes what middle-click means, but not Paste Selection.
-        Arc::make_mut(&mut pane.screen).mouse_tracking = true;
-    });
-    assert_eq!(
-        paste_selection(cx),
-        [RecordedCommand::RequestPaste("primary selection".into())]
-    );
-}
-
-#[gpui::test]
-fn shift_middle_click_pastes_primary_under_mouse_tracking_when_shift_overrides_it(
-    cx: &mut TestAppContext,
-) {
-    struct Primary;
-    impl crate::terminal::native_services::clipboard::PrimarySelection for Primary {
-        fn publish(&self, _: &SelectionCopy, _: &mut App) {}
-        fn read(&self, _: &mut App) -> ClipboardRead<Option<String>> {
-            Box::pin(std::future::ready(Ok(Some("primary selection".into()))))
-        }
-    }
-    let (pane, cx, records) = connected_terminal_pane(cx);
-    pane.update(cx, |pane, _| {
-        pane.primary_selection = Some(Rc::new(Primary));
-        Arc::make_mut(&mut pane.screen).mouse_tracking = true;
-    });
-    let position = pane.read_with(cx, |pane, _| pane.grid_bounds.unwrap().center());
-    let shift_middle_click = |cx: &mut VisualTestContext| {
-        let before = records.commands().len();
-        cx.simulate_mouse_down(position, MouseButton::Middle, Modifiers::shift());
-        cx.simulate_mouse_up(position, MouseButton::Middle, Modifiers::shift());
-        let commands = records.commands();
-        let pasted = commands.iter().skip(before).any(|record| {
-            record.command == RecordedCommand::RequestPaste("primary selection".into())
-        });
-        let reported = commands.iter().skip(before).any(|record| {
-            matches!(
-                record.command,
-                RecordedCommand::Pointer(PointerInput {
-                    button: Some(PointerButton::Middle),
-                    ..
-                })
-            )
-        });
-        (pasted, reported)
-    };
-
-    pane.update(cx, |pane, _| {
-        pane.shift_selection = ShiftSelectionPolicy::OverrideApplicationMouse
-    });
-    assert_eq!(shift_middle_click(cx), (true, false));
-
-    pane.update(cx, |pane, _| {
-        pane.shift_selection = ShiftSelectionPolicy::ReportToApplication
-    });
-    assert_eq!(shift_middle_click(cx), (false, true));
-}
-
-/// A PRIMARY owner that answers only when the test sends its contents.
-struct SlowPrimary(async_channel::Receiver<String>);
-
-impl crate::terminal::native_services::clipboard::PrimarySelection for SlowPrimary {
-    fn publish(&self, _: &SelectionCopy, _: &mut App) {}
-    fn read(&self, _: &mut App) -> ClipboardRead<Option<String>> {
+impl crate::terminal::native_services::clipboard::FileClipboard for SlowFileClipboard {
+    fn read_files(&self, _: &mut App) -> ClipboardRead<Vec<PathBuf>> {
         let answer = self.0.clone();
-        Box::pin(async move { Ok(answer.recv().await.ok()) })
+        Box::pin(async move { Ok(answer.recv().await.into_iter().collect()) })
     }
 }
 
-fn terminal_pane_with_slow_primary(
+fn terminal_pane_with_slow_clipboard(
     cx: &mut TestAppContext,
     reading_available: bool,
 ) -> (
     Entity<TerminalPane>,
     &mut VisualTestContext,
     TestTerminalSessionRecords,
-    async_channel::Sender<String>,
+    async_channel::Sender<PathBuf>,
 ) {
     let (pane, cx, records) = terminal_pane_with_session_options(cx, |sessions| {
         sessions.with_reading_available(reading_available)
     });
     let (owner, answer) = async_channel::unbounded();
     pane.update(cx, |pane, _| {
-        pane.primary_selection = Some(Rc::new(SlowPrimary(answer)));
+        pane.file_clipboard = Rc::new(SlowFileClipboard(answer));
     });
     (pane, cx, records, owner)
 }
@@ -9160,103 +8889,62 @@ fn requested_pastes(records: &TestTerminalSessionRecords) -> Vec<RecordedCommand
 }
 
 #[gpui::test]
-fn paste_selection_from_a_slow_owner_leaves_the_pane_free_and_pastes_when_answered(
-    cx: &mut TestAppContext,
-) {
-    let (pane, cx, records, owner) = terminal_pane_with_slow_primary(cx, true);
-
-    cx.dispatch_action(crate::ui::PasteSelection);
-    cx.run_until_parked();
-    assert_eq!(requested_pastes(&records), []);
-    assert!(pane.read_with(cx, |pane, _| pane.pending_paste_read.is_some()));
-
-    owner.send_blocking("primary selection".into()).unwrap();
-    cx.run_until_parked();
-
-    assert_eq!(
-        requested_pastes(&records),
-        [RecordedCommand::RequestPaste("primary selection".into())]
-    );
-}
-
-#[gpui::test]
 fn paste_reads_completing_after_focus_moved_or_the_terminal_session_closed_are_discarded(
     cx: &mut TestAppContext,
 ) {
-    let (pane, cx, records, owner) = terminal_pane_with_slow_primary(cx, true);
+    let (pane, cx, records, owner) = terminal_pane_with_slow_clipboard(cx, true);
 
-    cx.dispatch_action(crate::ui::PasteSelection);
+    cx.dispatch_action(PasteClipboard);
     cx.run_until_parked();
     pane.update(cx, |pane, _| pane.advance_native_service_focus_epoch());
-    owner.send_blocking("after focus moved".into()).unwrap();
+    owner.send_blocking("/after-focus-moved".into()).unwrap();
     cx.run_until_parked();
     assert_eq!(requested_pastes(&records), []);
 
-    cx.dispatch_action(crate::ui::PasteSelection);
+    cx.dispatch_action(PasteClipboard);
     cx.run_until_parked();
     pane.update(cx, |pane, _| pane.terminal_session.close());
-    owner.send_blocking("after close".into()).unwrap();
+    owner.send_blocking("/after-close".into()).unwrap();
     cx.run_until_parked();
     assert_eq!(requested_pastes(&records), []);
-}
-
-#[gpui::test]
-fn machine_untracked_middle_click_pastes_primary_without_selection_support(
-    cx: &mut TestAppContext,
-) {
-    let (pane, cx, records, owner) = terminal_pane_with_slow_primary(cx, false);
-    let position = pane.read_with(cx, |pane, _| pane.grid_bounds.unwrap().center());
-    cx.simulate_mouse_down(position, MouseButton::Middle, Modifiers::none());
-    cx.simulate_mouse_up(position, MouseButton::Middle, Modifiers::none());
-    cx.run_until_parked();
-    owner.try_send("server PRIMARY".to_owned()).unwrap();
-    cx.run_until_parked();
-    assert_eq!(
-        requested_pastes(&records),
-        [RecordedCommand::RequestPaste("server PRIMARY".into())]
-    );
-    assert!(records.commands().iter().all(|call| !matches!(
-        call.command,
-        RecordedCommand::Pointer(_) | RecordedCommand::PointerAndCopySelection(_)
-    )));
 }
 
 #[gpui::test]
 fn machine_paste_read_from_a_former_connection_is_discarded_without_a_visible_outage(
     cx: &mut TestAppContext,
 ) {
-    let (_pane, cx, records, owner) = terminal_pane_with_slow_primary(cx, false);
-    cx.dispatch_action(crate::ui::PasteSelection);
+    let (_pane, cx, records, owner) = terminal_pane_with_slow_clipboard(cx, false);
+    cx.dispatch_action(PasteClipboard);
     cx.run_until_parked();
     records.advance_input_generation(1);
-    owner.send_blocking("old connection".into()).unwrap();
+    owner.send_blocking("/old-connection".into()).unwrap();
     cx.run_until_parked();
     assert!(requested_pastes(&records).is_empty());
-    cx.dispatch_action(crate::ui::PasteSelection);
+    cx.dispatch_action(PasteClipboard);
     cx.run_until_parked();
-    owner.send_blocking("fresh connection".into()).unwrap();
+    owner.send_blocking("/fresh-connection".into()).unwrap();
     cx.run_until_parked();
     assert_eq!(
         requested_pastes(&records),
-        [RecordedCommand::RequestPaste("fresh connection".into())]
+        [RecordedCommand::RequestPaste("'/fresh-connection'".into())]
     );
 }
 
 #[gpui::test]
 fn a_newer_paste_discards_the_read_it_replaces(cx: &mut TestAppContext) {
-    let (_pane, cx, records, owner) = terminal_pane_with_slow_primary(cx, true);
+    let (_pane, cx, records, owner) = terminal_pane_with_slow_clipboard(cx, true);
 
-    cx.dispatch_action(crate::ui::PasteSelection);
+    cx.dispatch_action(PasteClipboard);
     cx.run_until_parked();
-    cx.dispatch_action(crate::ui::PasteSelection);
+    cx.dispatch_action(PasteClipboard);
     cx.run_until_parked();
-    owner.send_blocking("newest".into()).unwrap();
-    owner.send_blocking("unclaimed".into()).unwrap();
+    owner.send_blocking("/newest".into()).unwrap();
+    owner.send_blocking("/unclaimed".into()).unwrap();
     cx.run_until_parked();
 
     assert_eq!(
         requested_pastes(&records),
-        [RecordedCommand::RequestPaste("newest".into())]
+        [RecordedCommand::RequestPaste("'/newest'".into())]
     );
     assert_eq!(
         owner.len(),

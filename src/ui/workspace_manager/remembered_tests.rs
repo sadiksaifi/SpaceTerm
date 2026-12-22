@@ -681,7 +681,6 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
     let keystroke = gpui::Keystroke::parse(key).expect("the key parses");
     cx.simulate_event(gpui::KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(gpui::KeyUpEvent { keystroke });
@@ -997,7 +996,7 @@ fn a_menu_command_that_activates_settings_cancels_the_originating_windows_restor
     );
 }
 
-#[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+#[cfg(all(test, feature = "native-tests"))]
 #[path = "../../platform/macos_adapter_tests/remembered_menu.rs"]
 mod macos_adapter_tests;
 
@@ -1041,7 +1040,7 @@ fn menu_command_activates_settings(
         .expect("appearance runtime should install");
         crate::ui::settings_window::configure_window_chrome(
             Rc::new(SettingsMovement),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             cx,
         );

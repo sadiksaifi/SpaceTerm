@@ -22,31 +22,21 @@ from spaceterm_tasks.release_plan import REPOSITORY, api, pages
 
 RELEASES = f"repos/{REPOSITORY}/releases"
 BADGE = (
-    "https://img.shields.io/badge/Download-{system}-10B981"
-    "?style=for-the-badge&labelColor=1F2937&logo={logo}&logoColor=white"
+    "https://img.shields.io/badge/Download-macOS-10B981"
+    "?style=for-the-badge&labelColor=1F2937&logo=apple&logoColor=white"
 )
 
 
-def download_buttons(version):
-    """The Markdown line of download buttons for this version's disk image and Linux desktop."""
-    linux = release_feed.archive_name(
-        "desktop", version, release_feed.PLATFORMS["x86_64-unknown-linux-gnu"]
-    )
-    buttons = (
-        ("macOS", "apple", release_feed.dmg_name(version)),
-        ("Linux", "linux", linux),
-    )
-    return "&emsp;".join(
-        f"[![Download for {system}]({BADGE.format(system=system, logo=logo)})]"
-        f"({release_feed.download_url(version, name)})"
-        for system, logo, name in buttons
-    )
+def download_button(version):
+    """The Markdown download button for this version's disk image."""
+    url = release_feed.download_url(version, release_feed.dmg_name(version))
+    return f"[![Download for macOS]({BADGE})]({url})"
 
 
 def release_body(tag, notes_file):
-    """The GitHub release body: the download buttons, then the notes the desktops embed.
-    The buttons belong to the release page only, so the embedded notes never carry them."""
-    return f"{download_buttons(release_version(tag))}\n\n{Path(notes_file).read_text()}"
+    """The GitHub release body: the download button, then the notes the desktop embeds.
+    The button belongs to the release page only, so the embedded notes never carry it."""
+    return f"{download_button(release_version(tag))}\n\n{Path(notes_file).read_text()}"
 
 
 def upload_asset(release, path):

@@ -18,7 +18,7 @@ Optional (defaults shown):
 models:
   builder:   opus-5.5 high          # implementer, integrator, fixes, PRs, acceptance runs
   reviewer:  gpt-6.1-sol high       # child and PR reviews; different model from the builder
-  visual:    gpt-6.1-sol medium     # computer use here, Remora to penguin, unblock helper on m4pro
+  visual:    gpt-6.1-sol medium     # computer use here, unblock helper on m4pro
   research:  gpt-6.1-sol medium     # facts with file:line evidence only
 review_rounds: { child: 2, pr: 4 }
 build_slots: 3
@@ -30,7 +30,6 @@ hosts:
 modules:                            # each off unless the brief turns it on
   unblock_prompts: off              # helper clicks Allow and permission dialogs on your Mac
   unblock_secrets: off              # helper types a password; give its file path on m4pro
-  linux_gui: off                    # Remora to penguin's desktop; give the GDM password file path
   hand_test: on                     # visual agent tests the real app after acceptance
 ```
 
@@ -41,7 +40,6 @@ The orchestrator runs this skill on m3pro (your Mac) only. Remora always runs on
 | Target screen | Who drives it | Runs on | How it starts |
 |---|---|---|---|
 | m3pro | visual agent, computer use (never Remora) | m3pro | local delegate |
-| penguin desktop | visual agent, Remora | m3pro | local delegate |
 | m3pro dialogs (unblock) | helper, Remora | m4pro | T3 delegate to m4pro; fallback: SSH there and start `codex exec` |
 
 - penguin commands use SSH from m3pro, through the aliases in the `fleet` skill.

@@ -15,6 +15,7 @@ use super::super::machines::{LocalCoreControl, OfferedLocalMachine, OfferedMachi
 use super::MachineChoice;
 use crate::appearance::Appearance;
 use crate::core_context::{LastKnownFacts, MachineKey, ObservedCoreStatus};
+use crate::desktop_profile::THIS_MAC;
 use crate::direct_connections::{DirectConnections, DirectRouteId, DirectRouteStatus};
 use crate::platform::appearance::testing::RecordingAppearancePlatform;
 use crate::platform::window_movement::RecordingOperatingSystemWindowDragPlatform;
@@ -130,7 +131,7 @@ pub(in crate::ui::settings_window) fn open_with_tool<'a>(
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             offered,
             window,
@@ -245,11 +246,6 @@ fn listed(cx: &mut VisualTestContext) -> Vec<(String, bool)> {
         .collect()
 }
 
-/// The name the test desktop's wording gives the local server.
-fn local_name() -> &'static str {
-    crate::desktop_profile::testing_wording().this_computer
-}
-
 fn select(name: &str, cx: &mut VisualTestContext) {
     let tree = A11yTree::read(cx);
     let item = tree.node(name);
@@ -289,7 +285,7 @@ fn all_machines_names_this_computer_first_then_each_paired_machine(cx: &mut Test
     assert_eq!(
         listed(machines.cx),
         vec![
-            (local_name().to_owned(), true),
+            (THIS_MAC.to_owned(), true),
             ("penguin".to_owned(), false),
             ("build".to_owned(), false),
         ],
@@ -297,7 +293,7 @@ fn all_machines_names_this_computer_first_then_each_paired_machine(cx: &mut Test
     );
     let tree = A11yTree::read(machines.cx);
     assert!(
-        tree.node(local_name())["aria"]["description"]
+        tree.node(THIS_MAC)["aria"]["description"]
             .as_str()
             .is_some_and(|description| description.contains("Running \u{b7} this account")),
         "each server says how it reads now"
@@ -314,7 +310,7 @@ fn the_picker_and_all_machines_share_one_selection_that_connects_nothing(cx: &mu
     let machines = open_machines(true, &["penguin"], cx);
     assert_eq!(
         A11yTree::read(machines.cx).node("Machine")["aria"]["value"],
-        local_name()
+        THIS_MAC
     );
 
     select("penguin", machines.cx);
@@ -434,7 +430,7 @@ fn the_arrow_keys_move_the_selection_while_the_list_has_focus(cx: &mut TestAppCo
     assert_eq!(listed(machines.cx)[2], ("penguin".to_owned(), true));
     machines.cx.simulate_keystrokes("home");
     machines.cx.run_until_parked();
-    assert_eq!(listed(machines.cx)[0], (local_name().to_owned(), true));
+    assert_eq!(listed(machines.cx)[0], (THIS_MAC.to_owned(), true));
 }
 
 /// A paired server SpaceTerm isn't connected to shows what it last reported, here the version it
@@ -570,7 +566,7 @@ fn opening_machine_settings_selects_the_named_machine(cx: &mut TestAppContext) {
         crate::ui::direct_machines::install(registry, cx);
         super::super::configure_window_chrome(
             Rc::new(RecordingMovement),
-            Default::default(),
+            crate::ui::settings_window::PermissionCapabilities::granted(cx),
             crate::theme_registry::testing::offline(),
             cx,
         );
@@ -661,7 +657,7 @@ fn unpairing_the_selected_machine_presents_this_computer(cx: &mut TestAppContext
 
     unpair_selected(machines.cx);
 
-    let remaining = vec![(local_name().to_owned(), true), ("build".to_owned(), false)];
+    let remaining = vec![(THIS_MAC.to_owned(), true), ("build".to_owned(), false)];
     settle(machines.cx, |cx| listed(cx) == remaining);
     assert!(
         machines.direct.route(&machines.routes[1]).is_none(),
@@ -761,7 +757,7 @@ fn a_query_inside_a_machine_name_keeps_the_local_machine(cx: &mut TestAppContext
     let mut machines = open_machines(true, &["build.machines"], cx);
     search_for("machines", &mut machines);
 
-    assert_eq!(listed(machines.cx)[0], (local_name().to_owned(), true));
+    assert_eq!(listed(machines.cx)[0], (THIS_MAC.to_owned(), true));
     assert_eq!(listed(machines.cx)[1], ("build.machines".to_owned(), false));
 }
 
@@ -790,7 +786,7 @@ fn a_short_query_selects_no_core(cx: &mut TestAppContext) {
     let mut machines = open_machines(true, &["penguin"], cx);
     for query in ["p", "pe"] {
         search_for(query, &mut machines);
-        assert_eq!(listed(machines.cx)[0], (local_name().to_owned(), true));
+        assert_eq!(listed(machines.cx)[0], (THIS_MAC.to_owned(), true));
     }
 }
 
@@ -1096,7 +1092,7 @@ fn end_all_sessions_confirms_and_reaches_only_this_computers_core(cx: &mut TestA
 
     let local = local_writer(running_sessions(2, 2));
     let machines = present_local_sessions(local.clone(), cx);
-    let name = local_name();
+    let name = THIS_MAC;
     machines.cx.run_until_parked();
     assert!(rendered("settings-row-end-all-sessions", machines.cx));
     assert_eq!(
@@ -1160,7 +1156,7 @@ fn end_all_sessions_refuses_a_confirmation_for_an_earlier_core_run(cx: &mut Test
 
     let local = local_writer(running_sessions(2, 1));
     let machines = present_local_sessions(local.clone(), cx);
-    let name = local_name();
+    let name = THIS_MAC;
     machines.cx.run_until_parked();
 
     click(END_SELECTOR, machines.cx);
@@ -1215,7 +1211,7 @@ fn end_all_sessions_refuses_a_confirmation_whose_sessions_changed(cx: &mut TestA
 
     let local = local_writer(running_sessions(2, 1));
     let machines = present_local_sessions(local.clone(), cx);
-    let name = local_name();
+    let name = THIS_MAC;
     machines.cx.run_until_parked();
 
     click(END_SELECTOR, machines.cx);
@@ -1346,27 +1342,6 @@ fn a_hovered_row_rounds_only_the_corners_it_shares_with_its_card(cx: &mut TestAp
         (last.top_left, last.bottom_left, last.bottom_right),
         (square, card, card),
         "the card's last row should round only its bottom corners"
-    );
-}
-
-#[gpui::test]
-fn the_picker_keeps_clear_of_client_drawn_window_controls(cx: &mut TestAppContext) {
-    let machines = open_machines(true, &["penguin"], cx);
-    let cx = machines.cx;
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
-    cx.simulate_button_layout(Some(gpui::WindowButtonLayout {
-        left: [None; 3],
-        right: [Some(gpui::WindowButton::Close), None, None],
-    }));
-    cx.run_until_parked();
-
-    let picker = bounds(super::PICKER_SELECTOR, cx);
-    let close = bounds("window-close", cx);
-    assert!(
-        picker.right() < close.left(),
-        "the picker's hover surface should stop before Close, got {picker:?} beside {close:?}"
     );
 }
 

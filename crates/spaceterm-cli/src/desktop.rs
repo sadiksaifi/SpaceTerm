@@ -3,13 +3,52 @@
 //! context against what it presents. `show` resolves its target in
 //! [the work executor](crate::work::execute). `diagnostics` reads the desktop's Terminal
 //! Diagnostics counters and changes nothing.
-use crate::args::{Cli, Command, OpenArgs};
+use crate::args::{Cli, Command, Scope};
 use crate::contract::*;
 use crate::work::output::{Output, value};
+use clap::{Args, Subcommand};
 use spaceterm::desktop_channel::{ChannelError, Refusal, Reply, Request, SessionContext};
 use spaceterm_core::protocol::version::Incompatible;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+
+/// The commands that ask the desktop on this machine.
+#[derive(Debug, Subcommand)]
+pub enum DesktopCommand {
+    /// Open a local file, or its File Preview, in the desktop showing this Terminal Session.
+    Open(OpenArgs),
+    /// Bring the desktop's own view to a Workspace, Tab or Pane.
+    Show(ShowArgs),
+    /// Report the desktop's Terminal Diagnostics counters.
+    #[command(hide = true)]
+    Diagnostics,
+}
+
+impl DesktopCommand {
+    pub const fn path(&self) -> &'static str {
+        match self {
+            Self::Open(_) => "open",
+            Self::Show(_) => "show",
+            Self::Diagnostics => "diagnostics",
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+pub struct OpenArgs {
+    /// A local file. Relative paths start at the current directory.
+    #[arg(value_name = "PATH")]
+    pub path: PathBuf,
+    /// Show its File Preview instead of opening it.
+    #[arg(long)]
+    pub preview: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct ShowArgs {
+    #[command(flatten)]
+    pub scope: Scope,
+}
 
 /// The desktop on this machine. Tests inject a double so they never reach a running desktop.
 pub trait Desktop {
@@ -163,8 +202,8 @@ pub fn start(cli: &Cli) -> Option<Output> {
         deadline: Instant::now() + cli.global.timeout.unwrap_or(DESKTOP_TIMEOUT),
     };
     match &cli.command {
-        Command::Open(args) => Some(start_open(args, &desktop)),
-        Command::Diagnostics => Some(diagnostics(&desktop)),
+        Command::Desktop(DesktopCommand::Open(args)) => Some(start_open(args, &desktop)),
+        Command::Desktop(DesktopCommand::Diagnostics) => Some(diagnostics(&desktop)),
         _ => None,
     }
 }
@@ -290,9 +329,28 @@ mod tests {
     use super::*;
     use crate::contract::golden::assert_golden;
     use std::cell::RefCell;
-    use std::path::PathBuf;
 
     const IDENTITY: &str = "spaceterm-development";
+
+    /// `show` alone is a work command: it resolves its target in SpaceTerm Core.
+    #[test]
+    fn each_command_parses_and_only_show_is_a_work_command() {
+        use clap::Parser;
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("spaceterm").chain(args.iter().copied()))
+        };
+        for (args, path) in [
+            (&["open", "notes.md", "--preview"][..], "open"),
+            (&["show", "--tab", "id:0be4f3"], "show"),
+            (&["diagnostics"], "diagnostics"),
+        ] {
+            let command = parse(args).unwrap().command;
+            assert_eq!(command.path(), path);
+            assert_eq!(command.is_show(), path == "show");
+            assert_eq!(crate::work::execute::handles(&command), path == "show");
+        }
+        assert!(parse(&["show", "--worktree", "feature-x"]).is_err());
+    }
 
     struct Recorded {
         answer: Result<Reply, ChannelError>,
@@ -593,10 +651,8 @@ mod tests {
 
     /// A desktop at the other end of a real channel connection that reads the client's Hello,
     /// then writes `reply` in place of its Offer and closes.
-    #[cfg(unix)]
     struct Replying(&'static [u8]);
 
-    #[cfg(unix)]
     impl Desktop for Replying {
         fn request(&self, request: &Request) -> Result<Reply, ChannelError> {
             use std::io::{Read, Write};
@@ -620,7 +676,6 @@ mod tests {
 
     /// A Diagnostics request has no effect to confirm, so a reply it cannot use, including
     /// none, means the desktop does not speak this channel.
-    #[cfg(unix)]
     #[test]
     fn diagnostics_reports_an_unusable_reply_as_an_incompatible_desktop() {
         for reply in [

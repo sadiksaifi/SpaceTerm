@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 
 use super::title::{TitleActivity, TitleGlyph};
 use crate::domain::RemoteDirectory;
-use crate::local_path::LocalPathSemantics;
+use crate::local_path;
 
 const MAX_TITLE_CHARS: usize = 256;
 const MAX_COMMAND_CHARS: usize = 4096;
@@ -278,7 +278,6 @@ impl std::fmt::Debug for PromptOwner {
 /// filesystem authority.
 pub enum TerminalMetadataContext {
     Local {
-        paths: LocalPathSemantics,
         initial_directory: Arc<str>,
         machine: LocalMachine,
         prompt_owner: Option<PromptOwner>,
@@ -302,13 +301,8 @@ impl TerminalLocalFileCapabilities {
 }
 
 impl TerminalMetadataContext {
-    pub fn local(
-        paths: LocalPathSemantics,
-        initial_directory: &str,
-        machine: LocalMachine,
-    ) -> Self {
+    pub fn local(initial_directory: &str, machine: LocalMachine) -> Self {
         Self::Local {
-            paths,
             initial_directory: Arc::from(initial_directory),
             machine,
             prompt_owner: None,
@@ -331,13 +325,6 @@ impl TerminalMetadataContext {
         }
     }
 
-    pub const fn local_paths(&self) -> Option<LocalPathSemantics> {
-        match self {
-            Self::Local { paths, .. } => Some(*paths),
-            Self::Remote(_) => None,
-        }
-    }
-
     pub fn current_directory(&self, directory: &str) -> Option<CurrentDirectory> {
         match self {
             Self::Local { .. } => self.local_directory(directory).map(CurrentDirectory::Local),
@@ -348,23 +335,8 @@ impl TerminalMetadataContext {
     }
 
     pub fn local_directory(&self, directory: &str) -> Option<std::path::PathBuf> {
-        let paths = self.local_paths()?;
-        paths
-            .is_absolute(std::path::Path::new(directory))
+        (self.is_local() && local_path::is_absolute(std::path::Path::new(directory)))
             .then(|| directory.into())
-    }
-
-    fn directory_basename(&self, directory: &str) -> Option<String> {
-        match self.local_paths() {
-            Some(paths) => paths.directory_basename(directory),
-            // Remote directory strings follow the remote POSIX shell protocol.
-            None => directory
-                .trim_end_matches('/')
-                .rsplit('/')
-                .next()
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned),
-        }
     }
 
     pub const fn is_local(&self) -> bool {
@@ -500,14 +472,13 @@ pub(crate) struct MetadataTracker {
 
 impl MetadataTracker {
     pub(crate) fn new(
-        paths: LocalPathSemantics,
         initial_directory: &str,
         fallback_title: &str,
         machine: LocalMachine,
         epoch: Instant,
     ) -> Self {
         Self::new_with_context(
-            TerminalMetadataContext::local(paths, initial_directory, machine),
+            TerminalMetadataContext::local(initial_directory, machine),
             fallback_title,
             epoch,
         )
@@ -626,9 +597,7 @@ impl MetadataTracker {
         let title = sanitize_title(title);
         let (value, provenance) = if title.is_empty() {
             (
-                self.snapshot
-                    .context
-                    .directory_basename(&self.snapshot.directory.path)
+                local_path::directory_basename(&self.snapshot.directory.path)
                     .unwrap_or_else(|| self.fallback_title.to_string()),
                 TitleProvenance::WorkingDirectory,
             )
@@ -681,9 +650,7 @@ impl MetadataTracker {
             }
             snapshot.directory = directory;
             if snapshot.title.provenance != TitleProvenance::TerminalControl
-                && let Some(title) = snapshot
-                    .context
-                    .directory_basename(&snapshot.directory.path)
+                && let Some(title) = local_path::directory_basename(&snapshot.directory.path)
             {
                 snapshot.title = TitleMetadata {
                     value: Arc::from(title),
@@ -706,10 +673,7 @@ impl MetadataTracker {
     ) -> bool {
         self.progress_expiry = None;
         self.title_animation = TitleActivity::default();
-        let value = self
-            .snapshot
-            .context
-            .directory_basename(&self.snapshot.directory.path)
+        let value = local_path::directory_basename(&self.snapshot.directory.path)
             .map_or_else(|| Arc::clone(&self.fallback_title), Arc::from);
         self.update(|snapshot| {
             snapshot.title = TitleMetadata {
@@ -1004,9 +968,10 @@ pub(crate) fn parse_osc7_directory(
     }
 
     let path = percent_decode(path)?;
-    let path = match context.local_paths() {
-        Some(paths) => paths.decode_directory_uri_path(path)?,
-        None => path,
+    let path = if context.is_local() {
+        local_path::decode_directory_uri_path(path)?
+    } else {
+        path
     };
     if path.is_empty() || path.chars().any(char::is_control) {
         return None;
@@ -1048,7 +1013,6 @@ const fn hex_digit(byte: u8) -> Option<u8> {
 mod tests {
     use super::*;
     use crate::domain::RemoteDirectory;
-    use crate::local_path::LocalPathSemantics;
 
     #[test]
     fn remote_metadata_context_should_preserve_machine_display_and_directory() {
@@ -1075,7 +1039,6 @@ mod tests {
     #[test]
     fn local_file_capabilities_should_be_derived_only_from_terminal_context() {
         let local = TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
             "/Users/test",
             LocalMachine::new(Some("test"), Some("mac.local"), Some("/Users/test")),
         );
@@ -1096,11 +1059,7 @@ mod tests {
 
     #[test]
     fn current_directory_requires_live_metadata_and_keeps_its_machine_authority() {
-        let local = TerminalMetadataContext::local(
-            LocalPathSemantics::Posix,
-            "/local/start",
-            LocalMachine::default(),
-        );
+        let local = TerminalMetadataContext::local("/local/start", LocalMachine::default());
         let remote = TerminalMetadataContext::Remote(RemoteTerminalMetadataContext::new(
             "remote".into(),
             RemoteDirectory::new("~/remote/start".into()).unwrap(),
@@ -1138,12 +1097,8 @@ mod tests {
     }
 
     #[test]
-    fn selected_local_paths_preserve_reported_spelling_without_granting_remote_authority() {
-        let local = TerminalMetadataContext::local(
-            LocalPathSemantics::Posix,
-            "/fixture",
-            LocalMachine::default(),
-        );
+    fn local_paths_preserve_reported_spelling_without_granting_remote_authority() {
+        let local = TerminalMetadataContext::local("/fixture", LocalMachine::default());
         let remote = TerminalMetadataContext::Remote(RemoteTerminalMetadataContext::new(
             "user@remote".to_owned(),
             RemoteDirectory::new("~/project".to_owned()).unwrap(),
@@ -1184,7 +1139,6 @@ mod tests {
     #[test]
     fn osc7_accepts_only_local_absolute_file_urls() {
         let context = TerminalMetadataContext::local(
-            LocalPathSemantics::Posix,
             "/fixture",
             LocalMachine::new(None, Some("mac.local"), None),
         );
@@ -1205,13 +1159,7 @@ mod tests {
     #[test]
     fn pending_title_glyph_is_bounded_and_does_not_cross_command_boundaries() {
         let epoch = Instant::now();
-        let mut tracker = MetadataTracker::new(
-            LocalPathSemantics::Posix,
-            "/tmp",
-            "zsh",
-            LocalMachine::default(),
-            epoch,
-        );
+        let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
         let glyph = |tracker: &MetadataTracker| {
             let snapshot = tracker.snapshot();
             let reported = super::super::title::reported_title(&snapshot.title.value);
@@ -1242,13 +1190,7 @@ mod tests {
         assert_eq!(glyph(&tracker).as_deref(), Some("◐"));
         {
             let epoch = Instant::now();
-            let mut tracker = MetadataTracker::new(
-                LocalPathSemantics::Posix,
-                "/tmp",
-                "zsh",
-                LocalMachine::default(),
-                epoch,
-            );
+            let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
 
             tracker.set_reported_title("◐ agent", epoch);
 
@@ -1261,13 +1203,7 @@ mod tests {
     #[test]
     fn expired_static_activity_glyph_remains_visible_during_new_confirmation() {
         let epoch = Instant::now();
-        let mut tracker = MetadataTracker::new(
-            LocalPathSemantics::Posix,
-            "/tmp",
-            "zsh",
-            LocalMachine::default(),
-            epoch,
-        );
+        let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
         tracker.set_reported_title("◐ agent", epoch);
         tracker.advance_status(epoch + Duration::from_secs(2));
 
@@ -1282,13 +1218,8 @@ mod tests {
     fn command_boundaries_retire_reported_title_and_progress() {
         for boundary in ["D;0", "A", "C;cmdline=ls"] {
             let epoch = Instant::now();
-            let mut tracker = MetadataTracker::new(
-                LocalPathSemantics::Posix,
-                "/tmp/project",
-                "zsh",
-                LocalMachine::default(),
-                epoch,
-            );
+            let mut tracker =
+                MetadataTracker::new("/tmp/project", "zsh", LocalMachine::default(), epoch);
             tracker.apply_semantic_prompt("C;cmdline=agent", epoch);
             tracker.set_reported_title("π - project", epoch);
             tracker.apply_progress_report(3, None, epoch);
@@ -1317,13 +1248,7 @@ mod tests {
     #[test]
     fn duplicate_completion_preserves_the_new_prompt_title() {
         let epoch = Instant::now();
-        let mut tracker = MetadataTracker::new(
-            LocalPathSemantics::Posix,
-            "/tmp",
-            "zsh",
-            LocalMachine::default(),
-            epoch,
-        );
+        let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
         tracker.apply_semantic_prompt("C;cmdline=agent", epoch);
         tracker.set_reported_title("π agent", epoch);
         tracker.apply_semantic_prompt("D;0", epoch + Duration::from_secs(1));
@@ -1336,13 +1261,7 @@ mod tests {
     #[test]
     fn waiting_interactive_command_does_not_report_work() {
         let epoch = Instant::now();
-        let mut tracker = MetadataTracker::new(
-            LocalPathSemantics::Posix,
-            "/tmp",
-            "zsh",
-            LocalMachine::default(),
-            epoch,
-        );
+        let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
         tracker.apply_semantic_prompt("C;cmdline=interactive", epoch);
         tracker.advance_status(epoch + Duration::from_secs(60));
         assert!(!tracker.snapshot().title_activity);
@@ -1352,7 +1271,6 @@ mod tests {
     fn accepted_semantic_and_progress_events_update_metadata() {
         let epoch = Instant::now();
         let mut tracker = MetadataTracker::new(
-            crate::local_path::LocalPathSemantics::Posix,
             "/tmp",
             "zsh",
             LocalMachine::new(None, Some("mac.local"), None),
@@ -1390,13 +1308,7 @@ mod tests {
     #[test]
     fn progress_reports_preserve_every_state_and_remove_explicitly() {
         let epoch = Instant::now();
-        let mut tracker = MetadataTracker::new(
-            crate::local_path::LocalPathSemantics::Posix,
-            "/tmp",
-            "zsh",
-            LocalMachine::default(),
-            epoch,
-        );
+        let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
 
         for (state, value, expected) in [
             (1, Some(140), ProgressMetadata::Normal(100)),
@@ -1414,13 +1326,7 @@ mod tests {
     #[test]
     fn identical_progress_reports_refresh_inactivity_without_revising_presentation() {
         let epoch = Instant::now();
-        let mut tracker = MetadataTracker::new(
-            crate::local_path::LocalPathSemantics::Posix,
-            "/tmp",
-            "zsh",
-            LocalMachine::default(),
-            epoch,
-        );
+        let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
 
         assert!(tracker.apply_progress_report(3, None, epoch));
         assert_eq!(
@@ -1444,13 +1350,7 @@ mod tests {
     #[test]
     fn stale_metadata_clears_progress_and_delayed_activity() {
         let epoch = Instant::now();
-        let mut tracker = MetadataTracker::new(
-            crate::local_path::LocalPathSemantics::Posix,
-            "/tmp",
-            "zsh",
-            LocalMachine::default(),
-            epoch,
-        );
+        let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
         assert!(tracker.apply_semantic_prompt("C", epoch));
         assert!(tracker.apply_progress_report(4, Some(70), epoch));
         tracker.set_reported_title("◐ agent", epoch);
@@ -1469,13 +1369,7 @@ mod tests {
     #[test]
     fn stale_transition_does_not_mutate_previously_published_metadata() {
         let epoch = Instant::now();
-        let mut tracker = MetadataTracker::new(
-            crate::local_path::LocalPathSemantics::Posix,
-            "/tmp",
-            "zsh",
-            LocalMachine::default(),
-            epoch,
-        );
+        let mut tracker = MetadataTracker::new("/tmp", "zsh", LocalMachine::default(), epoch);
         let live = tracker.snapshot();
 
         assert!(tracker.mark_stale());
@@ -1488,7 +1382,6 @@ mod tests {
     }
     fn local_tracker(epoch: Instant) -> MetadataTracker {
         MetadataTracker::new(
-            LocalPathSemantics::Posix,
             "/initial",
             "zsh",
             LocalMachine::new(None, Some("mac.local"), None),
@@ -1540,7 +1433,6 @@ mod tests {
     fn owned_local_tracker(epoch: Instant) -> MetadataTracker {
         MetadataTracker::new_with_context(
             TerminalMetadataContext::local(
-                LocalPathSemantics::Posix,
                 "/initial",
                 LocalMachine::new(None, Some("mac.local"), None),
             )
@@ -1741,12 +1633,8 @@ mod tests {
 
     #[test]
     fn a_prompt_owner_should_never_appear_in_debug_output() {
-        let context = TerminalMetadataContext::local(
-            LocalPathSemantics::Posix,
-            "/initial",
-            LocalMachine::default(),
-        )
-        .with_prompt_owner(PromptOwner::fixture("0f1e"));
+        let context = TerminalMetadataContext::local("/initial", LocalMachine::default())
+            .with_prompt_owner(PromptOwner::fixture("0f1e"));
 
         assert!(!format!("{context:?}").contains("0f1e"));
     }

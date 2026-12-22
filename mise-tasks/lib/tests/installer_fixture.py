@@ -23,7 +23,6 @@ from spaceterm_tasks import ROOT
 from spaceterm_tasks.release import INSTALLER_SOURCE, RELEASES
 
 TRUST = json.loads((ROOT / "packaging/update-trust.json").read_text())
-TEAM_ID = "ABCDE12345"
 TOKEN = "c1-" + "ab" * 32
 
 CURL = f"""#!{sys.executable}
@@ -56,14 +55,14 @@ fi
 printf '%s\n' "$*" >>"$CORE_LOG"
 case "$1:${2:-}" in
     internal:retain)
-        digest="$(shasum -a 256 "$3/artifact.tar.gz" 2>/dev/null || sha256sum "$3/artifact.tar.gz")"
+        digest="$(sha256sum "$3/artifact.tar.gz")"
         destination="$HOME/.local/share/spaceterm/core/installations/${digest%% *}"
         mkdir -p "$destination"
         cp -R "$3/." "$destination/"
         launcher="$HOME/.local/bin/spaceterm"
         if [ ! -e "$launcher" ] && [ ! -L "$launcher" ]; then
             mkdir -p "$HOME/.local/bin"
-            ln -s "$destination/$CORE_RELATIVE" "$launcher"
+            ln -s "$destination/bin/spaceterm" "$launcher"
         fi
         echo "The CLI launcher is installed."
         ;;
@@ -123,23 +122,15 @@ def add(output, name, data=b"", mode=0o644, kind=tarfile.REGTYPE, link=""):
     output.addfile(member, io.BytesIO(data) if kind == tarfile.REGTYPE else None)
 
 
-def core_archive(path, version, relative="bin/spaceterm", extra=(), document=None, tree=None):
-    """A Core archive: core/build.json, the fake executable at `relative`, and `extra` members,
-    each a tuple of `add` arguments.
-
-    `tree` is an already prepared core/ directory, such as a signed macOS bundle, to add as is.
+def core_archive(path, version, extra=(), document=None):
+    """A Core archive: core/build.json, the fake core/bin/spaceterm, and `extra` members, each a
+    tuple of `add` arguments.
     """
     with tarfile.open(path, "w:gz", format=tarfile.PAX_FORMAT) as output:
         add(output, "core", kind=tarfile.DIRTYPE, mode=0o755)
         add(output, "core/build.json", (document or build_document(version)).encode())
-        if tree is not None:
-            for item in sorted(Path(tree).rglob("*")):
-                output.add(item, arcname=f"core/{item.relative_to(tree)}", recursive=False)
-        else:
-            parts = relative.split("/")
-            for depth in range(1, len(parts)):
-                add(output, "core/" + "/".join(parts[:depth]), kind=tarfile.DIRTYPE, mode=0o755)
-            add(output, f"core/{relative}", CORE.encode(), mode=0o755)
+        add(output, "core/bin", kind=tarfile.DIRTYPE, mode=0o755)
+        add(output, "core/bin/spaceterm", CORE.encode(), mode=0o755)
         for member in extra:
             add(output, *member)
     return path
@@ -151,11 +142,9 @@ class Release:
     def __init__(self, root):
         self.root = Path(root)
         self.served = {}
-        self.assets = {}
 
-    def publish(self, version, assets, latest=True, sums=None):
+    def publish(self, version, assets, sums=None):
         """`assets` maps asset names to files. `sums` overrides the generated checksums."""
-        self.assets[version] = dict(assets)
         for name, source in assets.items():
             self.served[f"{RELEASES}/download/v{version}/{name}"] = str(source)
         listing = self.root / f"SHA256SUMS-{version}"
@@ -165,8 +154,6 @@ class Release:
             else "".join(f"{sha256(source)}  {name}\n" for name, source in sorted(assets.items()))
         )
         self.served[f"{RELEASES}/download/v{version}/SHA256SUMS"] = str(listing)
-        if latest:
-            self.served[f"{RELEASES}/latest/download/SHA256SUMS"] = str(listing)
 
 
 def fake(directory, name, contents):

@@ -1,6 +1,6 @@
 use super::*;
+use crate::service::Supervisor;
 use crate::service::runtime::test_support::{COMMIT, VERSION, target, with_artifact};
-use crate::service::{ServiceStartup, Supervisor};
 
 use std::path::Path;
 use std::sync::atomic::AtomicUsize;
@@ -8,9 +8,6 @@ use std::sync::atomic::AtomicUsize;
 /// A running server whose service manager only answers observations.
 struct Running;
 impl Supervisor for Running {
-    fn startup(&self) -> ServiceStartup {
-        ServiceStartup::AtLogin
-    }
     fn check(&self, _: &Path, _: bool) -> Result<(), CoreError> {
         Ok(())
     }
@@ -1157,14 +1154,14 @@ struct Unreachable;
 impl crate::update::fetch::FeedSource for Unreachable {
     fn feed(
         &self,
-        _: crate::update::feed::FeedTarget,
+        _: crate::update::facts::Platform,
         _: Option<&crate::update::facts::Version>,
     ) -> Result<crate::update::fetch::Signed, crate::update::fetch::FetchError> {
         Err(crate::update::fetch::FetchError::Network)
     }
     fn archive(
         &self,
-        _: crate::update::feed::FeedTarget,
+        _: crate::update::facts::Platform,
         _: &crate::update::facts::Version,
         _: u64,
         _: &mut dyn std::io::Write,

@@ -1,6 +1,5 @@
 #!/usr/bin/env python
 # MISE description="Build and sign a nonproduction SpaceTerm Core candidate without publishing"
-# MISE depends=["setup:linux-toolchain"]
 """Build and sign a nonproduction SpaceTerm Core candidate without publishing.
 
 Release Core builds come from release:core.

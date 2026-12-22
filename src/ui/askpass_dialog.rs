@@ -118,10 +118,7 @@ impl GpuiAskPassPresenter {
         }
         self.next_generation = self.next_generation.wrapping_add(1);
         let generation = self.next_generation;
-        let this_computer = crate::desktop_profile::DesktopPresentation::get(cx)
-            .wording()
-            .this_computer_phrase;
-        if let Some(presentation) = request.secret_presentation(this_computer) {
+        if let Some(presentation) = request.secret_presentation() {
             self.present_secret(owner, generation, presentation, completion, window, cx)
         } else if let Some(presentation) = request.confirmation_presentation() {
             self.present_confirmation(owner, generation, presentation, completion, window, cx)

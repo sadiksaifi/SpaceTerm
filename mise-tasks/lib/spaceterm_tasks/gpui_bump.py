@@ -20,7 +20,7 @@ from urllib.error import URLError
 from urllib.request import urlopen
 
 from spaceterm_tasks import ROOT, overrides
-from spaceterm_tasks.processes import OWN_GROUP, stop_group
+from spaceterm_tasks.processes import stop_group
 
 
 @dataclass(frozen=True)
@@ -43,9 +43,7 @@ PIN_PREFIX = "pins/"
 EXPECTED = {
     ("dependencies", "gpui"),
     ("dependencies", "gpui_platform"),
-    ('target.cfg(target_os = "linux").dependencies', "gpui_platform"),
     ('target.cfg(target_os = "macos").dependencies', "gpui_platform_macos"),
-    ('target.cfg(target_os = "linux").dependencies', "gpui_renderer_wgpu"),
 }
 PATCH_SECTION = "patch.crates-io"
 COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")
@@ -496,7 +494,7 @@ def cargo_update(root: Path, packages: list[str]) -> None:
             cwd=root,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=OWN_GROUP,
+            start_new_session=True,
         )
     except OSError as error:
         raise BumpError(Failure.UPDATE_FAILED) from error

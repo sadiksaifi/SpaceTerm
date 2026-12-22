@@ -23,11 +23,7 @@ def link_claude_code(root=ROOT):
     if link.exists():
         raise TaskError(".claude/skills already exists; remove it to share the agent skills")
     link.parent.mkdir(exist_ok=True)
-    try:
-        os.symlink(TARGET, link, target_is_directory=True)
-    except OSError:
-        # Windows creates symbolic links only with Developer Mode or elevation.
-        raise TaskError("could not link .claude/skills; allow symbolic links and retry") from None
+    link.symlink_to(TARGET, target_is_directory=True)
 
 
 if __name__ == "__main__":

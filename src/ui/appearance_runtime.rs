@@ -91,13 +91,11 @@ pub(crate) struct AppearanceRuntime {
 }
 impl Global for AppearanceRuntime {}
 
-/// Register all private host and terminal faces before capturing the font catalog.
+/// Register the private terminal faces before capturing the font catalog.
 pub(crate) fn register_fonts(cx: &App) -> gpui::Result<()> {
-    let host = crate::host_fonts::HostFonts::get(cx);
     cx.text_system().add_fonts(
         crate::bundled_font::FACES
             .iter()
-            .chain(host.bundled_ui_faces.iter())
             .map(|bytes| Cow::Borrowed(*bytes))
             .collect(),
     )
@@ -165,10 +163,7 @@ pub(crate) fn refresh(cx: &mut App) -> Result<(), SettingsError> {
         })
         .ok_or(SettingsError::RevisionExhausted)?;
     let accessibility = platform.accessibility_display_options();
-    let native_composition = platform.native_window_composition(cx);
     let capabilities = CompositionCapabilities {
-        native_window_opacity: native_composition.opacity,
-        native_window_blur: native_composition.blur,
         require_opaque_surfaces: accessibility.require_opaque_surfaces,
         increase_contrast: accessibility.increase_contrast,
         show_borders: accessibility.show_borders,

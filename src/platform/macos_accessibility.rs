@@ -10,10 +10,10 @@ use super::terminal_accessibility::{
 use crate::terminal::AccessibilityNotifications;
 use gpui::{Pixels, Window};
 
-#[cfg(all(target_os = "macos", any(not(test), feature = "native-tests")))]
+#[cfg(any(not(test), feature = "native-tests"))]
 use super::terminal_accessibility::AccessibilityFocusSender;
 use crate::terminal::TerminalAccessibilityModel;
-#[cfg(all(target_os = "macos", any(not(test), feature = "native-tests")))]
+#[cfg(any(not(test), feature = "native-tests"))]
 use crate::terminal::{AccessibilityDemandSender, AccessibilitySelectionSender};
 #[cfg(any(not(test), feature = "native-tests"))]
 use crate::terminal::{AccessibilityGeometry, AccessibilityNotification};
@@ -84,16 +84,16 @@ struct AccessibilityElementState {
         )
     )]
     visible: bool,
-    #[cfg(all(target_os = "macos", any(not(test), feature = "native-tests")))]
+    #[cfg(any(not(test), feature = "native-tests"))]
     presented: bool,
-    #[cfg(all(target_os = "macos", any(not(test), feature = "native-tests")))]
+    #[cfg(any(not(test), feature = "native-tests"))]
     selection_sender: Option<AccessibilitySelectionSender>,
-    #[cfg(all(target_os = "macos", any(not(test), feature = "native-tests")))]
+    #[cfg(any(not(test), feature = "native-tests"))]
     demand_sender: Option<AccessibilityDemandSender>,
-    #[cfg(all(target_os = "macos", any(not(test), feature = "native-tests")))]
+    #[cfg(any(not(test), feature = "native-tests"))]
     focus_sender: Option<AccessibilityFocusSender>,
     /// The GPUI view whose coordinates place this element on screen.
-    #[cfg(all(target_os = "macos", any(not(test), feature = "native-tests")))]
+    #[cfg(any(not(test), feature = "native-tests"))]
     view: Option<objc2::rc::Retained<objc2_app_kit::NSView>>,
 }
 
@@ -170,7 +170,7 @@ impl AccessibilityElementState {
     }
 }
 
-#[cfg(all(target_os = "macos", any(not(test), feature = "native-tests")))]
+#[cfg(any(not(test), feature = "native-tests"))]
 mod native {
     use std::cell::Cell;
     use std::ops::Range;

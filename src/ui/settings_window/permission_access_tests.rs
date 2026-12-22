@@ -10,8 +10,7 @@ use crate::appearance::Appearance;
 use crate::platform::appearance::testing::RecordingAppearancePlatform;
 use crate::platform::permission_access::testing::ScriptedPermissionAccess;
 use crate::platform::permission_access::{
-    AccessibilityNaming, PermissionAccess, PermissionAccessError, PermissionAuthorization,
-    SystemPermission,
+    AccessibilityNaming, PermissionAccessError, PermissionAuthorization, SystemPermission,
 };
 use crate::platform::setup_guide_host::SystemSettingsWindow;
 use crate::platform::setup_guide_host::testing::ScriptedSetupGuideHost;
@@ -36,36 +35,29 @@ const ACCESSIBILITY_RESET: &str = "settings-row-accessibility-access-reset";
 const APPLICATION: &str =
     crate::application_identity::ApplicationIdentity::current().display_name();
 
-/// Opens Settings beside `access`. A `host` also installs the Permission Setup the rows start.
+/// Opens Settings beside `access`, with `host` docking the Permission Setup the rows start.
 fn open_settings(
-    access: Option<Rc<ScriptedPermissionAccess>>,
-    host: Option<Arc<ScriptedSetupGuideHost>>,
+    access: Rc<ScriptedPermissionAccess>,
+    host: Arc<ScriptedSetupGuideHost>,
     cx: &mut TestAppContext,
 ) -> (Entity<SettingsWindow>, &mut VisualTestContext) {
     let settings =
         crate::settings::Settings::load(MemoryStorage::with_document(&SettingsDocument::default()));
     let platform = RecordingAppearancePlatform::default();
     platform.set_system_appearance(Some(Appearance::Dark));
-    let access = access.map(|access| access as Rc<dyn PermissionAccess>);
     let permission_setup = cx.update(|cx| {
         appearance_runtime::install(settings, Rc::new(platform), cx)
             .expect("appearance runtime should install");
         crate::ui::init(cx).expect("UI initialization should succeed");
-        match (&access, host) {
-            (Some(access), Some(host)) => Some(
-                crate::ui::permission_setup::PermissionSetup::create(access.clone(), host, cx),
-            ),
-            _ => None,
-        }
+        crate::ui::permission_setup::PermissionSetup::create(access.clone(), host, cx)
     });
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
             PermissionCapabilities {
-                capture: None,
                 system_permissions: access,
-                notifications: None,
                 permission_setup,
+                ..PermissionCapabilities::granted(cx)
             },
             crate::theme_registry::testing::offline(),
             None,
@@ -83,7 +75,7 @@ fn open_privacy_with<'a>(
     host: Arc<ScriptedSetupGuideHost>,
     cx: &'a mut TestAppContext,
 ) -> (Entity<SettingsWindow>, &'a mut VisualTestContext) {
-    let (window, cx) = open_settings(Some(access.clone()), Some(host), cx);
+    let (window, cx) = open_settings(access.clone(), host, cx);
     click("settings-navigation-settings-section-privacy", cx);
     (window, cx)
 }
@@ -346,23 +338,6 @@ fn cancel_ends_the_running_setup(cx: &mut TestAppContext) {
     );
 }
 
-/// A host without a Permission Setup still leads to the permission's list in System Settings.
-#[gpui::test]
-fn a_host_without_a_permission_setup_opens_system_settings(cx: &mut TestAppContext) {
-    let access = ScriptedPermissionAccess::new(Ok(NotGranted), Ok(NotGranted));
-    let (window, cx) = open_settings(Some(access.clone()), None, cx);
-    click("settings-navigation-settings-section-privacy", cx);
-
-    assert_eq!(
-        action(&window, ScreenRecording, cx),
-        Some(AccessAction::OpenSettings)
-    );
-    click(SCREEN_RECORDING.row.open_settings, cx);
-
-    assert_eq!(*access.opened.borrow(), [ScreenRecording]);
-    assert!(access.prepared.borrow().is_empty());
-}
-
 /// Revocation and reauthorization both arrive through reads on return.
 #[gpui::test]
 fn a_revoked_grant_is_read_on_return_and_offers_allow(cx: &mut TestAppContext) {
@@ -426,7 +401,7 @@ fn settings_opens_at_the_normal_window_level_so_system_settings_stays_visible(
     cx: &mut TestAppContext,
 ) {
     let access = ScriptedPermissionAccess::new(Ok(NotGranted), Ok(NotGranted));
-    let (_window, cx) = open_settings(Some(access), None, cx);
+    let (_window, cx) = open_settings(access, ScriptedSetupGuideHost::new(), cx);
 
     let options = cx.update(|_, cx| super::super::window_options(cx));
     assert!(options.kind == gpui::WindowKind::Normal);
@@ -482,27 +457,6 @@ fn the_reset_clears_one_permission_and_sets_it_up_again(cx: &mut TestAppContext)
         PermissionAccessStatus::Authorization(Granted)
     );
     assert_eq!(notice(&window, ScreenRecording, cx), None);
-}
-
-/// A host without a Permission Setup goes straight to System Settings after a reset.
-#[gpui::test]
-fn a_reset_without_a_permission_setup_opens_system_settings(cx: &mut TestAppContext) {
-    let access = ScriptedPermissionAccess::new(Ok(Granted), Ok(Granted));
-    let (window, cx) = open_settings(Some(access.clone()), None, cx);
-    click("settings-navigation-settings-section-privacy", cx);
-
-    click(SCREEN_RECORDING_RESET, cx);
-    click_modal_action(SCREEN_RECORDING.reset_confirm, cx);
-    access.set(ScreenRecording, Ok(NotGranted));
-    access.take_reset()(Ok(()));
-    cx.run_until_parked();
-
-    assert_eq!(*access.opened.borrow(), [ScreenRecording]);
-    assert!(access.prepared.borrow().is_empty());
-    assert_eq!(
-        action(&window, ScreenRecording, cx),
-        Some(AccessAction::OpenSettings)
-    );
 }
 
 #[gpui::test]
@@ -695,7 +649,7 @@ fn an_unreadable_authorization_reports_failure_and_checks_again(cx: &mut TestApp
 #[gpui::test]
 fn failure_explanations_are_distinct_fixed_copy(cx: &mut TestAppContext) {
     let access = ScriptedPermissionAccess::new(Ok(Granted), Ok(Granted));
-    let (window, cx) = open_settings(Some(access.clone()), None, cx);
+    let (window, cx) = open_settings(access.clone(), ScriptedSetupGuideHost::new(), cx);
     for (error, expected) in [
         (
             PermissionAccessError::PlatformUnavailable,
@@ -711,39 +665,6 @@ fn failure_explanations_are_distinct_fixed_copy(cx: &mut TestAppContext) {
             window.update(cx, |settings, cx| settings.refresh_permission_access(cx));
         });
         assert_eq!(explanation(&window, ScreenRecording, cx), expected);
-    }
-}
-
-#[gpui::test]
-fn a_host_without_the_capability_presents_both_permissions_as_unavailable(cx: &mut TestAppContext) {
-    let (window, cx) = open_settings(None, Some(ScriptedSetupGuideHost::new()), cx);
-    click("settings-navigation-settings-section-privacy", cx);
-
-    for (permission, text, reset) in [
-        (ScreenRecording, &SCREEN_RECORDING, SCREEN_RECORDING_RESET),
-        (Accessibility, &ACCESSIBILITY, ACCESSIBILITY_RESET),
-    ] {
-        assert_eq!(
-            status(&window, permission, cx),
-            PermissionAccessStatus::Unsupported
-        );
-        assert_eq!(shown_state(&window, permission, cx), Some("Unavailable"));
-        assert_eq!(
-            explanation(&window, permission, cx),
-            "Unavailable on this platform."
-        );
-        for selector in [
-            text.row.allow,
-            text.row.cancel,
-            text.row.open_settings,
-            text.row.check_again,
-            reset,
-        ] {
-            assert!(
-                cx.debug_bounds(selector).is_none(),
-                "{selector} should not be offered"
-            );
-        }
     }
 }
 

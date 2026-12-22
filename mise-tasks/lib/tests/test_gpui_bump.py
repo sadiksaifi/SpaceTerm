@@ -24,10 +24,8 @@ NEW_GPUI = "c" * 40
 NEW_ACCESSKIT = "d" * 40
 ACCESSKIT_PACKAGES = (
     "accesskit",
-    "accesskit_atspi_common",
     "accesskit_consumer",
     "accesskit_macos",
-    "accesskit_unix",
 )
 
 
@@ -52,13 +50,6 @@ gpui = {{ git = "{GPUI_URL}", {field(gpui)} }}
 gpui_platform = {{ git = "{GPUI_URL}", {field(gpui)}, features = ["font-kit"] }}
 serde = "1.0"
 other = {{ git = "https://example.com/other", tag = "{OLD_GPUI}" }}
-
-[target.'cfg(target_os = "linux")'.dependencies]
-gpui_platform = {{ git = "{GPUI_URL}", {field(gpui)}, features = ["wayland", "x11"] }}
-
-[target.'cfg(target_os = "linux")'.dependencies.gpui_renderer_wgpu]
-git = "{GPUI_URL}"
-{field(gpui)}
 
 [target.'cfg(target_os = "macos")'.dependencies.gpui_platform_macos]
 git = "{GPUI_URL}"
@@ -95,7 +86,6 @@ GPUI_PACKAGES = (
     "gpui_platform",
     "gpui_platform_apple",
     "gpui_platform_macos",
-    "gpui_renderer_wgpu",
 )
 FILES = ("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", OTHER_MEMBER, MEMBER)
 
@@ -251,7 +241,7 @@ class GpuiBumpTests(unittest.TestCase):
         self.assert_pinned(NEW_GPUI)
         root_manifest = (self.root / "Cargo.toml").read_text()
         self.assertEqual(root_manifest.count(f'rev = "{NEW_ACCESSKIT}"'), len(ACCESSKIT_PACKAGES))
-        self.assertEqual(root_manifest.count(f'rev = "{NEW_GPUI}"'), 5)
+        self.assertEqual(root_manifest.count(f'rev = "{NEW_GPUI}"'), 3)
         self.assertEqual(self.updates, [(self.root, sorted((*GPUI_PACKAGES, *ACCESSKIT_PACKAGES)))])
         self.assertEqual(
             self.remote.queries,
@@ -355,8 +345,8 @@ class GpuiBumpTests(unittest.TestCase):
 
     def test_disagreeing_accesskit_patches_refuse_bump(self):
         contents = manifest().replace(
-            f'accesskit_unix = {{ git = "{ACCESSKIT_URL}", rev = "{OLD_ACCESSKIT}" }}',
-            f'accesskit_unix = {{ git = "{ACCESSKIT_URL}", rev = "{OTHER}" }}',
+            f'accesskit_macos = {{ git = "{ACCESSKIT_URL}", rev = "{OLD_ACCESSKIT}" }}',
+            f'accesskit_macos = {{ git = "{ACCESSKIT_URL}", rev = "{OTHER}" }}',
         )
         self.commit_fixture(contents, member_manifest(), lockfile())
         self.assert_failure_preserves_files(MODULE.Failure.REFERENCES_INCONSISTENT)
@@ -485,11 +475,11 @@ class GpuiBumpTests(unittest.TestCase):
             return lock[:start] + lock[end:]
 
         cases = {
-            "AccessKit adapter from crates.io": replaced("accesskit_unix", registry),
-            "AccessKit adapter from a path": replaced("accesskit_unix", ""),
+            "AccessKit adapter from crates.io": replaced("accesskit_macos", registry),
+            "AccessKit adapter from a path": replaced("accesskit_macos", ""),
             "AccessKit copy from crates.io": added("accesskit_macos", registry),
             "AccessKit package missing": removed("accesskit_consumer"),
-            "GPUI package from crates.io": replaced("gpui_renderer_wgpu", registry),
+            "GPUI package from crates.io": replaced("gpui_platform_macos", registry),
             "GPUI copy from a path": added("gpui_platform", ""),
             "GPUI package missing": removed("gpui_platform_macos"),
         }
@@ -550,7 +540,6 @@ class GpuiBumpTests(unittest.TestCase):
             self.bump()
         self.assertEqual(self.snapshot(), original)
 
-    @unittest.skipUnless(os.name == "posix", "requires POSIX signals")
     def test_sigterm_during_update_rolls_back(self):
         original = self.snapshot()
 
@@ -660,7 +649,7 @@ class GpuiBumpTests(unittest.TestCase):
             cwd=self.root,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
-            start_new_session=os.name == "posix",
+            start_new_session=True,
         )
 
     def test_cargo_child_is_stopped_after_interruption(self):
@@ -675,16 +664,11 @@ class GpuiBumpTests(unittest.TestCase):
                 if signum == 0:
                     raise ProcessLookupError
 
-            with patch.object(os, "killpg", side_effect=killpg, create=True) as signals:
+            with patch.object(os, "killpg", side_effect=killpg) as signals:
                 with self.assertRaises(KeyboardInterrupt):
                     MODULE.cargo_update(self.root, list(GPUI_PACKAGES))
-        if os.name == "posix":
-            self.assertEqual(signals.call_args_list[0].args, (12345, signal.SIGTERM))
-            self.assertNotIn(
-                (12345, signal.SIGKILL), [call.args for call in signals.call_args_list]
-            )
-        else:
-            process.terminate.assert_called_once_with()
+        self.assertEqual(signals.call_args_list[0].args, (12345, signal.SIGTERM))
+        self.assertNotIn((12345, signal.SIGKILL), [call.args for call in signals.call_args_list])
 
 
 class ForkRemoteTests(unittest.TestCase):

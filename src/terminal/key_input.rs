@@ -2,13 +2,6 @@ use gpui::{Capslock, KeyDownEvent, KeyUpEvent, Keystroke, Modifiers, ModifiersCh
 
 use super::{InputModifiers, KeyAction, KeyInput, OptionAsAltPolicy, PhysicalKey};
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native key Adapter reports modifier transitions"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum TerminalKeyInputEventKind {
     KeyDown,
@@ -33,35 +26,9 @@ pub(crate) enum KeyTranslation {
 pub(crate) trait TerminalKeyInputAdapter {
     fn key_down(&mut self, event: &KeyDownEvent) -> KeyTranslation;
 
-    /// Native facts exist only during the window's platform input callback. Synthetic input
-    /// follows the ordinary adapter contract, and hosts with their own bridge keep that bridge.
-    fn key_down_with_native(
-        &mut self,
-        event: &KeyDownEvent,
-        _native: Option<gpui::NativeKeyEvent>,
-    ) -> KeyTranslation {
-        self.key_down(event)
-    }
-
     fn key_up(&mut self, event: &KeyUpEvent) -> KeyTranslation;
 
-    fn key_up_with_native(
-        &mut self,
-        event: &KeyUpEvent,
-        _native: Option<gpui::NativeKeyEvent>,
-    ) -> KeyTranslation {
-        self.key_up(event)
-    }
-
     fn modifiers_changed(&mut self, event: &ModifiersChangedEvent) -> Option<KeyTranslation>;
-
-    fn modifiers_changed_with_native(
-        &mut self,
-        event: &ModifiersChangedEvent,
-        _native: Option<gpui::NativeKeyEvent>,
-    ) -> Option<KeyTranslation> {
-        self.modifiers_changed(event)
-    }
 
     fn input_method_commit(&mut self, text: String) -> KeyTranslation;
 
@@ -361,7 +328,6 @@ pub(crate) fn assert_common_adapter_contract(mut adapter: Box<dyn TerminalKeyInp
             key_char: Some("c".to_owned()),
             modifiers,
         },
-        prefer_character_input: false,
         is_held: false,
     });
     let repeat = adapter.key_down(&KeyDownEvent {
@@ -370,7 +336,6 @@ pub(crate) fn assert_common_adapter_contract(mut adapter: Box<dyn TerminalKeyInp
             key_char: None,
             modifiers: Modifiers::default(),
         },
-        prefer_character_input: false,
         is_held: true,
     });
     let release = adapter.key_up(&KeyUpEvent {
@@ -386,7 +351,6 @@ pub(crate) fn assert_common_adapter_contract(mut adapter: Box<dyn TerminalKeyInp
             key_char: Some("界".to_owned()),
             modifiers: Modifiers::default(),
         },
-        prefer_character_input: false,
         is_held: false,
     });
     let unsupported = adapter.key_down(&KeyDownEvent {
@@ -395,7 +359,6 @@ pub(crate) fn assert_common_adapter_contract(mut adapter: Box<dyn TerminalKeyInp
             key_char: None,
             modifiers: Modifiers::default(),
         },
-        prefer_character_input: false,
         is_held: false,
     });
     let input_method_commit = adapter.input_method_commit("日本語".to_owned());
@@ -478,7 +441,6 @@ mod tests {
                     let KeyTranslation::Encoded(input) = adapter.key_down(&KeyDownEvent {
                         keystroke: keystroke.clone(),
                         is_held,
-                        prefer_character_input: false,
                     }) else {
                         panic!("expected encoded Ctrl+[");
                     };
@@ -526,7 +488,6 @@ mod tests {
                     ..Modifiers::default()
                 },
             },
-            prefer_character_input: false,
             is_held: false,
         });
 

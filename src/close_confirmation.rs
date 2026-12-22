@@ -171,8 +171,7 @@ mod tests {
 
     #[test]
     fn only_current_facts_about_the_session_verify_a_running_command() {
-        let screen =
-            crate::terminal::ScreenSnapshot::empty(crate::local_path::LocalPathSemantics::Posix);
+        let screen = crate::terminal::ScreenSnapshot::empty();
         let running = PaneTerminalState::Running;
         let exited = PaneTerminalState::exited(crate::terminal::TerminalSessionExit::Success);
         let failed = PaneTerminalState::failed(crate::terminal::TerminalFailure::pty("read"), None);
@@ -216,8 +215,7 @@ mod tests {
 
     #[test]
     fn a_finished_command_runs_nothing() {
-        let screen =
-            crate::terminal::ScreenSnapshot::empty(crate::local_path::LocalPathSemantics::Posix);
+        let screen = crate::terminal::ScreenSnapshot::empty();
         let mut metadata = (*screen.metadata).clone();
         metadata.prompt_zone = PromptZone::CommandOutput;
         metadata.command = Some(crate::terminal::metadata::CommandMetadata {

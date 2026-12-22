@@ -21,7 +21,7 @@ fn resolve_light(opacity: f32) -> crate::appearance::ResolvedAppearance {
             AppearanceGeneration::INITIAL,
             &preferences,
             SystemAppearance::available(Appearance::Light)
-                .with_composition(CompositionCapabilities::new(true, true)),
+                .with_composition(CompositionCapabilities::new(true)),
             &AvailableFonts::default(),
         )
         .unwrap()
@@ -270,7 +270,7 @@ fn every_chip_lifts_without_drawing_a_border() {
                     AppearanceGeneration::INITIAL,
                     &preferences,
                     SystemAppearance::unavailable()
-                        .with_composition(CompositionCapabilities::new(true, true)),
+                        .with_composition(CompositionCapabilities::new(true)),
                     &AvailableFonts::default(),
                 )
                 .unwrap();

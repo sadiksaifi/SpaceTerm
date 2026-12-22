@@ -31,10 +31,9 @@ fn directory_identity_preserves_selected_spelling_and_equivalent_paths() {
     let selected = root.0.join("selected");
     fs::create_dir(&target).unwrap();
     symlink(&target, &selected).unwrap();
-    let authority = LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        Arc::new(crate::platform::unix_local_identity::UnixLocalIdentity),
-    );
+    let authority = LocalFilesystemAuthority::new(Arc::new(
+        crate::platform::unix_local_identity::UnixLocalIdentity,
+    ));
     let directory = authority.validate_directory(&selected).unwrap();
     let equivalent = authority.validate_directory(&target).unwrap();
     assert_eq!(directory.path(), selected);
@@ -54,10 +53,9 @@ fn directory_revalidation_rejects_retarget_replacement_removal_and_file() {
     fs::create_dir(&target).unwrap();
     fs::create_dir(&other).unwrap();
     symlink(&target, &selected).unwrap();
-    let authority = LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        Arc::new(crate::platform::unix_local_identity::UnixLocalIdentity),
-    );
+    let authority = LocalFilesystemAuthority::new(Arc::new(
+        crate::platform::unix_local_identity::UnixLocalIdentity,
+    ));
     let directory = authority.validate_directory(&selected).unwrap();
     fs::remove_file(&selected).unwrap();
     symlink(&other, &selected).unwrap();
@@ -89,10 +87,9 @@ fn directory_revalidation_rejects_retarget_replacement_removal_and_file() {
 #[test]
 fn directory_validation_rejects_relative_malformed_and_unreadable_paths() {
     let root = Fixture::new();
-    let authority = LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        Arc::new(crate::platform::unix_local_identity::UnixLocalIdentity),
-    );
+    let authority = LocalFilesystemAuthority::new(Arc::new(
+        crate::platform::unix_local_identity::UnixLocalIdentity,
+    ));
     assert_eq!(
         authority.validate_directory(Path::new("relative")),
         Err(LocalFilesystemError::NotAbsolute)
@@ -118,10 +115,9 @@ fn local_file_authority_rejects_symlink_retargeting_and_successor_objects() {
     fs::write(&target, b"first").unwrap();
     fs::write(&other, b"other").unwrap();
     symlink(&target, &selected).unwrap();
-    let authority = LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        Arc::new(crate::platform::unix_local_identity::UnixLocalIdentity),
-    );
+    let authority = LocalFilesystemAuthority::new(Arc::new(
+        crate::platform::unix_local_identity::UnixLocalIdentity,
+    ));
     let file = authority.local_file("selected", &root.0).unwrap();
     assert_eq!(
         file.revalidated_path(),
@@ -143,10 +139,9 @@ fn file_identity_fails_closed_when_host_refuses_retention() {
     let path = root.0.join("file");
     fs::write(&path, b"private").unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
-    let authority = LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        Arc::new(crate::platform::unix_local_identity::UnixLocalIdentity),
-    );
+    let authority = LocalFilesystemAuthority::new(Arc::new(
+        crate::platform::unix_local_identity::UnixLocalIdentity,
+    ));
     assert!(authority.local_file("file", &root.0).is_none());
 }
 
@@ -184,10 +179,9 @@ fn local_file_leases_preserve_descriptor_headroom_across_emulators_and_snapshots
     };
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
     let root = Fixture::new();
-    let authority = LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        Arc::new(crate::platform::unix_local_identity::UnixLocalIdentity),
-    );
+    let authority = LocalFilesystemAuthority::new(Arc::new(
+        crate::platform::unix_local_identity::UnixLocalIdentity,
+    ));
     let mut registries: Vec<_> = (0..4)
         .map(|_| LocalFileEmissionRegistry::default())
         .collect();
@@ -222,10 +216,9 @@ fn local_file_leases_preserve_descriptor_headroom_across_emulators_and_snapshots
 #[test]
 fn registry_eviction_releases_real_handles_before_resolving_more_output() {
     let root = Fixture::new();
-    let authority = LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        Arc::new(crate::platform::unix_local_identity::UnixLocalIdentity),
-    );
+    let authority = LocalFilesystemAuthority::new(Arc::new(
+        crate::platform::unix_local_identity::UnixLocalIdentity,
+    ));
     let mut registry = LocalFileEmissionRegistry::default();
     let mut first = None;
     for index in 0..256 {
@@ -271,10 +264,9 @@ fn physical_containment_follows_symbolic_links_on_either_side() {
     symlink(&worktree, &alias).unwrap();
     let escape = worktree.join("escape");
     symlink(&elsewhere, &escape).unwrap();
-    let authority = LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        Arc::new(crate::platform::unix_local_identity::UnixLocalIdentity),
-    );
+    let authority = LocalFilesystemAuthority::new(Arc::new(
+        crate::platform::unix_local_identity::UnixLocalIdentity,
+    ));
 
     assert_eq!(
         [

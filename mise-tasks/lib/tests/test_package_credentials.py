@@ -8,7 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from spaceterm_tasks import TaskError, disk_image, package_linux, venv
+from spaceterm_tasks import TaskError, disk_image, package_macos, venv
 
 SIGNING_INPUTS = {
     "SPACETERM_RELEASE_UPDATE_ED25519_SEED": "fixture-update-key",
@@ -21,7 +21,7 @@ SIGNING_INPUTS = {
 
 
 class PackageCredentialsTests(unittest.TestCase):
-    def test_linux_package_refuses_product_execution_beside_signing_credentials(self):
+    def test_packaging_refuses_product_execution_beside_signing_credentials(self):
         environment = {"PATH": os.defpath, **SIGNING_INPUTS}
         with (
             patch.dict(os.environ, environment, clear=True),
@@ -31,7 +31,7 @@ class PackageCredentialsTests(unittest.TestCase):
             ),
             self.assertRaisesRegex(TaskError, "credential-free"),
         ):
-            package_linux.package()
+            package_macos.package()
 
     def test_dry_run_core_verification_needs_only_tracked_public_keys(self):
         import json

@@ -280,10 +280,10 @@ pub(super) fn receive_failure(notice: &MachineUpdatesNotice, cx: &mut App) {
     }
 }
 
-/// The person clicked the reminder about `key`: bring a Workspace Window forward with the click's
-/// activation `token`, and perform the step. SpaceTerm relaunches; a Core opens its confirmation.
-pub(super) fn reminder_clicked(key: Target, token: Option<&str>, cx: &mut App) {
-    crate::app::activate_default_window(cx, token, move |cx| {
+/// The person clicked the reminder about `key`: bring a Workspace Window forward and perform the
+/// step. SpaceTerm relaunches; a Core opens its confirmation.
+pub(super) fn reminder_clicked(key: Target, cx: &mut App) {
+    crate::app::activate_default_window(cx, move |cx| {
         let view = state::current(cx);
         let row = match key {
             Target::App => Some(view.app_row()),

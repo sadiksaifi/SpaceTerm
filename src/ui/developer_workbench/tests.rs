@@ -25,7 +25,6 @@ fn install(cx: &mut TestAppContext) -> (Settings, RecordingAppearancePlatform, A
     let settings = Settings::load(storage.clone());
     let platform = RecordingAppearancePlatform::default();
     platform.set_system_appearance(Some(Appearance::Dark));
-    platform.set_native_window_opacity_supported(true);
     cx.update(|cx| {
         appearance_runtime::install(settings.clone(), Rc::new(platform.clone()), cx).unwrap();
         crate::ui::init(cx).unwrap();
@@ -58,75 +57,13 @@ fn status(workbench: &Entity<DeveloperWorkbench>, cx: &mut VisualTestContext) ->
 }
 
 #[gpui::test]
-fn unavailable_window_effects_show_defaults_and_refuse_preview_edits(cx: &mut TestAppContext) {
-    let (_, platform, _) = install(cx);
+fn opacity_and_blur_present_and_edit_the_preview(cx: &mut TestAppContext) {
+    install(cx);
     let (workbench, cx) = open_workbench_window(cx);
     workbench.update(cx, |workbench, cx| {
         workbench.apply(|preview| preview.set_opacity(0.2), "Fixture opacity", cx);
         workbench.apply(|preview| preview.set_blur(false), "Fixture blur", cx);
     });
-    cx.run_until_parked();
-    for show_borders in [false, true] {
-        platform.set_show_borders(show_borders);
-        cx.run_until_parked();
-        for (opacity, blur) in [(false, false), (true, false), (false, true)] {
-            platform.set_native_window_opacity_supported(opacity);
-            platform.set_native_window_blur_supported(blur);
-            cx.run_until_parked();
-            let before = workbench.read_with(cx, |workbench, _| workbench.preview.document());
-            let before_status = status(&workbench, cx);
-            let track = cx.debug_bounds("workbench-blur-indicator").unwrap();
-            let thumb = cx.debug_bounds("workbench-blur-thumb").unwrap();
-            assert!(
-                thumb.center().x > track.center().x,
-                "Blur must show its effective default"
-            );
-            // The disabled selected segment still presents the effective Default stop.
-            let default_bounds = cx.debug_bounds("workbench-opacity-default").unwrap();
-            let minimum_bounds = cx.debug_bounds("workbench-opacity-minimum").unwrap();
-            cx.update(|window, cx| {
-                let surface = crate::ui::appearance::settings::shared(cx);
-                let appearance = &surface.chrome;
-                let theme = crate::ui::control_theme::segmented_control::prepared(
-                    &appearance.card_controls.segmented,
-                    &appearance.typography,
-                    crate::ui::control_theme::segmented_control::SegmentedPolicy::prepared(
-                        appearance,
-                    ),
-                );
-                let fill = |bounds: gpui::Bounds<gpui::Pixels>| {
-                    window
-                        .painted_quads()
-                        .iter()
-                        .find(|quad| quad.bounds == bounds.scale(window.scale_factor()))
-                        .map(|quad| quad.background)
-                };
-                assert_eq!(
-                    fill(default_bounds).expect("the selected segment must paint"),
-                    theme.paint(true, false, false, false).background().into()
-                );
-                assert_eq!(
-                    fill(minimum_bounds).map(|fill| gpui::Rgba::from(fill.as_solid().unwrap()).a),
-                    show_borders.then(|| theme.paint(false, false, false, false).background().a)
-                );
-            });
-            for selector in [
-                "workbench-opacity-opaque",
-                "workbench-opacity-minimum",
-                "workbench-blur",
-            ] {
-                click(selector, cx);
-            }
-            assert_eq!(
-                workbench.read_with(cx, |workbench, _| workbench.preview.document()),
-                before
-            );
-            assert_eq!(status(&workbench, cx), before_status);
-        }
-    }
-    // Once both effects return, the controls present and edit the retained choices again.
-    platform.set_native_window_opacity_supported(true);
-    platform.set_native_window_blur_supported(true);
     cx.run_until_parked();
     let track = cx.debug_bounds("workbench-blur-indicator").unwrap();
     let thumb = cx.debug_bounds("workbench-blur-thumb").unwrap();
@@ -316,7 +253,7 @@ fn open_framed_workbench(
 }
 
 #[gpui::test]
-fn toolbar_and_window_controls_keep_separate_space_at_every_density(cx: &mut TestAppContext) {
+fn toolbar_keeps_clear_of_the_drag_region_at_every_density(cx: &mut TestAppContext) {
     install(cx);
     let movement = Rc::new(RecordingOperatingSystemWindowDragPlatform::default());
     let window = open_framed_workbench(movement.clone(), cx);
@@ -332,77 +269,41 @@ fn toolbar_and_window_controls_keep_separate_space_at_every_density(cx: &mut Tes
                 cx,
             );
         });
-        for client in [false, true] {
-            let inset = if client {
-                crate::platform::window_chrome::CLIENT_FRAME_INSET * 2.0
-            } else {
-                0.0
-            };
-            cx.simulate_decorations(if client {
-                gpui::Decorations::Client {
-                    tiling: gpui::Tiling::default(),
-                }
-            } else {
-                gpui::Decorations::Server
-            });
-            cx.simulate_resize(size(px(WINDOW_WIDTH + inset), px(WINDOW_HEIGHT + inset)));
-            workbench.update(cx, |workbench, cx| {
-                workbench.set_mode(AppearanceMode::Dark, cx)
-            });
-            cx.run_until_parked();
+        cx.simulate_resize(size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+        workbench.update(cx, |workbench, cx| {
+            workbench.set_mode(AppearanceMode::Dark, cx)
+        });
+        cx.run_until_parked();
 
-            let surface = cx.debug_bounds("workbench-window-surface").unwrap();
-            let heading = cx.debug_bounds("workbench-detail-heading").unwrap();
-            let drag = cx
-                .debug_bounds("workbench-detail-drag-region-hitbox")
-                .unwrap();
-            let toolbar = cx.debug_bounds("workbench-toolbar").unwrap();
-            let simulate = cx.debug_bounds("workbench-simulate").unwrap();
-            let gutter = cx.update(|_, cx| super::super::appearance::chrome(cx).spacing(26.0));
-            assert_eq!(surface.size, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
-            assert!(drag.size.width > px(0.0));
-            assert!(
-                drag.right() <= toolbar.left(),
-                "drag {drag:?} overlaps toolbar {toolbar:?}"
-            );
-            assert!(toolbar.right() <= heading.right());
-            if client {
-                let controls = cx.debug_bounds("workbench-window-controls").unwrap();
-                let close = cx.debug_bounds("window-close").unwrap();
-                assert!(toolbar.right() <= controls.left());
-                assert!(
-                    simulate.right() < close.left(),
-                    "toolbar {simulate:?} overlaps Close {close:?}"
-                );
-                assert!(heading.contains(&close.center()));
-                let edge_margin = cx.update(|_, cx| {
-                    spaceterm_ui::DesktopWindowStyle::current(cx)
-                        .control_metrics()
-                        .edge_margin
-                });
-                assert!((heading.right() - close.right() - px(edge_margin)).abs() < px(0.5));
-                assert!(cx.debug_bounds("window-minimize").is_none());
-                assert!(cx.debug_bounds("window-maximize").is_none());
-            } else {
-                assert!(cx.debug_bounds("window-close").is_none());
-                assert!(cx.debug_bounds("workbench-window-controls").is_none());
-                assert_eq!(toolbar.right(), heading.right());
-                assert!((heading.right() - simulate.right() - gutter).abs() < px(0.5));
-            }
+        let surface = cx.debug_bounds("workbench-window-surface").unwrap();
+        let heading = cx.debug_bounds("workbench-detail-heading").unwrap();
+        let drag = cx
+            .debug_bounds("workbench-detail-drag-region-hitbox")
+            .unwrap();
+        let toolbar = cx.debug_bounds("workbench-toolbar").unwrap();
+        let simulate = cx.debug_bounds("workbench-simulate").unwrap();
+        let gutter = cx.update(|_, cx| super::super::appearance::chrome(cx).spacing(26.0));
+        assert_eq!(surface.size, size(px(WINDOW_WIDTH), px(WINDOW_HEIGHT)));
+        assert!(drag.size.width > px(0.0));
+        assert!(
+            drag.right() <= toolbar.left(),
+            "drag {drag:?} overlaps toolbar {toolbar:?}"
+        );
+        assert_eq!(toolbar.right(), heading.right());
+        assert!((heading.right() - simulate.right() - gutter).abs() < px(0.5));
 
-            click("workbench-appearance-mode-light", cx);
-            cx.update(|_, cx| {
-                assert_eq!(
-                    appearance_runtime::current(cx).chrome.appearance,
-                    Appearance::Light
-                );
-            });
+        click("workbench-appearance-mode-light", cx);
+        cx.update(|_, cx| {
             assert_eq!(
-                movement.counts(),
-                (0, 0, 0),
-                "toolbar clicks must not move the window"
+                appearance_runtime::current(cx).chrome.appearance,
+                Appearance::Light
             );
-        }
+        });
+        assert_eq!(
+            movement.move_requests(),
+            0,
+            "toolbar clicks must not move the window"
+        );
     }
 }
 
@@ -528,21 +429,18 @@ fn clicking_client_close_ends_the_workbench_preview_simulations_and_fixtures(
 
         {
             let cx = &mut VisualTestContext::from_window(window.into(), cx);
-            cx.simulate_decorations(gpui::Decorations::Client {
-                tiling: gpui::Tiling::default(),
-            });
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
             if native_close {
                 cx.update(|window, _| window.remove_window());
                 cx.run_until_parked();
             } else {
-                click("window-close", cx);
+                cx.dispatch_action(CloseDeveloperWorkbench);
             }
         }
 
         assert!(!cx.windows().contains(&window.into()));
-        assert_eq!(movement.counts(), (0, 0, 0));
+        assert_eq!(movement.move_requests(), 0);
         cx.update(|cx| {
             let current = appearance_runtime::current(cx);
             assert_eq!(current.chrome.appearance, Appearance::Dark);

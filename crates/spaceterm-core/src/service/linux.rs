@@ -295,26 +295,6 @@ fn start_unit(
     Ok(())
 }
 
-fn linger_command(uid: u32, authorization: LingerAuthorization) -> Command {
-    let mut process = Command::new(if authorization == LingerAuthorization::Desktop {
-        "/usr/bin/pkexec"
-    } else {
-        "/usr/bin/sudo"
-    });
-    process.args(["/usr/bin/loginctl", "enable-linger", &uid.to_string()]);
-    linger_stdio(&mut process, authorization);
-    process
-}
-
-fn linger_stdio(process: &mut Command, authorization: LingerAuthorization) {
-    if authorization == LingerAuthorization::Desktop {
-        process
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-    }
-}
-
 impl Supervisor for UserService {
     fn arm_recovery(&self, runtime: &Path) -> Result<(), CoreError> {
         let unit = self.directory.join(self.recovery_name());
@@ -438,14 +418,6 @@ impl Supervisor for UserService {
             .replace(&self.contents(previous)?, &self.contents(candidate)?)?;
         self.systemctl(&["daemon-reload"])?;
         self.check(candidate, false)
-    }
-    /// At boot with linger, otherwise from login to logout.
-    fn startup(&self) -> ServiceStartup {
-        if self.linger().is_ok() {
-            ServiceStartup::AtBoot
-        } else {
-            ServiceStartup::AtLogin
-        }
     }
     fn check(&self, runtime: &Path, removing: bool) -> Result<(), CoreError> {
         self.registration()
@@ -644,14 +616,14 @@ impl Supervisor for UserService {
         }
         Ok(super::tasks::members(&group, false)?.len())
     }
-    fn enable_linger(&self, authorization: LingerAuthorization) -> Result<(), CoreError> {
+    fn enable_linger(&self) -> Result<(), CoreError> {
         match self.linger() {
             Ok(()) => return Ok(()),
             Err(CoreError::AuthorizationRequired) => {}
             Err(error) => return Err(error),
         }
-        let mut process = linger_command(self.uid, authorization);
-        let mut child = process
+        let mut child = Command::new("/usr/bin/sudo")
+            .args(["/usr/bin/loginctl", "enable-linger", &self.uid.to_string()])
             .spawn()
             .map_err(|_| CoreError::AuthorizationRequired)?;
         let deadline = Instant::now() + Duration::from_secs(120);

@@ -154,6 +154,7 @@ fn main() -> ExitCode {
             &mut std::io::stderr().lock(),
         ));
     }
+    #[cfg(target_os = "macos")]
     if let Some(output) = spaceterm_cli::desktop::start(&cli) {
         return ExitCode::from(output.write(
             (&cli.global).into(),

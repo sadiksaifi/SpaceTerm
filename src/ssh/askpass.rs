@@ -1190,7 +1190,7 @@ mod tests {
         };
         let request = helper_request(&invocation).expect("the helper reads its prompt");
         let presentation = request
-            .secret_presentation("this Mac")
+            .secret_presentation()
             .expect("the request asks for a secret");
         assert_eq!(presentation.title(), "Allow SpaceTerm Core to Keep Running");
         assert_eq!(presentation.field_label(), "Remote sudo password");

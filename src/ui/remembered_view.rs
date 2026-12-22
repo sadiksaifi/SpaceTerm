@@ -91,8 +91,7 @@ impl OpenedPlacement {
 impl WindowPlacement {
     pub(crate) fn of(window: &Window, cx: &App) -> Self {
         Self {
-            // Client-drawn insets are the window's own decoration, which opening adds again.
-            bounds: window.inner_window_bounds(),
+            bounds: window.window_bounds(),
             display: window
                 .display(cx)
                 .and_then(|display| display.uuid().ok())
@@ -122,16 +121,14 @@ impl WindowPlacement {
         {
             displays.swap(0, index);
         }
-        // Wayland compositors place windows themselves.
-        let positions = cx.compositor_name() != "Wayland";
         let minimum = options
             .window_min_size
             .unwrap_or_else(|| gpui::size(px(0.0), px(0.0)));
-        let Some(placed) = place(self, &displays, positions, minimum) else {
+        let Some(placed) = place(self, &displays, minimum) else {
             return OpenedPlacement { native: None };
         };
         options.window_bounds = Some(placed.bounds);
-        options.display_id = placed.display;
+        options.display_id = Some(placed.display);
         self.opened(&placed)
     }
 
@@ -151,7 +148,7 @@ impl WindowPlacement {
 #[derive(Debug, PartialEq)]
 struct Placed {
     bounds: WindowBounds,
-    display: Option<DisplayId>,
+    display: DisplayId,
     /// Whether the window returns to the display it left.
     on_remembered_display: bool,
 }
@@ -165,12 +162,10 @@ struct DisplayArea {
 }
 
 /// Where a window with `placement` opens among `displays`, the primary display first. A window
-/// whose display is gone is centered on the primary display. Without `positions`, only its size
-/// and state return, on the display the window system chooses.
+/// whose display is gone is centered on the primary display.
 fn place(
     placement: &WindowPlacement,
     displays: &[DisplayArea],
-    positions: bool,
     minimum: Size<Pixels>,
 ) -> Option<Placed> {
     let remembered = displays
@@ -210,8 +205,8 @@ fn place(
     };
     Some(Placed {
         bounds,
-        display: positions.then_some(display.id),
-        on_remembered_display: positions && remembered.is_some(),
+        display: display.id,
+        on_remembered_display: remembered.is_some(),
     })
 }
 
@@ -515,7 +510,7 @@ mod tests {
     fn placed(bounds: WindowBounds, display: u64, remembered: bool) -> Option<Placed> {
         Some(Placed {
             bounds,
-            display: Some(DisplayId::new(display)),
+            display: DisplayId::new(display),
             on_remembered_display: remembered,
         })
     }
@@ -548,7 +543,7 @@ mod tests {
         ];
         let bounds = windowed((1700.0, 120.0), (1000.0, 700.0));
         assert_eq!(
-            place(&placement(bounds, 2), &displays, true, MINIMUM),
+            place(&placement(bounds, 2), &displays, MINIMUM),
             placed(bounds, 2, true)
         );
     }
@@ -565,7 +560,7 @@ mod tests {
             WindowBounds::Fullscreen(restore),
         ] {
             assert_eq!(
-                place(&placement(bounds, 1), &displays, true, MINIMUM),
+                place(&placement(bounds, 1), &displays, MINIMUM),
                 placed(bounds, 1, true)
             );
         }
@@ -578,25 +573,18 @@ mod tests {
             native: Some(Arc::clone(&native)),
             ..placement(windowed((0.0, 25.0), (1440.0, 875.0)), 1)
         };
-        let finish = |displays: &[DisplayArea], positions: bool| {
-            let placed = place(&remembered, displays, positions, MINIMUM).unwrap();
+        let finish = |displays: &[DisplayArea]| {
+            let placed = place(&remembered, displays, MINIMUM).unwrap();
             remembered.opened(&placed).native
         };
-        // macOS reports a filled window as ordinary bounds; its record restores the fill and
+        // AppKit reports a filled window as ordinary bounds; its record restores the fill and
         // the frame the window returns to from it.
         assert_eq!(
-            finish(&[display(1, 1, (0.0, 25.0), (1440.0, 875.0))], true),
+            finish(&[display(1, 1, (0.0, 25.0), (1440.0, 875.0))]),
             Some(native)
         );
         // The record would place the window on a display that is gone.
-        assert_eq!(
-            finish(&[display(2, 2, (0.0, 25.0), (1440.0, 875.0))], true),
-            None
-        );
-        assert_eq!(
-            finish(&[display(1, 1, (0.0, 25.0), (1440.0, 875.0))], false),
-            None
-        );
+        assert_eq!(finish(&[display(2, 2, (0.0, 25.0), (1440.0, 875.0))]), None);
     }
 
     #[test]
@@ -606,7 +594,6 @@ mod tests {
             place(
                 &placement(windowed((3000.0, 400.0), (1000.0, 700.0)), 9),
                 &displays,
-                true,
                 MINIMUM
             ),
             placed(windowed((220.0, 112.5), (1000.0, 700.0)), 1, false)
@@ -620,7 +607,6 @@ mod tests {
             place(
                 &placement(windowed((-200.0, 0.0), (2000.0, 1200.0)), 1),
                 &displays,
-                true,
                 MINIMUM
             ),
             placed(windowed((0.0, 25.0), (1280.0, 775.0)), 1, true)
@@ -629,31 +615,10 @@ mod tests {
             place(
                 &placement(windowed((1200.0, 760.0), (300.0, 100.0)), 1),
                 &displays,
-                true,
                 MINIMUM
             ),
             placed(windowed((800.0, 540.0), (480.0, 260.0)), 1, true)
         );
-    }
-
-    #[test]
-    fn without_window_positions_only_size_and_state_return() {
-        let displays = [display(1, 1, (0.0, 0.0), (1920.0, 1080.0))];
-        let restore = Bounds {
-            origin: point(px(500.0), px(300.0)),
-            size: size(px(1000.0), px(700.0)),
-        };
-        let placed = place(
-            &placement(WindowBounds::Maximized(restore), 1),
-            &displays,
-            false,
-            MINIMUM,
-        )
-        .unwrap();
-        assert_eq!(placed.display, None);
-        assert!(!placed.on_remembered_display);
-        assert!(matches!(placed.bounds, WindowBounds::Maximized(_)));
-        assert_eq!(placed.bounds.get_bounds().size, restore.size);
     }
 
     #[test]
@@ -663,7 +628,7 @@ mod tests {
             display: None,
             native: None,
         };
-        assert_eq!(place(&placement, &[], true, MINIMUM), None);
+        assert_eq!(place(&placement, &[], MINIMUM), None);
     }
 
     #[test]

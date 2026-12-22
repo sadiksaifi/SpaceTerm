@@ -906,7 +906,6 @@ fn check_gpui_keyboard_adapter() -> Result<(), String> {
             key_char: Some("a".into()),
             modifiers: gpui::Modifiers::default(),
         },
-        prefer_character_input: false,
         is_held: false,
     });
     let KeyTranslation::Encoded(input) = translation else {
@@ -1160,11 +1159,7 @@ fn check_metadata() -> Result<(), String> {
     )?;
     let directory = parse_osc7_directory(
         "file://localhost/Users/me/My%20Project",
-        &crate::terminal::metadata::TerminalMetadataContext::local(
-            crate::local_path::LocalPathSemantics::Posix,
-            "/fixture",
-            Default::default(),
-        ),
+        &crate::terminal::metadata::TerminalMetadataContext::local("/fixture", Default::default()),
     )
     .ok_or_else(|| "local OSC 7 directory was rejected".to_owned())?;
     require_eq("osc7-path", directory.path.as_ref(), "/Users/me/My Project")?;
@@ -1177,7 +1172,6 @@ fn check_metadata() -> Result<(), String> {
         parse_osc7_directory(
             "file://remote.test/tmp",
             &crate::terminal::metadata::TerminalMetadataContext::local(
-                crate::local_path::LocalPathSemantics::Posix,
                 "/fixture",
                 Default::default(),
             ),

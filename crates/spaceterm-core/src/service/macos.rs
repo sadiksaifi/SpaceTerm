@@ -190,9 +190,6 @@ impl Supervisor for LaunchAgent {
         self.registration()
             .replace(&self.contents(previous)?, &self.contents(candidate)?)
     }
-    fn startup(&self) -> ServiceStartup {
-        ServiceStartup::AtLogin
-    }
     fn login_item_off(&self) -> bool {
         login_items::requires_approval(&self.registration().path())
     }

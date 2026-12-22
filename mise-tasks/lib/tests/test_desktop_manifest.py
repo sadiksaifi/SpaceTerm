@@ -3,7 +3,6 @@
 import base64
 import json
 import shutil
-import sys
 import unittest
 from unittest.mock import patch
 
@@ -31,7 +30,7 @@ class DesktopManifestTests(unittest.TestCase):
             self.info = info
         self.compiled: dict = {
             "schema": 1,
-            "target": core_package.host_target(),
+            "target": core_package.TARGETS["darwin"],
             "update_trust": {"current": "unused", "backup": "unused"},
             "build": {
                 name: self.info[name]
@@ -42,9 +41,7 @@ class DesktopManifestTests(unittest.TestCase):
         self.app = self.root / "desktop"
 
     def stage(self):
-        return desktop_manifest.stage_desktop_manifest(
-            self.app, self.packages, self.compiled, macos=sys.platform == "darwin"
-        )
+        return desktop_manifest.stage_desktop_manifest(self.app, self.packages, self.compiled)
 
     def test_stages_exact_signed_bytes_and_a_signed_manifest_after_compilation(self):
         with patch.object(
@@ -67,9 +64,7 @@ class DesktopManifestTests(unittest.TestCase):
                 (directory / "artifact.tar.gz").read_bytes(),
                 (package / "artifact.tar.gz").read_bytes(),
             )
-        resources = self.app / (
-            "Contents/Resources" if sys.platform == "darwin" else "share/spaceterm"
-        )
+        resources = self.app / "Contents/Resources"
         local = self.packages[self.compiled["target"]]
         self.assertEqual(
             (resources / "core-artifact/artifact.tar.gz").read_bytes(),
@@ -141,7 +136,6 @@ class DesktopManifestTests(unittest.TestCase):
                     self.app,
                     self.packages,
                     self.compiled,
-                    macos=sys.platform == "darwin",
                     environment=environment,
                 )
 
@@ -182,7 +176,6 @@ class DesktopManifestTests(unittest.TestCase):
                 desktop_manifest.verify_desktop_release(
                     self.root / "missing.dmg",
                     "v0.10.0",
-                    macos=True,
                     source_sha="a" * 40,
                     plan_sha256="b" * 64,
                     core_digests={},
@@ -202,7 +195,6 @@ class DesktopManifestTests(unittest.TestCase):
             evidence = desktop_manifest.verify_desktop_release(
                 asset,
                 None,
-                macos=True,
                 source_sha="a" * 40,
                 plan_sha256="c" * 64,
                 core_digests=digests,
@@ -229,7 +221,6 @@ class DesktopManifestTests(unittest.TestCase):
                 desktop_manifest.verify_desktop_release(
                     asset,
                     None,
-                    macos=True,
                     source_sha="a" * 40,
                     plan_sha256="c" * 64,
                     core_digests=digests,

@@ -1,23 +1,20 @@
 //! Microphone and camera access in the Privacy section, driven through a scripted capability.
 
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use crate::appearance::Appearance;
 use crate::platform::appearance::testing::RecordingAppearancePlatform;
-use crate::platform::capture_access::{
-    CaptureAccess, CaptureAccessError, CaptureAuthorization, CaptureAuthorizationCompletion,
-    CaptureDevice, CaptureResetCompletion,
-};
+use crate::platform::capture_access::testing::ScriptedCaptureAccess;
+use crate::platform::capture_access::{CaptureAccessError, CaptureAuthorization, CaptureDevice};
 use crate::platform::window_movement::RecordingOperatingSystemWindowDragPlatform;
 use crate::settings::SettingsDocument;
 use crate::ui::appearance_runtime;
 
 use super::super::access_row::{AccessAction, AccessControl, CaptionKind};
 use super::super::capture::{CAMERA, CaptureAccessStatus, CaptureReset, MICROPHONE};
-use super::super::{SettingsSectionId, SettingsWindow};
+use super::super::{PermissionCapabilities, SettingsSectionId, SettingsWindow};
 use crate::settings::storage::testing::MemoryStorage;
 
 const ROW_SELECTOR: &str = "settings-row-microphone-access";
@@ -28,110 +25,8 @@ const OPEN_SETTINGS_SELECTOR: &str = MICROPHONE.row.open_settings;
 const CHECK_AGAIN_SELECTOR: &str = MICROPHONE.row.check_again;
 const RESET_SELECTOR: &str = "settings-row-microphone-access-reset";
 
-/// A capability whose authorization, failures, and pending decisions the test controls. It
-/// answers every device the same way and records which device each action named.
-struct ScriptedCaptureAccess {
-    authorization: Cell<Result<CaptureAuthorization, CaptureAccessError>>,
-    camera_authorization: Cell<Option<Result<CaptureAuthorization, CaptureAccessError>>>,
-    request_failure: Cell<Option<CaptureAccessError>>,
-    open_failure: Cell<Option<CaptureAccessError>>,
-    pending: RefCell<Vec<CaptureAuthorizationCompletion>>,
-    requests: Cell<usize>,
-    opened: Cell<usize>,
-    devices: RefCell<Vec<CaptureDevice>>,
-    resettable: Cell<bool>,
-    reset_failure: Cell<Option<CaptureAccessError>>,
-    resets: RefCell<Vec<CaptureDevice>>,
-    pending_resets: RefCell<Vec<CaptureResetCompletion>>,
-}
-
-impl ScriptedCaptureAccess {
-    fn new(authorization: Result<CaptureAuthorization, CaptureAccessError>) -> Rc<Self> {
-        Rc::new(Self {
-            authorization: Cell::new(authorization),
-            camera_authorization: Cell::new(None),
-            request_failure: Cell::new(None),
-            open_failure: Cell::new(None),
-            pending: RefCell::default(),
-            requests: Cell::new(0),
-            opened: Cell::new(0),
-            devices: RefCell::default(),
-            resettable: Cell::new(true),
-            reset_failure: Cell::new(None),
-            resets: RefCell::default(),
-            pending_resets: RefCell::default(),
-        })
-    }
-
-    fn take_reset(&self) -> CaptureResetCompletion {
-        self.pending_resets
-            .borrow_mut()
-            .pop()
-            .expect("a reset should be awaiting its result")
-    }
-
-    fn take_completion(&self) -> CaptureAuthorizationCompletion {
-        self.pending
-            .borrow_mut()
-            .pop()
-            .expect("a request should be awaiting its decision")
-    }
-}
-
-impl CaptureAccess for ScriptedCaptureAccess {
-    fn authorization(
-        &self,
-        device: CaptureDevice,
-    ) -> Result<CaptureAuthorization, CaptureAccessError> {
-        if device == CaptureDevice::Camera {
-            self.camera_authorization
-                .get()
-                .unwrap_or_else(|| self.authorization.get())
-        } else {
-            self.authorization.get()
-        }
-    }
-
-    fn request_authorization(
-        &self,
-        device: CaptureDevice,
-        completion: CaptureAuthorizationCompletion,
-    ) -> Result<(), CaptureAccessError> {
-        self.requests.set(self.requests.get() + 1);
-        self.devices.borrow_mut().push(device);
-        if let Some(error) = self.request_failure.get() {
-            return Err(error);
-        }
-        self.pending.borrow_mut().push(completion);
-        Ok(())
-    }
-
-    fn open_settings(&self, device: CaptureDevice) -> Result<(), CaptureAccessError> {
-        self.opened.set(self.opened.get() + 1);
-        self.devices.borrow_mut().push(device);
-        self.open_failure.get().map_or(Ok(()), Err)
-    }
-
-    fn can_reset(&self) -> bool {
-        self.resettable.get()
-    }
-
-    fn reset(
-        &self,
-        device: CaptureDevice,
-        completion: CaptureResetCompletion,
-    ) -> Result<(), CaptureAccessError> {
-        self.resets.borrow_mut().push(device);
-        if let Some(error) = self.reset_failure.get() {
-            return Err(error);
-        }
-        self.pending_resets.borrow_mut().push(completion);
-        Ok(())
-    }
-}
-
 fn open_settings(
-    access: Option<Rc<dyn CaptureAccess>>,
+    access: Rc<ScriptedCaptureAccess>,
     cx: &mut TestAppContext,
 ) -> (Entity<SettingsWindow>, &mut VisualTestContext) {
     let settings =
@@ -146,9 +41,9 @@ fn open_settings(
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            super::super::PermissionCapabilities {
+            PermissionCapabilities {
                 capture: access,
-                ..super::super::PermissionCapabilities::default()
+                ..PermissionCapabilities::granted(cx)
             },
             crate::theme_registry::testing::offline(),
             None,
@@ -166,7 +61,7 @@ fn open_privacy<'a>(
     access: &Rc<ScriptedCaptureAccess>,
     cx: &'a mut TestAppContext,
 ) -> (Entity<SettingsWindow>, &'a mut VisualTestContext) {
-    let (window, cx) = open_settings(Some(access.clone()), cx);
+    let (window, cx) = open_settings(access.clone(), cx);
     click("settings-navigation-settings-section-privacy", cx);
     (window, cx)
 }
@@ -496,7 +391,7 @@ fn a_rejected_request_reports_failure_instead_of_waiting(cx: &mut TestAppContext
 #[gpui::test]
 fn failure_explanations_are_distinct_fixed_copy(cx: &mut TestAppContext) {
     let access = ScriptedCaptureAccess::new(Ok(CaptureAuthorization::Authorized));
-    let (window, cx) = open_settings(Some(access.clone()), cx);
+    let (window, cx) = open_settings(access.clone(), cx);
     for (error, expected) in [
         (
             CaptureAccessError::PlatformUnavailable,
@@ -511,26 +406,6 @@ fn failure_explanations_are_distinct_fixed_copy(cx: &mut TestAppContext) {
         cx.update(|_, cx| window.update(cx, |settings, cx| settings.refresh_capture_access(cx)));
         assert_eq!(explanation(&window, cx), expected);
     }
-}
-
-#[gpui::test]
-fn a_host_without_the_capability_presents_microphone_access_as_unavailable(
-    cx: &mut TestAppContext,
-) {
-    let (window, cx) = open_settings(None, cx);
-    click("settings-navigation-settings-section-privacy", cx);
-
-    assert_eq!(status(&window, cx), CaptureAccessStatus::Unsupported);
-    assert!(cx.debug_bounds(ROW_SELECTOR).is_some());
-    assert_eq!(shown_state(&window, cx), Some("Unavailable"));
-    assert_eq!(explanation(&window, cx), "Unavailable on this platform.");
-    assert_eq!(action(&window, cx), None);
-    assert_no_action_rendered(cx);
-
-    cx.deactivate_window();
-    cx.update(|window, _| window.activate_window());
-    cx.run_until_parked();
-    assert_eq!(status(&window, cx), CaptureAccessStatus::Unsupported);
 }
 
 #[gpui::test]
@@ -685,11 +560,10 @@ fn a_reported_permission_change_refreshes_the_microphone_row(cx: &mut TestAppCon
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            super::super::PermissionCapabilities {
-                capture: Some(microphone.clone()),
-                system_permissions: Some(system.clone()),
-                notifications: None,
-                permission_setup: None,
+            PermissionCapabilities {
+                capture: microphone.clone(),
+                system_permissions: system.clone(),
+                ..PermissionCapabilities::granted(cx)
             },
             crate::theme_registry::testing::offline(),
             None,

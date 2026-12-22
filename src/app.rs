@@ -10,12 +10,10 @@ use gpui::{
 
 use crate::platform::app_directories::AppDirectoryEnvironment;
 use crate::platform::app_paths::AppPaths;
-use crate::platform::application_menu::{
-    ApplicationMenuAdapter, ApplicationMenuCommand, ApplicationMenuError,
-};
+use crate::platform::application_menu::{ApplicationMenuAdapter, ApplicationMenuCommand};
 use crate::platform::application_quit::{
     ApplicationQuitAdapter, ApplicationQuitDecision, ApplicationQuitHandler,
-    ApplicationQuitRequest, QuitAnswer, QuitButtons, QuitPrompt, StatusAreaName,
+    ApplicationQuitRequest, QuitAnswer, QuitButtons, QuitPrompt,
 };
 use crate::platform::quit_policy::{QuitAction, RelaunchQuit};
 use crate::ssh::command::OpenSshExecutable;
@@ -54,13 +52,6 @@ impl<A: SshProcessAdapter> StartupDependencies<A> {
             Arc::clone(&self.paths),
         ))
     }
-    #[cfg_attr(
-        not(target_os = "macos"),
-        allow(
-            dead_code,
-            reason = "only macOS composition creates a background image store"
-        )
-    )]
     pub(crate) fn background_image_store(
         &self,
         inspector: Arc<dyn crate::background_image::ImageInspector>,
@@ -241,27 +232,9 @@ pub(crate) fn init(
 ) -> Result<(), crate::platform::application_quit::ApplicationQuitError> {
     install_application_menu_actions(cx, Rc::clone(&application_menu));
     let quit_coordinator = install_application_quit(cx, Rc::clone(&application_quit))?;
-    // GPUI otherwise exits on its own when the last window closes outside macOS, before the
-    // client can stay in its status area. Only the client's quit policy below ends it.
-    cx.set_quit_mode(gpui::QuitMode::Explicit);
-    let quits = application_quit.last_window_policy()
-        == crate::platform::application_quit::LastWindowPolicy::Quit;
-    let adapter = application_quit.clone();
-    let pending = Rc::new(std::cell::Cell::new(false));
-    cx.on_window_closed(move |cx, id| {
-        if let Some(index) = cx
-            .default_global::<QuitPromptHosts>()
-            .0
-            .iter()
-            .position(|host| *host == id)
-        {
-            cx.default_global::<QuitPromptHosts>().0.remove(index);
-            return;
-        }
-        if cx.windows().is_empty() && !pending.replace(true) {
-            let adapter = adapter.clone();
-            let pending = pending.clone();
-            cx.defer(move |cx| follow_last_window_policy(quits, adapter, pending, false, cx));
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.defer(settle_dismissal);
         }
     })
     .detach();
@@ -312,44 +285,6 @@ pub(crate) fn init(
     Ok(())
 }
 
-/// Follows the last-window policy once the client has no window and no regular window is opening.
-/// A window still opening may keep the client reachable, so the policy waits until every one has
-/// opened or failed to. `pending` stays set until the policy has run, so closes in between start
-/// no second check. `waited` says whether the policy already waited for such a window.
-fn follow_last_window_policy(
-    quits: bool,
-    adapter: Rc<dyn ApplicationQuitAdapter>,
-    pending: Rc<std::cell::Cell<bool>>,
-    waited: bool,
-    cx: &mut App,
-) {
-    if cx.windows().is_empty() {
-        let (waiting_adapter, waiting_pending) = (adapter.clone(), pending.clone());
-        if crate::ui::window_opening::after_regular_windows_open(cx, move |cx| {
-            follow_last_window_policy(quits, waiting_adapter, waiting_pending, true, cx);
-        }) {
-            return;
-        }
-    }
-    pending.set(false);
-    if !cx.windows().is_empty() {
-        // A window that opened while the policy waited keeps the client windowed, so a Close
-        // All Windows that closed the last window before it ends here.
-        if waited {
-            dismissal_cancelled(cx);
-        }
-        return;
-    }
-    if take_dismissal(cx) {
-        crate::status_menu::show_in_dock(cx, false);
-    }
-    // A status item keeps a windowless client reachable. Without one, the client exits rather
-    // than run where nothing can reach it.
-    if quits && !crate::status_menu::available(cx) {
-        adapter.request_quit(cx);
-    }
-}
-
 /// A menu-bar command that activated another window settles its originating Workspace Window's
 /// held restore. A command that keeps the same window active leaves the restore held.
 pub(crate) fn menu_command_chosen(origin: gpui::AnyWindowHandle, cx: &mut App) {
@@ -383,12 +318,7 @@ fn install_application_menu_actions(
 ) {
     let about = Rc::clone(&application_menu);
     cx.on_action(move |_: &ShowAboutApplication, cx| {
-        // A host without a native About panel presents SpaceTerm's own.
-        match about.perform(ApplicationMenuCommand::ShowAbout, cx) {
-            Err(ApplicationMenuError::Unavailable) => crate::ui::about_window::open_or_activate(cx),
-            Err(error) => eprintln!("failed to perform an application menu command: {error}"),
-            Ok(()) => {}
-        }
+        perform_application_menu_command(about.as_ref(), ApplicationMenuCommand::ShowAbout, cx);
     });
     let help = Rc::clone(&application_menu);
     cx.on_action(move |_: &OpenApplicationHelp, cx| {
@@ -457,7 +387,6 @@ fn install_application_quit(
     let coordinator = Rc::new(ApplicationQuitCoordinator {
         adapter: Rc::downgrade(&adapter),
         state: RefCell::new(ApplicationQuitCoordinatorState::Idle),
-        status_area: adapter.status_area_name(),
         relaunch: RefCell::default(),
         sessions: crate::local_startup::owned_foreground()
             .then(|| Arc::new(DevelopmentQuitSessions) as Arc<dyn QuitSessions>),
@@ -516,7 +445,6 @@ enum ApplicationQuitCoordinatorState {
 struct ApplicationQuitCoordinator {
     adapter: Weak<dyn ApplicationQuitAdapter>,
     state: RefCell<ApplicationQuitCoordinatorState>,
-    status_area: StatusAreaName,
     /// The quit of the approved update relaunch.
     relaunch: RefCell<RelaunchQuit<crate::updates::RelaunchApproval>>,
     /// Source Development's foreground Server and its Terminal Sessions end with the client.
@@ -792,19 +720,9 @@ impl ApplicationQuitCoordinator {
         *self.state.borrow_mut() = ApplicationQuitCoordinatorState::Prompting;
         let presented = present_quit_prompt(adapter, notice, cx);
         let coordinator = Rc::clone(self);
-        cx.spawn(async move |cx| {
-            let Some((_, place)) = presented.await else {
-                cx.update(|_| coordinator.prompt_unavailable());
-                return;
-            };
-            cx.update(|cx| {
-                if *coordinator.state.borrow() == ApplicationQuitCoordinatorState::Prompting {
-                    *coordinator.state.borrow_mut() = ApplicationQuitCoordinatorState::Idle;
-                    cancel_quit_prompt(place, cx);
-                } else {
-                    close_quit_prompt_host(place, cx);
-                }
-            });
+        cx.spawn(async move |_| {
+            presented.await;
+            coordinator.prompt_closed();
         })
         .detach();
     }
@@ -873,8 +791,8 @@ impl ApplicationQuitCoordinator {
         );
     }
 
-    /// Nothing could present the quit warning, so the quit it asked about is not pending.
-    fn prompt_unavailable(&self) {
+    /// The quit warning closed without quitting, so the quit it asked about is not pending.
+    fn prompt_closed(&self) {
         let mut state = self.state.borrow_mut();
         if *state == ApplicationQuitCoordinatorState::Prompting {
             *state = ApplicationQuitCoordinatorState::Idle;
@@ -892,29 +810,18 @@ impl ApplicationQuitCoordinator {
             *self.state.borrow_mut() = ApplicationQuitCoordinatorState::Idle;
             return;
         };
-        // Without a status area, quitting leaves nothing the warning could name.
-        let status_area = crate::status_menu::available(cx).then_some(self.status_area);
         let restart = LocalRestart::current(cx);
-        let prompt = quit_prompt(status_area, snapshot.sessions.as_ref(), restart.as_ref());
+        let prompt = quit_prompt(snapshot.sessions.as_ref(), restart.as_ref());
         let presented = present_quit_prompt(adapter, prompt, cx);
         let coordinator = Rc::clone(self);
         cx.spawn(async move |cx| {
-            let Some((answer, place)) = presented.await else {
-                cx.update(|_| coordinator.prompt_unavailable());
+            if presented.await != Some(QuitAnswer::Quit) {
+                coordinator.prompt_closed();
                 return;
-            };
-            let confirmed = answer == Some(QuitAnswer::Quit);
+            }
             cx.update(|cx| {
-                if *coordinator.state.borrow() != ApplicationQuitCoordinatorState::Prompting {
-                    close_quit_prompt_host(place, cx);
-                    return;
-                }
-                if confirmed {
-                    close_quit_prompt_host(place, cx);
+                if *coordinator.state.borrow() == ApplicationQuitCoordinatorState::Prompting {
                     coordinator.wait_for_settings(Some(snapshot), cx);
-                } else {
-                    *coordinator.state.borrow_mut() = ApplicationQuitCoordinatorState::Idle;
-                    cancel_quit_prompt(place, cx);
                 }
             });
         })
@@ -922,154 +829,24 @@ impl ApplicationQuitCoordinator {
     }
 }
 
-/// Temporary warning windows never trigger another last-window quit when they close.
-#[derive(Default)]
-struct QuitPromptHosts(Vec<gpui::WindowId>);
-impl gpui::Global for QuitPromptHosts {}
-
-/// Presents a quit warning without creating a Workspace or Terminal Session, for a windowless
-/// client on a host that shows the warning only in a window.
-struct QuitPromptHost;
-
-impl gpui::Render for QuitPromptHost {
-    fn render(&mut self, _: &mut Window, cx: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
-        use gpui::Styled as _;
-        spaceterm_ui::ModalLayer::new(
-            gpui::div()
-                .size_full()
-                .bg(crate::ui::appearance::gpui_color(
-                    crate::ui::appearance::chrome(cx)
-                        .colors
-                        .title_bar_background,
-                )),
-        )
-    }
-}
-
-const QUIT_PROMPT_HOST_WIDTH: f32 = 480.0;
-const QUIT_PROMPT_HOST_HEIGHT: f32 = 280.0;
-
-/// Opens a temporary window for a quit warning, then runs `opened` with it once it exists.
-fn open_quit_prompt_host(
-    cx: &mut App,
-    opened: impl FnOnce(
-        Result<gpui::WindowHandle<QuitPromptHost>, crate::ui::window_opening::WindowNotOpened>,
-        &mut App,
-    ) + 'static,
-) {
-    let title = crate::application_identity::ApplicationIdentity::current().display_name();
-    let window_size = size(px(QUIT_PROMPT_HOST_WIDTH), px(QUIT_PROMPT_HOST_HEIGHT));
-    let options = WindowOptions {
-        app_id: window_application_id(),
-        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
-            None,
-            window_size,
-            cx,
-        ))),
-        // The content draws the title bar area, as in every other SpaceTerm window, so the
-        // window reads as one surface in either appearance.
-        titlebar: Some(TitlebarOptions {
-            title: Some(title.into()),
-            appears_transparent: true,
-            traffic_light_position: None,
-        }),
-        kind: gpui::WindowKind::Normal,
-        is_resizable: false,
-        is_minimizable: false,
-        ..WindowOptions::default()
-    };
-    crate::ui::window_opening::open_temporary(
-        cx,
-        options,
-        |window, cx| {
-            // Registered as the window is made, so no close of it can count as the last one.
-            cx.default_global::<QuitPromptHosts>()
-                .0
-                .push(window.window_handle().window_id());
-            cx.new(|_| QuitPromptHost)
-        },
-        |host, cx| {
-            if host.is_ok() {
-                cx.activate(true);
-            }
-            opened(host, cx);
-        },
-    );
-}
-
-/// Where a quit warning appears.
-#[derive(Clone, Copy)]
-enum QuitPromptPlace {
-    /// A sheet on one of the client's windows.
-    Window,
-    /// A temporary window opened for a windowless client.
-    Host(gpui::WindowHandle<QuitPromptHost>),
-    /// By itself, while the client has no window.
-    Alone,
-}
-
-/// A quit warning's answer, and where it appeared.
-type QuitPromptOutcome = Option<(Option<QuitAnswer>, QuitPromptPlace)>;
-
-/// Asks `prompt` as a sheet on the front window. A windowless client asks it by itself, or in a
-/// temporary window on a host that shows it only in a window. Resolves to None when nothing could
-/// present it.
+/// Asks `prompt` as a sheet on the front window, or by itself while the client has no window.
 fn present_quit_prompt(
     adapter: Rc<dyn ApplicationQuitAdapter>,
     prompt: QuitPrompt,
     cx: &mut App,
-) -> gpui::Task<QuitPromptOutcome> {
-    if let Some(window) = open_active_window(cx).or_else(|| cx.windows().into_iter().next()) {
-        return ask_quit_prompt(
-            adapter.as_ref(),
-            &prompt,
-            window,
-            QuitPromptPlace::Window,
-            cx,
-        );
-    }
-    if let Some(answer) = adapter.present_windowless_confirmation(&prompt, cx) {
-        return cx.spawn(async move |_| Some((answer.await, QuitPromptPlace::Alone)));
-    }
-    let (asked, asking) = async_channel::bounded(1);
-    open_quit_prompt_host(cx, move |host, cx| {
-        let outcome = match host {
-            Ok(host) => ask_quit_prompt(
-                adapter.as_ref(),
-                &prompt,
-                host.into(),
-                QuitPromptPlace::Host(host),
-                cx,
-            ),
-            Err(_) => gpui::Task::ready(None),
-        };
-        let _ = asked.try_send(outcome);
-    });
-    cx.spawn(async move |_| asking.recv().await.ok()?.await)
-}
-
-/// Asks `prompt` as a sheet on `window`, which appears at `place`.
-fn ask_quit_prompt(
-    adapter: &dyn ApplicationQuitAdapter,
-    prompt: &QuitPrompt,
-    window: gpui::AnyWindowHandle,
-    place: QuitPromptPlace,
-    cx: &mut App,
-) -> gpui::Task<QuitPromptOutcome> {
+) -> gpui::Task<Option<QuitAnswer>> {
+    let Some(window) = open_active_window(cx).or_else(|| cx.windows().into_iter().next()) else {
+        return adapter.present_windowless_confirmation(&prompt, cx);
+    };
     // The menu bar item can ask while another app is in front, and a window made key there
     // receives no keys until the client takes the keyboard.
     adapter.take_keyboard(cx);
-    let answer = window.update(cx, |_, window, cx| {
-        window.activate_window();
-        adapter.present_confirmation(prompt, window, cx)
-    });
-    match answer {
-        Ok(answer) => cx.spawn(async move |_| Some((answer.await, place))),
-        Err(_) => {
-            cancel_quit_prompt(place, cx);
-            gpui::Task::ready(None)
-        }
-    }
+    window
+        .update(cx, |_, window, cx| {
+            window.activate_window();
+            adapter.present_confirmation(&prompt, window, cx)
+        })
+        .unwrap_or_else(|_| gpui::Task::ready(None))
 }
 
 /// What launch reads and asks with before any SpaceTerm window opens.
@@ -1187,96 +964,10 @@ fn ask_launch_question(
 /// Owns a launch question SpaceTerm draws on one of its windows.
 struct LaunchQuestion;
 
-/// Draws a [`crate::ui::data_reset::LaunchPrompt`] in a window of its own, for a desktop whose
-/// toolkit offers no native application-modal dialog. The window follows the system appearance
-/// through the launch window's default Settings.
-#[cfg_attr(
-    target_os = "macos",
-    allow(dead_code, reason = "macOS asks with native alerts")
-)]
-pub(crate) struct WindowLaunchAlerts;
-
-impl crate::ui::data_reset::LaunchAlerts for WindowLaunchAlerts {
-    fn ask(
-        &self,
-        prompt: crate::ui::data_reset::LaunchPrompt,
-        cx: &mut App,
-    ) -> gpui::Task<crate::ui::data_reset::LaunchChoice> {
-        use crate::ui::data_reset::LaunchChoice;
-        let (answered, answers) = async_channel::bounded(1);
-        let task = cx.spawn(async move |_| answers.recv().await.unwrap_or(LaunchChoice::Quit));
-        open_quit_prompt_host(cx, move |window, cx| {
-            // A window that did not open drops the sender, which answers Quit.
-            let Ok(window) = window else {
-                return;
-            };
-            let alert = crate::ui::data_reset::drawn_alert(&prompt);
-            let unanswered = answered.clone();
-            let presented = window.update(cx, |_, window_ref, cx| {
-                alert.present(window_ref, cx, move |outcome, cx| {
-                    let choice = match outcome {
-                        spaceterm_ui::AlertOutcome::Activated { action_id, .. } => action_id,
-                        _ => LaunchChoice::Quit,
-                    };
-                    close_quit_prompt_host(QuitPromptPlace::Host(window), cx);
-                    let _ = answered.try_send(choice);
-                })
-            });
-            if !matches!(presented, Ok(Ok(_))) {
-                let _ = unanswered.try_send(LaunchChoice::Quit);
-            }
-        });
-        task
-    }
-}
-
-fn close_quit_prompt_host(place: QuitPromptPlace, cx: &mut App) {
-    if let QuitPromptPlace::Host(host) = place {
-        let _ = host.update(cx, |_, window, _| window.remove_window());
-    }
-}
-
-/// Cancel must leave the client reachable if the status item disappeared. Reopen its normal
-/// presentation before removing the warning host so no intermediate last-window close can quit.
-fn cancel_quit_prompt(place: QuitPromptPlace, cx: &mut App) {
-    let prompt = match place {
-        QuitPromptPlace::Host(host) => Some(gpui::AnyWindowHandle::from(host)),
-        QuitPromptPlace::Window | QuitPromptPlace::Alone => None,
-    };
-    let otherwise_windowless = move |cx: &App| {
-        cx.windows()
-            .into_iter()
-            .all(|window| Some(window) == prompt)
-    };
-    if !crate::status_menu::available(cx) && otherwise_windowless(cx) {
-        // Restoring also returns the client to the Dock, which keeps it reachable even when
-        // no window opens. As with Open in the status item, activating also brings back a
-        // client its warning hid.
-        activate_default_window(cx, None, move |cx| {
-            // If normal presentation is temporarily unavailable, retain the visible host rather
-            // than leave a client that has neither a window nor a status item.
-            if otherwise_windowless(cx) {
-                if let QuitPromptPlace::Host(host) = place {
-                    // The retained host is now the client's reachable window. Its next native
-                    // close must follow normal last-window policy instead of being suppressed.
-                    cx.default_global::<QuitPromptHosts>()
-                        .0
-                        .retain(|id| *id != host.window_id());
-                }
-                return;
-            }
-            close_quit_prompt_host(place, cx);
-        });
-        cx.activate(true);
-        return;
-    }
-    close_quit_prompt_host(place, cx);
-}
-
 /// This Mac's SpaceTerm Core restarting while the person quits, which the quit warning names.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct LocalRestart {
-    /// "This Mac" or "This Computer".
+    /// The Machine's name, "This Mac".
     machine: gpui::SharedString,
     /// The version it updates to, or None for a restart that changes no version.
     to: Option<String>,
@@ -1300,11 +991,9 @@ impl LocalRestart {
     }
 }
 
-/// `status_area` names where the client shows its status item, or None when the session shows
-/// none. `restart` names This Mac's Core restart, whose Terminal Sessions already ended, so the
+/// `restart` names This Mac's Core restart, whose Terminal Sessions already ended, so the
 /// warning claims none keep running.
 fn quit_prompt(
-    status_area: Option<StatusAreaName>,
     sessions: Option<&spaceterm_core::hierarchy::CloseInventory>,
     restart: Option<&LocalRestart>,
 ) -> QuitPrompt {
@@ -1326,28 +1015,18 @@ fn quit_prompt(
             restart.machine
         ),
     });
-    let detail = match (sessions, count, status_area.map(StatusAreaName::phrase)) {
-        (None, _, place) if restarting.is_some() => {
-            let restarting = restarting.unwrap_or_default();
-            match place {
-                Some(place) => format!("{name} leaves the {place}. {restarting}"),
-                None => restarting,
-            }
-        }
-        (None, _, Some(place)) => format!(
-            "{name} leaves the {place}. Your Terminal Sessions keep running, so everything is where you left it."
+    let detail = match (sessions, count) {
+        (None, _) => match restarting {
+            Some(restarting) => format!("{name} leaves the menu bar. {restarting}"),
+            None => format!(
+                "{name} leaves the menu bar. Your Terminal Sessions keep running, so everything is where you left it."
+            ),
+        },
+        (Some(_), 0) => format!(
+            "{name} leaves the menu bar and stops its development SpaceTerm Core. No Terminal Sessions are running."
         ),
-        (None, _, None) => {
-            "Your Terminal Sessions keep running, so everything is where you left it.".to_owned()
-        }
-        (Some(_), 0, Some(place)) => format!(
-            "{name} leaves the {place} and stops its development SpaceTerm Core. No Terminal Sessions are running."
-        ),
-        (Some(_), 0, None) => {
-            "Quitting stops this development build's SpaceTerm Core. No Terminal Sessions are running.".to_owned()
-        }
-        (Some(_), 1, _) => "This development build runs its own SpaceTerm Core. Quitting ends its 1 Terminal Session and stops its running commands.".to_owned(),
-        (Some(_), count, _) => format!(
+        (Some(_), 1) => "This development build runs its own SpaceTerm Core. Quitting ends its 1 Terminal Session and stops its running commands.".to_owned(),
+        (Some(_), count) => format!(
             "This development build runs its own SpaceTerm Core. Quitting ends its {count} Terminal Sessions and stops their running commands."
         ),
     };
@@ -1419,7 +1098,7 @@ fn open_launching(
         .as_ref()
         .and_then(|view| view.placement.as_ref())
         .map(|placement| placement.apply(&mut options, cx));
-    let services = host.services.clone();
+    let services = Rc::clone(&host.services);
     let build = move |window: &mut Window, cx: &mut App| {
         if let Some(placement) = placement {
             placement.finish(window);
@@ -1458,16 +1137,14 @@ fn open_launching(
                 .update(cx, |manager, cx| manager.should_close_window(window, cx))
                 .unwrap_or(true)
         });
-        if let Some(services) = &services
-            && let Err(error) = services.install(
-                window,
-                Rc::new(WorkspaceServicesEndpoint {
-                    app: cx.to_async(),
-                    window: window.window_handle(),
-                    owner: workspace_manager.downgrade(),
-                }),
-            )
-        {
+        if let Err(error) = services.install(
+            window,
+            Rc::new(WorkspaceServicesEndpoint {
+                app: cx.to_async(),
+                window: window.window_handle(),
+                owner: workspace_manager.downgrade(),
+            }),
+        ) {
             eprintln!("failed to install the Services responder: {error}");
         }
         workspace_manager
@@ -1489,30 +1166,20 @@ fn workspace_window_options(host: &HostComposition, cx: &App) -> WindowOptions {
         .window_frame
         .workspace_traffic_light_position(workspace_titlebar_height);
     let bounds = Bounds::centered(None, size(px(900.0), px(580.0)), cx);
-    host.window_chrome.options(
-        crate::platform::window_chrome::WindowRole::Workspace,
-        WindowOptions {
-            app_id: window_application_id(),
-            window_background: crate::ui::appearance_runtime::window_background(cx),
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            window_min_size: Some(size(px(480.0), px(260.0))),
-            titlebar: host
-                .window_chrome
-                .titlebar
-                .as_ref()
-                .map(|titlebar| TitlebarOptions {
-                    title: titlebar.title.clone(),
-                    appears_transparent: titlebar.appears_transparent,
-                    traffic_light_position: workspace_traffic_light_position
-                        .or(titlebar.traffic_light_position),
-                }),
-            // The Workspace chrome moves the window through its own drag regions. AppKit must not
-            // also move it from the titlebar strip, where a Tab press starts a Tab drag.
-            app_owns_titlebar_drag: true,
-            ..WindowOptions::default()
-        },
-        cx,
-    )
+    WindowOptions {
+        window_background: crate::ui::appearance_runtime::window_background(cx),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(480.0), px(260.0))),
+        titlebar: Some(TitlebarOptions {
+            title: None,
+            appears_transparent: true,
+            traffic_light_position: workspace_traffic_light_position,
+        }),
+        // The Workspace chrome moves the window through its own drag regions. AppKit must not
+        // also move it from the titlebar strip, where a Tab press starts a Tab drag.
+        app_owns_titlebar_drag: true,
+        ..WindowOptions::default()
+    }
 }
 /// The host's active window while it is still open. A host can keep naming a window the client
 /// already closed, such as the window that asked the previous quit question.
@@ -1558,16 +1225,16 @@ fn close_all_windows(cx: &mut App) {
             let _ = window.update(cx, |_, window, _| window.remove_window());
         }
     }
-    // With nothing to close, the client is menu-only once no regular window is opening.
+    // With nothing to close, the client is menu-only once no window is opening.
     if cx.windows().is_empty() {
         settle_dismissal(cx);
     }
 }
 
-/// Makes a client that Close All Windows left windowless menu-only. A regular window still
-/// opening decides first: one that opens keeps the client windowed and ends the dismissal.
+/// Makes a client that Close All Windows left windowless menu-only. A window still opening
+/// decides first: one that opens keeps the client windowed and ends the dismissal.
 fn settle_dismissal(cx: &mut App) {
-    if crate::ui::window_opening::after_regular_windows_open(cx, settle_dismissal) {
+    if crate::ui::window_opening::after_windows_open(cx, settle_dismissal) {
         return;
     }
     if !cx.windows().is_empty() {
@@ -1610,24 +1277,13 @@ struct DefaultWorkspaceWindowHost(Rc<HostComposition>);
 impl gpui::Global for DefaultWorkspaceWindowHost {}
 
 /// Reopening belongs to application lifecycle, including when only Settings remains open. Brings
-/// the front Workspace Window forward with the activation `token`, opening the default one when
-/// none is open, then runs `then` once that is done or the window failed to open.
-pub(crate) fn activate_default_window(
-    cx: &mut App,
-    token: Option<&str>,
-    then: impl FnOnce(&mut App) + 'static,
-) {
+/// the front Workspace Window forward, opening the default one when none is open, then runs `then`
+/// once that is done or the window failed to open.
+pub(crate) fn activate_default_window(cx: &mut App, then: impl FnOnce(&mut App) + 'static) {
     leave_menu_only(cx);
-    let token = token.map(str::to_owned);
     let activate = move |cx: &mut App| {
         if let Some(handle) = crate::ui::updates::front_workspace_window(cx) {
-            let _ = handle.update(cx, |_, window, _| {
-                if let Some(token) = &token {
-                    window.activate_window_with_token(token);
-                } else {
-                    window.activate_window();
-                }
-            });
+            let _ = handle.update(cx, |_, window, _| window.activate_window());
         }
         then(cx);
     };
@@ -1672,13 +1328,6 @@ fn new_scratch_workspace_without_window(cx: &mut App, host: &HostComposition) {
     });
 }
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a desktop Services Adapter calls back into the Workspace"
-    )
-)]
 #[derive(Clone)]
 struct WorkspaceServicesEndpoint {
     app: gpui::AsyncApp,
@@ -1743,16 +1392,6 @@ impl crate::terminal::native_services::services::ServiceEndpoint for WorkspaceSe
     }
 }
 
-/// The desktop application identifier every Operating-System Window carries, which Wayland
-/// and X11 desktop shells match against the installed desktop entry.
-pub(crate) fn window_application_id() -> Option<String> {
-    Some(
-        crate::application_identity::ApplicationIdentity::current()
-            .application_id()
-            .to_owned(),
-    )
-}
-
 /// Application-scoped capabilities shared by every Operating-System Window.
 #[derive(Clone)]
 pub(crate) struct ApplicationCapabilities {
@@ -1779,22 +1418,21 @@ pub(crate) struct ApplicationCapabilities {
     pub(crate) native_services: crate::terminal::native_services::NativeServiceAdapters,
     pub(crate) lifecycle: crate::ui::pane_lifecycle::PaneLifecycleDependencies,
     /// Reads and requests the microphone and camera grants programs in a Terminal Session inherit.
-    pub(crate) capture_access: Option<Rc<dyn crate::platform::capture_access::CaptureAccess>>,
+    pub(crate) capture_access: Rc<dyn crate::platform::capture_access::CaptureAccess>,
     /// The desktop's own notification authorization, which the Privacy section presents.
     pub(crate) notification_access:
-        Option<Rc<dyn crate::platform::notification_access::NotificationAccess>>,
+        Rc<dyn crate::platform::notification_access::NotificationAccess>,
     /// Reads and recovers the System Permissions programs in a Terminal Session inherit.
-    pub(crate) permission_access:
-        Option<Rc<dyn crate::platform::permission_access::PermissionAccess>>,
+    pub(crate) permission_access: Rc<dyn crate::platform::permission_access::PermissionAccess>,
     /// Docks the Setup Guide on System Settings' window during a Permission Setup.
-    pub(crate) setup_guide: Option<Arc<dyn crate::platform::setup_guide_host::SetupGuideHost>>,
+    pub(crate) setup_guide: Arc<dyn crate::platform::setup_guide_host::SetupGuideHost>,
     /// Reaches the Zed extension registry when the person browses it for Terminal Themes.
     pub(crate) theme_registry: Arc<dyn crate::theme_registry::RegistryTransport>,
     /// Runs git and the GitHub CLI for Repository Status.
     pub(crate) repository_status:
         Option<crate::ui::repository_status_store::RepositoryStatusAdapters>,
-    /// Keeps the Background Image copies where Workspace windows can present one.
-    pub(crate) background_images: Option<Arc<crate::background_image::BackgroundImageStore>>,
+    /// Keeps the Background Image copies.
+    pub(crate) background_images: Arc<crate::background_image::BackgroundImageStore>,
     /// Launches and presents the account-local SpaceTerm Server in the Workspace Window.
     pub(crate) local_core: crate::ui::LocalCoreAdapters,
     /// Supplies temporary SSH provisioning to Add Server.
@@ -1822,31 +1460,25 @@ pub(crate) struct HostCompositionParts {
     pub(crate) profile: crate::desktop_profile::DesktopProfile,
     pub(crate) home_directory: PathBuf,
     pub(crate) adapters: ApplicationCapabilities,
-    pub(crate) services:
-        Option<Rc<dyn crate::platform::services_registration::ServicesRegistration>>,
+    pub(crate) services: Rc<dyn crate::platform::services_registration::ServicesRegistration>,
     pub(crate) window_movement: Rc<dyn crate::platform::window_movement::WindowMovementFactory>,
     pub(crate) window_frame: crate::platform::window_frame::WindowFrameGeometry,
-    pub(crate) window_chrome: crate::platform::window_chrome::WindowChrome,
 }
-/// Installs the host's native status item once the application runs. Window movement serves any
-/// window the status item opens.
-pub(crate) type StatusMenuInstaller =
-    fn(&mut App, Rc<dyn crate::platform::window_movement::WindowMovementFactory>);
+/// Installs the host's native status item once the application runs.
+pub(crate) type StatusMenuInstaller = fn(&mut App);
 
 pub(crate) struct HostComposition {
-    modal_prompts: bool,
     profile: crate::desktop_profile::DesktopProfile,
     home_directory: PathBuf,
     adapters: ApplicationCapabilities,
-    services: Option<Rc<dyn crate::platform::services_registration::ServicesRegistration>>,
+    services: Rc<dyn crate::platform::services_registration::ServicesRegistration>,
     window_movement: Rc<dyn crate::platform::window_movement::WindowMovementFactory>,
     window_frame: crate::platform::window_frame::WindowFrameGeometry,
-    window_chrome: crate::platform::window_chrome::WindowChrome,
     appearance: Option<(
         Arc<dyn crate::settings::storage::SettingsStorage>,
         Rc<dyn crate::platform::appearance::AppearancePlatform>,
     )>,
-    /// Shows the native status item beside the client's windows, where the host has one.
+    /// Shows the native status item beside the client's windows. Tests compose none.
     status_menu: Option<StatusMenuInstaller>,
     /// The application's one Permission Setup, created once the application runs when the host
     /// composes permission access and a Setup Guide.
@@ -1856,10 +1488,6 @@ pub(crate) struct HostComposition {
 impl HostComposition {
     pub(crate) fn with_status_menu(mut self, install: StatusMenuInstaller) -> Self {
         self.status_menu = Some(install);
-        self
-    }
-    pub(crate) fn with_modal_prompts(mut self, enabled: bool) -> Self {
-        self.modal_prompts = enabled;
         self
     }
     pub(crate) fn with_appearance(
@@ -1877,25 +1505,13 @@ impl HostComposition {
         if !parts.home_directory.is_absolute() {
             return Err(DesktopProfileError::InvalidCombination);
         }
-        if parts
-            .window_chrome
-            .titlebar
-            .as_ref()
-            .is_some_and(|titlebar| {
-                titlebar.traffic_light_position.is_some() && !titlebar.appears_transparent
-            })
-        {
-            return Err(DesktopProfileError::InvalidCombination);
-        }
         Ok(Self {
-            modal_prompts: false,
             profile: parts.profile,
             home_directory: parts.home_directory,
             adapters: parts.adapters,
             services: parts.services,
             window_movement: parts.window_movement,
             window_frame: parts.window_frame,
-            window_chrome: parts.window_chrome,
             appearance: None,
             status_menu: None,
             permission_setup: std::cell::OnceCell::new(),
@@ -1949,9 +1565,6 @@ pub(crate) fn run(host: HostComposition) -> Result<(), RuntimeError> {
     // Platform callbacks may precede initial Workspace creation. Hold one transient delivery
     // until startup finishes, then use the same sheet as every explicit Add Server entry.
     let (invitations, pending_invitations) = async_channel::bounded(1);
-    if let Some(link) = crate::invitation_links::from_arguments(std::env::args_os().skip(1)) {
-        let _ = invitations.try_send(link);
-    }
     application.on_open_urls(move |urls| {
         if let Some(link) = urls
             .into_iter()
@@ -1993,7 +1606,7 @@ pub(crate) fn run(host: HostComposition) -> Result<(), RuntimeError> {
             }
             install_headless_window_actions(cx, Rc::clone(&host));
             if let Some(install) = host.status_menu {
-                install(cx, Rc::clone(&host.window_movement));
+                install(cx);
             }
             // Workspaces open at once. The update service checks in the background and installs
             // nothing until the person chooses Relaunch.
@@ -2047,14 +1660,7 @@ pub(crate) fn initialize_application(
 /// chrome, the keymap, fonts and controls in the default appearance. It reads no retained data,
 /// Settings included, and installs no application action.
 fn initialize_launch_window(cx: &mut App, host: &HostComposition) -> Result<(), RuntimeError> {
-    // A launch question's own window may close before any other opens. Only Quit ends SpaceTerm.
-    cx.set_quit_mode(gpui::QuitMode::Explicit);
-    if host.modal_prompts {
-        crate::ui::application_prompt::install(cx);
-    }
     cx.set_global(host.window_frame);
-    cx.set_global(host.window_chrome.clone());
-    host.window_chrome.install_controls(cx);
     // Native menu construction reads the keymap; install both before Settings I/O and fonts.
     let keymap = host.profile.install(cx);
     crate::keybindings::runtime::install(keymap, cx);
@@ -2126,13 +1732,8 @@ fn install_launch_menu(cx: &mut App, application_menu: &Rc<dyn ApplicationMenuAd
     cx.set_global(LaunchMenu);
     let about = Rc::clone(application_menu);
     cx.on_action(move |_: &ShowAboutApplication, cx| {
-        if !cx.has_global::<LaunchMenu>() {
-            return;
-        }
-        if let Err(error) = about.perform(ApplicationMenuCommand::ShowAbout, cx)
-            && error != ApplicationMenuError::Unavailable
-        {
-            eprintln!("failed to perform an application menu command: {error}");
+        if cx.has_global::<LaunchMenu>() {
+            perform_application_menu_command(about.as_ref(), ApplicationMenuCommand::ShowAbout, cx);
         }
     });
     cx.on_action(|_: &DismissApplication, cx| {
@@ -2181,14 +1782,11 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
     cx.set_global(SelectedFileAccess(Arc::clone(
         &host.adapters.selected_files,
     )));
-    if let Some(services) = &host.services
-        && let Err(error) = services.register()
-    {
+    if let Err(error) = host.services.register() {
         eprintln!("failed to register Services: {error}");
     }
     #[cfg(feature = "developer-tools")]
     crate::ui::developer_workbench::configure_window_chrome(Rc::clone(&host.window_movement), cx);
-    crate::ui::about_window::configure_window_chrome(Rc::clone(&host.window_movement), cx);
     crate::ui::settings_window::configure_core_context(
         Arc::clone(&host.adapters.core_context_paths),
         cx,
@@ -2196,23 +1794,19 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
     if let Some(tool) = &host.adapters.command_line_tool {
         crate::ui::settings_window::configure_command_line_tool(Arc::clone(tool), cx);
     }
-    if let (Some(access), Some(guide)) =
-        (&host.adapters.permission_access, &host.adapters.setup_guide)
-    {
-        let setup = crate::ui::permission_setup::PermissionSetup::create(
-            Rc::clone(access),
-            Arc::clone(guide),
-            cx,
-        );
-        let _ = host.permission_setup.set(setup);
-    }
+    let permission_setup = crate::ui::permission_setup::PermissionSetup::create(
+        Rc::clone(&host.adapters.permission_access),
+        Arc::clone(&host.adapters.setup_guide),
+        cx,
+    );
+    let _ = host.permission_setup.set(permission_setup.clone());
     crate::ui::settings_window::configure_window_chrome(
         Rc::clone(&host.window_movement),
         crate::ui::settings_window::PermissionCapabilities {
-            capture: host.adapters.capture_access.clone(),
-            system_permissions: host.adapters.permission_access.clone(),
-            notifications: host.adapters.notification_access.clone(),
-            permission_setup: host.permission_setup.get().cloned(),
+            capture: Rc::clone(&host.adapters.capture_access),
+            system_permissions: Rc::clone(&host.adapters.permission_access),
+            notifications: Rc::clone(&host.adapters.notification_access),
+            permission_setup,
         },
         crate::theme_registry::ZedThemeRegistry::new(Arc::clone(&host.adapters.theme_registry)),
         cx,
@@ -2253,9 +1847,11 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
         if let Some(adapters) = &host.adapters.repository_status {
             crate::ui::repository_status_store::install(&settings, adapters.clone(), cx);
         }
-        if let Some(store) = &host.adapters.background_images {
-            crate::ui::background_image_runtime::install(settings.clone(), Arc::clone(store), cx);
-        }
+        crate::ui::background_image_runtime::install(
+            settings.clone(),
+            Arc::clone(&host.adapters.background_images),
+            cx,
+        );
     }
     Ok(())
 }
@@ -2352,44 +1948,21 @@ mod tests {
     #[test]
     fn installed_quit_warning_says_terminal_sessions_keep_running() {
         let name = crate::application_identity::ApplicationIdentity::current().display_name();
-        for (status_area, place) in [
-            (StatusAreaName::MenuBar, "menu bar"),
-            (StatusAreaName::StatusArea, "status area"),
-        ] {
-            let prompt = quit_prompt(Some(status_area), None, None);
-            assert_eq!(prompt.title, format!("Quit {name}?"));
-            assert_eq!(
-                prompt.detail,
-                format!(
-                    "{name} leaves the {place}. Your Terminal Sessions keep running, so everything is where you left it."
-                )
-            );
-            assert_eq!(prompt.buttons, QuitButtons::Quit);
-        }
-    }
-
-    #[test]
-    fn quit_warning_without_a_status_area_names_no_place_to_leave() {
-        let prompt = quit_prompt(None, None, None);
+        let prompt = quit_prompt(None, None);
+        assert_eq!(prompt.title, format!("Quit {name}?"));
         assert_eq!(
             prompt.detail,
-            "Your Terminal Sessions keep running, so everything is where you left it."
+            format!(
+                "{name} leaves the menu bar. Your Terminal Sessions keep running, so everything is where you left it."
+            )
         );
-        let idle = quit_prompt(None, Some(&quit_sessions(1, &[None])), None);
-        assert_eq!(
-            idle.detail,
-            "Quitting stops this development build's SpaceTerm Core. No Terminal Sessions are running."
-        );
+        assert_eq!(prompt.buttons, QuitButtons::Quit);
     }
 
     #[test]
     fn development_quit_warning_counts_the_terminal_sessions_it_ends() {
         let name = crate::application_identity::ApplicationIdentity::current().display_name();
-        let idle = quit_prompt(
-            Some(StatusAreaName::MenuBar),
-            Some(&quit_sessions(1, &[None])),
-            None,
-        );
+        let idle = quit_prompt(Some(&quit_sessions(1, &[None])), None);
         assert_eq!(
             idle.detail,
             format!(
@@ -2401,22 +1974,7 @@ mod tests {
             QuitButtons::Quit,
             "quitting ends no Terminal Session"
         );
-        let status_area_idle = quit_prompt(
-            Some(StatusAreaName::StatusArea),
-            Some(&quit_sessions(1, &[None])),
-            None,
-        );
-        assert_eq!(
-            status_area_idle.detail,
-            format!(
-                "{name} leaves the status area and stops its development SpaceTerm Core. No Terminal Sessions are running."
-            )
-        );
-        let one = quit_prompt(
-            Some(StatusAreaName::MenuBar),
-            Some(&quit_sessions(1, &[Some(1)])),
-            None,
-        );
+        let one = quit_prompt(Some(&quit_sessions(1, &[Some(1)])), None);
         assert_eq!(
             one.detail,
             "This development build runs its own SpaceTerm Core. Quitting ends its 1 Terminal Session and stops its running commands."
@@ -2424,44 +1982,13 @@ mod tests {
         assert_eq!(one.buttons, QuitButtons::DestructiveQuit);
     }
 
-    /// A client whose status item is showing and that has no window open.
-    fn windowless_client(
-        cx: &mut TestAppContext,
-    ) -> Rc<crate::platform::application_quit::testing::RecordingApplicationQuitAdapter> {
-        let quit = Rc::new(
-            crate::platform::application_quit::testing::RecordingApplicationQuitAdapter::default(),
-        );
-        cx.update(crate::ui::init).unwrap();
-        cx.update(|cx| {
-            init(cx, application_menu(), quit.clone()).unwrap();
-            crate::status_menu::set_available(cx, true);
-        });
-        quit
-    }
-
     #[gpui::test]
-    fn windowless_dismissal_is_silent_and_actual_exit_always_asks(cx: &mut TestAppContext) {
-        let quit = windowless_client(cx);
+    fn windowless_dismissal_is_silent(cx: &mut TestAppContext) {
+        let (quit, _) = windowless_client(cx);
         quit.simulate_native_request(ApplicationQuitRequest::Dismissal);
         cx.run_until_parked();
-        assert!(!cx.has_pending_prompt());
+        assert!(quit.windowless_prompts().is_empty());
         assert!(cx.update(|cx| cx.windows().is_empty()));
-        for answer in ["Cancel", "Quit"] {
-            quit.simulate_native_request(ApplicationQuitRequest::Exit);
-            cx.run_until_parked();
-            let (title, _) = cx
-                .pending_prompt()
-                .expect("even an idle client confirms exit");
-            let name = crate::application_identity::ApplicationIdentity::current().display_name();
-            assert_eq!(title, format!("Quit {name}?"));
-            let windows = cx.update(|cx| cx.windows());
-            assert_eq!(windows.len(), 1);
-            assert!(windows[0].downcast::<WorkspaceManager>().is_none());
-            cx.simulate_prompt_answer(answer);
-            cx.run_until_parked();
-            assert!(cx.update(|cx| cx.windows().is_empty()));
-        }
-        assert_eq!(quit.confirmations(), 1);
     }
 
     /// A termination signal, such as the one `brew uninstall` sends, is the person or the system
@@ -2469,7 +1996,7 @@ mod tests {
     /// closes without acting.
     #[gpui::test]
     fn a_termination_signal_quits_once_without_a_warning(cx: &mut TestAppContext) {
-        let (quit, _) = windowless_client_asking_alone(cx);
+        let (quit, _) = windowless_client(cx);
         assert_eq!(
             quit.simulate_native_request(ApplicationQuitRequest::Terminate),
             ApplicationQuitDecision::Cancel,
@@ -2484,7 +2011,7 @@ mod tests {
 
     #[gpui::test]
     fn a_termination_signal_closes_an_open_quit_warning(cx: &mut TestAppContext) {
-        let (quit, _) = windowless_client_asking_alone(cx);
+        let (quit, _) = windowless_client(cx);
         quit.simulate_native_request(ApplicationQuitRequest::Exit);
         cx.run_until_parked();
         assert_eq!(quit.windowless_prompts().len(), 1);
@@ -2500,18 +2027,15 @@ mod tests {
         );
     }
 
-    /// A windowless client whose status item is showing, on a host that asks the warning by
-    /// itself. The returned list records each change to its Dock presence.
-    fn windowless_client_asking_alone(
+    /// A windowless client whose status item is showing. The returned list records each change to its Dock presence.
+    fn windowless_client(
         cx: &mut TestAppContext,
     ) -> (
         Rc<crate::platform::application_quit::testing::RecordingApplicationQuitAdapter>,
         Rc<RefCell<Vec<bool>>>,
     ) {
         let quit = Rc::new(
-            crate::platform::application_quit::testing::RecordingApplicationQuitAdapter::presenting_windowless(
-                crate::platform::application_quit::LastWindowPolicy::KeepRunning,
-            ),
+            crate::platform::application_quit::testing::RecordingApplicationQuitAdapter::default(),
         );
         let dock = Rc::new(RefCell::new(Vec::new()));
         cx.update(crate::ui::init).unwrap();
@@ -2522,14 +2046,14 @@ mod tests {
                 cx,
                 Rc::new(move |visible| recorded.borrow_mut().push(visible)),
             );
-            crate::status_menu::set_available(cx, true);
+            crate::status_menu::set_available(cx);
         });
         (quit, dock)
     }
 
     #[gpui::test]
     fn windowless_exit_asks_by_itself_and_stays_in_the_menu_bar(cx: &mut TestAppContext) {
-        let (quit, dock) = windowless_client_asking_alone(cx);
+        let (quit, dock) = windowless_client(cx);
         let name = crate::application_identity::ApplicationIdentity::current().display_name();
         // A modal loop that ends without a button answers nothing, as Cancel does.
         for answer in [Some(QuitAnswer::Cancel), None, Some(QuitAnswer::Quit)] {
@@ -2608,7 +2132,7 @@ mod tests {
         // The update check the Machine store starts finds nothing.
         updates.emit(crate::updates::UpdateEvent::UpToDate);
         updates.emit(crate::updates::UpdateEvent::Finished);
-        let (quit, _) = windowless_client_asking_alone(cx);
+        let (quit, _) = windowless_client(cx);
         machines.emit(MachineUpdatesEvent::Machines(vec![this_mac(
             "0.8.0",
             Some("0.9.0"),
@@ -2640,7 +2164,7 @@ mod tests {
 
     #[gpui::test]
     fn exit_with_a_window_open_asks_on_that_window(cx: &mut TestAppContext) {
-        let (quit, dock) = windowless_client_asking_alone(cx);
+        let (quit, dock) = windowless_client(cx);
         cx.add_window(|_, _| gpui::EmptyView);
         for answer in ["Cancel", "Quit"] {
             quit.simulate_native_request(ApplicationQuitRequest::Exit);
@@ -2668,7 +2192,7 @@ mod tests {
     fn windowless_development_quit_reports_an_unavailable_reading_by_itself(
         cx: &mut TestAppContext,
     ) {
-        let (quit, dock) = windowless_client_asking_alone(cx);
+        let (quit, dock) = windowless_client(cx);
         let coordinator =
             development_coordinator(&quit, vec![Err(spaceterm_core::CoreError::NotRunning)]);
         cx.update(|cx| coordinator.request(ApplicationQuitRequest::Exit, cx));
@@ -2691,7 +2215,7 @@ mod tests {
 
     #[gpui::test]
     fn development_notice_on_a_window_takes_the_keyboard_first(cx: &mut TestAppContext) {
-        let (quit, _) = windowless_client_asking_alone(cx);
+        let (quit, _) = windowless_client(cx);
         cx.add_window(|_, _| gpui::EmptyView);
         let coordinator =
             development_coordinator(&quit, vec![Err(spaceterm_core::CoreError::NotRunning)]);
@@ -2728,7 +2252,7 @@ mod tests {
         Rc<ApplicationQuitCoordinator>,
         Rc<crate::platform::application_quit::testing::RecordingApplicationQuitAdapter>,
     ) {
-        let quit = windowless_client(cx);
+        let (quit, _) = windowless_client(cx);
         (development_coordinator(&quit, readings), quit)
     }
 
@@ -2740,7 +2264,6 @@ mod tests {
         Rc::new(ApplicationQuitCoordinator {
             adapter: Rc::downgrade(&adapter),
             state: RefCell::new(ApplicationQuitCoordinatorState::Idle),
-            status_area: StatusAreaName::MenuBar,
             relaunch: RefCell::default(),
             sessions: Some(Arc::new(ScriptedQuitSessions(std::sync::Mutex::new(
                 readings.into(),
@@ -2775,14 +2298,11 @@ mod tests {
         assert!(cx.update(|cx| workspace_windows(cx).is_empty()));
         cx.update(|cx| coordinator.request(ApplicationQuitRequest::Exit, cx));
         cx.run_until_parked();
-        let (_, detail) = cx
-            .pending_prompt()
-            .expect("server-owned work confirms without windows");
         assert_eq!(
-            detail,
+            quit.windowless_prompts()[0].detail,
             "This development build runs its own SpaceTerm Core. Quitting ends its 3 Terminal Sessions and stops their running commands."
         );
-        cx.simulate_prompt_answer("Quit");
+        quit.answer_windowless(Some(QuitAnswer::Quit));
         cx.run_until_parked();
         assert_eq!(quit.confirmations(), 1);
         assert!(cx.update(|cx| workspace_windows(cx).is_empty()));
@@ -2797,14 +2317,14 @@ mod tests {
             );
             cx.update(|cx| coordinator.request(ApplicationQuitRequest::Exit, cx));
             cx.run_until_parked();
-            cx.simulate_prompt_answer("Quit");
+            quit.answer_windowless(Some(QuitAnswer::Quit));
             cx.run_until_parked();
             assert!(
-                cx.has_pending_prompt(),
+                !quit.windowless_prompts().is_empty(),
                 "a replacement or restarted server needs fresh approval"
             );
             assert_eq!(quit.confirmations(), 0);
-            cx.simulate_prompt_answer("Cancel");
+            quit.answer_windowless(Some(QuitAnswer::Cancel));
             cx.run_until_parked();
         }
     }
@@ -2823,15 +2343,15 @@ mod tests {
             cx.update(|cx| coordinator.request(ApplicationQuitRequest::Exit, cx));
             cx.run_until_parked();
             if initial_succeeds {
-                cx.simulate_prompt_answer("Quit");
+                quit.answer_windowless(Some(QuitAnswer::Quit));
                 cx.run_until_parked();
             }
             assert_eq!(
-                cx.pending_prompt().unwrap().0,
+                quit.windowless_prompts()[0].title,
                 "Couldn\u{2019}t check Terminal Sessions"
             );
             assert_eq!(quit.confirmations(), 0);
-            cx.simulate_prompt_answer("Cancel");
+            quit.answer_windowless(Some(QuitAnswer::Cancel));
             cx.run_until_parked();
             assert_eq!(
                 *coordinator.state.borrow(),
@@ -2842,176 +2362,20 @@ mod tests {
 
     #[gpui::test]
     fn system_session_end_never_prompts_even_during_another_quit(cx: &mut TestAppContext) {
-        let quit = windowless_client(cx);
+        let (quit, _) = windowless_client(cx);
         quit.simulate_native_request(ApplicationQuitRequest::Exit);
         cx.run_until_parked();
         assert_eq!(
             quit.simulate_native_request(ApplicationQuitRequest::SessionEnd),
             ApplicationQuitDecision::Proceed
         );
-        cx.simulate_prompt_answer("Quit");
+        quit.answer_windowless(Some(QuitAnswer::Quit));
         cx.run_until_parked();
         assert_eq!(quit.confirmations(), 0);
     }
 
-    #[gpui::test]
-    fn last_window_policy_waits_for_all_windows_and_requests_quit_once(cx: &mut TestAppContext) {
-        struct Quit(std::cell::Cell<usize>);
-        impl ApplicationQuitAdapter for Quit {
-            fn last_window_policy(&self) -> crate::platform::application_quit::LastWindowPolicy {
-                crate::platform::application_quit::LastWindowPolicy::Quit
-            }
-            fn install(
-                &self,
-                _: ApplicationQuitHandler,
-            ) -> Result<(), crate::platform::application_quit::ApplicationQuitError> {
-                Ok(())
-            }
-            fn request_quit(&self, _: &mut App) {
-                self.0.set(self.0.get() + 1);
-            }
-            fn confirm_quit(&self, _: &mut App) {}
-        }
-        let quit = Rc::new(Quit(std::cell::Cell::new(0)));
-        cx.update(crate::ui::init).unwrap();
-        cx.update(|cx| init(cx, application_menu(), quit.clone()).unwrap());
-        let first = cx.add_window(|_, _| gpui::EmptyView);
-        let second = cx.add_window(|_, _| gpui::EmptyView);
-        cx.update(|cx| {
-            first
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap();
-        });
-        cx.run_until_parked();
-        assert_eq!(quit.0.get(), 0);
-        cx.update(|cx| {
-            second
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap();
-        });
-        cx.run_until_parked();
-        assert_eq!(quit.0.get(), 1);
-    }
-
-    #[gpui::test]
-    fn quit_cancel_keeps_a_window_reachable_when_restoration_is_unavailable(
-        cx: &mut TestAppContext,
-    ) {
-        let quit = Rc::new(crate::platform::application_quit::testing::RecordingApplicationQuitAdapter::with_last_window_policy(
-            crate::platform::application_quit::LastWindowPolicy::Quit,
-        ));
-        cx.update(crate::ui::init).unwrap();
-        cx.update(|cx| init(cx, application_menu(), quit.clone()).unwrap());
-        quit.simulate_native_request(ApplicationQuitRequest::Exit);
-        cx.run_until_parked();
-        assert!(cx.has_pending_prompt());
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert!(!cx.has_pending_prompt());
-        let window = cx.update(|cx| {
-            assert_eq!(
-                cx.windows().len(),
-                1,
-                "an unavailable normal window cannot leave the client unreachable"
-            );
-            cx.windows()[0]
-        });
-        cx.update(|cx| {
-            window
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap()
-        });
-        cx.run_until_parked();
-        assert!(
-            cx.has_pending_prompt(),
-            "closing the retained window still follows quit policy"
-        );
-        assert_eq!(quit.confirmations(), 0);
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
-    }
-
-    /// Counts quit requests under one last-window policy.
-    struct CountingQuit {
-        policy: crate::platform::application_quit::LastWindowPolicy,
-        requests: std::cell::Cell<usize>,
-    }
-
-    impl ApplicationQuitAdapter for CountingQuit {
-        fn last_window_policy(&self) -> crate::platform::application_quit::LastWindowPolicy {
-            self.policy
-        }
-        fn install(
-            &self,
-            _: ApplicationQuitHandler,
-        ) -> Result<(), crate::platform::application_quit::ApplicationQuitError> {
-            Ok(())
-        }
-        fn request_quit(&self, _: &mut App) {
-            self.requests.set(self.requests.get() + 1);
-        }
-        fn confirm_quit(&self, _: &mut App) {}
-    }
-
-    /// Starts a windowless client under `policy` that records its quit requests and every change
-    /// of its Dock presence. `status_area` says whether its status item is shown.
-    fn client_with_dock(
-        policy: crate::platform::application_quit::LastWindowPolicy,
-        status_area: bool,
-        cx: &mut TestAppContext,
-    ) -> (Rc<CountingQuit>, Rc<RefCell<Vec<bool>>>) {
-        let quit = Rc::new(CountingQuit {
-            policy,
-            requests: std::cell::Cell::new(0),
-        });
-        let dock = Rc::new(RefCell::new(Vec::new()));
-        cx.update(crate::ui::init).unwrap();
-        cx.update(|cx| {
-            init(cx, application_menu(), quit.clone()).unwrap();
-            let recorded = Rc::clone(&dock);
-            crate::status_menu::set_dock(
-                cx,
-                Rc::new(move |visible| recorded.borrow_mut().push(visible)),
-            );
-            crate::status_menu::set_available(cx, status_area);
-        });
-        (quit, dock)
-    }
-
-    fn close_all_windows_with(
-        policy: crate::platform::application_quit::LastWindowPolicy,
-        status_area: bool,
-        cx: &mut TestAppContext,
-    ) -> (Rc<CountingQuit>, Rc<RefCell<Vec<bool>>>) {
-        let (quit, dock) = client_with_dock(policy, status_area, cx);
-        cx.add_window(|_, _| gpui::EmptyView);
-        cx.add_window(|_, _| gpui::EmptyView);
-        cx.update(|cx| cx.dispatch_action(&CloseAllWindows));
-        cx.run_until_parked();
-        assert!(cx.update(|cx| cx.windows().is_empty()));
-        (quit, dock)
-    }
-
-    /// Starts a client that only its windows can reach, with one window open, and returns its
-    /// quit requests and that window.
-    fn client_without_status_item(
-        cx: &mut TestAppContext,
-    ) -> (Rc<CountingQuit>, gpui::WindowHandle<gpui::EmptyView>) {
-        let quit = Rc::new(CountingQuit {
-            policy: crate::platform::application_quit::LastWindowPolicy::Quit,
-            requests: std::cell::Cell::new(0),
-        });
-        cx.update(crate::ui::init).unwrap();
-        cx.update(|cx| {
-            init(cx, application_menu(), quit.clone()).unwrap();
-            crate::status_menu::set_available(cx, false);
-        });
-        (quit, cx.add_window(|_, _| gpui::EmptyView))
-    }
-
-    /// Opens a regular window, then runs `opened` with it once it exists.
-    fn open_regular_window(
+    /// Opens a window, then runs `opened` with it once it exists.
+    fn open_window(
         cx: &mut App,
         opened: impl FnOnce(gpui::WindowHandle<gpui::EmptyView>, &mut App) + 'static,
     ) {
@@ -3024,82 +2388,12 @@ mod tests {
     }
 
     #[gpui::test]
-    fn closing_the_last_window_while_another_opens_keeps_the_client(cx: &mut TestAppContext) {
-        let (quit, window) = client_without_status_item(cx);
-        // Both inputs arrive before GPUI runs the open, as in one batch of native events.
-        cx.update(|cx| {
-            open_regular_window(cx, |_, _| {});
-            window
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap();
-        });
-        cx.run_until_parked();
-        assert_eq!(quit.requests.get(), 0);
-        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
-    }
-
-    #[gpui::test]
-    fn closing_the_last_window_quits_once_the_opening_window_leaves_none(cx: &mut TestAppContext) {
-        let (quit, window) = client_without_status_item(cx);
-        cx.update(|cx| {
-            open_regular_window(cx, |opened, cx| {
-                let _ = opened.update(cx, |_, window, _| window.remove_window());
-            });
-            window
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap();
-        });
-        cx.run_until_parked();
-        assert!(cx.update(|cx| cx.windows().is_empty()));
-        assert_eq!(quit.requests.get(), 1);
-    }
-
-    #[gpui::test]
-    fn losing_the_status_item_while_a_window_opens_keeps_the_client(cx: &mut TestAppContext) {
-        let (quit, _) = client_with_dock(
-            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
-            true,
-            cx,
-        );
-        // Both arrive before GPUI runs the open, as in one batch of native events.
-        cx.update(|cx| {
-            open_regular_window(cx, |_, _| {});
-            crate::status_menu::set_available(cx, false);
-        });
-        cx.run_until_parked();
-        assert_eq!(quit.requests.get(), 0);
-        assert_eq!(cx.update(|cx| cx.windows().len()), 1);
-    }
-
-    #[gpui::test]
-    fn losing_the_status_item_quits_once_the_opening_window_leaves_none(cx: &mut TestAppContext) {
-        let (quit, _) = client_with_dock(
-            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
-            true,
-            cx,
-        );
-        cx.update(|cx| {
-            open_regular_window(cx, |opened, cx| {
-                let _ = opened.update(cx, |_, window, _| window.remove_window());
-            });
-            crate::status_menu::set_available(cx, false);
-        });
-        cx.run_until_parked();
-        assert!(cx.update(|cx| cx.windows().is_empty()));
-        assert_eq!(quit.requests.get(), 1);
-    }
-
-    #[gpui::test]
     fn close_all_windows_while_a_window_opens_keeps_the_client_windowed(cx: &mut TestAppContext) {
-        let (quit, dock) = client_with_dock(
-            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
-            true,
-            cx,
-        );
+        let (quit, dock) = windowless_client(cx);
         let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             let opened = Rc::clone(&opened);
-            open_regular_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
+            open_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
             cx.dispatch_action(&CloseAllWindows);
         });
         cx.run_until_parked();
@@ -3118,18 +2412,14 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(*dock.borrow(), [] as [bool; 0]);
-        assert_eq!(quit.requests.get(), 0);
+        assert_eq!(quit.requests(), 0);
     }
 
     #[gpui::test]
     fn a_window_that_opens_after_close_all_windows_closed_the_last_one_keeps_the_client_windowed(
         cx: &mut TestAppContext,
     ) {
-        let (quit, dock) = client_with_dock(
-            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
-            true,
-            cx,
-        );
+        let (quit, dock) = windowless_client(cx);
         let window = cx.add_window(|_, _| gpui::EmptyView);
         // Close All Windows asked the window to close, and it closes later, as a Workspace Window
         // does once its warning is answered. Meanwhile another window starts opening.
@@ -3137,7 +2427,7 @@ mod tests {
         let opened = Rc::new(RefCell::new(None));
         cx.update(|cx| {
             let opened = Rc::clone(&opened);
-            open_regular_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
+            open_window(cx, move |window, _| *opened.borrow_mut() = Some(window));
             window
                 .update(cx, |_, window, _| window.remove_window())
                 .unwrap();
@@ -3159,20 +2449,16 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(*dock.borrow(), [] as [bool; 0]);
-        assert_eq!(quit.requests.get(), 0);
+        assert_eq!(quit.requests(), 0);
     }
 
     #[gpui::test]
     fn close_all_windows_leaves_the_dock_once_the_opening_window_leaves_none(
         cx: &mut TestAppContext,
     ) {
-        let (_, dock) = client_with_dock(
-            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
-            true,
-            cx,
-        );
+        let (_, dock) = windowless_client(cx);
         cx.update(|cx| {
-            open_regular_window(cx, |opened, cx| {
+            open_window(cx, |opened, cx| {
                 let _ = opened.update(cx, |_, window, _| window.remove_window());
             });
             cx.dispatch_action(&CloseAllWindows);
@@ -3184,76 +2470,18 @@ mod tests {
 
     #[gpui::test]
     fn close_all_windows_leaves_the_dock_and_keeps_the_client_running(cx: &mut TestAppContext) {
-        let (quit, dock) = close_all_windows_with(
-            crate::platform::application_quit::LastWindowPolicy::KeepRunning,
-            true,
-            cx,
-        );
-        assert_eq!(quit.requests.get(), 0);
+        let (quit, dock) = windowless_client(cx);
+        cx.add_window(|_, _| gpui::EmptyView);
+        cx.add_window(|_, _| gpui::EmptyView);
+        cx.update(|cx| cx.dispatch_action(&CloseAllWindows));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+        assert_eq!(quit.requests(), 0);
         assert_eq!(*dock.borrow(), [false]);
 
         // Opening SpaceTerm again returns the same client to the Dock.
-        cx.update(|cx| activate_default_window(cx, None, |_| {}));
+        cx.update(|cx| activate_default_window(cx, |_| {}));
         assert_eq!(*dock.borrow(), [false, true]);
-    }
-
-    #[gpui::test]
-    fn close_all_windows_keeps_a_client_its_status_item_can_reach(cx: &mut TestAppContext) {
-        let (quit, _) = close_all_windows_with(
-            crate::platform::application_quit::LastWindowPolicy::Quit,
-            true,
-            cx,
-        );
-        assert_eq!(quit.requests.get(), 0);
-    }
-
-    #[gpui::test]
-    fn close_all_windows_exits_a_client_no_status_item_can_reach(cx: &mut TestAppContext) {
-        let (quit, _) = close_all_windows_with(
-            crate::platform::application_quit::LastWindowPolicy::Quit,
-            false,
-            cx,
-        );
-        assert_eq!(quit.requests.get(), 1);
-    }
-
-    #[gpui::test]
-    fn losing_the_status_area_exits_only_a_windowless_client(cx: &mut TestAppContext) {
-        let quit = Rc::new(
-            crate::platform::application_quit::testing::RecordingApplicationQuitAdapter::default(),
-        );
-        cx.update(crate::ui::init).unwrap();
-        cx.update(|cx| init(cx, application_menu(), quit.clone()).unwrap());
-        let window = cx.add_window(|_, _| gpui::EmptyView);
-        cx.update(|cx| crate::status_menu::set_available(cx, true));
-        cx.update(|cx| crate::status_menu::set_available(cx, false));
-        cx.run_until_parked();
-        // A window still reaches the client, and a status-area host can return.
-        assert_eq!(quit.requests(), 0);
-
-        cx.update(|cx| crate::status_menu::set_available(cx, true));
-        cx.update(|cx| {
-            window
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap();
-        });
-        cx.run_until_parked();
-        assert_eq!(
-            quit.requests(),
-            0,
-            "the status item reaches a windowless client"
-        );
-        cx.update(|cx| crate::status_menu::set_available(cx, false));
-        cx.run_until_parked();
-        assert_eq!(quit.requests(), 1, "nothing reaches the client any more");
-        assert!(
-            cx.has_pending_prompt(),
-            "status loss still needs exit approval"
-        );
-        cx.simulate_prompt_answer("Cancel");
-        cx.run_until_parked();
-        assert!(!cx.has_pending_prompt());
-        assert_eq!(quit.confirmations(), 0);
     }
 
     /// Once Uninstall SpaceTerm removed SpaceTerm Core, no Terminal Session remains to warn
@@ -3434,7 +2662,7 @@ mod runtime_tests {
                 update_reminders: None,
                 selected_files: Arc::new(NoSelectedFiles),
                 file_viewer: None,
-                launch_alerts: Rc::new(WindowLaunchAlerts),
+                launch_alerts: scripted(&[], || {}),
                 settings_file: Rc::new(
                     crate::platform::settings_file::testing::RecordingSettingsFile::default(),
                 ),
@@ -3450,13 +2678,20 @@ mod runtime_tests {
                 accessibility: Rc::new(crate::platform::terminal_accessibility::testing::RecordingAccessibilityFactory::default()),
                 native_services: crate::terminal::native_services::testing::adapters(),
                 lifecycle: crate::ui::pane_lifecycle::PaneLifecycleDependencies::testing(),
-                capture_access: None,
-                notification_access: None,
-                permission_access: None,
-                setup_guide: None,
+                capture_access: crate::platform::capture_access::testing::ScriptedCaptureAccess::new(Ok(
+                    crate::platform::capture_access::CaptureAuthorization::NotDetermined,
+                )),
+                notification_access: crate::platform::notification_access::testing::ScriptedNotificationAccess::new(Ok(
+                    crate::platform::notification_access::NotificationAccessState::NotDetermined,
+                )),
+                permission_access: crate::platform::permission_access::testing::ScriptedPermissionAccess::new(
+                    Ok(crate::platform::permission_access::PermissionAuthorization::NotGranted),
+                    Ok(crate::platform::permission_access::PermissionAuthorization::NotGranted),
+                ),
+                setup_guide: crate::platform::setup_guide_host::testing::ScriptedSetupGuideHost::new(),
                 theme_registry: Arc::new(crate::theme_registry::testing::MemoryTransport::default()),
                 repository_status: None,
-                background_images: None,
+                background_images: Arc::new(crate::background_image::testing::store().0),
                 local_core: crate::ui::launch_testing::presenting(session_factory),
                 ssh_setup: Rc::new(NoSshSetup),
                 direct_machines: crate::direct_connections::tests::connected_routes(&[]).0,
@@ -3467,34 +2702,24 @@ mod runtime_tests {
                 command_line_tool: None,
                 desktop_channel: None,
             },
-            services: Some(services),
+            services,
             window_movement: movement,
             window_frame: crate::platform::window_frame::WindowFrameGeometry::default(),
-            window_chrome: crate::platform::window_chrome::WindowChrome::native(None),
         }
     }
     #[test]
     fn invalid_composition_has_only_closed_failure_classification() {
-        let mut invalid_directory = parts(Rc::default(), Rc::default());
-        invalid_directory.home_directory = "sensitive-relative-value".into();
-        let mut invalid_titlebar = parts(Rc::default(), Rc::default());
-        invalid_titlebar.window_chrome =
-            crate::platform::window_chrome::WindowChrome::native(Some(gpui::TitlebarOptions {
-                traffic_light_position: Some(gpui::point(gpui::px(1.0), gpui::px(1.0))),
-                appears_transparent: false,
-                ..gpui::TitlebarOptions::default()
-            }));
-        for parts in [invalid_directory, invalid_titlebar] {
-            let error = HostComposition::new(parts).err().unwrap();
-            assert_eq!(
-                error,
-                crate::desktop_profile::DesktopProfileError::InvalidCombination
-            );
-            assert_eq!(
-                error.to_string(),
-                "desktop policy and capabilities disagree"
-            );
-        }
+        let mut parts = parts(Rc::default(), Rc::default());
+        parts.home_directory = "sensitive-relative-value".into();
+        let error = HostComposition::new(parts).err().unwrap();
+        assert_eq!(
+            error,
+            crate::desktop_profile::DesktopProfileError::InvalidCombination
+        );
+        assert_eq!(
+            error.to_string(),
+            "desktop policy and capabilities disagree"
+        );
     }
     #[gpui::test]
     fn runtime_registers_once_and_installs_distinct_exact_window_endpoints(
@@ -4012,12 +3237,23 @@ mod runtime_tests {
                 Ok(())
             }
 
+            fn install_launch(&self, _: &mut App) -> Result<(), ApplicationMenuError> {
+                Ok(())
+            }
+
             fn perform(
                 &self,
                 _: ApplicationMenuCommand,
                 _: &mut App,
             ) -> Result<(), ApplicationMenuError> {
                 Err(ApplicationMenuError::Unavailable)
+            }
+
+            fn follow_chosen_commands(
+                &self,
+                _: crate::platform::application_menu::MenuCommandHandler,
+                _: &mut App,
+            ) {
             }
         }
 
@@ -4281,109 +3517,6 @@ mod runtime_tests {
     }
 
     #[gpui::test]
-    fn last_window_quit_cancel_restores_workspace_window(cx: &mut gpui::TestAppContext) {
-        windowless_quit_cancel_restores_workspace_window(cx, false, false);
-    }
-
-    #[gpui::test]
-    fn status_area_loss_quit_cancel_restores_workspace_window(cx: &mut gpui::TestAppContext) {
-        windowless_quit_cancel_restores_workspace_window(cx, true, false);
-    }
-
-    #[gpui::test]
-    fn last_window_quit_cancel_restores_workspace_window_after_asking_alone(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        windowless_quit_cancel_restores_workspace_window(cx, false, true);
-    }
-
-    #[gpui::test]
-    fn status_area_loss_quit_cancel_restores_workspace_window_after_asking_alone(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        windowless_quit_cancel_restores_workspace_window(cx, true, true);
-    }
-
-    fn windowless_quit_cancel_restores_workspace_window(
-        cx: &mut gpui::TestAppContext,
-        lose_status_area: bool,
-        asks_alone: bool,
-    ) {
-        use crate::platform::application_quit::{LastWindowPolicy, testing};
-        let quit = Rc::new(if asks_alone {
-            testing::RecordingApplicationQuitAdapter::presenting_windowless(LastWindowPolicy::Quit)
-        } else {
-            testing::RecordingApplicationQuitAdapter::with_last_window_policy(
-                LastWindowPolicy::Quit,
-            )
-        });
-        let mut host = host_with_settings();
-        let adapters = &mut Rc::get_mut(&mut host).unwrap().adapters;
-        adapters.application_quit = quit.clone();
-        adapters.local_core = crate::ui::launch_testing::unanswered();
-        let original = start_application(cx, &host);
-        cx.update(|cx| {
-            install_headless_window_actions(cx, Rc::clone(&host));
-            crate::status_menu::set_available(cx, lose_status_area);
-        });
-        cx.run_until_parked();
-        cx.update(|cx| {
-            original
-                .update(cx, |_, window, _| window.remove_window())
-                .unwrap()
-        });
-        cx.run_until_parked();
-        if lose_status_area {
-            assert!(!cx.has_pending_prompt());
-            cx.update(|cx| crate::status_menu::set_available(cx, false));
-            cx.run_until_parked();
-        }
-        if asks_alone {
-            assert_eq!(quit.windowless_prompts().len(), 1);
-            assert!(cx.update(|cx| cx.windows().is_empty()));
-            quit.answer_windowless(Some(QuitAnswer::Cancel));
-        } else {
-            assert!(cx.has_pending_prompt());
-            cx.update(|cx| {
-                assert!(
-                    workspace_windows(cx).is_empty(),
-                    "displaying the warning creates no Workspace Window"
-                );
-                assert_eq!(cx.windows().len(), 1);
-                assert!(cx.windows()[0].downcast::<QuitPromptHost>().is_some());
-            });
-            assert_eq!(quit.confirmations(), 0);
-            cx.simulate_prompt_answer("Cancel");
-        }
-        cx.run_until_parked();
-        assert!(
-            !cx.has_pending_prompt() && quit.windowless_prompts().is_empty(),
-            "Cancel must not start another quit"
-        );
-        cx.update(|cx| {
-            let restored = workspace_windows(cx);
-            assert_eq!(
-                restored.len(),
-                1,
-                "Cancel restores reachable presentation without a status item"
-            );
-            assert_eq!(
-                cx.windows().len(),
-                1,
-                "the temporary warning host closes after restoration"
-            );
-            assert_ne!(restored[0], original);
-            assert!(
-                restored[0]
-                    .update(cx, |_, window, _| window.is_window_active())
-                    .unwrap()
-            );
-        });
-        assert_eq!(quit.requests(), 1);
-        assert_eq!(quit.confirmations(), 0);
-    }
-
-    #[gpui::test]
     fn application_and_dock_quit_close_core_windows_without_a_dialog(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -4397,7 +3530,7 @@ mod runtime_tests {
         };
         start_application(cx, &host);
         cx.run_until_parked();
-        cx.update(|cx| crate::status_menu::set_available(cx, true));
+        cx.update(crate::status_menu::set_available);
         for dock in [false, true] {
             if dock {
                 open_workspace_window(cx, &host);
@@ -4486,7 +3619,7 @@ mod runtime_tests {
         assert_eq!(quit.confirmations(), 2);
     }
 
-    /// On macOS the updater asks to quit only once SpaceTerm has saved Settings and released the
+    /// The updater asks to quit only once SpaceTerm has saved Settings and released the
     /// relaunch. SpaceTerm quits once on that request and on no earlier one.
     #[gpui::test]
     fn a_released_relaunch_quits_on_the_updater_request(cx: &mut gpui::TestAppContext) {
@@ -4610,7 +3743,7 @@ mod runtime_tests {
             machine: "This Mac".into(),
             to: Some("0.12.0".to_owned()),
         };
-        let prompt = quit_prompt(Some(StatusAreaName::MenuBar), None, Some(&updating));
+        let prompt = quit_prompt(None, Some(&updating));
         assert_eq!(
             prompt.detail,
             format!(
@@ -4623,9 +3756,9 @@ mod runtime_tests {
             to: None,
         };
         assert_eq!(
-            quit_prompt(None, None, Some(&restarting)).detail,
+            quit_prompt(None, Some(&restarting)).detail,
             format!(
-                "SpaceTerm Core on This Mac is restarting and keeps running after {name} quits."
+                "{name} leaves the menu bar. SpaceTerm Core on This Mac is restarting and keeps running after {name} quits."
             )
         );
     }
@@ -4662,7 +3795,7 @@ mod runtime_tests {
         start_application(cx, &host);
         cx.update(|cx| {
             install_headless_window_actions(cx, Rc::clone(&host));
-            crate::status_menu::set_available(cx, true);
+            crate::status_menu::set_available(cx);
         });
         let service = cx.update(|cx| cx.global::<crate::updates::UpdateService>().0.clone());
         service.update(cx, |updates, cx| updates.check(false, cx));
@@ -4899,7 +4032,7 @@ mod runtime_tests {
         };
         start_application(cx, &host);
         cx.run_until_parked();
-        cx.update(|cx| crate::status_menu::set_available(cx, true));
+        cx.update(crate::status_menu::set_available);
         cx.update(|cx| cx.dispatch_action(&DismissApplication));
         cx.run_until_parked();
         assert!(cx.update(|cx| cx.windows().is_empty()));
@@ -5030,7 +4163,6 @@ mod runtime_tests {
         let coordinator = Rc::new(ApplicationQuitCoordinator {
             adapter: Rc::downgrade(&adapter),
             state: RefCell::new(ApplicationQuitCoordinatorState::WaitingForSettings),
-            status_area: StatusAreaName::MenuBar,
             relaunch: RefCell::default(),
             sessions: None,
         });
@@ -5049,7 +4181,6 @@ mod runtime_tests {
         let coordinator = Rc::new(ApplicationQuitCoordinator {
             adapter: Rc::downgrade(&adapter),
             state: RefCell::new(ApplicationQuitCoordinatorState::WaitingForSettings),
-            status_area: StatusAreaName::MenuBar,
             relaunch: RefCell::default(),
             sessions: None,
         });
@@ -5064,7 +4195,7 @@ mod runtime_tests {
         );
     }
 
-    #[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+    #[cfg(all(test, feature = "native-tests"))]
     mod macos_adapter_tests {
         include!("platform/macos_adapter_tests/traffic_lights.rs");
     }

@@ -195,7 +195,7 @@ fn sidebar_rows_contain_semantic_text_in_both_densities(cx: &mut TestAppContext)
                 crate::appearance::AppearanceGeneration::INITIAL,
                 &preferences,
                 crate::appearance::SystemAppearance::unavailable()
-                    .with_composition(crate::appearance::CompositionCapabilities::new(true, true)),
+                    .with_composition(crate::appearance::CompositionCapabilities::new(true)),
                 &crate::appearance::AvailableFonts::default(),
             )
             .expect("built-in appearance should resolve");
@@ -1703,7 +1703,6 @@ fn press_return(cx: &mut VisualTestContext) {
     let keystroke = Keystroke::parse("enter").unwrap_or_default();
     cx.simulate_event(KeyDownEvent {
         keystroke: keystroke.clone(),
-        prefer_character_input: false,
         is_held: false,
     });
     cx.simulate_event(KeyUpEvent { keystroke });
@@ -1755,7 +1754,7 @@ fn native_application_quit_should_not_compete_with_an_in_app_close_confirmation(
 }
 
 #[gpui::test]
-fn command_q_without_a_status_area_confirms_actual_exit(cx: &mut TestAppContext) {
+fn command_q_confirms_actual_exit(cx: &mut TestAppContext) {
     let (_, records, application_quit, cx) = workspace_manager_with_application_actions(cx);
     redraw(cx);
     cx.simulate_keystrokes("cmd-q");
@@ -1764,8 +1763,10 @@ fn command_q_without_a_status_area_confirms_actual_exit(cx: &mut TestAppContext)
     let (title, detail) = cx.pending_prompt().expect("actual exit always asks");
     assert_eq!(title, format!("Quit {name}?"));
     assert_eq!(
-        detail, "Your Terminal Sessions keep running, so everything is where you left it.",
-        "with no status area, the quit prompt names only what keeps running"
+        detail,
+        format!(
+            "{name} leaves the menu bar. Your Terminal Sessions keep running, so everything is where you left it."
+        )
     );
     cx.simulate_prompt_answer("Cancel");
     cx.run_until_parked();
@@ -1839,7 +1840,6 @@ fn chrome_mouse_down_handoff_should_restore_terminal_focus_without_a_pointer_rel
     cx: &mut TestAppContext,
 ) {
     let (manager, platform, cx) = workspace_manager_with_operating_system_window_drag_platform(cx);
-    platform.handoff_on_press();
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
 
@@ -1861,8 +1861,8 @@ fn chrome_mouse_down_handoff_should_restore_terminal_focus_without_a_pointer_rel
                     .read(cx)
                     .focused_terminal_has_input_focus(window, cx)
             }),
-            "Terminal Input Focus did not recover after {selector}; native counts: {:?}",
-            platform.counts()
+            "Terminal Input Focus did not recover after {selector}; native move requests: {}",
+            platform.move_requests()
         );
         assert!(cx.update(|window, cx| {
             manager
@@ -1872,11 +1872,11 @@ fn chrome_mouse_down_handoff_should_restore_terminal_focus_without_a_pointer_rel
         }));
     }
 
-    assert_eq!(platform.counts(), (2, 2, 2));
+    assert_eq!(platform.move_requests(), 2);
 }
 
 #[gpui::test]
-fn workspace_chrome_should_forward_threshold_crossing_and_double_activation_to_platform_policy(
+fn workspace_chrome_should_forward_one_press_and_double_activation_to_platform_policy(
     cx: &mut TestAppContext,
 ) {
     let (_manager, platform, cx) = workspace_manager_with_operating_system_window_drag_platform(cx);
@@ -1916,7 +1916,7 @@ fn workspace_chrome_should_forward_threshold_crossing_and_double_activation_to_p
         click_count: 2,
     });
 
-    assert_eq!(platform.counts(), (1, 1, 1));
+    assert_eq!(platform.move_requests(), 1);
     assert_eq!(
         cx.window_requests(),
         vec![gpui::TestWindowRequest::TitlebarDoubleClick {
@@ -1927,8 +1927,18 @@ fn workspace_chrome_should_forward_threshold_crossing_and_double_activation_to_p
 }
 
 #[gpui::test]
-fn workspace_top_chrome_should_restore_after_release_outside_its_hitbox(cx: &mut TestAppContext) {
-    let (manager, records, cx) = workspace_manager(cx);
+fn a_refused_window_move_should_restore_after_release_outside_the_top_chrome(
+    cx: &mut TestAppContext,
+) {
+    let platform = Rc::new(RecordingOperatingSystemWindowDragPlatform::default());
+    platform.refuse_moves();
+    let (manager, records, cx) = workspace_manager_using(
+        WorkspaceManagerAdapters {
+            window_drag: platform,
+            ..workspace_adapters()
+        },
+        cx,
+    );
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     let command_count = records.commands().len();
@@ -3083,9 +3093,9 @@ fn dragging_sidebar_divider_at_top_chrome_edges_should_not_move_window(cx: &mut 
     assert_eq!(
         (
             manager.read_with(cx, |manager, cx| manager.sidebar.read(cx).layout().width),
-            platform.counts(),
+            platform.move_requests(),
         ),
-        (px(WORKSPACE_SIDEBAR_DEFAULT_WIDTH + 80.0), (0, 0, 0),)
+        (px(WORKSPACE_SIDEBAR_DEFAULT_WIDTH + 80.0), 0)
     );
 }
 
@@ -3551,7 +3561,7 @@ fn top_workspace_chooser_should_open_below_its_icon_without_dragging_the_window(
         1
     );
     assert!(cx.update(|window, cx| window_combo_box_is_open(window, cx)));
-    assert_eq!(platform.counts(), (0, 0, 0));
+    assert_eq!(platform.move_requests(), 0);
 }
 
 #[gpui::test]
@@ -3574,42 +3584,6 @@ fn top_workspace_chooser_should_remain_available_with_the_sidebar_collapsed(
         .debug_bounds("combo-box-panel")
         .expect("Workspace chooser popup");
     assert_eq!(panel.top(), chooser.bottom() + px(4.0));
-}
-
-#[gpui::test]
-fn the_sidebar_offers_application_commands_when_the_desktop_has_no_menu_bar(
-    cx: &mut TestAppContext,
-) {
-    use crate::desktop_profile::{DesktopPresentation, HostFeature, testing_presentation};
-
-    let (_, _, cx) = workspace_manager(cx);
-    assert!(cx.debug_bounds("application-menu").is_none());
-    cx.update(|window, cx| {
-        cx.set_global(
-            testing_presentation(cx).without_features(&[HostFeature::ApplicationMenuBar]),
-        );
-        window.refresh();
-    });
-    cx.run_until_parked();
-    click("application-menu", cx);
-    for selector in [
-        "application-menu-command-palette",
-        "application-menu-add-server",
-        "application-menu-keyboard-shortcuts",
-        "application-menu-about",
-    ] {
-        assert!(
-            cx.debug_bounds(selector).is_some(),
-            "{selector} must remain reachable"
-        );
-    }
-    cx.simulate_keystrokes("escape");
-    cx.update(|window, cx| {
-        cx.set_global::<DesktopPresentation>(testing_presentation(cx));
-        window.refresh();
-    });
-    cx.run_until_parked();
-    assert!(cx.debug_bounds("application-menu").is_none());
 }
 
 #[gpui::test]
@@ -4033,7 +4007,7 @@ fn collapsed_workspace_switcher_should_open_from_each_part_without_dragging(
                 .focused_terminal_is_focused(window, cx)
         }));
     }
-    assert_eq!(platform.counts(), (0, 0, 0));
+    assert_eq!(platform.move_requests(), 0);
 }
 
 #[gpui::test]
@@ -5379,9 +5353,8 @@ fn inline_rename_contains_fixed_chrome_line_height_in_both_densities(cx: &mut Te
                 .resolve(
                     crate::appearance::AppearanceGeneration::INITIAL,
                     &preferences,
-                    crate::appearance::SystemAppearance::unavailable().with_composition(
-                        crate::appearance::CompositionCapabilities::new(true, true),
-                    ),
+                    crate::appearance::SystemAppearance::unavailable()
+                        .with_composition(crate::appearance::CompositionCapabilities::new(true)),
                     &crate::appearance::AvailableFonts::default(),
                 )
                 .expect("built-in appearance should resolve");
@@ -5756,11 +5729,7 @@ fn activating_another_workspace_should_cancel_the_previous_inline_rename(cx: &mu
     );
 }
 
-#[cfg(all(
-    test,
-    any(target_os = "macos", target_os = "linux"),
-    feature = "native-tests"
-))]
+#[cfg(all(test, feature = "native-tests"))]
 mod unix_adapter_tests {
     include!("../../platform/unix_adapter_tests/workspace_manager.rs");
 }
@@ -6386,84 +6355,6 @@ fn tab_strip_start_mark_should_stay_visible_beside_the_opaque_top_chrome(cx: &mu
     });
 }
 
-#[gpui::test]
-fn client_window_controls_follow_live_layout_on_both_sides_of_the_sidebar_toggle(
-    cx: &mut TestAppContext,
-) {
-    let (_, _, cx) = workspace_manager(cx);
-    cx.simulate_decorations(gpui::Decorations::Client {
-        tiling: gpui::Tiling::default(),
-    });
-    for collapsed in [false, true] {
-        if collapsed {
-            click("toggle-sidebar-button", cx);
-        }
-        for style in [
-            spaceterm_ui::DesktopWindowStyle::Adwaita,
-            spaceterm_ui::DesktopWindowStyle::Breeze,
-        ] {
-            cx.update(|window, cx| {
-                cx.set_global(spaceterm_ui::DesktopWindowControls {
-                    style,
-                    ..Default::default()
-                });
-                window.refresh();
-            });
-            let (target, diameter, gap) = match style {
-                spaceterm_ui::DesktopWindowStyle::Adwaita => (34.0, 24.0, 3.0),
-                spaceterm_ui::DesktopWindowStyle::Breeze => (20.0, 18.0, 4.0),
-            };
-            for (left, right) in [
-                ([None; 3], [Some(gpui::WindowButton::Close), None, None]),
-                (
-                    [None; 3],
-                    [
-                        Some(gpui::WindowButton::Minimize),
-                        Some(gpui::WindowButton::Maximize),
-                        Some(gpui::WindowButton::Close),
-                    ],
-                ),
-                (
-                    [
-                        Some(gpui::WindowButton::Close),
-                        Some(gpui::WindowButton::Minimize),
-                        Some(gpui::WindowButton::Maximize),
-                    ],
-                    [None; 3],
-                ),
-            ] {
-                cx.simulate_button_layout(Some(gpui::WindowButtonLayout { left, right }));
-                redraw(cx);
-                let toggle = cx.debug_bounds("toggle-sidebar-button").unwrap();
-                let close = cx.debug_bounds("window-close").unwrap();
-                assert_eq!(close.size.width, px(target));
-                if style == spaceterm_ui::DesktopWindowStyle::Adwaita {
-                    cx.update(|window, _| {
-                    let circle = close.inset(px((target - diameter) / 2.0)).scale(window.scale_factor());
-                    assert!(
-                        window
-                            .painted_quads()
-                            .iter()
-                            .any(|quad| { quad.bounds == circle && !quad.background.is_transparent() }),
-                        "the native 24px circle must retain its full size inside the 34px target"
-                    );
-                });
-                }
-                if left[0].is_some() {
-                    let minimize = cx.debug_bounds("window-minimize").unwrap();
-                    let maximize = cx.debug_bounds("window-maximize").unwrap();
-                    assert!(close.right() < minimize.left());
-                    assert!(minimize.right() < maximize.left());
-                    assert!(maximize.right() < toggle.left());
-                    assert_eq!(minimize.left() - close.right(), px(gap));
-                } else {
-                    assert!(toggle.right() < close.left());
-                }
-            }
-        }
-    }
-}
-
 fn active_terminal_has_input_focus(
     manager: &Entity<WorkspaceManager>,
     cx: &mut VisualTestContext,
@@ -6744,7 +6635,7 @@ fn main_window_reads_in_presented_layout_order(cx: &mut TestAppContext) {
 /// The widest sidebar the window allows, the same limit a drag clamps to.
 fn sidebar_maximum_width(cx: &mut VisualTestContext) -> Pixels {
     cx.update(|window, _| {
-        (spaceterm_ui::content_viewport(window).size.width - px(TERMINAL_CONTENT_MINIMUM_WIDTH))
+        (window.viewport_size().width - px(TERMINAL_CONTENT_MINIMUM_WIDTH))
             .min(px(SIDEBAR_MAXIMUM_WIDTH))
             .max(px(WORKSPACE_SIDEBAR_MINIMUM_WIDTH))
     })
@@ -6947,7 +6838,7 @@ fn workspace_manager_with_terminal_nodes(
     TestTerminalSessionRecords,
     &mut VisualTestContext,
 ) {
-    use crate::platform::accesskit_terminal_accessibility::AccessKitTerminalAccessibilityAdapterFactory;
+    use crate::platform::terminal_accessibility::testing::TreeAccessibilityFactory;
 
     cx.update(crate::ui::init)
         .expect("UI initialization should succeed");
@@ -6959,7 +6850,7 @@ fn workspace_manager_with_terminal_nodes(
             session_factory,
             std::env::temp_dir(),
             WorkspaceManagerAdapters {
-                accessibility: Rc::new(AccessKitTerminalAccessibilityAdapterFactory),
+                accessibility: Rc::new(TreeAccessibilityFactory),
                 ..workspace_adapters()
             },
             SidebarState::Expanded,
@@ -7074,12 +6965,10 @@ fn pane_split_accessibility_scopes_contents_to_its_two_sides(cx: &mut TestAppCon
                     .iter()
                     .map(|node| node["aria"]["role"].as_str().unwrap())
                     .collect::<Vec<_>>(),
-                [
-                    "Group", "Group", "Terminal", "Splitter", "Group", "Group", "Terminal"
-                ],
+                ["Group", "Terminal", "Splitter", "Group", "Terminal"],
                 "{shortcut}, hidden sidebar: {hidden_sidebar}"
             );
-            for caption in [children[0], children[4]] {
+            for caption in [children[0], children[3]] {
                 assert!(
                     caption["aria"]["label"]
                         .as_str()
@@ -7087,7 +6976,8 @@ fn pane_split_accessibility_scopes_contents_to_its_two_sides(cx: &mut TestAppCon
                         .starts_with("Pane Caption, ")
                 );
             }
-            for context in [children[1], children[5]] {
+            for pane in [children[1], children[4]] {
+                let context = platform_children(&tree, pane)[0];
                 assert_eq!(context["aria"]["label"], "Context actions");
             }
         }
@@ -7156,18 +7046,13 @@ fn pane_split_accessibility_keeps_nested_splitters_between_their_own_sides(
                 .unwrap();
             let mut expected = vec![
                 node_id(captions[index]),
-                node_id(contexts[index]),
                 node_id(terminals[index]),
                 node_id(splitter),
             ];
             if index < 2 {
                 expected.push(node_id(groups[index + 1]));
             } else {
-                expected.extend([
-                    node_id(captions[3]),
-                    node_id(contexts[3]),
-                    node_id(terminals[3]),
-                ]);
+                expected.extend([node_id(captions[3]), node_id(terminals[3])]);
             }
             assert_eq!(
                 children.into_iter().map(node_id).collect::<Vec<_>>(),
@@ -11004,7 +10889,7 @@ fn the_offline_empty_view_should_name_the_unreachable_machine_and_offer_a_way_ba
     assert_eq!(count, 0);
     assert_eq!(
         empty["aria"]["description"],
-        super::empty::offline_detail("this computer").as_ref()
+        super::empty::offline_detail().as_ref()
     );
     assert!(
         tree.find(super::empty::EMPTY_TITLE).is_none(),
@@ -11073,8 +10958,8 @@ fn a_stopped_core_offers_start_core_on_the_empty_view(cx: &mut TestAppContext) {
     );
 }
 
-/// The empty view offers New Workspace, which opens the Directory Picker on This Mac or This
-/// Computer rather than creating a Workspace at once.
+/// The empty view offers New Workspace, which opens the Directory Picker on This Mac
+/// rather than creating a Workspace at once.
 #[gpui::test]
 fn the_empty_view_should_draw_a_panes_rim_and_offer_new_workspace(cx: &mut TestAppContext) {
     let (harness, cx) = attachment_harness(cx);
@@ -14594,11 +14479,7 @@ mod workspace_repositories {
         right_click(row, cx);
         cx.run_until_parked();
 
-        let machine = cx.update(|_, cx| {
-            crate::desktop_profile::DesktopPresentation::get(cx)
-                .wording()
-                .this_computer
-        });
+        let machine = crate::desktop_profile::THIS_MAC;
         let tree = A11yTree::read(cx);
         for label in ["Rename Group\u{2026}", "Ungroup"] {
             let item = tree.node(label);

@@ -14,10 +14,7 @@ use spaceterm_ui::{
 use super::SettingsWindow;
 use super::core_update::CoreUpdateControl;
 use crate::application_identity::ApplicationIdentity;
-pub(super) use crate::machine_connection::service::ServiceStartup;
-use crate::machine_connection::service::{
-    LingerAuthorization, RetainedInstallation, Service, ServiceStatus, control,
-};
+use crate::machine_connection::service::{RetainedInstallation, Service, ServiceStatus, control};
 use crate::machine_connection::{AuthenticatedStatus, CoreError, MachineConnection};
 use crate::ui::direct_access::DirectAccessControl;
 use crate::ui::sidebar_window::form::CaptionTone;
@@ -120,18 +117,8 @@ pub(super) trait CoreServiceControl: Send + Sync {
     fn stop(&self) -> Result<ServiceStatus, CoreError>;
     /// Stops and removes the service. Workspaces and installations are kept.
     fn uninstall(&self) -> Result<ServiceStatus, CoreError>;
-    /// When the service starts the server.
-    fn startup(&self) -> ServiceStartup;
-    /// Whether the account's services keep running after logout on a system that needs linger.
-    /// Other systems return None.
-    /// Reads the current policy without requesting authorization.
-    fn linger(&self) -> Result<Option<bool>, CoreError>;
-    /// Asks the operating system to let this account's services run at boot and after logout.
-    /// Runs only from the person's confirmed authorization step. A cancelled or refused
-    /// authorization returns an error and changes nothing.
-    fn authorize_startup(&self) -> Result<(), CoreError>;
-    /// Changes only whether the server starts on its own at login or boot. A deliberate Stop
-    /// stays in force. Enabling it at boot may need [`Self::authorize_startup`] first.
+    /// Changes only whether the server starts on its own at login. A deliberate Stop stays in
+    /// force.
     fn set_automatic_start(&self, enabled: bool) -> Result<ServiceStatus, CoreError>;
     /// Whether macOS keeps the service from running because its background item is off in Login
     /// Items. Reads only: it changes nothing. Every start refuses with
@@ -165,20 +152,6 @@ impl CoreServiceControl for Service {
 
     fn uninstall(&self) -> Result<ServiceStatus, CoreError> {
         Service::uninstall(self)
-    }
-
-    fn startup(&self) -> ServiceStartup {
-        Service::startup(self)
-    }
-
-    fn linger(&self) -> Result<Option<bool>, CoreError> {
-        Service::linger(self)
-    }
-
-    fn authorize_startup(&self) -> Result<(), CoreError> {
-        // The desktop asks through pkexec for the one fixed loginctl command, for this account
-        // only. No SpaceTerm code runs as root.
-        Service::enable_linger(self, LingerAuthorization::Desktop)
     }
 
     fn set_automatic_start(&self, enabled: bool) -> Result<ServiceStatus, CoreError> {
@@ -418,10 +391,6 @@ pub(super) fn present(status: LocalCoreStatus) -> LocalCorePresentation {
                 CoreError::NotInstalled => {
                     guidance("Install the SpaceTerm Core service below to start it.")
                 }
-                // Only the service's explicit Start can ask for this authorization.
-                CoreError::AuthorizationRequired => guidance(
-                    "Choose Start SpaceTerm Core. Your computer asks for an administrator password.",
-                ),
                 _ => (SharedString::from(error.to_string()), CaptionTone::Error),
             };
             (state, state_selector, explanation, check, false)
@@ -600,10 +569,6 @@ pub(super) const RESTART_CONFIRM_SELECTOR: &str = "settings-server-restart-confi
 pub(super) const RESTART_CANCEL_SELECTOR: &str = "settings-server-restart-cancel";
 pub(super) const UNINSTALL_CONFIRM_SELECTOR: &str = "settings-server-uninstall-confirm";
 pub(super) const UNINSTALL_CANCEL_SELECTOR: &str = "settings-server-uninstall-cancel";
-pub(super) const AUTHORIZE_INSTALL_SELECTOR: &str = "settings-server-service-authorize-install";
-pub(super) const AUTHORIZE_START_SELECTOR: &str = "settings-server-service-authorize-start";
-pub(super) const AUTHORIZE_CONFIRM_SELECTOR: &str = "settings-server-authorize-confirm";
-pub(super) const AUTHORIZE_CANCEL_SELECTOR: &str = "settings-server-authorize-cancel";
 
 /// The step a person can take from the service row.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -617,11 +582,6 @@ pub(crate) enum ServiceAction {
     Stop,
     Restart,
     Uninstall,
-    /// Explains startup authorization, asks the operating system for it, then installs the build
-    /// whose installation it refused.
-    AuthorizeInstall,
-    /// Explains startup authorization, asks the operating system for it, then starts the server.
-    AuthorizeStart,
     /// Opens System Settings at Login Items, where the person turns SpaceTerm Core back on. It
     /// changes nothing itself.
     OpenLoginItems,
@@ -638,8 +598,6 @@ impl ServiceAction {
             Self::Stop => "Stop SpaceTerm Core\u{2026}",
             Self::Restart => "Restart SpaceTerm Core\u{2026}",
             Self::Uninstall => "Uninstall",
-            Self::AuthorizeInstall => "Authorize and Install\u{2026}",
-            Self::AuthorizeStart => "Authorize and Start\u{2026}",
             Self::OpenLoginItems => "Open Login Items",
         }
     }
@@ -652,24 +610,17 @@ impl ServiceAction {
             Self::Stop => STOP_SELECTOR,
             Self::Restart => RESTART_SELECTOR,
             Self::Uninstall => UNINSTALL_SELECTOR,
-            Self::AuthorizeInstall => AUTHORIZE_INSTALL_SELECTOR,
-            Self::AuthorizeStart => AUTHORIZE_START_SELECTOR,
             Self::OpenLoginItems => OPEN_LOGIN_ITEMS_SELECTOR,
         }
     }
 
-    /// The element identity of the slot the button occupies. Install, Start, Stop, Check, and the
-    /// authorization steps share the leading slot, so keyboard focus stays on it when one replaces
-    /// another.
+    /// The element identity of the slot the button occupies. Install, Start, Stop, and Check share
+    /// the leading slot, so keyboard focus stays on it when one replaces another.
     pub(super) const fn slot(self) -> &'static str {
         match self {
-            Self::Check
-            | Self::Install
-            | Self::Start
-            | Self::Stop
-            | Self::AuthorizeInstall
-            | Self::AuthorizeStart
-            | Self::OpenLoginItems => "settings-server-service-primary",
+            Self::Check | Self::Install | Self::Start | Self::Stop | Self::OpenLoginItems => {
+                "settings-server-service-primary"
+            }
             Self::Restart => "settings-server-service-secondary",
             Self::Uninstall => "settings-server-service-removal",
         }
@@ -682,12 +633,6 @@ impl ServiceAction {
             Self::Stop => Some("Ends SpaceTerm Core\u{2019}s Terminal Sessions."),
             Self::Restart => Some("Ends SpaceTerm Core\u{2019}s Terminal Sessions."),
             Self::Uninstall => Some("Removes the service."),
-            Self::AuthorizeInstall => {
-                Some("Requires an administrator password to install and start SpaceTerm Core.")
-            }
-            Self::AuthorizeStart => {
-                Some("Requires an administrator password to start SpaceTerm Core.")
-            }
             Self::OpenLoginItems => Some("Opens System Settings."),
             Self::Check | Self::Install | Self::Start => None,
         }
@@ -721,43 +666,10 @@ impl ServiceAction {
                 "Restarting SpaceTerm Core. Its Terminal Sessions end\u{2026}",
             ),
             Self::Uninstall => ("Uninstalling", "Stopping and removing the service\u{2026}"),
-            Self::AuthorizeInstall | Self::AuthorizeStart => (
-                "Authorizing",
-                "Waiting for administrator authorization\u{2026}",
-            ),
             // Opening Login Items runs on the event thread and never waits.
             Self::OpenLoginItems => ("Opening", "Opening Login Items\u{2026}"),
         }
     }
-}
-
-/// The Install or Start the service refused until the person authorizes startup at boot. The
-/// authorization step retries only this request, and only after the person confirms it.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum AuthorizedRequest {
-    /// Installs and starts the named verified build.
-    Install(PathBuf),
-    /// Starts the installed server. A Restart refused after stopping retries as Start.
-    Start,
-}
-
-impl AuthorizedRequest {
-    /// The step it replaces and the authorization step that takes its place.
-    const fn steps(&self) -> (ServiceAction, ServiceAction) {
-        match self {
-            Self::Install(_) => (ServiceAction::Install, ServiceAction::AuthorizeInstall),
-            Self::Start => (ServiceAction::Start, ServiceAction::AuthorizeStart),
-        }
-    }
-}
-
-/// A request waiting for startup authorization.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(super) struct PendingAuthorization {
-    pub(super) request: AuthorizedRequest,
-    /// Whether the person already tried and the operating system's prompt was cancelled, refused,
-    /// or timed out.
-    pub(super) declined: bool,
 }
 
 /// The alert that asks before Stop, Restart, or Uninstall, in the wording every control surface
@@ -775,13 +687,8 @@ pub(super) struct ServiceConfirmation {
 
 impl ServiceConfirmation {
     /// The confirmation for one action, or `None` for an action that needs none. Uninstalling a
-    /// server that is not running ends no Terminal Session, and the message says so. The detail
-    /// names the platform's startup, since a stopped or uninstalled server misses it.
-    pub(super) fn for_action(
-        action: ServiceAction,
-        running: bool,
-        startup: ServiceStartup,
-    ) -> Option<Self> {
+    /// server that is not running ends no Terminal Session, and the message says so.
+    pub(super) fn for_action(action: ServiceAction, running: bool) -> Option<Self> {
         let (id, control, confirm_selector, cancel_selector) = match action {
             ServiceAction::Stop => (
                 "settings-server-stop",
@@ -804,11 +711,9 @@ impl ServiceConfirmation {
             ServiceAction::Check
             | ServiceAction::Install
             | ServiceAction::Start
-            | ServiceAction::AuthorizeInstall
-            | ServiceAction::AuthorizeStart
             | ServiceAction::OpenLoginItems => return None,
         };
-        let wording = control::Wording::local(control, running, startup);
+        let wording = control::Wording::local(control, running);
         Some(Self {
             id,
             title: wording.title(),
@@ -818,33 +723,6 @@ impl ServiceConfirmation {
             confirm_selector,
             cancel_selector,
         })
-    }
-}
-
-/// The alert that explains startup authorization before the operating system asks for an
-/// administrator password. Cancel takes initial focus, and cancelling here or in the operating
-/// system's prompt changes nothing.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AuthorizationPrompt {
-    pub(crate) title: &'static str,
-    pub(crate) message: &'static str,
-    pub(crate) detail: &'static str,
-    pub(crate) confirm: &'static str,
-}
-
-impl AuthorizationPrompt {
-    /// The prompt for one waiting request. `build` names the build Install installs.
-    pub(crate) fn for_request(request: &AuthorizedRequest, _build: Option<&str>) -> Self {
-        let confirm = match request {
-            AuthorizedRequest::Install(_) => "Authorize and Install",
-            AuthorizedRequest::Start => "Authorize and Start",
-        };
-        Self {
-            title: "Run SpaceTerm Core at Startup?",
-            message: "Enter an administrator password so your account\u{2019}s services keep running after you log out.",
-            detail: "This applies to every service your account runs and stays on if you uninstall SpaceTerm Core.",
-            confirm,
-        }
     }
 }
 
@@ -912,9 +790,6 @@ pub(super) struct ServicePresentation {
     pub(super) install_choices: Vec<InstallChoice>,
     /// The action awaiting its result. The row shows progress and withholds its steps meanwhile.
     pub(super) working: Option<ServiceAction>,
-    /// The refused request the row's authorization step retries, while the service still offers
-    /// it.
-    pub(super) authorization: Option<PendingAuthorization>,
 }
 
 /// A verified server build Install can install, named by its version and source commit.
@@ -977,8 +852,6 @@ impl InstallChoice {
 /// What the service row last learned and what it is doing.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub(super) struct ServiceState {
-    /// When the platform's service starts the server.
-    pub(super) startup: ServiceStartup,
     /// The last status read. `None` until the first read succeeds, or after a read failed.
     pub(super) status: Option<ServiceStatus>,
     /// The read failure, or the admitted failure retained until the next change.
@@ -986,8 +859,6 @@ pub(super) struct ServiceState {
     /// The verified builds found with the last status read that showed no installed service.
     pub(super) installations: Vec<RetainedInstallation>,
     pub(super) working: Option<ServiceAction>,
-    /// The Install or Start refused for want of startup authorization, until the next action.
-    pub(super) authorization: Option<PendingAuthorization>,
     /// Whether the last read found SpaceTerm Core turned off in Login Items.
     pub(super) background_item_off: bool,
 }
@@ -1002,8 +873,6 @@ impl ServiceState {
 
 /// The presentation of one service state. A failed operation keeps the badge and steps of the
 /// status read after it, so the row says what is true now and why the operation did not finish.
-/// A request refused for want of startup authorization instead offers the step that authorizes
-/// and retries it.
 pub(super) fn present_service(state: ServiceState) -> ServicePresentation {
     let guidance = |text: &'static str| (SharedString::new_static(text), CaptionTone::Guidance);
     let phase = state.phase();
@@ -1014,29 +883,15 @@ pub(super) fn present_service(state: ServiceState) -> ServicePresentation {
     } else {
         Vec::new()
     };
-    // The authorization applies only while the service still offers the step it replaces, and
-    // Install only while its build is still listed.
-    let authorization = state.authorization.filter(|pending| {
-        let (step, _) = pending.request.steps();
-        let listed = match &pending.request {
-            AuthorizedRequest::Install(directory) => install_choices
-                .iter()
-                .any(|choice| &choice.directory == directory),
-            AuthorizedRequest::Start => true,
-        };
-        listed && phase.is_some_and(|phase| phase.actions().contains(&step))
-    });
-    let at_boot = state.startup == ServiceStartup::AtBoot;
-    let (badge, state_selector, (explanation, tone)) = match (phase, state.failure, &authorization)
-    {
-        (None, None, _) => (
+    let (badge, state_selector, (explanation, tone)) = match (phase, state.failure) {
+        (None, None) => (
             "Not checked",
             "settings-server-service-state-not-checked",
             guidance("SpaceTerm reads the service when you open this section."),
         ),
         // A Stop that published its intent but could not confirm its cleanup. Only another
         // explicit Stop retries it; nothing offered here starts the server again.
-        (None, Some(CoreError::CleanupUnresolved), _) => (
+        (None, Some(CoreError::CleanupUnresolved)) => (
             "Cleanup unresolved",
             "settings-server-service-state-cleanup-unresolved",
             (
@@ -1046,17 +901,12 @@ pub(super) fn present_service(state: ServiceState) -> ServicePresentation {
                 CaptionTone::Warning,
             ),
         ),
-        (None, Some(error), _) => (
+        (None, Some(error)) => (
             "Unknown",
             "settings-server-service-state-unknown",
             (SharedString::from(error.to_string()), CaptionTone::Error),
         ),
-        (Some(phase), _, Some(pending)) => (
-            "Authorization required",
-            "settings-server-service-state-authorization-required",
-            authorization_caption(pending, phase),
-        ),
-        (Some(phase), failure, None) => {
+        (Some(phase), failure) => {
             let (badge, selector, caption) = match phase {
                 ServicePhase::NotInstalled => (
                     "Not installed",
@@ -1067,23 +917,11 @@ pub(super) fn present_service(state: ServiceState) -> ServicePresentation {
                              Core installer command to keep a signed package for this account, then choose \
                              Check Now.",
                         ),
-                        // Installing a stopped server starts nothing, so it needs no
-                        // authorization on either platform.
                         [only] if stopped => (
                             SharedString::from(format!(
                                 "{} is verified and ready to install. You stopped SpaceTerm Core. \
                                  Installing keeps it stopped until you start it. No \
                                  administrator password is needed.",
-                                only.description_label
-                            )),
-                            CaptionTone::Guidance,
-                        ),
-                        [only] if at_boot => (
-                            SharedString::from(format!(
-                                "{} is verified and ready to install. SpaceTerm Core then starts for \
-                                 your account when the computer starts and keeps running after \
-                                 you log out or quit SpaceTerm. If your computer needs an administrator \
-                                 password to allow that, SpaceTerm asks you first.",
                                 only.description_label
                             )),
                             CaptionTone::Guidance,
@@ -1102,12 +940,6 @@ pub(super) fn present_service(state: ServiceState) -> ServicePresentation {
                              Core. Installing keeps it stopped until you start it. No \
                              administrator password is needed.",
                         ),
-                        _ if at_boot => guidance(
-                            "Choose a verified SpaceTerm Core version from Install. It starts for your \
-                             account when the computer starts and keeps running after you log \
-                             out or quit SpaceTerm. If your computer needs an administrator password to \
-                             allow that, SpaceTerm asks you first.",
-                        ),
                         _ => guidance(
                             "Choose a verified SpaceTerm Core version from Install. It runs for your \
                              account whenever you\u{2019}re logged in, even after SpaceTerm \
@@ -1118,16 +950,10 @@ pub(super) fn present_service(state: ServiceState) -> ServicePresentation {
                 ServicePhase::Running => (
                     "Running",
                     "settings-server-service-state-running",
-                    // The status does not report lingering, which can be turned off outside
-                    // SpaceTerm, so only surviving SpaceTerm's quit is promised outright.
-                    guidance(if at_boot {
-                        "SpaceTerm Core keeps running after SpaceTerm quits. While lingering stays \
-                         on for your account, it also starts when the computer starts and keeps \
-                         running after you log out."
-                    } else {
+                    guidance(
                         "SpaceTerm Core starts when you log in and keeps running after SpaceTerm \
-                         quits."
-                    }),
+                         quits.",
+                    ),
                 ),
                 ServicePhase::Stopped => (
                     "Stopped",
@@ -1167,17 +993,6 @@ pub(super) fn present_service(state: ServiceState) -> ServicePresentation {
         }
         (None, _) => vec![ServiceAction::Check],
     };
-    // The authorization step takes the place of the Install or Start it retries.
-    let actions = match &authorization {
-        Some(pending) => {
-            let (step, authorize) = pending.request.steps();
-            actions
-                .into_iter()
-                .map(|action| if action == step { authorize } else { action })
-                .collect()
-        }
-        None => actions,
-    };
     // Without a verified build, Install has nothing to install. Another check finds a build the
     // person has since kept.
     let actions = if phase == Some(ServicePhase::NotInstalled) && install_choices.is_empty() {
@@ -1204,33 +1019,7 @@ pub(super) fn present_service(state: ServiceState) -> ServicePresentation {
         actions,
         install_choices,
         working: state.working,
-        authorization,
     }
-}
-
-/// Why the row asks for startup authorization, what is true meanwhile, and the step that
-/// continues.
-fn authorization_caption(
-    pending: &PendingAuthorization,
-    phase: ServicePhase,
-) -> (SharedString, CaptionTone) {
-    let (_, step) = pending.request.steps();
-    let step = step.label().trim_end_matches('\u{2026}');
-    let message = match (pending.declined, phase) {
-        (true, ServicePhase::NotInstalled | ServicePhase::Stopped | ServicePhase::TurnedOff) => {
-            format!("Authorization didn\u{2019}t finish. Choose {step} to try again.")
-        }
-        (true, ServicePhase::NotRunning | ServicePhase::Running) => {
-            format!("Choose {step} to try again.")
-        }
-        (false, ServicePhase::NotInstalled | ServicePhase::Stopped | ServicePhase::TurnedOff) => {
-            format!("Choose {step} to run SpaceTerm Core at startup.")
-        }
-        (false, ServicePhase::NotRunning | ServicePhase::Running) => {
-            format!("Choose {step} to continue.")
-        }
-    };
-    (message.into(), CaptionTone::Warning)
 }
 
 /// A change to automatic start and why the last one didn't take effect.
@@ -1247,9 +1036,9 @@ pub(super) struct MachineServiceRow {
     pub(super) control: Result<Arc<dyn CoreServiceControl>, CoreError>,
     pub(super) state: ServiceState,
     pub(super) automatic_start: AutomaticStart,
-    /// A change to automatic start the person asked for while a read or an earlier change ran,
-    /// and the window that asked. It follows once the service is idle.
-    queued_automatic_start: Option<(bool, gpui::AnyWindowHandle)>,
+    /// A change to automatic start the person asked for while a read or an earlier change ran. It
+    /// follows once the service is idle.
+    queued_automatic_start: Option<bool>,
     /// Whether the service started the server on its own as of the last read that could tell,
     /// kept while a later read fails.
     last_confirmed_automatic_start: Option<bool>,
@@ -1265,15 +1054,9 @@ pub(super) struct MachineServiceRow {
 
 impl MachineServiceRow {
     pub(super) fn new(control: Result<Arc<dyn CoreServiceControl>, CoreError>) -> Self {
-        let startup = control
-            .as_ref()
-            .map_or_else(|_| ServiceStartup::default(), |control| control.startup());
         Self {
             control,
-            state: ServiceState {
-                startup,
-                ..ServiceState::default()
-            },
+            state: ServiceState::default(),
             automatic_start: AutomaticStart::default(),
             queued_automatic_start: None,
             last_confirmed_automatic_start: None,
@@ -1298,7 +1081,6 @@ impl MachineServiceRow {
     pub(super) fn automatic_start_shown(&self) -> Option<bool> {
         self.confirmed_automatic_start().map(|reported| {
             self.queued_automatic_start
-                .map(|(enabled, _)| enabled)
                 .or(self.automatic_start.requested)
                 .unwrap_or(reported)
         })
@@ -1350,97 +1132,46 @@ impl MachineServiceRow {
     }
 }
 
-fn perform_service_operation(
+async fn perform_service_operation(
     control: &dyn CoreServiceControl,
     action: ServiceAction,
     installation: Option<PathBuf>,
-    startup: ServiceStartup,
-) -> std::pin::Pin<Box<dyn std::future::Future<Output = ServiceState> + Send + '_>> {
-    Box::pin(async move {
-        use ServiceAction as Action;
-        let authorizing = matches!(action, Action::AuthorizeInstall | Action::AuthorizeStart);
-        let retry = installation.clone();
-        let outcome = match (action, installation.as_deref()) {
-            (Action::Install, Some(installation)) => control.install(installation),
-            (Action::Install, None) => Err(CoreError::RuntimeUnavailable),
-            (Action::Check | Action::OpenLoginItems, _) => control.status().await,
-            (Action::Start, _) => control.start().await,
-            (Action::Stop, _) => control.stop(),
-            (Action::Restart, _) => unreachable!("restarts require the shared Machine preview"),
-            (Action::Uninstall, _) => control.uninstall(),
-            (Action::AuthorizeInstall | Action::AuthorizeStart, _) => {
-                match control.authorize_startup() {
-                    Ok(()) => control.status().await,
-                    Err(error) => Err(error),
-                }
-            }
-        };
-        let authorized = authorizing && outcome.is_ok();
-        // The service refuses to start what the person turned off in Login Items. The row reads
-        // the service and offers Login Items instead, so the refusal is no failure.
-        let turned_off = matches!(outcome, Err(CoreError::LoginItemOff));
-        let (status, failure) = match outcome {
-            Ok(status) => (Some(status), None),
-            Err(CoreError::LoginItemOff) => (control.status().await.ok(), None),
-            Err(error) if action == Action::Check => (None, Some(error)),
-            Err(error) => (control.status().await.ok(), Some(error)),
-        };
-        // Listing verifies each build and never installs or starts one. An installed service
-        // offers no Install, so it lists nothing.
-        let (installations, failure) = match status {
-            Some(status) if !status.installed => match control.retained_installations() {
-                Ok(installations) => (installations, failure),
-                Err(error) => (Vec::new(), failure.or(Some(error))),
-            },
-            _ => (Vec::new(), failure),
-        };
-        // A request that would start the server waits for authorization. A Restart refused
-        // after stopping continues as Start, which is what the person asked for.
-        let request = match (failure, action) {
-            (
-                Some(CoreError::AuthorizationRequired),
-                Action::Install | Action::AuthorizeInstall,
-            ) => installation.map(AuthorizedRequest::Install),
-            (
-                Some(CoreError::AuthorizationRequired),
-                Action::Start | Action::Restart | Action::AuthorizeStart,
-            ) => Some(AuthorizedRequest::Start),
-            _ => None,
-        };
-        let state = ServiceState {
-            startup,
-            status,
-            failure,
-            installations,
-            working: None,
-            authorization: request.map(|request| PendingAuthorization {
-                request,
-                declined: authorizing,
-            }),
-            background_item_off: turned_off || control.background_item_off(),
-        };
-        if authorized {
-            // Authorization continues only the request the person approved, including its exact build.
-            if let Some(installation) = retry {
-                if state
-                    .installations
-                    .iter()
-                    .any(|listed| listed.directory == installation)
-                {
-                    return perform_service_operation(
-                        control,
-                        Action::Install,
-                        Some(installation),
-                        startup,
-                    )
-                    .await;
-                }
-            } else {
-                return perform_service_operation(control, Action::Start, None, startup).await;
-            }
-        }
-        state
-    })
+) -> ServiceState {
+    use ServiceAction as Action;
+    let outcome = match (action, installation) {
+        (Action::Install, Some(installation)) => control.install(&installation),
+        (Action::Install, None) => Err(CoreError::RuntimeUnavailable),
+        (Action::Check | Action::OpenLoginItems, _) => control.status().await,
+        (Action::Start, _) => control.start().await,
+        (Action::Stop, _) => control.stop(),
+        (Action::Restart, _) => unreachable!("restarts require the shared Machine preview"),
+        (Action::Uninstall, _) => control.uninstall(),
+    };
+    // The service refuses to start what the person turned off in Login Items. The row reads
+    // the service and offers Login Items instead, so the refusal is no failure.
+    let turned_off = matches!(outcome, Err(CoreError::LoginItemOff));
+    let (status, failure) = match outcome {
+        Ok(status) => (Some(status), None),
+        Err(CoreError::LoginItemOff) => (control.status().await.ok(), None),
+        Err(error) if action == Action::Check => (None, Some(error)),
+        Err(error) => (control.status().await.ok(), Some(error)),
+    };
+    // Listing verifies each build and never installs or starts one. An installed service
+    // offers no Install, so it lists nothing.
+    let (installations, failure) = match status {
+        Some(status) if !status.installed => match control.retained_installations() {
+            Ok(installations) => (installations, failure),
+            Err(error) => (Vec::new(), failure.or(Some(error))),
+        },
+        _ => (Vec::new(), failure),
+    };
+    ServiceState {
+        status,
+        failure,
+        installations,
+        working: None,
+        background_item_off: turned_off || control.background_item_off(),
+    }
 }
 
 impl SettingsWindow {
@@ -1491,11 +1222,7 @@ impl SettingsWindow {
 
     /// The description under a section's heading. A Development run's server ends with the run,
     /// so the Servers section never says its server keeps running after SpaceTerm quits.
-    pub(super) fn section_description(
-        &self,
-        section: super::SettingsSectionId,
-        cx: &gpui::App,
-    ) -> &'static str {
+    pub(super) fn section_description(&self, section: super::SettingsSectionId) -> &'static str {
         let development_run = self
             .local_core
             .as_ref()
@@ -1503,7 +1230,7 @@ impl SettingsWindow {
         if section == super::SettingsSectionId::Machines && development_run {
             DEVELOPMENT_RUN_DESCRIPTION
         } else {
-            section.description(crate::desktop_profile::DesktopPresentation::get(cx))
+            section.description()
         }
     }
 
@@ -1657,9 +1384,6 @@ impl SettingsWindow {
             ServiceAction::Stop | ServiceAction::Restart | ServiceAction::Uninstall => {
                 self.confirm_core_service(action, window, cx);
             }
-            ServiceAction::AuthorizeInstall | ServiceAction::AuthorizeStart => {
-                self.confirm_startup_authorization(action, window, cx);
-            }
         }
     }
 
@@ -1705,55 +1429,12 @@ impl SettingsWindow {
     /// Runs an action that needs no installation. Stop, Restart, and Uninstall run only after the
     /// person confirms.
     pub(super) fn run_core_service(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
-        debug_assert!(!matches!(
-            action,
-            ServiceAction::Install
-                | ServiceAction::AuthorizeInstall
-                | ServiceAction::AuthorizeStart
-        ));
+        debug_assert_ne!(action, ServiceAction::Install);
         self.run_service_operation(action, None, cx);
     }
 
-    /// Asks the operating system for startup authorization, then retries the request it refused.
-    /// Runs only after the person confirms the explanation, and only for the request the row
-    /// still offers to authorize.
-    pub(super) fn authorize_core_startup(&mut self, action: ServiceAction, cx: &mut Context<Self>) {
-        let Some(pending) = self
-            .core_service_presentation()
-            .and_then(|presentation| presentation.authorization)
-        else {
-            return;
-        };
-        let (_, step) = pending.request.steps();
-        if step != action {
-            return;
-        }
-        let installation = match pending.request {
-            AuthorizedRequest::Install(installation) => Some(installation),
-            AuthorizedRequest::Start => None,
-        };
-        self.run_service_operation(action, installation, cx);
-    }
-
-    /// Turns automatic start on or off for this account's server. On a desktop that starts it at
-    /// boot, turning it on may need lingering, which SpaceTerm explains and asks for first; only
-    /// the person's confirmation asks the operating system for a password.
-    pub(super) fn set_local_automatic_start(
-        &mut self,
-        enabled: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.change_automatic_start(enabled, false, window.window_handle(), cx);
-    }
-
-    fn change_automatic_start(
-        &mut self,
-        enabled: bool,
-        authorize: bool,
-        window: gpui::AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
+    /// Turns automatic start on or off for this account's server.
+    pub(super) fn set_local_automatic_start(&mut self, enabled: bool, cx: &mut Context<Self>) {
         let Some(row) = self.core_service.as_mut() else {
             return;
         };
@@ -1764,10 +1445,8 @@ impl SettingsWindow {
             // A read or an earlier change finishes first. The switch shows the change meanwhile,
             // and the change follows once the service answers. Other work changes the service,
             // so it takes no change.
-            if !authorize
-                && (row.automatic_start.working || row.state.working == Some(ServiceAction::Check))
-            {
-                row.queued_automatic_start = Some((enabled, window));
+            if row.automatic_start.working || row.state.working == Some(ServiceAction::Check) {
+                row.queued_automatic_start = Some(enabled);
                 cx.notify();
             }
             return;
@@ -1778,12 +1457,7 @@ impl SettingsWindow {
             failure: None,
             requested: Some(enabled),
         };
-        let changed = cx.background_spawn(async move {
-            if authorize {
-                control.authorize_startup()?;
-            }
-            control.set_automatic_start(enabled)
-        });
+        let changed = cx.background_spawn(async move { control.set_automatic_start(enabled) });
         row._operation = Some(cx.spawn(async move |settings, cx| {
             let changed = changed.await;
             let _ = settings.update(cx, |settings, cx| {
@@ -1794,10 +1468,6 @@ impl SettingsWindow {
                 row.automatic_start.requested = None;
                 match changed {
                     Ok(status) => row.state.status = Some(status),
-                    // Only the person's confirmation asks for a password, once per change.
-                    Err(CoreError::AuthorizationRequired) if enabled && !authorize => {
-                        settings.confirm_automatic_start_authorization(window, cx);
-                    }
                     Err(error) => row.automatic_start.failure = Some(error),
                 }
                 settings.continue_automatic_start(cx);
@@ -1818,7 +1488,7 @@ impl SettingsWindow {
         if row.automatic_start.working || row.state.working.is_some() {
             return;
         }
-        let Some((enabled, window)) = row.queued_automatic_start.take() else {
+        let Some(enabled) = row.queued_automatic_start.take() else {
             return;
         };
         // Only the latest read's own status admits the change. An earlier operation's failure
@@ -1829,68 +1499,9 @@ impl SettingsWindow {
             .filter(|status| status.installed)
             .map(|status| status.enabled);
         if reported.is_some_and(|reported| reported != enabled) {
-            self.change_automatic_start(enabled, false, window, cx);
+            self.set_local_automatic_start(enabled, cx);
         }
         cx.notify();
-    }
-
-    /// Explains lingering before the operating system asks for an administrator password, so the
-    /// server can start at boot. Cancelling leaves automatic start off. The alert opens once the
-    /// current update finishes, since the answer that needs it arrives inside one.
-    fn confirm_automatic_start_authorization(
-        &mut self,
-        handle: gpui::AnyWindowHandle,
-        cx: &mut Context<Self>,
-    ) {
-        let owner = cx.weak_entity();
-        cx.defer(move |cx| {
-            let presenting = owner.clone();
-            let _ = handle.update(cx, move |_, window, cx| {
-                // An alert belongs to the entity presenting it, so Settings presents it.
-                let _ = presenting.update(cx, |_, cx| {
-                    let result = Alert::new(
-                        ModalId::new("settings-server-auto-start-authorize"),
-                        "Start SpaceTerm Core at Boot?",
-                        "Start SpaceTerm Core at Boot?",
-                        "Enter an administrator password so your account\u{2019}s services start at boot.",
-                        vec![
-                            ModalAction::new(
-                                true,
-                                "Authorize",
-                                ModalActionRole::Affirmative,
-                                AUTHORIZE_CONFIRM_SELECTOR,
-                            )
-                            .with_emphasis(ModalActionEmphasis::Prominent),
-                            ModalAction::new(
-                                false,
-                                "Cancel",
-                                ModalActionRole::Cancel,
-                                AUTHORIZE_CANCEL_SELECTOR,
-                            ),
-                        ],
-                    )
-                    .intent(AlertIntent::Warning)
-                    .detail("This applies to every service your account runs.")
-                    .present(window, cx, move |outcome, cx| {
-                        if !matches!(
-                            outcome,
-                            AlertOutcome::Activated {
-                                action_id: true,
-                                ..
-                            }
-                        ) {
-                            return;
-                        }
-                        let _ = owner.update(cx, |settings, cx| {
-                            settings.change_automatic_start(true, true, handle, cx);
-                        });
-                    });
-                    if result.is_err() {
-                        eprintln!("failed to present the automatic start authorization");
-                    }
-                });
-            });
-        });
     }
 
     /// Installs the build the person chose. Only a build the last read verified and listed is
@@ -1911,10 +1522,6 @@ impl SettingsWindow {
     /// the operation failed, so the row presents the status that is true afterwards. While no
     /// service is installed, it also lists the verified builds Install can offer. Only one runs at
     /// a time, and a change waits for the connection row to finish.
-    ///
-    /// An Install, Start, or Restart refused for want of startup authorization waits for the
-    /// person's authorization step. That step asks the operating system, and only when it
-    /// succeeds does it retry the refused request. Nothing else asks for authorization.
     fn run_service_operation(
         &mut self,
         action: ServiceAction,
@@ -1931,13 +1538,11 @@ impl SettingsWindow {
             return;
         };
         let control = Arc::clone(control);
-        let startup = row.state.startup;
         row.state.working = Some(action);
         row.state.failure = None;
         let prior_failure = self.local_operations.read(cx).service_failure;
         let result = cx.background_spawn(async move {
-            let mut state =
-                perform_service_operation(control.as_ref(), action, installation, startup).await;
+            let mut state = perform_service_operation(control.as_ref(), action, installation).await;
             if action == ServiceAction::Check {
                 state.failure = prior_failure.or(state.failure);
             }
@@ -1978,73 +1583,6 @@ impl SettingsWindow {
         cx.notify();
     }
 
-    /// Explains what startup authorization changes before the operating system asks for an
-    /// administrator password. Cancel takes initial focus and Return does nothing, so only an
-    /// explicit choice continues. Cancelling leaves everything as it is.
-    fn confirm_startup_authorization(
-        &mut self,
-        action: ServiceAction,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(presentation) = self.core_service_presentation() else {
-            return;
-        };
-        let Some(pending) = presentation.authorization else {
-            return;
-        };
-        let build = match &pending.request {
-            AuthorizedRequest::Install(directory) => presentation
-                .install_choices
-                .iter()
-                .find(|choice| &choice.directory == directory)
-                .map(|choice| choice.label.clone()),
-            AuthorizedRequest::Start => None,
-        };
-        let prompt = AuthorizationPrompt::for_request(&pending.request, build.as_deref());
-        let owner = cx.weak_entity();
-        let result = Alert::new(
-            ModalId::new("settings-server-authorize"),
-            prompt.title,
-            prompt.title,
-            prompt.message,
-            vec![
-                ModalAction::new(
-                    true,
-                    prompt.confirm,
-                    ModalActionRole::Affirmative,
-                    AUTHORIZE_CONFIRM_SELECTOR,
-                )
-                .with_emphasis(ModalActionEmphasis::Prominent),
-                ModalAction::new(
-                    false,
-                    "Cancel",
-                    ModalActionRole::Cancel,
-                    AUTHORIZE_CANCEL_SELECTOR,
-                ),
-            ],
-        )
-        .intent(AlertIntent::Warning)
-        .detail(prompt.detail)
-        .present(window, cx, move |outcome, cx| {
-            if !matches!(
-                outcome,
-                AlertOutcome::Activated {
-                    action_id: true,
-                    ..
-                }
-            ) {
-                return;
-            }
-            let _ = owner.update(cx, |settings, cx| {
-                settings.authorize_core_startup(action, cx);
-            });
-        });
-        if result.is_err() {
-            eprintln!("failed to present the SpaceTerm Core startup authorization");
-        }
-    }
-
     /// Asks before an action that ends the server's Terminal Sessions or removes the service.
     /// Cancel is the default, so Return and Escape both leave the server as it is.
     fn confirm_core_service(
@@ -2057,8 +1595,7 @@ impl SettingsWindow {
             return;
         };
         let running = state.phase() == Some(ServicePhase::Running);
-        let Some(confirmation) = ServiceConfirmation::for_action(action, running, state.startup)
-        else {
+        let Some(confirmation) = ServiceConfirmation::for_action(action, running) else {
             return;
         };
         let owner = cx.weak_entity();
@@ -2112,7 +1649,7 @@ pub(super) mod testing {
 
     use std::path::{Path, PathBuf};
 
-    use super::{ConnectedCore, CoreAnswer, CoreServiceControl, LocalCoreControl, ServiceStartup};
+    use super::{ConnectedCore, CoreAnswer, CoreServiceControl, LocalCoreControl};
     use crate::machine_connection::CoreError;
     use crate::machine_connection::service::{RetainedInstallation, ServiceStatus};
 
@@ -2228,18 +1765,8 @@ pub(super) mod testing {
         Start,
         Stop,
         Uninstall,
-        AuthorizeStartup,
         SetAutomaticStart(bool),
         OpenLoginItems,
-    }
-
-    /// What the operating system's authorization prompt does when the service asks.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub(in crate::ui::settings_window) enum Prompt {
-        /// The person enters an administrator password, and the account's lingering turns on.
-        Approve,
-        /// The person dismisses the prompt, and nothing changes.
-        Cancel,
     }
 
     /// A service that changes its status as a real one would, refuses what the test tells it to,
@@ -2251,11 +1778,6 @@ pub(super) mod testing {
         installations: Mutex<Result<Vec<RetainedInstallation>, CoreError>>,
         /// The refusal the next changing operation returns, leaving the status unchanged.
         refusal: Mutex<Option<CoreError>>,
-        startup: ServiceStartup,
-        /// Whether the account may run services at boot and after logout. An account service refuses
-        /// to start the server until it may.
-        authorized: Mutex<bool>,
-        prompt: Mutex<Prompt>,
         calls: Mutex<Vec<ServiceCall>>,
         /// What the next status read answers, as a read the service began before a later change
         /// would, ahead of what the service reports now.
@@ -2268,30 +1790,11 @@ pub(super) mod testing {
         pub(in crate::ui::settings_window) fn new(
             status: Result<ServiceStatus, CoreError>,
         ) -> Arc<Self> {
-            Self::with_startup(status, ServiceStartup::AtLogin)
-        }
-
-        /// An account service on an account whose lingering is off, so starting the
-        /// server waits for startup authorization.
-        pub(in crate::ui::settings_window) fn with_boot_startup(
-            status: Result<ServiceStatus, CoreError>,
-        ) -> Arc<Self> {
-            Self::with_startup(status, ServiceStartup::AtBoot)
-        }
-
-        fn with_startup(
-            status: Result<ServiceStatus, CoreError>,
-            startup: ServiceStartup,
-        ) -> Arc<Self> {
             Arc::new(Self {
                 status: Mutex::new(status),
                 pending_start: Mutex::default(),
                 installations: Mutex::new(Ok(vec![retained("1.4.0", 'a')])),
                 refusal: Mutex::new(None),
-                startup,
-                // A LaunchAgent needs no authorization to start.
-                authorized: Mutex::new(startup == ServiceStartup::AtLogin),
-                prompt: Mutex::new(Prompt::Approve),
                 calls: Mutex::new(Vec::new()),
                 earlier: Mutex::new(None),
                 background_item_off: Mutex::new(false),
@@ -2331,11 +1834,6 @@ pub(super) mod testing {
         pub(in crate::ui::settings_window) fn read_before_change(&self) {
             let now = *self.status.lock().expect("status");
             *self.earlier.lock().expect("earlier") = Some(now);
-        }
-
-        /// Sets what the next authorization prompt does.
-        pub(in crate::ui::settings_window) fn answer_prompt(&self, prompt: Prompt) {
-            *self.prompt.lock().expect("prompt") = prompt;
         }
 
         pub(in crate::ui::settings_window) fn keep(
@@ -2383,21 +1881,12 @@ pub(super) mod testing {
             if changed.running && *self.background_item_off.lock().expect("background item") {
                 return Err(CoreError::LoginItemOff);
             }
-            // Starting needs authorization first, and a refused start changes nothing.
-            if changed.running && !*self.authorized.lock().expect("authorized") {
-                return Err(CoreError::AuthorizationRequired);
-            }
             *status = Ok(changed);
             Ok(changed)
         }
     }
 
     impl CoreServiceControl for ScriptedService {
-        fn linger(&self) -> Result<Option<bool>, CoreError> {
-            Ok((self.startup == ServiceStartup::AtBoot)
-                .then(|| *self.authorized.lock().expect("authorized")))
-        }
-
         fn status(&self) -> CoreAnswer<'_, ServiceStatus> {
             Box::pin(async move {
                 self.calls.lock().expect("calls").push(ServiceCall::Status);
@@ -2452,10 +1941,6 @@ pub(super) mod testing {
             self.change(ServiceCall::Uninstall, |_| uninstalled())
         }
 
-        fn startup(&self) -> ServiceStartup {
-            self.startup
-        }
-
         fn background_item_off(&self) -> bool {
             *self.background_item_off.lock().expect("background item")
         }
@@ -2467,20 +1952,6 @@ pub(super) mod testing {
                 .push(ServiceCall::OpenLoginItems);
         }
 
-        fn authorize_startup(&self) -> Result<(), CoreError> {
-            self.calls
-                .lock()
-                .expect("calls")
-                .push(ServiceCall::AuthorizeStartup);
-            match *self.prompt.lock().expect("prompt") {
-                Prompt::Approve => {
-                    *self.authorized.lock().expect("authorized") = true;
-                    Ok(())
-                }
-                Prompt::Cancel => Err(CoreError::AuthorizationRequired),
-            }
-        }
-
         fn set_automatic_start(&self, enabled: bool) -> Result<ServiceStatus, CoreError> {
             self.calls
                 .lock()
@@ -2488,13 +1959,6 @@ pub(super) mod testing {
                 .push(ServiceCall::SetAutomaticStart(enabled));
             if let Some(error) = self.refusal.lock().expect("refusal").take() {
                 return Err(error);
-            }
-            // This fixture requires authorization for starting at boot.
-            if enabled
-                && self.startup == ServiceStartup::AtBoot
-                && !*self.authorized.lock().expect("authorized")
-            {
-                return Err(CoreError::AuthorizationRequired);
             }
             let mut status = self.status.lock().expect("status");
             let changed = ServiceStatus {

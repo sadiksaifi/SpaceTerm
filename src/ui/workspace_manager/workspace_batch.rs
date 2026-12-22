@@ -122,7 +122,7 @@ impl WorkspaceManager {
         }
         let reviewed = workspaces
             .into_iter()
-            .map(|id| self.review_batch_workspace(id, cx))
+            .map(|id| self.review_batch_workspace(id))
             .collect::<Result<Vec<_>, _>>();
         let reviewed = match reviewed {
             Ok(reviewed) => reviewed,
@@ -189,11 +189,7 @@ impl WorkspaceManager {
         }
     }
 
-    fn review_batch_workspace(
-        &self,
-        local: WorkspaceId,
-        cx: &App,
-    ) -> Result<ReviewedWorkspace, String> {
+    fn review_batch_workspace(&self, local: WorkspaceId) -> Result<ReviewedWorkspace, String> {
         let missing = || {
             "A selected Workspace is no longer available. Check the selection and try again."
                 .to_owned()
@@ -205,11 +201,7 @@ impl WorkspaceManager {
             .binding
             .origin(machine)
             .and_then(MachineOrigin::remote_name);
-        let machine_name = name.as_deref().unwrap_or(
-            crate::desktop_profile::DesktopPresentation::get(cx)
-                .wording()
-                .this_computer,
-        );
+        let machine_name = name.as_deref().unwrap_or(crate::desktop_profile::THIS_MAC);
         let label = format!("“{}” ({machine_name})", facts.name);
         let target = CoreCloseTarget::KillWorkspace {
             workspace: facts.core,

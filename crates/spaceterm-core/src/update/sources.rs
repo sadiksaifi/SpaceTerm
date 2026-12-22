@@ -15,8 +15,10 @@
 //! ([`super::ordering`]). Sources ask it before they download or receive anything, so a refused
 //! version costs nothing.
 use super::check;
-use super::facts::{CheckFailure, InstallFailure, PendingVersion, UpdateCheck, UpdateFacts};
-use super::feed::{self, FeedTarget, MAX_ARCHIVE, SystemVersion};
+use super::facts::{
+    CheckFailure, InstallFailure, PendingVersion, Platform, UpdateCheck, UpdateFacts,
+};
+use super::feed::{self, MAX_ARCHIVE, SystemVersion};
 use super::fetch::{FeedSource, FetchError, Releases};
 use super::ordering::Candidate;
 use super::proxy::{self, Proxy};
@@ -225,7 +227,7 @@ pub type Sources = dyn Fn(Option<&Proxy>) -> Box<dyn FeedSource> + Send + Sync;
 /// A Release Core's feed check: fetch the feed and its signature, verify both, refuse a version
 /// the engine would not install, check the host's system, then download and install the archive.
 pub struct FeedCheck {
-    target: FeedTarget,
+    platform: Platform,
     /// None when the embedded trust is malformed. Every check then fails verification.
     trust: Option<UpdateTrust>,
     sources: Box<Sources>,
@@ -240,7 +242,7 @@ impl FeedCheck {
     /// identity but Release, which alone fetches a feed.
     pub fn for_identity(identity: &str, data: PathBuf) -> Option<Self> {
         (identity == RELEASE).then(|| Self {
-            target: FeedTarget::core(super::system::PLATFORM),
+            platform: super::system::PLATFORM,
             trust: UpdateTrust::release().ok(),
             sources: Box::new(|proxy| Box::new(Releases::new(proxy))),
             system: super::system::host,
@@ -260,23 +262,23 @@ impl FeedCheck {
         impl FeedSource for Shared {
             fn feed(
                 &self,
-                target: FeedTarget,
+                platform: Platform,
                 release: Option<&super::facts::Version>,
             ) -> Result<super::fetch::Signed, FetchError> {
-                self.0.feed(target, release)
+                self.0.feed(platform, release)
             }
             fn archive(
                 &self,
-                target: FeedTarget,
+                platform: Platform,
                 version: &super::facts::Version,
                 size: u64,
                 into: &mut dyn Write,
             ) -> Result<(), FetchError> {
-                self.0.archive(target, version, size, into)
+                self.0.archive(platform, version, size, into)
             }
         }
         Self {
-            target: FeedTarget::core(super::system::PLATFORM),
+            platform: super::system::PLATFORM,
             trust,
             sources: Box::new(move |_| Box::new(Shared(source.clone()))),
             system: super::system::host,
@@ -303,9 +305,9 @@ impl FeedCheck {
         // A chain of floors that leads to no release is a publishing error, which the Core
         // treats as a feed that does not verify.
         let next = feed::walk(&running, |release| {
-            let signed = source.feed(self.target, release).map_err(check_failure)?;
+            let signed = source.feed(self.platform, release).map_err(check_failure)?;
             let trust = self.trust.as_ref().ok_or(CheckFailure::Verification)?;
-            feed::read(self.target, &signed.feed, &signed.signature, trust, at).map_err(|error| {
+            feed::read(self.platform, &signed.feed, &signed.signature, trust, at).map_err(|error| {
                 match error {
                     feed::FeedError::ClockBehind => CheckFailure::ClockBehind,
                     _ => CheckFailure::Verification,
@@ -365,7 +367,7 @@ impl FeedCheck {
             let mut file = staging.archive_file().map_err(|_| FetchError::Storage)?;
             let mut writer = Digesting::new(&mut file, |received| installing.progress(received));
             source.archive(
-                verified.target,
+                verified.platform,
                 &verified.version,
                 verified.archive.size,
                 &mut writer,

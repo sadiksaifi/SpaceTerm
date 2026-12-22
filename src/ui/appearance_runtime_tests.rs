@@ -43,7 +43,6 @@ fn host_font_facts_survive_initial_resolution_catalog_completion_and_reload(
             system_monospace_family: "Terminal Test".into(),
             terminal_families: &[crate::bundled_font::FAMILY],
             emoji_family: "Emoji Test".into(),
-            bundled_ui_faces: &[],
         });
     });
     start(cx);
@@ -274,7 +273,6 @@ fn window_owner_installs_the_application_backdrop_and_removes_it_with_the_effect
     cx: &mut TestAppContext,
 ) {
     let (_settings, platform) = start(cx);
-    platform.set_native_window_opacity_supported(true);
     cx.run_until_parked();
     let test_window = cx.add_window(|_, _| gpui::EmptyView);
     let mut owner = WindowAppearanceOwner::default();
@@ -289,7 +287,7 @@ fn window_owner_installs_the_application_backdrop_and_removes_it_with_the_effect
         .unwrap();
     assert_eq!(platform.backdrop_presence(), vec![true]);
 
-    platform.set_native_window_opacity_supported(false);
+    platform.set_require_opaque_surfaces(true);
     cx.run_until_parked();
     test_window
         .update(cx, |_, window, cx| {
@@ -317,7 +315,6 @@ fn the_backdrop_request_follows_the_chrome_appearance(cx: &mut TestAppContext) {
     use crate::platform::appearance::WindowBackdrop;
 
     let (settings, platform) = start(cx);
-    platform.set_native_window_opacity_supported(true);
     let token = settings.begin_preview(0).unwrap();
     let mut candidate = SettingsDocument::default();
     candidate.appearance.mode = AppearanceMode::Auto;
@@ -355,11 +352,10 @@ fn the_backdrop_request_follows_the_chrome_appearance(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
-fn opacity_updates_surfaces_and_capability_fallback_without_terminal_protocol_changes(
+fn opacity_updates_surfaces_and_opaque_fallback_without_terminal_protocol_changes(
     cx: &mut TestAppContext,
 ) {
     let (settings, platform) = start(cx);
-    platform.set_native_window_opacity_supported(true);
     cx.run_until_parked();
     let before = cx.update(|cx| current(cx));
     assert!(shell(&before) > 0 && shell(&before) < 255);
@@ -403,20 +399,18 @@ fn opacity_updates_surfaces_and_capability_fallback_without_terminal_protocol_ch
     });
     let preview_shell = cx.update(|cx| shell(&current(cx)));
     let preview_floating = cx.update(|cx| floating(&current(cx)));
-    platform.set_native_window_opacity_supported(false);
+    platform.set_require_opaque_surfaces(true);
     cx.run_until_parked();
     cx.update(|cx| {
         let current = current(cx);
         assert!(current.chrome.composition.materials.is_opaque());
-        // Without window opacity adjustment the retained choices cannot take effect, so floating
-        // surfaces follow the defaults the Settings rows then show.
-        assert_eq!(floating(&current), floating(&before));
+        assert!(current.chrome.composition.floating_materials.is_opaque());
         assert_eq!(
             window_background(cx),
             gpui::WindowBackgroundAppearance::Opaque
         );
     });
-    platform.set_native_window_opacity_supported(true);
+    platform.set_require_opaque_surfaces(false);
     cx.run_until_parked();
     cx.update(|cx| {
         assert_eq!(shell(&current(cx)), preview_shell);
@@ -430,7 +424,6 @@ fn opacity_updates_surfaces_and_capability_fallback_without_terminal_protocol_ch
 #[gpui::test]
 fn accessibility_display_options_keep_contrast_and_opacity_independent(cx: &mut TestAppContext) {
     let (_settings, platform) = start(cx);
-    platform.set_native_window_opacity_supported(true);
     cx.run_until_parked();
     let before = cx.update(|cx| current(cx));
     assert!(!before.chrome.composition.materials.is_opaque());
@@ -612,7 +605,6 @@ fn accessibility_preview_overrides_only_selected_facts_and_resets_to_live_values
     cx: &mut TestAppContext,
 ) {
     let (settings, platform) = start(cx);
-    platform.set_native_window_opacity_supported(true);
     platform.set_increase_contrast(true);
     platform.set_show_borders(true);
     platform.set_reduced_motion(true);
@@ -635,14 +627,13 @@ fn accessibility_preview_overrides_only_selected_facts_and_resets_to_live_values
         let capabilities = current(cx).chrome.composition.capabilities;
         assert_eq!(
             (
-                capabilities.native_window_opacity,
                 capabilities.require_opaque_surfaces,
                 capabilities.increase_contrast,
                 capabilities.show_borders,
                 capabilities.reduce_motion,
                 capabilities.differentiate_without_color,
             ),
-            (true, false, false, false, true, true)
+            (false, false, false, true, true)
         );
         assert!(current(cx).generation > generation_before);
     });
@@ -651,7 +642,6 @@ fn accessibility_preview_overrides_only_selected_facts_and_resets_to_live_values
         (
             platform.accessibility_display_options(),
             platform.prefers_reduced_motion(),
-            platform.supports_native_window_opacity(),
         ),
         (
             crate::platform::appearance::AccessibilityDisplayOptions {
@@ -660,7 +650,6 @@ fn accessibility_preview_overrides_only_selected_facts_and_resets_to_live_values
                 show_borders: true,
                 differentiate_without_color: false,
             },
-            true,
             true,
         )
     );
@@ -690,14 +679,13 @@ fn accessibility_preview_overrides_only_selected_facts_and_resets_to_live_values
         let capabilities = current(cx).chrome.composition.capabilities;
         assert_eq!(
             (
-                capabilities.native_window_opacity,
                 capabilities.require_opaque_surfaces,
                 capabilities.increase_contrast,
                 capabilities.show_borders,
                 capabilities.reduce_motion,
                 capabilities.differentiate_without_color,
             ),
-            (true, false, true, true, true, false)
+            (false, true, true, true, false)
         );
     });
 }
@@ -710,6 +698,7 @@ fn reduced_motion_updates_progress_at_startup_and_after_native_notification(
     let platform = RecordingAppearancePlatform::default();
     platform.set_system_appearance(Some(Appearance::Dark));
     platform.set_reduced_motion(true);
+    platform.set_require_opaque_surfaces(true);
     cx.update(|cx| {
         install(settings, Rc::new(platform.clone()), cx).unwrap();
         crate::ui::initialize_controls(cx).unwrap();
@@ -939,13 +928,10 @@ fn traffic_light_positions_should_track_density_growth_to_stay_centered(cx: &mut
         "workspace chrome carries the window edge, got {workspace:?} and {settings:?}"
     );
 }
-#[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+#[cfg(all(test, feature = "native-tests"))]
 mod macos_adapter_tests {
     include!("../platform/macos_adapter_tests/appearance_runtime.rs");
 }
-#[cfg(all(test, target_os = "linux", feature = "native-tests"))]
-#[path = "../platform/linux_adapter_tests/fonts.rs"]
-mod linux_adapter_tests;
 
 /// Only a Workspace window presents the Background Image, and only while its window shows what
 /// lies behind it.
@@ -956,7 +942,6 @@ fn only_a_workspace_window_presents_the_background_image_and_never_while_opaque(
     use crate::background_image::testing::{PNG, store};
 
     let (settings, platform) = start(cx);
-    platform.set_native_window_opacity_supported(true);
     let store = Arc::new(store().0);
     let id = store.install(PNG).unwrap();
     let committed = settings.snapshot().committed;
@@ -989,7 +974,7 @@ fn only_a_workspace_window_presents_the_background_image_and_never_while_opaque(
         &[Some(PNG.to_vec())]
     );
 
-    platform.set_native_window_opacity_supported(false);
+    platform.set_require_opaque_surfaces(true);
     cx.run_until_parked();
     apply(&mut workspace, &mut settings_window, cx);
     apply(&mut workspace, &mut settings_window, cx);

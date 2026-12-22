@@ -1,8 +1,6 @@
-pub(crate) mod about_window;
 pub(crate) mod appearance;
 pub(crate) mod appearance_runtime;
 pub(crate) mod application_commands;
-pub(crate) mod application_prompt;
 pub(crate) mod askpass_dialog;
 pub(crate) mod background_image_runtime;
 mod cached_view;
@@ -52,7 +50,6 @@ mod terminal_status;
 mod terminal_symbols;
 pub(crate) mod updates;
 pub(crate) mod window_opening;
-mod window_shell;
 mod workspace_chrome;
 mod workspace_creation;
 mod workspace_frame;
@@ -117,7 +114,6 @@ actions!(
     [
         CopySelection,
         PasteClipboard,
-        PasteSelection,
         ConfirmUnsafePaste,
         CancelUnsafePaste,
         SetUpPermissionRequest,
@@ -224,7 +220,6 @@ fn init_with_text_direction(
         crate::platform::window_frame::WindowFrameGeometry::new(Some(16.0))
             .with_outer_edge_width(1.0),
     );
-    cx.set_global(crate::platform::window_chrome::WindowChrome::native(None));
     initialize_controls(cx)?;
     let keymap = crate::desktop_profile::testing_profile(direction).install(cx);
     crate::keybindings::runtime::install(keymap, cx);

@@ -410,7 +410,7 @@ main(verify)
             result.stdout,
         )
         self.assertEqual(
-            {path.name for path in (self.root / "dist/release-desktop-macos").iterdir()},
+            {path.name for path in (self.root / "dist/release-desktop").iterdir()},
             {"SpaceTerm-0.10.0-macos-arm64.dmg", "appcast.xml"},
         )
 

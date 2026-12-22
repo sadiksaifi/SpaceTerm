@@ -14,15 +14,16 @@ pub(crate) fn resource_root() -> PathBuf {
 }
 
 /// This running executable, resolved once by composition for helper roles such as AskPass.
-///
-/// `None` when the path no longer names the running image, for example after an upgrade removed
-/// or replaced it before startup finished.
+#[cfg(feature = "desktop")]
 pub(crate) fn running_executable() -> Option<PathBuf> {
-    running_executable_of_host()
+    std::env::current_exe()
+        .ok()
+        .filter(|path| path.is_absolute())
 }
 
 /// Verified server packages available for remote setup.
 /// An explicit Development override can select a separate catalog for native checks.
+#[cfg(feature = "desktop")]
 pub(crate) fn core_artifact_catalog() -> Option<PathBuf> {
     if !cfg!(spaceterm_packaged)
         && let Some(root) = std::env::var_os("SPACETERM_CLI_ARTIFACTS")
@@ -30,50 +31,21 @@ pub(crate) fn core_artifact_catalog() -> Option<PathBuf> {
         return Some(PathBuf::from(root));
     }
     let executable = running_executable()?;
-    Some(executable.parent()?.parent()?.join(CORE_ARTIFACTS))
-}
-
-/// The server packages' place inside an installation, relative to its executable's parent.
-#[cfg(target_os = "macos")]
-const CORE_ARTIFACTS: &str = "Resources/core-artifacts";
-#[cfg(target_os = "linux")]
-const CORE_ARTIFACTS: &str = "share/spaceterm/core-artifacts";
-
-#[cfg(target_os = "macos")]
-fn running_executable_of_host() -> Option<PathBuf> {
-    std::env::current_exe()
-        .ok()
-        .filter(|path| path.is_absolute())
-}
-
-#[cfg(target_os = "linux")]
-fn running_executable_of_host() -> Option<PathBuf> {
-    running_executable_of(Path::new("/proc/self/exe"))
-}
-
-/// Linux names a replaced image `<path> (deleted)`, so the path must still be the running file.
-#[cfg(target_os = "linux")]
-fn running_executable_of(image: &Path) -> Option<PathBuf> {
-    use std::os::unix::fs::MetadataExt;
-    let path = std::fs::read_link(image).ok()?;
-    let running = std::fs::metadata(image).ok()?;
-    let named = std::fs::metadata(&path).ok()?;
-    (path.is_absolute() && running.dev() == named.dev() && running.ino() == named.ino())
-        .then_some(path)
+    Some(
+        executable
+            .parent()?
+            .parent()?
+            .join("Resources/core-artifacts"),
+    )
 }
 
 /// `SpaceTerm.app/Contents/MacOS/spaceterm` reads `SpaceTerm.app/Contents/Resources`.
 #[cfg(target_os = "macos")]
 fn installed_resource_root(executable: &Path) -> Option<PathBuf> {
-    let macos = executable.parent()?;
-    match macos.file_name()?.to_str()? {
-        "MacOS" => Some(macos.parent()?.join("Resources")),
-        "bin" => Some(macos.parent()?.join("share/spaceterm")),
-        _ => None,
-    }
+    Some(executable.parent()?.parent()?.join("Resources"))
 }
 
-/// `<prefix>/bin/spaceterm-desktop` reads `<prefix>/share/spaceterm`.
+/// `<prefix>/bin/spaceterm` reads `<prefix>/share/spaceterm`.
 #[cfg(target_os = "linux")]
 fn installed_resource_root(executable: &Path) -> Option<PathBuf> {
     let prefix = executable.parent()?.parent()?;
@@ -168,7 +140,7 @@ pub(crate) fn legacy_bash(_shell: &Path) -> bool {
 #[cfg(target_os = "macos")]
 const HOST_RUNTIME_ENVIRONMENT: &[&str] = &[];
 
-/// Desktop launch tokens and the markers of terminals that commonly start SpaceTerm on Linux.
+/// Launch tokens and the markers of terminals that commonly start SpaceTerm Core on Linux.
 #[cfg(target_os = "linux")]
 const HOST_RUNTIME_ENVIRONMENT: &[&str] = &[
     "ALACRITTY_LOG",
@@ -209,7 +181,6 @@ pub(super) fn shell_launch_planner_with(
     use super::shell_integration::{ShellEnvironment, ShellIntegrationPolicy, configured_mode};
     let policy = ShellIntegrationPolicy {
         legacy_bash: legacy_bash(&shell),
-        path_list_separator: ':',
         fallback_xdg_data_dirs: "/usr/local/share:/usr/share".into(),
     };
     super::shell_launch::ShellLaunchPlanner::new(
@@ -236,7 +207,7 @@ mod tests {
     #[test]
     fn linux_installed_resources_live_under_the_prefix_share_directory() {
         assert_eq!(
-            installed_resource_root(Path::new("/opt/spaceterm/bin/spaceterm-desktop")),
+            installed_resource_root(Path::new("/opt/spaceterm/bin/spaceterm")),
             Some(PathBuf::from("/opt/spaceterm/share/spaceterm"))
         );
         assert!(!legacy_bash(Path::new("/bin/bash")));
@@ -245,7 +216,7 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn linux_desktop_launch_variables_are_host_policy_not_shared_removals() {
+    fn linux_launch_variables_are_host_policy_not_shared_removals() {
         let directory = std::env::temp_dir();
         let removals = |planner: super::super::shell_launch::ShellLaunchPlanner| {
             planner
@@ -273,73 +244,6 @@ mod tests {
         assert!(shared.iter().all(|name| host.contains(name)));
     }
 
-    #[cfg(all(target_os = "linux", feature = "native-tests"))]
-    #[test]
-    fn linux_running_executable_rejects_an_image_whose_path_was_replaced() {
-        struct Fixture(PathBuf, Option<std::process::Child>);
-        impl Drop for Fixture {
-            fn drop(&mut self) {
-                if let Some(child) = &mut self.1 {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                }
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
-        let mut fixture = Fixture(
-            std::env::temp_dir().join(format!("spaceterm-running-image-{}", std::process::id())),
-            None,
-        );
-        std::fs::create_dir_all(&fixture.0).unwrap();
-        let image = fixture.0.join("spaceterm");
-        // A shell is one standalone image everywhere. A multicall coreutils, as on Ubuntu 26.04,
-        // picks its utility by name, so a copied sleep does not run as sleep.
-        let shell = std::fs::canonicalize("/bin/sh").unwrap();
-        std::fs::copy(&shell, &image).unwrap();
-        // Another test thread can briefly hold the copy's descriptor across fork.
-        let child = (0..50)
-            .find_map(|_| {
-                // The shell waits on its open stdin until the fixture kills it.
-                match std::process::Command::new(&image)
-                    .args(["-c", "read line"])
-                    .stdin(std::process::Stdio::piped())
-                    .spawn()
-                {
-                    Ok(child) => Some(child),
-                    Err(error) if error.raw_os_error() == Some(libc::ETXTBSY) => {
-                        std::thread::sleep(std::time::Duration::from_millis(20));
-                        None
-                    }
-                    Err(error) => panic!("{error}"),
-                }
-            })
-            .expect("the copied image should start");
-        let link = PathBuf::from(format!("/proc/{}/exe", child.id()));
-        fixture.1 = Some(child);
-        // The child reports the parent's image until its exec completes.
-        let started = (0..250).any(|_| {
-            std::fs::read_link(&link).is_ok_and(|path| path == image) || {
-                std::thread::sleep(std::time::Duration::from_millis(20));
-                false
-            }
-        });
-        assert!(
-            started,
-            "the copied image should replace the forked test image"
-        );
-        assert_eq!(running_executable_of(&link), Some(image.clone()));
-
-        let replacement = fixture.0.join("replacement");
-        std::fs::copy(&shell, &replacement).unwrap();
-        std::fs::rename(&replacement, &image).unwrap();
-        let reported = std::fs::read_link(&link).unwrap();
-        assert_ne!(reported, image, "the kernel marks the replaced image");
-        assert_eq!(running_executable_of(&link), None);
-        // A file that happens to carry the reported name is still not the running image.
-        std::fs::write(&reported, b"impostor").unwrap();
-        assert_eq!(running_executable_of(&link), None);
-    }
-
     #[cfg(target_os = "macos")]
     #[test]
     fn macos_installed_resources_live_in_the_bundle() {
@@ -350,10 +254,6 @@ mod tests {
             Some(PathBuf::from(
                 "/Applications/SpaceTerm.app/Contents/Resources"
             ))
-        );
-        assert_eq!(
-            installed_resource_root(Path::new("/usr/local/bin/spaceterm")),
-            Some(PathBuf::from("/usr/local/share/spaceterm"))
         );
         assert!(legacy_bash(Path::new("/bin/bash")));
     }

@@ -4,6 +4,7 @@ pub mod admin;
 pub mod args;
 pub mod contract;
 pub mod copy;
+#[cfg(target_os = "macos")]
 pub mod desktop;
 pub mod interrupt;
 pub mod io;

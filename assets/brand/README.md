@@ -2,7 +2,7 @@
 
 The SpaceTerm mark is a small solar system: a warm sun, two orbits, and a planet on each. A terminal multiplexer gives you room to spread your work across workspaces, tabs and panes. The orbits are that room, and the mark stays readable from a 16 pt menu bar glyph up to a 1024 px App Store tile.
 
-Everything SpaceTerm shows of itself comes from this folder: the app icon on every platform, the menu bar and tray glyphs, the disk image window and the GitHub link card. Packaging and the app copy these files. They never draw their own.
+Everything SpaceTerm shows of itself comes from this folder: the app icon on every platform, the menu bar glyphs, the disk image window and the GitHub link card. Packaging and the app copy these files. They never draw their own.
 
 ## Where things come from
 
@@ -31,10 +31,8 @@ Icon Composer does not build visionOS or tvOS icons, so generation draws their l
 
 ## Everywhere else
 
-Outside Apple platforms the mark sits on a tile drawn the way GNOME and Flathub ask: a rounded square on Flathub's 103 of 128 grid, a flat face, a darker profile along the bottom, and no baked shadows or glows. The one exception is the dark tile, for the dark favicon and logo, which keeps the sun's glow as the Dark appearance does. KDE, Xfce and the rest read the same files.
+Outside Apple platforms the mark sits on a flat tile: a rounded square filling 103 of 128 units, a flat face, a darker profile along the bottom, and no baked shadows or glows. The one exception is the dark tile, for the dark favicon and logo, which keeps the sun's glow as the Dark appearance does.
 
-- `linux/hicolor/`: PNGs from 16 to 512 px, the scalable SVG, and the symbolic SVG for small sizes and the status area, named for the app ID `com.peblon.spaceterm`.
-- `windows/`: `SpaceTerm.ico` and the MSIX logos.
 - `android/`: the adaptive launcher icon with its themed monochrome layer, icons for older launchers, and the Google Play icon.
 - `web/`: a favicon that follows the color scheme, `favicon.ico`, the Apple touch icon, and web app icons including a maskable one.
 - `logo/`: the glyph in `currentColor`, the full-color mark for light and dark backgrounds, and the tile.

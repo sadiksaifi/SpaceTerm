@@ -28,8 +28,8 @@ STEPS = """\
 Release rehearsal (docs/adr/0065-present-updates-as-one-split-pill-and-one-ladder.md)
 
 1. On This Mac, run the previous published release with 2 open Terminal Sessions.
-   On Penguin, run the previous published release with no Terminal Session. Use
-   its fleet SSH alias for its commands and Remora for its desktop.
+   On Penguin, run the previous published SpaceTerm Core with no Terminal
+   Session, through its fleet SSH alias.
 2. Start this task while the previous release's window is open: it must see that
    window first. Leave it running. On This Mac, download the candidate and
    relaunch SpaceTerm into it from the title bar.

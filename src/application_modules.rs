@@ -13,14 +13,6 @@ mod app;
 mod appearance;
 #[cfg(feature = "desktop")]
 mod application_identity;
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "desktop policy shares types with the headless runtime"
-    )
-)]
 mod background_image;
 #[cfg_attr(
     not(feature = "desktop"),

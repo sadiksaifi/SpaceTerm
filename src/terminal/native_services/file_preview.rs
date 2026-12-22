@@ -2,13 +2,6 @@ use std::path::Path;
 
 use super::{FilePreviewTarget, PreparedFilePreview};
 
-#[cfg_attr(
-    not(target_os = "macos"),
-    allow(
-        dead_code,
-        reason = "only a native preview Adapter observes thread affinity"
-    )
-)]
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum FilePreviewError {
     StaleTarget,
@@ -16,154 +9,55 @@ pub(crate) enum FilePreviewError {
     PlatformUnavailable,
 }
 
-/// How an accepted preview request continues.
-pub(crate) enum FilePreviewSubmission {
-    Presented,
-    /// A deferred adapter sends at most one failure. The channel closes without one once the
-    /// request was presented, superseded, or dismissed.
-    #[cfg_attr(
-        target_os = "macos",
-        allow(
-            dead_code,
-            reason = "only the Linux preview adapter answers asynchronously"
-        )
-    )]
-    Pending(async_channel::Receiver<FilePreviewError>),
-}
-
 /// Only presentation mechanics cross this capability boundary.
 pub(crate) trait FilePreviewPanel {
     fn preview_file(&mut self, path: &Path) -> Result<(), FilePreviewError>;
-    /// Deferred adapters retain this authority and revalidate at their final native handoff.
-    fn preview_file_in_window(
-        &mut self,
-        target: FilePreviewTarget,
-        _: &gpui::Window,
-        _: &mut gpui::App,
-    ) -> Result<FilePreviewSubmission, FilePreviewError> {
-        let path = target
-            .revalidated_path()
-            .ok_or(FilePreviewError::StaleTarget)?;
-        self.preview_file(&path)
-            .map(|()| FilePreviewSubmission::Presented)
-    }
-    /// Presents a target revalidated off the window's thread without touching the filesystem
-    /// here. A deferred adapter that revalidates at its own final handoff presents its target.
-    fn preview_prepared_in_window(
-        &mut self,
-        prepared: PreparedFilePreview,
-        _: &gpui::Window,
-        _: &mut gpui::App,
-    ) -> Result<FilePreviewSubmission, FilePreviewError> {
-        // Dropping `prepared` returns its file handle to the thread that prepared it.
-        self.preview_file(prepared.path())
-            .map(|()| FilePreviewSubmission::Presented)
-    }
     fn dismiss(&mut self);
 }
 
-/// The deferred part of one presenter request.
-#[must_use = "a deferred preview reports its failure only when awaited"]
-pub(crate) struct FilePreviewCompletion {
-    request: u64,
-    failure: async_channel::Receiver<FilePreviewError>,
-}
-
-/// A deferred failure that the presenter settles against its current request.
-pub(crate) struct FilePreviewFailure {
-    request: u64,
-    error: FilePreviewError,
-}
-
-impl FilePreviewCompletion {
-    /// `None` when the request was presented, superseded, or dismissed.
-    pub(crate) async fn failure(self) -> Option<FilePreviewFailure> {
-        let error = self.failure.recv().await.ok()?;
-        Some(FilePreviewFailure {
-            request: self.request,
-            error,
-        })
-    }
-}
-
 pub(crate) trait FilePreviewFactory {
-    fn is_available(&self) -> bool {
-        true
-    }
     fn create(&self) -> Box<dyn FilePreviewPanel>;
 }
 
 /// Owns revalidation, failure cleanup, replacement and Pane teardown policy.
 pub(crate) struct FilePreviewPresenter<P: FilePreviewPanel> {
     pub(super) panel: P,
-    /// Each request and dismissal supersedes deferred failures of earlier requests.
-    request: u64,
 }
 
 impl<P: FilePreviewPanel> FilePreviewPresenter<P> {
     pub(crate) const fn new(panel: P) -> Self {
-        Self { panel, request: 0 }
+        Self { panel }
     }
 
-    /// A deferred adapter returns a completion that the owner awaits and then settles.
-    pub(crate) fn preview_in_window(
-        &mut self,
-        target: &FilePreviewTarget,
-        window: &gpui::Window,
-        cx: &mut gpui::App,
-    ) -> Result<Option<FilePreviewCompletion>, FilePreviewError> {
-        self.request += 1;
-        if target.revalidated_path().is_none() {
-            self.panel.dismiss();
-            return Err(FilePreviewError::StaleTarget);
-        }
-        match self
-            .panel
-            .preview_file_in_window(target.clone(), window, cx)
-        {
-            Ok(FilePreviewSubmission::Presented) => Ok(None),
-            Ok(FilePreviewSubmission::Pending(failure)) => Ok(Some(FilePreviewCompletion {
-                request: self.request,
-                failure,
-            })),
-            Err(error) => {
-                self.panel.dismiss();
-                Err(error)
-            }
-        }
+    pub(crate) fn preview(&mut self, target: &FilePreviewTarget) -> Result<(), FilePreviewError> {
+        let presented = target
+            .revalidated_path()
+            .ok_or(FilePreviewError::StaleTarget)
+            .and_then(|path| self.panel.preview_file(&path));
+        self.dismiss_failed(presented)
     }
-    /// Presents a target a worker prepared, with no filesystem work on this thread. The
-    /// failure and replacement policy is [`Self::preview_in_window`]'s.
-    pub(crate) fn preview_prepared_in_window(
+
+    /// Presents a target a worker prepared, with no filesystem work on this thread. Dropping
+    /// `prepared` returns its file handle to that worker.
+    pub(crate) fn preview_prepared(
         &mut self,
         prepared: PreparedFilePreview,
-        window: &gpui::Window,
-        cx: &mut gpui::App,
-    ) -> Result<Option<FilePreviewCompletion>, FilePreviewError> {
-        self.request += 1;
-        match self.panel.preview_prepared_in_window(prepared, window, cx) {
-            Ok(FilePreviewSubmission::Presented) => Ok(None),
-            Ok(FilePreviewSubmission::Pending(failure)) => Ok(Some(FilePreviewCompletion {
-                request: self.request,
-                failure,
-            })),
-            Err(error) => {
-                self.panel.dismiss();
-                Err(error)
-            }
-        }
+    ) -> Result<(), FilePreviewError> {
+        let presented = self.panel.preview_file(prepared.path());
+        self.dismiss_failed(presented)
     }
-    /// Applies the failure policy to a deferred failure of the current request. A failure of a
-    /// superseded or dismissed request returns `None` and changes nothing.
-    pub(crate) fn settle(&mut self, failure: FilePreviewFailure) -> Option<FilePreviewError> {
-        if failure.request != self.request {
-            return None;
+
+    fn dismiss_failed(
+        &mut self,
+        presented: Result<(), FilePreviewError>,
+    ) -> Result<(), FilePreviewError> {
+        if presented.is_err() {
+            self.panel.dismiss();
         }
-        self.dismiss();
-        Some(failure.error)
+        presented
     }
+
     pub(crate) fn dismiss(&mut self) {
-        self.request += 1;
         self.panel.dismiss();
     }
 }
@@ -171,22 +65,6 @@ impl<P: FilePreviewPanel> FilePreviewPresenter<P> {
 impl FilePreviewPanel for Box<dyn FilePreviewPanel> {
     fn preview_file(&mut self, path: &Path) -> Result<(), FilePreviewError> {
         (**self).preview_file(path)
-    }
-    fn preview_file_in_window(
-        &mut self,
-        target: FilePreviewTarget,
-        window: &gpui::Window,
-        cx: &mut gpui::App,
-    ) -> Result<FilePreviewSubmission, FilePreviewError> {
-        (**self).preview_file_in_window(target, window, cx)
-    }
-    fn preview_prepared_in_window(
-        &mut self,
-        prepared: PreparedFilePreview,
-        window: &gpui::Window,
-        cx: &mut gpui::App,
-    ) -> Result<FilePreviewSubmission, FilePreviewError> {
-        (**self).preview_prepared_in_window(prepared, window, cx)
     }
     fn dismiss(&mut self) {
         (**self).dismiss();
@@ -209,9 +87,8 @@ mod tests {
 
     const LOCAL_FILES: TerminalLocalFileCapabilities = TerminalLocalFileCapabilities::Enabled;
 
-    #[gpui::test]
-    fn preview_failure_and_owner_teardown_release_presentation(cx: &mut gpui::TestAppContext) {
-        let window = cx.add_window(|_, _| gpui::EmptyView);
+    #[test]
+    fn preview_failure_and_owner_teardown_release_presentation() {
         use std::cell::Cell;
         use std::rc::Rc;
         struct Panel(Rc<Cell<usize>>);
@@ -234,12 +111,8 @@ mod tests {
         {
             let mut presenter = FilePreviewPresenter::new(Panel(dismissals.clone()));
             assert_eq!(
-                window
-                    .update(cx, |_, window, cx| presenter
-                        .preview_in_window(&target, window, cx))
-                    .unwrap()
-                    .err(),
-                Some(FilePreviewError::PlatformUnavailable)
+                presenter.preview(&target),
+                Err(FilePreviewError::PlatformUnavailable)
             );
             assert_eq!(dismissals.get(), 1);
         }
@@ -264,9 +137,8 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn presenter_submits_exactly_one_revalidated_regular_file(cx: &mut gpui::TestAppContext) {
-        let window = cx.add_window(|_, _| gpui::EmptyView);
+    #[test]
+    fn presenter_submits_exactly_one_revalidated_regular_file() {
         let directory = std::env::temp_dir().join(format!(
             "spaceterm-file-preview-platform-{}",
             std::process::id()
@@ -279,13 +151,7 @@ mod tests {
         let target = FilePreviewTarget::from_link(&link, LOCAL_FILES).unwrap();
         let mut presenter = FilePreviewPresenter::new(RecordingPanel::default());
 
-        let result = window
-            .update(cx, |_, window, cx| {
-                presenter.preview_in_window(&target, window, cx)
-            })
-            .unwrap();
-
-        assert!(result.unwrap().is_none());
+        assert_eq!(presenter.preview(&target), Ok(()));
         assert_eq!(presenter.panel.previews, vec![file.canonicalize().unwrap()]);
         fs::remove_dir_all(directory).unwrap();
     }
@@ -305,7 +171,7 @@ mod tests {
         fs::remove_dir_all(directory).unwrap();
     }
 
-    #[cfg(all(test, target_os = "macos", feature = "native-tests"))]
+    #[cfg(all(test, feature = "native-tests"))]
     mod macos_adapter_tests {
         include!("../../platform/macos_adapter_tests/quick_look.rs");
     }

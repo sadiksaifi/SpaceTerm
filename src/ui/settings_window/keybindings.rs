@@ -225,11 +225,10 @@ fn assignable(keystroke: &Keystroke, cx: &App) -> Result<Shortcut, SharedString>
     let presentation = DesktopPresentation::get(cx);
     let chord = presentation.format_keystroke(keystroke);
     let profile = KeymapRuntime::profile(cx);
-    let shortcut_modifiers = profile.terminal_conventions().shortcut_modifiers();
     let shortcut = Shortcut::from_keystroke(keystroke).map_err(rejection_message)?;
-    profile.check(&shortcut).map_err(|reservation| {
-        reservation_message(reservation, &chord, shortcut_modifiers, presentation)
-    })?;
+    profile
+        .check(&shortcut)
+        .map_err(|reservation| reservation_message(reservation, &chord, presentation))?;
     Ok(shortcut)
 }
 
@@ -246,12 +245,11 @@ fn rejection_message(rejection: ShortcutRejection) -> SharedString {
 fn reservation_message(
     reservation: Reservation,
     chord: &str,
-    shortcut_modifiers: Modifiers,
     presentation: &DesktopPresentation,
 ) -> SharedString {
     match reservation {
         Reservation::Terminal(TerminalConvention::TextInput) => {
-            let primary = presentation.format_modifiers(shortcut_modifiers);
+            let primary = presentation.format_modifiers(Modifiers::command());
             if chord == "This shortcut" {
                 format!("Add {primary} to use this shortcut.")
             } else {
@@ -263,19 +261,13 @@ fn reservation_message(
             | TerminalConvention::Meta
             | TerminalConvention::ControlNavigation,
         ) => format!("{chord} is reserved for terminal programs."),
-        Reservation::System(reason) => format!(
-            "{chord} is {}.",
-            system_reservation_text(reason, presentation)
-        ),
+        Reservation::System(reason) => format!("{chord} is {}.", system_reservation_text(reason)),
     }
     .into()
 }
 
 /// What a System Reserved Shortcut is reserved for.
-fn system_reservation_text(
-    reason: SystemReservation,
-    _presentation: &DesktopPresentation,
-) -> String {
+fn system_reservation_text(reason: SystemReservation) -> String {
     format!("reserved for {}", system_reservation_label(reason))
 }
 
@@ -284,7 +276,6 @@ fn system_reservation_label(reason: SystemReservation) -> &'static str {
     match reason {
         SystemReservation::Copy => "Copy",
         SystemReservation::Paste => "Paste",
-        SystemReservation::PasteSelection => "Paste Selection",
         SystemReservation::Cut => "Cut",
         SystemReservation::Undo => "Undo",
         SystemReservation::Redo => "Redo",
@@ -313,12 +304,6 @@ fn system_reservation_label(reason: SystemReservation) -> &'static str {
         SystemReservation::Contrast => "adjusting contrast",
         SystemReservation::VoiceOver => "VoiceOver",
         SystemReservation::AccessibilityShortcuts => "Accessibility Shortcuts",
-        SystemReservation::DesktopShortcut => "desktop shortcuts",
-        SystemReservation::MoveWindowToWorkspace => "moving windows between workspaces",
-        SystemReservation::ScreenRecording => "screen recording",
-        SystemReservation::InputMethod => "the input method",
-        SystemReservation::Restart => "Restart",
-        SystemReservation::ShutDown => "Shut Down",
         #[cfg(feature = "developer-tools")]
         SystemReservation::DeveloperWorkbench => "the Developer Workbench",
         #[cfg(feature = "developer-tools")]
@@ -573,9 +558,7 @@ impl SettingsWindow {
                         );
                     let reason = match reservation {
                         Reservation::Terminal(_) => "reserved for terminal input".to_owned(),
-                        Reservation::System(reason) => {
-                            system_reservation_text(reason, presentation)
-                        }
+                        Reservation::System(reason) => system_reservation_text(reason),
                     };
                     // Keep the inactive override's reason when another Command owns the default.
                     let (outcome, tone) = match state {
@@ -600,11 +583,7 @@ impl SettingsWindow {
                     CaptionTone::Error,
                 ),
                 (KeybindingState::Blocked(reason), _) => (
-                    format!(
-                        "Default shortcut {}.",
-                        system_reservation_text(reason, presentation)
-                    )
-                    .into(),
+                    format!("Default shortcut {}.", system_reservation_text(reason)).into(),
                     CaptionTone::Error,
                 ),
                 (
@@ -686,7 +665,6 @@ impl SettingsWindow {
             Some(Err(reservation)) => Some(ShortcutNotice::Refused(reservation_message(
                 reservation,
                 "This shortcut",
-                profile.terminal_conventions().shortcut_modifiers(),
                 DesktopPresentation::get(cx),
             ))),
             None => None,
