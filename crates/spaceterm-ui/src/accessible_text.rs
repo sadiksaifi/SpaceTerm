@@ -103,22 +103,9 @@ fn build_runs(builder: &mut A11ySubtreeBuilder, text: &str) -> Vec<Run> {
         for length in &lengths {
             boundaries.push(boundaries.last().copied().unwrap_or(start) + usize::from(*length));
         }
-        let word_starts = line
-            .split_word_bound_indices()
-            .filter(|(offset, word)| {
-                *offset > 0 && !word.chars().next().is_some_and(char::is_whitespace)
-            })
-            .filter_map(|(offset, _)| {
-                boundaries
-                    .binary_search(&(start + offset))
-                    .ok()
-                    .map(|index| index as u32)
-            })
-            .collect::<Vec<_>>();
         let mut run = Node::new(Role::TextRun);
         run.set_value(line);
         run.set_character_lengths(lengths);
-        run.set_word_starts_u32(word_starts);
         builder.push_child(node, run);
         start += line.len();
         runs.push(Run { node, boundaries });
