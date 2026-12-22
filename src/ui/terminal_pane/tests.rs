@@ -8697,7 +8697,6 @@ fn graphics_without_presented_images_reserves_zero_bytes_and_releases_previous_i
 #[test]
 fn local_origin_should_present_the_account_and_machine_without_its_mdns_suffix() {
     let context = crate::terminal::metadata::TerminalMetadataContext::local(
-        crate::local_path::LocalPathSemantics::Posix,
         "/Users/tester",
         crate::terminal::metadata::LocalMachine::new(
             Some("tester"),

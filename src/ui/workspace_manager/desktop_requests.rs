@@ -342,7 +342,7 @@ fn validate(
     release: std::sync::mpsc::Sender<FilePreviewTarget>,
 ) -> Result<Validated, Refusal> {
     let text = path.to_str().ok_or(Refusal::FileUnavailable)?;
-    if !filesystem.path_semantics().is_absolute(path) {
+    if !crate::local_path::is_absolute(path) {
         return Err(Refusal::FileUnavailable);
     }
     let target = filesystem

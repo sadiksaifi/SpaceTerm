@@ -7724,11 +7724,7 @@ mod tests {
         let context = if remote {
             remote_metadata_context("/srv/app")
         } else {
-            TerminalMetadataContext::local(
-                crate::local_path::LocalPathSemantics::Posix,
-                "/tmp/app",
-                Default::default(),
-            )
+            TerminalMetadataContext::local("/tmp/app", Default::default())
         };
         let mut tracker = MetadataTracker::new_with_context(context, "zsh", epoch);
         let generation = std::cell::Cell::new(0);

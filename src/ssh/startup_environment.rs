@@ -121,16 +121,16 @@ mod tests {
     use super::*;
 
     #[test]
-    fn explicit_fallback_is_validated_and_does_not_assume_a_path_list_separator() {
+    fn explicit_fallback_is_validated() {
         for captured in [None, Some(OsString::new()), Some("bad\npath".into())] {
             let environment = StartupSshEnvironment::from_environment(
                 |key| (key == "PATH").then(|| captured.clone()).flatten(),
-                "fixture-one;fixture-two".into(),
+                "fixture-one:fixture-two".into(),
             )
             .unwrap();
             assert_eq!(
                 environment.entries().next(),
-                Some(("PATH", OsStr::new("fixture-one;fixture-two")))
+                Some(("PATH", OsStr::new("fixture-one:fixture-two")))
             );
         }
         for fallback in ["", "bad\npath", "bad\0path"] {

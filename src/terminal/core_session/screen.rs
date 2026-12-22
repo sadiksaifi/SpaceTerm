@@ -187,7 +187,6 @@ pub(super) fn clear_presentation(
 ) {
     *generation = generation.next();
     let mut empty = (*ScreenSnapshot::empty_with_appearance(
-        crate::local_path::LocalPathSemantics::Posix,
         &appearance.lock().unwrap_or_else(|e| e.into_inner()),
     ))
     .clone();
@@ -228,9 +227,7 @@ pub(super) fn decode_hyperlink(
         pane::effects::Hyperlink::File(value) => {
             let filesystem = local_files?;
             if value.len() > MAX_LINK_BYTES
-                || !filesystem
-                    .path_semantics()
-                    .is_absolute(std::path::Path::new(value))
+                || !crate::local_path::is_absolute(std::path::Path::new(value))
             {
                 return None;
             }

@@ -108,11 +108,9 @@ fn compose(
         permission_setup: None,
         counters: Arc::default(),
     };
-    let paths = crate::local_path::LocalPathSemantics::Posix;
-    let local_filesystem = super::local_filesystem::LocalFilesystemAuthority::new(
-        paths,
-        Arc::new(super::unix_local_identity::UnixLocalIdentity),
-    );
+    let local_filesystem = super::local_filesystem::LocalFilesystemAuthority::new(Arc::new(
+        super::unix_local_identity::UnixLocalIdentity,
+    ));
     let direct_machines = startup.direct_machines();
     let ssh_setup = startup.ssh_setup_factory(
         Arc::new(super::unix_askpass_transport::AskPassWindowFactory::new(
@@ -165,11 +163,7 @@ fn compose(
             native_services: crate::terminal::native_services::NativeServiceAdapters {
                 text_clipboard: Rc::new(super::macos_pasteboard::MacosTextClipboard),
                 selection_clipboard: Rc::new(super::macos_pasteboard::MacosSelectionClipboard),
-                file_insertion: crate::terminal::native_services::file_insertion::FileInsertionPolicy {
-                    paths,
-                    shell: crate::terminal::native_services::file_insertion::ShellInsertionDialect::Posix,
-                },
-                file_clipboard: Rc::new(super::macos_pasteboard::MacosFileClipboard { paths }),
+                file_clipboard: Rc::new(super::macos_pasteboard::MacosFileClipboard),
                 file_preview: Rc::new(super::macos_quick_look::MacosQuickLookFactory),
             },
             lifecycle,
@@ -205,10 +199,10 @@ fn compose(
     })
     .map(|host| {
         host.with_appearance(
-                settings_storage,
-                Rc::new(super::macos_appearance::MacosAppearancePlatform),
-            )
-            .with_status_menu(super::macos_status_menu::install)
+            settings_storage,
+            Rc::new(super::macos_appearance::MacosAppearancePlatform),
+        )
+        .with_status_menu(super::macos_status_menu::install)
     })
 }
 

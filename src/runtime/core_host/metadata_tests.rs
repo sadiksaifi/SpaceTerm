@@ -6,13 +6,8 @@ use std::time::Instant;
 #[test]
 fn encoder_sanitizes_bounds_and_client_rejects_malformed_presentation() {
     use spaceterm_core::pane::metadata as wire;
-    let mut tracker = MetadataTracker::new(
-        LocalPathSemantics::Posix,
-        "/srv/api",
-        "shell",
-        LocalMachine::default(),
-        Instant::now(),
-    );
+    let mut tracker =
+        MetadataTracker::new("/srv/api", "shell", LocalMachine::default(), Instant::now());
     tracker.apply_semantic_prompt("C;cmdline=test", Instant::now());
     let mut snapshot = (*tracker.snapshot()).clone();
     snapshot.title.value = format!(
@@ -90,7 +85,6 @@ fn inventory_observers_receive_unpainted_pane_metadata_without_claiming_control(
             ShellEnvironment::default(),
             ShellIntegrationPolicy {
                 legacy_bash: false,
-                path_list_separator: ':',
                 fallback_xdg_data_dirs: "/usr/local/share:/usr/share".into(),
             },
             &[],
@@ -196,7 +190,7 @@ fn inventory_observers_receive_unpainted_pane_metadata_without_claiming_control(
         }
     );
     assert_eq!(decoded.context.home(), Some("/home/alice"));
-    assert!(decoded.context.local_paths().is_none());
+    assert!(decoded.context.local_directory("/").is_none());
     assert_eq!(
         decoded.context.local_file_capabilities(),
         TerminalLocalFileCapabilities::Disabled
@@ -298,13 +292,7 @@ fn presentation_is_excluded_from_retained_organization_and_maximum_inventory_fit
     use spaceterm_core::hierarchy::{MAX_PANES, State};
     let mut state = State::first("/tmp".as_ref()).unwrap();
     let pane = state.inventory.workspaces[0].tabs[0].root_pane;
-    let tracker = MetadataTracker::new(
-        LocalPathSemantics::Posix,
-        "/tmp",
-        "shell",
-        LocalMachine::default(),
-        Instant::now(),
-    );
+    let tracker = MetadataTracker::new("/tmp", "shell", LocalMachine::default(), Instant::now());
     let mut metadata = metadata::encode(&tracker.snapshot());
     state.present_presentation(pane, Some(Box::new(metadata.clone())));
     let retained = serde_json::to_value(state.envelope()).unwrap();
@@ -351,7 +339,6 @@ fn presentation_is_excluded_from_retained_organization_and_maximum_inventory_fit
 #[test]
 fn remote_presentation_uses_machine_facts_without_parsing_display_as_ssh_authority() {
     let tracker = MetadataTracker::new(
-        LocalPathSemantics::Posix,
         "/srv/api",
         "shell",
         LocalMachine::new(
@@ -383,13 +370,8 @@ fn remote_presentation_uses_machine_facts_without_parsing_display_as_ssh_authori
 
 #[test]
 fn remote_presentation_without_a_host_or_route_name_reads_as_a_machine() {
-    let tracker = MetadataTracker::new(
-        LocalPathSemantics::Posix,
-        "/srv/api",
-        "shell",
-        LocalMachine::default(),
-        Instant::now(),
-    );
+    let tracker =
+        MetadataTracker::new("/srv/api", "shell", LocalMachine::default(), Instant::now());
     let decoded = core_metadata::decode(metadata::encode(&tracker.snapshot()), None, None).unwrap();
     assert_eq!(
         decoded.context.origin(),
@@ -404,12 +386,8 @@ fn remote_presentation_without_a_host_or_route_name_reads_as_a_machine() {
 fn encoded_snapshot_excludes_owning_shell_secrets_and_authority() {
     let epoch = Instant::now();
     let secret = "prompt-owner-private-fixture";
-    let context = TerminalMetadataContext::local(
-        LocalPathSemantics::Posix,
-        "/srv/api",
-        LocalMachine::default(),
-    )
-    .with_prompt_owner(PromptOwner::fixture(secret));
+    let context = TerminalMetadataContext::local("/srv/api", LocalMachine::default())
+        .with_prompt_owner(PromptOwner::fixture(secret));
     let mut tracker = MetadataTracker::new_with_context(context, "shell", epoch);
     tracker.set_reported_directory("file://localhost/srv/api");
     tracker.apply_semantic_prompt(&format!("A;spaceterm={secret}"), epoch);
@@ -425,7 +403,7 @@ fn encoded_snapshot_excludes_owning_shell_secrets_and_authority() {
     let snapshot = serde_json::from_str(&json).unwrap();
     let decoded = core_metadata::decode(snapshot, None, None).unwrap();
     assert!(decoded.confirmed_directory.is_none());
-    assert!(decoded.context.local_paths().is_none());
+    assert!(decoded.context.local_directory("/").is_none());
     assert_eq!(
         decoded.context.local_file_capabilities(),
         TerminalLocalFileCapabilities::Disabled

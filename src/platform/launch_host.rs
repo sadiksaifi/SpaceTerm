@@ -181,7 +181,6 @@ pub(super) fn shell_launch_planner_with(
     use super::shell_integration::{ShellEnvironment, ShellIntegrationPolicy, configured_mode};
     let policy = ShellIntegrationPolicy {
         legacy_bash: legacy_bash(&shell),
-        path_list_separator: ':',
         fallback_xdg_data_dirs: "/usr/local/share:/usr/share".into(),
     };
     super::shell_launch::ShellLaunchPlanner::new(

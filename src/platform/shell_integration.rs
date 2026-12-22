@@ -49,7 +49,6 @@ pub struct ShellIntegrationPolicy {
     /// Whether `bash` is macOS's Bash 3.2, which runs no startup file through `ENV`. SpaceTerm's
     /// file runs as its login profile instead, then runs SpaceTerm's Bash file.
     pub legacy_bash: bool,
-    pub path_list_separator: char,
     pub fallback_xdg_data_dirs: OsString,
 }
 
@@ -58,52 +57,40 @@ impl ShellIntegrationPolicy {
     pub fn fixture() -> Self {
         Self {
             legacy_bash: false,
-            path_list_separator: ':',
             fallback_xdg_data_dirs: "/fixture/share".into(),
         }
     }
 }
 
 /// Prepend without lossy conversion or ambient platform path-list operations.
-fn prepend_path(
-    root: &std::ffi::OsStr,
-    prior: &std::ffi::OsStr,
-    separator: char,
-) -> Option<OsString> {
-    if !separator.is_ascii() || separator.is_ascii_control() {
-        return None;
-    }
-    if root.as_encoded_bytes().contains(&(separator as u8)) {
+fn prepend_path(root: &std::ffi::OsStr, prior: &std::ffi::OsStr) -> Option<OsString> {
+    if root.as_encoded_bytes().contains(&b':') {
         return None;
     }
     let mut value = root.to_owned();
     if !prior.is_empty() {
-        value.push(separator.to_string());
+        value.push(":");
         value.push(prior);
     }
     Some(value)
 }
 
-/// `root` first on the `separator`-delimited `prior` list. Every other entry keeps its order,
+/// `root` first on the colon-delimited `prior` list. Every other entry keeps its order,
 /// including empty entries, which name the current directory. Only other copies of `root` go.
 pub(super) fn prepend_path_once(
     root: &std::ffi::OsStr,
     prior: &std::ffi::OsStr,
-    separator: char,
 ) -> Option<OsString> {
-    if !separator.is_ascii() || separator.is_ascii_control() {
-        return None;
-    }
-    if root.as_encoded_bytes().contains(&(separator as u8)) {
+    if root.as_encoded_bytes().contains(&b':') {
         return None;
     }
     let mut value = root.to_owned();
     for entry in prior
         .as_encoded_bytes()
-        .split(|byte| *byte == separator as u8)
+        .split(|byte| *byte == b':')
         .filter(|entry| *entry != root.as_encoded_bytes())
     {
-        value.push(separator.to_string());
+        value.push(":");
         // SAFETY: `entry` is a run of `prior`'s encoded bytes split only at an ASCII byte, which
         // `OsStr::from_encoded_bytes_unchecked` accepts.
         value.push(unsafe { std::ffi::OsStr::from_encoded_bytes_unchecked(entry) });
@@ -243,7 +230,7 @@ fn startup_plan(
                 .xdg_data_dirs
                 .as_deref()
                 .unwrap_or(&policy.fallback_xdg_data_dirs);
-            let Some(xdg) = prepend_path(&xdg_root, prior, policy.path_list_separator) else {
+            let Some(xdg) = prepend_path(&xdg_root, prior) else {
                 return Err(ShellIntegrationStatus::Unsupported);
             };
             environment.push((
@@ -341,16 +328,15 @@ mod tests {
     }
 
     #[test]
-    fn path_lists_use_only_the_supplied_separator_and_preserve_empty_entries() {
-        for (root, prior, separator, expected) in [
-            ("/resources", "/one:/two", ':', Some("/resources:/one:/two")),
-            ("/resources", ";/two;", ';', Some("/resources;;/two;")),
-            ("/resources", "", ';', Some("/resources")),
-            ("/bad;root", "/one", ';', None),
-            ("/resources", "/one", '\0', None),
+    fn prepending_preserves_empty_entries_and_refuses_an_unlistable_root() {
+        for (root, prior, expected) in [
+            ("/resources", "/one:/two", Some("/resources:/one:/two")),
+            ("/resources", ":/two:", Some("/resources::/two:")),
+            ("/resources", "", Some("/resources")),
+            ("/bad:root", "/one", None),
         ] {
             assert_eq!(
-                prepend_path(root.as_ref(), prior.as_ref(), separator).as_deref(),
+                prepend_path(root.as_ref(), prior.as_ref()).as_deref(),
                 expected.map(std::ffi::OsStr::new)
             );
         }
@@ -361,8 +347,7 @@ mod tests {
         let resources = ShellResourcesFixture::new();
         let mut policy = ShellIntegrationPolicy {
             legacy_bash: false,
-            path_list_separator: ';',
-            fallback_xdg_data_dirs: "/fixture/one;/fixture/two".into(),
+            fallback_xdg_data_dirs: "/fixture/one:/fixture/two".into(),
         };
         let plan = plan_shell_integration(
             Path::new("/fixture/fish"),
@@ -372,7 +357,7 @@ mod tests {
             &policy,
         );
         let mut expected = resources.path().join("shell-integration").into_os_string();
-        expected.push(";/fixture/one;/fixture/two");
+        expected.push(":/fixture/one:/fixture/two");
         assert!(
             plan.environment
                 .contains(&("XDG_DATA_DIRS".into(), expected))

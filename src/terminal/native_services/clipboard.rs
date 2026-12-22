@@ -110,7 +110,6 @@ impl PastePayload {
     /// Focus and local authority are checked before consulting either clipboard source, and text
     /// is read only when no file was found.
     pub(crate) async fn clipboard<Files, Text>(
-        policy: super::file_insertion::FileInsertionPolicy,
         files: impl FnOnce() -> Files,
         text: impl FnOnce() -> Text,
         focused: bool,
@@ -130,7 +129,7 @@ impl PastePayload {
                 .map_err(|_| PasteIntakeError::InvalidFiles("clipboard files are unavailable"))?;
             if !paths.is_empty() {
                 return access
-                    .insertion(policy, &paths)
+                    .insertion(&paths)
                     .map(|text| Some(Self { text }))
                     .map_err(PasteIntakeError::InvalidFiles);
             }
@@ -178,7 +177,6 @@ mod tests {
         };
         assert!(
             pollster::block_on(PastePayload::clipboard(
-                crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
                 || files.read_files(),
                 text,
                 false,
@@ -188,7 +186,6 @@ mod tests {
         );
         assert_eq!((files.reads.get(), text_reads.get()), (0, 0));
         let remote = pollster::block_on(PastePayload::clipboard(
-            crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
             || files.read_files(),
             text,
             true,
@@ -199,7 +196,6 @@ mod tests {
         assert!(remote.text() == "fixture");
         assert_eq!((files.reads.get(), text_reads.get()), (0, 1));
         let local = pollster::block_on(PastePayload::clipboard(
-            crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
             || files.read_files(),
             text,
             true,
@@ -219,7 +215,6 @@ mod tests {
             fail: true,
         };
         let result = pollster::block_on(PastePayload::clipboard(
-            crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
             || files.read_files(),
             || -> std::future::Ready<Option<String>> { panic!("unexpected clipboard read") },
             true,

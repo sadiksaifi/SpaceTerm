@@ -63,37 +63,29 @@ impl SelectionClipboard for MacosSelectionClipboard {
     }
 }
 
-pub(crate) struct MacosFileClipboard {
-    pub(crate) paths: crate::local_path::LocalPathSemantics,
-}
+pub(crate) struct MacosFileClipboard;
 impl FileClipboard for MacosFileClipboard {
     /// The general pasteboard answers on the main thread, so the read completes at once.
     fn read_files(&self, _: &mut gpui::App) -> ClipboardRead<Vec<PathBuf>> {
-        Box::pin(std::future::ready(read_file_urls(self.paths)))
+        Box::pin(std::future::ready(read_file_urls()))
     }
 }
 
-pub(crate) fn read_file_urls(
-    paths: crate::local_path::LocalPathSemantics,
-) -> Result<Vec<PathBuf>, ClipboardError> {
+pub(crate) fn read_file_urls() -> Result<Vec<PathBuf>, ClipboardError> {
     MainThreadMarker::new().ok_or(ClipboardError::Unavailable)?;
-    read_file_urls_from_pasteboard(&NSPasteboard::generalPasteboard(), paths)
+    read_file_urls_from_pasteboard(&NSPasteboard::generalPasteboard())
 }
 
 fn read_file_urls_from_pasteboard(
     pasteboard: &NSPasteboard,
-    paths: crate::local_path::LocalPathSemantics,
 ) -> Result<Vec<PathBuf>, ClipboardError> {
     let Some(items) = pasteboard.pasteboardItems() else {
         return Ok(Vec::new());
     };
-    read_file_urls_from_items(&items, paths).map_err(|_| ClipboardError::InvalidFiles)
+    read_file_urls_from_items(&items).map_err(|_| ClipboardError::InvalidFiles)
 }
 
-fn read_file_urls_from_items(
-    items: &NSArray<NSPasteboardItem>,
-    paths: crate::local_path::LocalPathSemantics,
-) -> Result<Vec<PathBuf>, String> {
+fn read_file_urls_from_items(items: &NSArray<NSPasteboardItem>) -> Result<Vec<PathBuf>, String> {
     let file_url_type = NSString::from_str("public.file-url");
     let mut urls = Vec::new();
     let mut source_bytes = 0usize;
@@ -115,7 +107,7 @@ fn read_file_urls_from_items(
             copy_file_url_utf8,
         )?;
         source_bytes += source.len();
-        parse_file_urls(paths, std::slice::from_ref(&source)).map_err(str::to_owned)?;
+        parse_file_urls(std::slice::from_ref(&source)).map_err(str::to_owned)?;
         let url =
             NSURL::URLWithString(&value).ok_or_else(|| "file URL is unreadable".to_owned())?;
         let path_url = url
@@ -133,7 +125,7 @@ fn read_file_urls_from_items(
         resolved_bytes += resolved.len();
         urls.push(resolved);
     }
-    parse_file_urls(paths, &urls).map_err(str::to_owned)
+    parse_file_urls(&urls).map_err(str::to_owned)
 }
 
 fn read_file_url_text(
@@ -394,8 +386,7 @@ pub(in crate::platform) mod tests {
                 });
             }
             let items = NSArray::from_retained_slice(&items);
-            let result =
-                read_file_urls_from_items(&items, crate::local_path::LocalPathSemantics::Posix);
+            let result = read_file_urls_from_items(&items);
             if file_count > MAX_FILE_ITEMS {
                 assert!(result.is_err());
             } else {
@@ -416,10 +407,7 @@ pub(in crate::platform) mod tests {
             })
         );
         let items = NSArray::from_retained_slice(&[item]);
-        assert!(
-            read_file_urls_from_items(&items, crate::local_path::LocalPathSemantics::Posix)
-                .is_err()
-        );
+        assert!(read_file_urls_from_items(&items).is_err());
     }
 
     pub(in crate::platform) fn native_file_discovery_preserves_items_and_rejects_invalid_authority()
@@ -429,14 +417,10 @@ pub(in crate::platform) mod tests {
             item("file:///a%20b", &file_type),
             item("file:///c", &file_type),
         ]);
-        let paths = read_file_urls_from_items(&items, crate::local_path::LocalPathSemantics::Posix)
-            .unwrap();
+        let paths = read_file_urls_from_items(&items).unwrap();
         assert_eq!(paths, vec![PathBuf::from("/a b"), PathBuf::from("/c")]);
         let remote_items = NSArray::from_retained_slice(&[item("file://remote/a", &file_type)]);
-        assert!(
-            read_file_urls_from_items(&remote_items, crate::local_path::LocalPathSemantics::Posix)
-                .is_err()
-        );
+        assert!(read_file_urls_from_items(&remote_items).is_err());
     }
 
     pub(in crate::platform) fn native_file_reference_url_inserts_resolved_path() {
@@ -444,16 +428,10 @@ pub(in crate::platform) mod tests {
         let reference = file.reference_url();
         let pasteboard = PrivatePasteboard::with_file_urls(&[&reference]);
 
-        let paths = read_file_urls_from_pasteboard(
-            &pasteboard.0,
-            crate::local_path::LocalPathSemantics::Posix,
-        )
-        .unwrap();
-        let insertion = crate::terminal::native_services::file_insertion::prepare_file_insertion(
-            crate::terminal::native_services::file_insertion::FileInsertionPolicy::fixture(),
-            &paths,
-        )
-        .unwrap();
+        let paths = read_file_urls_from_pasteboard(&pasteboard.0).unwrap();
+        let insertion =
+            crate::terminal::native_services::file_insertion::prepare_file_insertion(&paths)
+                .unwrap();
 
         assert_eq!(insertion.text, format!("'{}'", file.path.display()));
     }
@@ -464,10 +442,7 @@ pub(in crate::platform) mod tests {
         let pasteboard = PrivatePasteboard::with_file_urls(&[&reference]);
         std::fs::remove_file(&file.path).unwrap();
 
-        let result = read_file_urls_from_pasteboard(
-            &pasteboard.0,
-            crate::local_path::LocalPathSemantics::Posix,
-        );
+        let result = read_file_urls_from_pasteboard(&pasteboard.0);
 
         assert_eq!(result, Err(ClipboardError::InvalidFiles));
     }
@@ -477,11 +452,7 @@ pub(in crate::platform) mod tests {
         let reference = file.reference_url();
         let pasteboard = PrivatePasteboard::with_file_urls(&[&reference, "file:///plain%20path"]);
 
-        let paths = read_file_urls_from_pasteboard(
-            &pasteboard.0,
-            crate::local_path::LocalPathSemantics::Posix,
-        )
-        .unwrap();
+        let paths = read_file_urls_from_pasteboard(&pasteboard.0).unwrap();
 
         assert_eq!(paths, vec![file.path.clone(), PathBuf::from("/plain path")]);
     }

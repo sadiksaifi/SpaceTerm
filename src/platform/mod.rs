@@ -348,10 +348,9 @@ pub(crate) fn service_pty_factory(
 
 /// Composes local file authority from the existing native identity adapter.
 pub(crate) fn runtime_local_filesystem() -> local_filesystem::LocalFilesystemAuthority {
-    local_filesystem::LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        std::sync::Arc::new(unix_local_identity::UnixLocalIdentity),
-    )
+    local_filesystem::LocalFilesystemAuthority::new(std::sync::Arc::new(
+        unix_local_identity::UnixLocalIdentity,
+    ))
 }
 
 #[cfg(feature = "desktop")]

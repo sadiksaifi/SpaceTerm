@@ -11,10 +11,9 @@ pub(crate) fn short_temporary_root() -> &'static std::path::Path {
 }
 
 pub(crate) fn local_filesystem() -> crate::platform::local_filesystem::LocalFilesystemAuthority {
-    crate::platform::local_filesystem::LocalFilesystemAuthority::new(
-        crate::local_path::LocalPathSemantics::Posix,
-        std::sync::Arc::new(super::unix_local_identity::UnixLocalIdentity),
-    )
+    crate::platform::local_filesystem::LocalFilesystemAuthority::new(std::sync::Arc::new(
+        super::unix_local_identity::UnixLocalIdentity,
+    ))
 }
 
 #[cfg(feature = "desktop")]

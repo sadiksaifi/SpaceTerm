@@ -720,7 +720,6 @@ pub(super) fn host_with_shell(shell: &str, pty: Arc<dyn NativePtyAdapterFactory>
             ShellEnvironment::default(),
             ShellIntegrationPolicy {
                 legacy_bash: false,
-                path_list_separator: ':',
                 fallback_xdg_data_dirs: "/usr/local/share:/usr/share".into(),
             },
             &[],
@@ -1134,7 +1133,6 @@ pub(super) fn integrated_host(shell: &std::path::Path, home: &Home) -> CorePaneH
             },
             ShellIntegrationPolicy {
                 legacy_bash: crate::platform::launch_host::legacy_bash(shell),
-                path_list_separator: ':',
                 fallback_xdg_data_dirs: "/usr/local/share:/usr/share".into(),
             },
             &[],

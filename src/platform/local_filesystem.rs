@@ -168,34 +168,25 @@ pub enum NewDirectoryTarget {
 
 #[derive(Clone)]
 pub struct LocalFilesystemAuthority {
-    paths: crate::local_path::LocalPathSemantics,
     identity: Arc<dyn LocalIdentitySource>,
     handles: Arc<IdentityBudget>,
     files: Arc<IdentityBudget>,
 }
 
 impl LocalFilesystemAuthority {
-    pub fn new(
-        paths: crate::local_path::LocalPathSemantics,
-        identity: Arc<dyn LocalIdentitySource>,
-    ) -> Self {
+    pub fn new(identity: Arc<dyn LocalIdentitySource>) -> Self {
         Self {
-            paths,
             identity,
             handles: Arc::default(),
             files: Arc::default(),
         }
     }
 
-    pub fn path_semantics(&self) -> crate::local_path::LocalPathSemantics {
-        self.paths
-    }
-
     pub fn validate_directory(
         &self,
         path: &Path,
     ) -> Result<ValidatedLocalDirectory, LocalFilesystemError> {
-        validate_absolute_path(self.paths, path)?;
+        validate_absolute_path(path)?;
         let first = self.identify_kind(path, LocalObjectKind::Directory)?;
         fs::read_dir(path).map_err(|error| match classify_io_error(error) {
             LocalFilesystemError::Other => LocalFilesystemError::Unreadable,
@@ -224,15 +215,13 @@ impl LocalFilesystemAuthority {
 
     /// Whether anything, of any kind, is at `path`. A symbolic link counts without being followed.
     pub fn has_entry(&self, path: &Path) -> bool {
-        validate_absolute_path(self.paths, path).is_ok() && fs::symlink_metadata(path).is_ok()
+        validate_absolute_path(path).is_ok() && fs::symlink_metadata(path).is_ok()
     }
 
     /// Whether `path` lies inside `root` on disk, following symbolic links in either, so a
     /// directory chosen through a link still belongs to the directory it resolves into.
     pub fn physically_contains(&self, root: &Path, path: &Path) -> bool {
-        if validate_absolute_path(self.paths, root).is_err()
-            || validate_absolute_path(self.paths, path).is_err()
-        {
+        if validate_absolute_path(root).is_err() || validate_absolute_path(path).is_err() {
             return false;
         }
         match (fs::canonicalize(root), fs::canonicalize(path)) {
@@ -260,7 +249,7 @@ impl LocalFilesystemAuthority {
         checkpoint: impl Fn() -> Result<(), LocalFilesystemError>,
     ) -> Result<LocalChildDirectories, LocalFilesystemError> {
         checkpoint()?;
-        validate_absolute_path(self.paths, directory)?;
+        validate_absolute_path(directory)?;
         let mut names = Vec::new();
         let mut bytes = 0usize;
         for (visited, entry) in fs::read_dir(directory)
@@ -316,7 +305,7 @@ impl LocalFilesystemAuthority {
         checkpoint: impl Fn() -> Result<(), LocalFilesystemError>,
     ) -> Result<LocalDirectoryEntries, LocalFilesystemError> {
         checkpoint()?;
-        validate_absolute_path(self.paths, directory)?;
+        validate_absolute_path(directory)?;
         let mut entries = Vec::new();
         let mut bytes = 0usize;
         for entry in fs::read_dir(directory).map_err(classify_io_error)? {
@@ -357,7 +346,7 @@ impl LocalFilesystemAuthority {
 
     /// Succeeds when `path` names a readable directory and otherwise classifies why not.
     pub fn probe_directory(&self, path: &Path) -> Result<(), LocalFilesystemError> {
-        validate_absolute_path(self.paths, path)?;
+        validate_absolute_path(path)?;
         if !fs::metadata(path).map_err(classify_io_error)?.is_dir() {
             return Err(LocalFilesystemError::NotDirectory);
         }
@@ -369,7 +358,7 @@ impl LocalFilesystemAuthority {
         &self,
         path: &Path,
     ) -> Result<NewDirectoryTarget, LocalFilesystemError> {
-        validate_absolute_path(self.paths, path)?;
+        validate_absolute_path(path)?;
         let metadata = match fs::symlink_metadata(path) {
             Ok(metadata) => metadata,
             Err(error) => {
@@ -390,7 +379,7 @@ impl LocalFilesystemAuthority {
     }
 
     pub fn create_directory_all(&self, path: &Path) -> Result<(), LocalFilesystemError> {
-        validate_absolute_path(self.paths, path)?;
+        validate_absolute_path(path)?;
         fs::create_dir_all(path).map_err(|error| {
             if error.kind() == io::ErrorKind::AlreadyExists {
                 LocalFilesystemError::NotDirectory
@@ -420,13 +409,13 @@ impl LocalFilesystemAuthority {
     pub fn local_file(&self, value: &str, directory: &Path) -> Option<ValidatedLocalFile> {
         valid_file_text(value).then_some(())?;
         let path = Path::new(value);
-        let selected = if self.paths.is_absolute(path) {
+        let selected = if crate::local_path::is_absolute(path) {
             path.to_owned()
         } else {
-            validate_absolute_path(self.paths, directory).ok()?;
+            validate_absolute_path(directory).ok()?;
             directory.join(path)
         };
-        validate_absolute_path(self.paths, &selected).ok()?;
+        validate_absolute_path(&selected).ok()?;
         let permit = self.files.reserve(MAX_LOCAL_FILE_LEASES).ok()?;
         let identity = self.identify_kind(&selected, LocalObjectKind::File).ok()?;
         let canonical = fs::canonicalize(&selected).ok()?;
@@ -483,11 +472,8 @@ impl fmt::Debug for LocalChildDirectories {
     }
 }
 
-fn validate_absolute_path(
-    semantics: crate::local_path::LocalPathSemantics,
-    path: &Path,
-) -> Result<(), LocalFilesystemError> {
-    if !semantics.is_absolute(path) {
+fn validate_absolute_path(path: &Path) -> Result<(), LocalFilesystemError> {
+    if !crate::local_path::is_absolute(path) {
         return Err(LocalFilesystemError::NotAbsolute);
     }
     if path.as_os_str().as_encoded_bytes().contains(&0) {
@@ -531,9 +517,6 @@ impl PartialEq for ValidatedLocalFile {
 impl Eq for ValidatedLocalFile {}
 
 impl ValidatedLocalFile {
-    pub fn path_semantics(&self) -> crate::local_path::LocalPathSemantics {
-        self.0.authority.paths
-    }
     pub fn canonical_path(&self) -> &Path {
         &self.0.canonical
     }
