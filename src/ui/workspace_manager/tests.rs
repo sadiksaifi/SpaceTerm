@@ -195,7 +195,7 @@ fn sidebar_rows_contain_semantic_text_in_both_densities(cx: &mut TestAppContext)
                 crate::appearance::AppearanceGeneration::INITIAL,
                 &preferences,
                 crate::appearance::SystemAppearance::unavailable()
-                    .with_composition(crate::appearance::CompositionCapabilities::new(true, true)),
+                    .with_composition(crate::appearance::CompositionCapabilities::new(true)),
                 &crate::appearance::AvailableFonts::default(),
             )
             .expect("built-in appearance should resolve");
@@ -5354,9 +5354,8 @@ fn inline_rename_contains_fixed_chrome_line_height_in_both_densities(cx: &mut Te
                 .resolve(
                     crate::appearance::AppearanceGeneration::INITIAL,
                     &preferences,
-                    crate::appearance::SystemAppearance::unavailable().with_composition(
-                        crate::appearance::CompositionCapabilities::new(true, true),
-                    ),
+                    crate::appearance::SystemAppearance::unavailable()
+                        .with_composition(crate::appearance::CompositionCapabilities::new(true)),
                     &crate::appearance::AvailableFonts::default(),
                 )
                 .expect("built-in appearance should resolve");

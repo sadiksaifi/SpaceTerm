@@ -1442,11 +1442,6 @@ impl SettingsWindow {
         }
     }
 
-    /// The Start automatically row's description, naming when the server starts.
-    pub(super) fn auto_start_description(&self) -> SharedString {
-        SharedString::new_static("Start at login.")
-    }
-
     /// Why the last change to automatic start didn't take effect, under its switch.
     pub(super) fn auto_start_error(&self) -> Option<SharedString> {
         match self.selected_machine()? {

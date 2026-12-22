@@ -122,16 +122,45 @@ struct OpenSettingsWindow(WindowHandle<SettingsWindow>);
 impl Global for OpenSettingsWindow {}
 
 /// The system permissions the Privacy section reads and recovers.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub(crate) struct PermissionCapabilities {
     /// The microphone and camera, which programs in a Terminal Session use.
-    pub(crate) capture: Option<Rc<dyn CaptureAccess>>,
-    pub(crate) system_permissions: Option<Rc<dyn PermissionAccess>>,
+    pub(crate) capture: Rc<dyn CaptureAccess>,
+    pub(crate) system_permissions: Rc<dyn PermissionAccess>,
     /// The desktop's own notification authorization, which no Terminal Session inherits.
-    pub(crate) notifications:
-        Option<Rc<dyn crate::platform::notification_access::NotificationAccess>>,
+    pub(crate) notifications: Rc<dyn crate::platform::notification_access::NotificationAccess>,
     /// The application's Permission Setup, shared with every Pane.
-    pub(crate) permission_setup: Option<Entity<super::permission_setup::PermissionSetup>>,
+    pub(crate) permission_setup: Entity<super::permission_setup::PermissionSetup>,
+}
+
+#[cfg(test)]
+impl PermissionCapabilities {
+    /// Every permission held, with nothing left to reset or set up.
+    pub(crate) fn granted(cx: &mut App) -> Self {
+        use crate::platform::{
+            capture_access::{CaptureAuthorization, testing::ScriptedCaptureAccess},
+            notification_access::{NotificationAccessState, testing::ScriptedNotificationAccess},
+            permission_access::{PermissionAuthorization, testing::ScriptedPermissionAccess},
+            setup_guide_host::testing::ScriptedSetupGuideHost,
+        };
+        let capture = ScriptedCaptureAccess::new(Ok(CaptureAuthorization::Authorized));
+        capture.resettable.set(false);
+        let permissions = ScriptedPermissionAccess::new(
+            Ok(PermissionAuthorization::Granted),
+            Ok(PermissionAuthorization::Granted),
+        );
+        permissions.resettable.set(false);
+        Self {
+            capture,
+            system_permissions: permissions.clone(),
+            notifications: ScriptedNotificationAccess::new(Ok(NotificationAccessState::Allowed)),
+            permission_setup: super::permission_setup::PermissionSetup::create(
+                permissions,
+                ScriptedSetupGuideHost::new(),
+                cx,
+            ),
+        }
+    }
 }
 
 /// Host-owned capabilities needed by the Settings window's app-drawn titlebar and Privacy section.
@@ -737,17 +766,14 @@ impl SettingsWindow {
         let settings_file = advanced::SettingsFileView::new(window, cx);
         let machine_location = machine_location::MachineLocation::new(window, cx);
         let permission_changes =
-            PermissionAccessChanges::observe(permissions.system_permissions.as_ref(), cx);
+            PermissionAccessChanges::observe(&permissions.system_permissions, cx);
         // A Permission Setup reports its progress and the grant it finds while this window waits
         // in the background.
-        let permission_setup = permissions.permission_setup.clone();
-        if let Some(setup) = &permission_setup {
-            cx.observe(setup, |settings, _, cx| {
-                settings.permission_access.synchronize_setup(cx);
-                cx.notify();
-            })
-            .detach();
-        }
+        cx.observe(&permissions.permission_setup, |settings, _, cx| {
+            settings.permission_access.synchronize_setup(cx);
+            cx.notify();
+        })
+        .detach();
         let direct_routes = crate::ui::direct_machines::installed(cx)
             .map(|connections| direct_routes::DirectRouteRows::new(connections, cx));
         let available_sections = SettingsSectionId::ALL
@@ -758,14 +784,11 @@ impl SettingsWindow {
                     || direct_routes.is_some()
             })
             .collect();
-        // Only a desktop whose Workspace windows can present a Background Image keeps its copies.
-        let presents_background_image = super::background_image_runtime::store(cx).is_some();
         let omitted_rows = catalog::rows()
             .map(|row| row.id)
             .filter(|row| {
-                (*row == SettingsRowId::BackgroundImage && !presents_background_image)
-                    // Only this computer's service starts a server on its own.
-                    || (*row == SettingsRowId::CoreAutoStart
+                // Only this computer's service starts a server on its own.
+                (*row == SettingsRowId::CoreAutoStart
                         && local_core
                             .as_ref()
                             .is_none_or(|offered| offered.service.is_none()))
@@ -822,7 +845,7 @@ impl SettingsWindow {
             ),
             permission_access: PermissionAccessRows::new(
                 permissions.system_permissions,
-                permission_setup,
+                permissions.permission_setup,
                 cx,
             ),
             _permission_changes: permission_changes,
@@ -2602,7 +2625,7 @@ impl SettingsWindow {
             // footnote.
             SettingsRowId::CoreStatus => (self.core_subtitle(cx), None),
             SettingsRowId::CoreAutoStart => (
-                self.auto_start_description(),
+                SharedString::new_static("Start at login."),
                 error(self.auto_start_error()),
             ),
             SettingsRowId::EndAllSessions => (

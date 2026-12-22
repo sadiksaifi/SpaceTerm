@@ -164,7 +164,6 @@ pub(crate) fn refresh(cx: &mut App) -> Result<(), SettingsError> {
         .ok_or(SettingsError::RevisionExhausted)?;
     let accessibility = platform.accessibility_display_options();
     let capabilities = CompositionCapabilities {
-        native_window_opacity: platform.supports_native_window_opacity(),
         require_opaque_surfaces: accessibility.require_opaque_surfaces,
         increase_contrast: accessibility.increase_contrast,
         show_borders: accessibility.show_borders,

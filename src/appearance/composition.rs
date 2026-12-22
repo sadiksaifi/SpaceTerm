@@ -12,10 +12,9 @@ pub(crate) enum WindowBackgroundAppearance {
     Blurred,
 }
 
-/// Independent facts that constrain native-window and in-window composition.
+/// Accessibility facts that constrain native-window and in-window composition.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CompositionCapabilities {
-    pub(crate) native_window_opacity: bool,
     pub(crate) require_opaque_surfaces: bool,
     pub(crate) increase_contrast: bool,
     pub(crate) show_borders: bool,
@@ -24,9 +23,8 @@ pub(crate) struct CompositionCapabilities {
 }
 
 impl CompositionCapabilities {
-    pub(crate) const fn new(native_window_opacity: bool, allows_reduced_opacity: bool) -> Self {
+    pub(crate) const fn new(allows_reduced_opacity: bool) -> Self {
         Self {
-            native_window_opacity,
             require_opaque_surfaces: !allows_reduced_opacity,
             increase_contrast: false,
             show_borders: false,
@@ -42,7 +40,7 @@ impl CompositionCapabilities {
 
 impl Default for CompositionCapabilities {
     fn default() -> Self {
-        Self::new(false, true)
+        Self::new(true)
     }
 }
 
@@ -394,7 +392,7 @@ pub(crate) struct ResolvedWindowComposition {
     pub(crate) effective: WindowBackgroundAppearance,
     /// Materials resting on the native window sheet.
     pub(crate) materials: SurfaceMaterials,
-    /// In-window floating materials, independent of native-window capability.
+    /// In-window floating materials.
     pub(crate) floating_materials: SurfaceMaterials,
     /// Whether floating shells filter already-painted GPUI content.
     pub(crate) floating_blur: bool,
@@ -420,9 +418,7 @@ impl ResolvedWindowComposition {
         };
         // A window with no glass keeps its opaque backing, whatever backdrop was asked for: an
         // effect behind a fully painted window costs a backdrop for nothing.
-        let native_enabled = capabilities.native_window_opacity
-            && allows_reduced_opacity
-            && !requested_materials.is_opaque();
+        let native_enabled = allows_reduced_opacity && !requested_materials.is_opaque();
         Self {
             capabilities,
             requested,
@@ -636,18 +632,15 @@ mod tests {
             blur: true,
             ..Default::default()
         };
-        for native_opacity in [false, true] {
-            let capabilities = CompositionCapabilities {
-                require_opaque_surfaces: true,
-                ..CompositionCapabilities::new(native_opacity, true)
-            };
-            let resolved =
-                ResolvedWindowComposition::resolve(&preferences, capabilities, ChromeTone::Dark);
-            assert_eq!(resolved.effective, WindowBackgroundAppearance::Opaque);
-            assert!(resolved.materials.is_opaque());
-            assert!(resolved.floating_materials.is_opaque());
-            assert!(!resolved.floating_blur);
-        }
+        let resolved = ResolvedWindowComposition::resolve(
+            &preferences,
+            CompositionCapabilities::new(false),
+            ChromeTone::Dark,
+        );
+        assert_eq!(resolved.effective, WindowBackgroundAppearance::Opaque);
+        assert!(resolved.materials.is_opaque());
+        assert!(resolved.floating_materials.is_opaque());
+        assert!(!resolved.floating_blur);
     }
 
     #[test]
@@ -655,13 +648,13 @@ mod tests {
         let preferences = crate::appearance::preferences::WindowPreferences::default();
         let capabilities = CompositionCapabilities {
             increase_contrast: true,
-            ..CompositionCapabilities::new(true, true)
+            ..CompositionCapabilities::new(true)
         };
         let increased =
             ResolvedWindowComposition::resolve(&preferences, capabilities, ChromeTone::Dark);
         let ordinary = ResolvedWindowComposition::resolve(
             &preferences,
-            CompositionCapabilities::new(true, true),
+            CompositionCapabilities::new(true),
             ChromeTone::Dark,
         );
         assert_eq!(increased.effective, ordinary.effective);
@@ -688,11 +681,10 @@ mod tests {
         let preferences = crate::appearance::preferences::WindowPreferences::default();
         let baseline = ResolvedWindowComposition::resolve(
             &preferences,
-            CompositionCapabilities::new(true, true),
+            CompositionCapabilities::new(true),
             ChromeTone::Dark,
         );
         let capabilities = CompositionCapabilities {
-            native_window_opacity: true,
             require_opaque_surfaces: false,
             increase_contrast: false,
             show_borders: true,

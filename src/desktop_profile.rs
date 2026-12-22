@@ -194,7 +194,6 @@ impl gpui::Global for DesktopPresentation {}
 
 pub(crate) struct DesktopProfile {
     presentation: DesktopPresentation,
-    modal_policy: ModalDesktopPolicy,
     keymap: KeymapProfile,
     locale: std::rc::Rc<dyn crate::platform::locale::LocaleDirection>,
     fonts: crate::host_fonts::HostFonts,
@@ -207,14 +206,12 @@ pub(crate) enum DesktopProfileError {
 }
 impl DesktopProfile {
     pub(crate) fn new(
-        modal_policy: ModalDesktopPolicy,
         keymap: KeymapProfile,
         presentation: DesktopPresentation,
         locale: std::rc::Rc<dyn crate::platform::locale::LocaleDirection>,
     ) -> Self {
         Self {
             presentation,
-            modal_policy,
             keymap,
             locale,
             fonts: crate::host_fonts::HostFonts::default(),
@@ -236,8 +233,7 @@ impl DesktopProfile {
         cx.set_global(presentation);
         spaceterm_ui::install_modal_policy(
             cx,
-            self.modal_policy
-                .with_text_direction(self.locale.text_direction()),
+            ModalDesktopPolicy::mac_os().with_text_direction(self.locale.text_direction()),
         );
         spaceterm_ui::install_menu_keybindings(cx);
         spaceterm_ui::install_command_palette_keybindings(cx);
@@ -331,7 +327,6 @@ pub(crate) fn testing_presentation(cx: &App) -> DesktopPresentation {
 #[cfg(test)]
 pub(crate) fn testing_profile(direction: spaceterm_ui::TextDirection) -> DesktopProfile {
     DesktopProfile::new(
-        ModalDesktopPolicy::mac_os(),
         default_keymap::profile(
             crate::platform::keyboard_layout::testing::us(),
             testing_reserved_shortcuts(),

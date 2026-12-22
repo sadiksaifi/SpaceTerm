@@ -1,23 +1,20 @@
 //! The Notifications rows in the Privacy section, driven through a scripted capability.
 
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext};
 
 use crate::appearance::Appearance;
 use crate::platform::appearance::testing::RecordingAppearancePlatform;
-use crate::platform::notification_access::{
-    NotificationAccess, NotificationAccessError, NotificationAccessState,
-    NotificationRequestCompletion, NotificationStateCompletion,
-};
+use crate::platform::notification_access::testing::ScriptedNotificationAccess;
+use crate::platform::notification_access::{NotificationAccessError, NotificationAccessState};
 use crate::platform::window_movement::RecordingOperatingSystemWindowDragPlatform;
 use crate::settings::SettingsDocument;
 use crate::settings::storage::testing::MemoryStorage;
 use crate::ui::appearance_runtime;
 
 use super::super::access_row::{AccessAction, AccessControl, CaptionKind};
-use super::super::{SettingsSectionId, SettingsWindow};
+use super::super::{PermissionCapabilities, SettingsSectionId, SettingsWindow};
 use super::{NotificationAccessStatus, SELECTORS};
 
 const CONTROL: &str = SELECTORS.control;
@@ -25,58 +22,8 @@ const ALLOW: &str = SELECTORS.allow;
 const OPEN_SETTINGS: &str = SELECTORS.open_settings;
 const CHECK_AGAIN: &str = SELECTORS.check_again;
 
-type ReadResult = Result<NotificationAccessState, NotificationAccessError>;
-
-/// A capability whose answers the test controls. Reads answer at once; a request waits for the
-/// test to answer it.
-struct ScriptedNotificationAccess {
-    state: Cell<ReadResult>,
-    open_failure: Cell<Option<NotificationAccessError>>,
-    pending: RefCell<Vec<NotificationRequestCompletion>>,
-    reads: Cell<usize>,
-    requests: Cell<usize>,
-    opened: Cell<usize>,
-}
-
-impl ScriptedNotificationAccess {
-    fn new(state: ReadResult) -> Rc<Self> {
-        Rc::new(Self {
-            state: Cell::new(state),
-            open_failure: Cell::new(None),
-            pending: RefCell::default(),
-            reads: Cell::new(0),
-            requests: Cell::new(0),
-            opened: Cell::new(0),
-        })
-    }
-
-    fn take_request(&self) -> NotificationRequestCompletion {
-        self.pending
-            .borrow_mut()
-            .pop()
-            .expect("a request should be awaiting its answer")
-    }
-}
-
-impl NotificationAccess for ScriptedNotificationAccess {
-    fn read(&self, completion: NotificationStateCompletion) {
-        self.reads.set(self.reads.get() + 1);
-        completion(self.state.get());
-    }
-
-    fn request(&self, completion: NotificationRequestCompletion) {
-        self.requests.set(self.requests.get() + 1);
-        self.pending.borrow_mut().push(completion);
-    }
-
-    fn open_settings(&self) -> Result<(), NotificationAccessError> {
-        self.opened.set(self.opened.get() + 1);
-        self.open_failure.get().map_or(Ok(()), Err)
-    }
-}
-
 fn open_privacy(
-    access: Option<Rc<ScriptedNotificationAccess>>,
+    access: Rc<ScriptedNotificationAccess>,
     cx: &mut TestAppContext,
 ) -> (Entity<SettingsWindow>, &mut VisualTestContext) {
     let settings =
@@ -91,9 +38,9 @@ fn open_privacy(
     let (window, cx) = cx.add_window_view(|window, cx| {
         SettingsWindow::new_with_capabilities(
             Rc::new(RecordingOperatingSystemWindowDragPlatform::default()),
-            super::super::PermissionCapabilities {
-                notifications: access.map(|access| access as Rc<dyn NotificationAccess>),
-                ..super::super::PermissionCapabilities::default()
+            PermissionCapabilities {
+                notifications: access,
+                ..PermissionCapabilities::granted(cx)
             },
             crate::theme_registry::testing::offline(),
             None,
@@ -162,7 +109,7 @@ fn caption_kind(window: &Entity<SettingsWindow>, cx: &mut VisualTestContext) -> 
 #[gpui::test]
 fn privacy_section_presents_notifications_as_their_own_group(cx: &mut TestAppContext) {
     let access = ScriptedNotificationAccess::new(Ok(NotificationAccessState::NotDetermined));
-    let (window, cx) = open_privacy(Some(access), cx);
+    let (window, cx) = open_privacy(access, cx);
 
     assert_eq!(
         window.read_with(cx, |window, _| window.active_section),
@@ -183,7 +130,7 @@ fn privacy_section_presents_notifications_as_their_own_group(cx: &mut TestAppCon
 #[gpui::test]
 fn request_access_asks_once_and_presents_the_decision_read_afterwards(cx: &mut TestAppContext) {
     let access = ScriptedNotificationAccess::new(Ok(NotificationAccessState::NotDetermined));
-    let (window, cx) = open_privacy(Some(access.clone()), cx);
+    let (window, cx) = open_privacy(access.clone(), cx);
 
     click(ALLOW, cx);
     assert_eq!(status(&window, cx), NotificationAccessStatus::Requesting);
@@ -214,7 +161,7 @@ fn request_access_asks_once_and_presents_the_decision_read_afterwards(cx: &mut T
 #[gpui::test]
 fn a_failed_request_offers_check_again(cx: &mut TestAppContext) {
     let access = ScriptedNotificationAccess::new(Ok(NotificationAccessState::NotDetermined));
-    let (window, cx) = open_privacy(Some(access.clone()), cx);
+    let (window, cx) = open_privacy(access.clone(), cx);
 
     click(ALLOW, cx);
     access.take_request()(Err(NotificationAccessError::Rejected));
@@ -232,7 +179,7 @@ fn a_failed_request_offers_check_again(cx: &mut TestAppContext) {
 #[gpui::test]
 fn each_state_that_hides_notifications_opens_system_settings(cx: &mut TestAppContext) {
     let access = ScriptedNotificationAccess::new(Ok(NotificationAccessState::Denied));
-    let (window, cx) = open_privacy(Some(access.clone()), cx);
+    let (window, cx) = open_privacy(access.clone(), cx);
 
     for state in [
         NotificationAccessState::Denied,
@@ -259,7 +206,7 @@ fn a_system_settings_failure_names_where_to_allow_notifications(cx: &mut TestApp
     access
         .open_failure
         .set(Some(NotificationAccessError::Rejected));
-    let (window, cx) = open_privacy(Some(access.clone()), cx);
+    let (window, cx) = open_privacy(access.clone(), cx);
 
     click(OPEN_SETTINGS, cx);
     let open_failed = format!(
@@ -283,7 +230,7 @@ fn a_system_settings_failure_names_where_to_allow_notifications(cx: &mut TestApp
 #[gpui::test]
 fn returning_to_settings_reads_authorization_changed_in_system_settings(cx: &mut TestAppContext) {
     let access = ScriptedNotificationAccess::new(Ok(NotificationAccessState::Denied));
-    let (window, cx) = open_privacy(Some(access.clone()), cx);
+    let (window, cx) = open_privacy(access.clone(), cx);
 
     access.state.set(Ok(NotificationAccessState::Allowed));
     cx.deactivate_window();
@@ -299,7 +246,7 @@ fn returning_to_settings_reads_authorization_changed_in_system_settings(cx: &mut
 #[gpui::test]
 fn a_failed_read_offers_check_again_which_reads_again(cx: &mut TestAppContext) {
     let access = ScriptedNotificationAccess::new(Err(NotificationAccessError::Unavailable));
-    let (window, cx) = open_privacy(Some(access.clone()), cx);
+    let (window, cx) = open_privacy(access.clone(), cx);
 
     assert_eq!(
         explanation(&window, cx),
@@ -313,14 +260,4 @@ fn a_failed_read_offers_check_again_which_reads_again(cx: &mut TestAppContext) {
         status(&window, cx),
         NotificationAccessStatus::State(NotificationAccessState::Allowed)
     );
-}
-
-#[gpui::test]
-fn without_a_capability_the_row_says_notifications_are_unavailable(cx: &mut TestAppContext) {
-    let (window, cx) = open_privacy(None, cx);
-
-    assert_eq!(status(&window, cx), NotificationAccessStatus::Unsupported);
-    assert_eq!(action(&window, cx), None);
-    assert_eq!(shown_state(&window, cx), Some("Unavailable"));
-    assert_eq!(explanation(&window, cx), "Unavailable on this platform.");
 }

@@ -85,10 +85,7 @@ impl SettingsWindow {
 
     /// Asks for an image, keeps a copy of it, and names that copy in the Settings.
     pub(super) fn choose_background_image(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(store) = background_image_runtime::store(cx) else {
-            present_failure(ChooseError::Read(ImportError::Unreadable), window, cx);
-            return;
-        };
+        let store = background_image_runtime::store(cx);
         let opener = Arc::clone(&cx.global::<crate::app::SelectedFileAccess>().0);
         let choice = self.begin_background_image_choice();
         let app = cx.to_async();

@@ -70,10 +70,10 @@ pub(crate) const fn permission_copy(
 }
 
 /// The entry System Settings lists a server's grants under, as running text names it.
-pub(crate) fn holder_name(holder: Option<PermissionHolder>) -> String {
+pub(crate) fn holder_name(holder: PermissionHolder) -> String {
     match holder {
-        Some(PermissionHolder::Core { name, .. }) => name,
-        Some(PermissionHolder::Launcher) | None => format!(
+        PermissionHolder::Core { name, .. } => name,
+        PermissionHolder::Launcher => format!(
             "the app that started {}",
             crate::application_identity::ApplicationIdentity::current().display_name()
         ),
@@ -661,7 +661,7 @@ impl PermissionSetup {
             }
             _ => None,
         };
-        let holder = holder_name(Some(holder));
+        let holder = holder_name(holder);
         let height = guide::height(presentation, bundle.is_some());
         let bounds = placement::place_guide(content, visible, height);
         if let Some(guide) = &mut run.guide {

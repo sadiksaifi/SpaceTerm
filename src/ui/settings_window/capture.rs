@@ -102,8 +102,6 @@ pub(super) const fn capture_text(device: CaptureDevice) -> &'static CaptureText 
 /// What SpaceTerm currently knows about one device's access.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum CaptureAccessStatus {
-    /// No capability is composed, so access is neither readable nor changeable here.
-    Unsupported,
     Authorization(CaptureAuthorization),
     /// One explicit request awaits the system's decision.
     Requesting,
@@ -128,7 +126,7 @@ enum ResetDecision {
 /// Owns one device's injected capability, its last known status, and the pending native bridges.
 pub(super) struct CaptureAccessRow {
     device: CaptureDevice,
-    access: Option<Rc<dyn CaptureAccess>>,
+    access: Rc<dyn CaptureAccess>,
     pub(super) status: CaptureAccessStatus,
     /// A recovery that could not open the system's settings, kept beside the denial it meant to fix.
     recovery_failure: Option<CaptureAccessError>,
@@ -142,18 +140,16 @@ pub(super) struct CaptureAccessRow {
 }
 
 impl CaptureAccessRow {
-    pub(super) fn new(device: CaptureDevice, access: Option<Rc<dyn CaptureAccess>>) -> Self {
-        let mut row = Self {
+    pub(super) fn new(device: CaptureDevice, access: Rc<dyn CaptureAccess>) -> Self {
+        Self {
             device,
+            status: read(access.as_ref(), device),
             access,
-            status: CaptureAccessStatus::Unsupported,
             recovery_failure: None,
             reset: None,
             _request: None,
             _reset: None,
-        };
-        row.refresh();
-        row
+        }
     }
 
     /// Reads the current authorization. A pending request keeps its status until the system
@@ -171,13 +167,7 @@ impl CaptureAccessRow {
     }
 
     fn read(&self) -> CaptureAccessStatus {
-        match &self.access {
-            None => CaptureAccessStatus::Unsupported,
-            Some(access) => match access.authorization(self.device) {
-                Ok(authorization) => CaptureAccessStatus::Authorization(authorization),
-                Err(error) => CaptureAccessStatus::Failed(error),
-            },
-        }
+        read(self.access.as_ref(), self.device)
     }
 
     /// A recovery or reset failure belongs to the status it tried to change, so any other status
@@ -196,10 +186,7 @@ impl CaptureAccessRow {
         if self.status != CaptureAccessStatus::Authorization(CaptureAuthorization::Denied) {
             return;
         }
-        let Some(access) = &self.access else {
-            return;
-        };
-        self.recovery_failure = access.open_settings(self.device).err();
+        self.recovery_failure = self.access.open_settings(self.device).err();
     }
 
     /// Whether the device holds a decision the reset can clear right now.
@@ -210,10 +197,7 @@ impl CaptureAccessRow {
                 CaptureAuthorization::Authorized | CaptureAuthorization::Denied
             )
         ) && self.reset != Some(CaptureReset::Running)
-            && self
-                .access
-                .as_ref()
-                .is_some_and(|access| access.can_reset())
+            && self.access.can_reset()
     }
 
     /// Applies a reset's result. The capability verifies before it reports, so the read here
@@ -250,10 +234,6 @@ impl CaptureAccessRow {
                     CaptionKind::Waiting,
                     format!("Resetting {}\u{2026}", text.list),
                 ),
-            ),
-            CaptureAccessStatus::Unsupported => (
-                status("Unavailable"),
-                guidance("Unavailable on this platform."),
             ),
             CaptureAccessStatus::Authorization(Authorization::Authorized) => (
                 AccessControl::Status {
@@ -304,6 +284,13 @@ impl CaptureAccessRow {
     }
 }
 
+fn read(access: &dyn CaptureAccess, device: CaptureDevice) -> CaptureAccessStatus {
+    match access.authorization(device) {
+        Ok(authorization) => CaptureAccessStatus::Authorization(authorization),
+        Err(error) => CaptureAccessStatus::Failed(error),
+    }
+}
+
 impl SettingsWindow {
     pub(super) fn capture_row(&mut self, device: CaptureDevice) -> &mut CaptureAccessRow {
         match device {
@@ -319,9 +306,7 @@ impl SettingsWindow {
         if row.status != CaptureAccessStatus::Authorization(CaptureAuthorization::NotDetermined) {
             return;
         }
-        let Some(access) = row.access.clone() else {
-            return;
-        };
+        let access = Rc::clone(&row.access);
         let (sender, receiver) = async_channel::bounded(1);
         match access.request_authorization(
             device,
@@ -421,9 +406,7 @@ impl SettingsWindow {
         if !row.can_reset() {
             return;
         }
-        let Some(access) = row.access.clone() else {
-            return;
-        };
+        let access = Rc::clone(&row.access);
         // The reset is the latest recovery, so its result replaces an earlier one's.
         row.recovery_failure = None;
         let (sender, receiver) = async_channel::bounded(1);

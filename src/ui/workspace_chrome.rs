@@ -631,7 +631,7 @@ mod tests {
                 AppearanceGeneration::INITIAL,
                 &preferences,
                 SystemAppearance::available(Appearance::Light)
-                    .with_composition(CompositionCapabilities::new(true, true)),
+                    .with_composition(CompositionCapabilities::new(true)),
                 &AvailableFonts::default(),
             )
             .unwrap();

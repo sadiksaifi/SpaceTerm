@@ -5891,7 +5891,7 @@ mod tests {
                 crate::appearance::AppearanceGeneration::INITIAL,
                 &preferences,
                 crate::appearance::SystemAppearance::available(appearance)
-                    .with_composition(crate::appearance::CompositionCapabilities::new(true, true)),
+                    .with_composition(crate::appearance::CompositionCapabilities::new(true)),
                 &crate::appearance::AvailableFonts::default(),
             )
             .expect("built-in appearance should resolve");

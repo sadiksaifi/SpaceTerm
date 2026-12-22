@@ -370,7 +370,7 @@ mod tests {
                         AppearanceGeneration::INITIAL,
                         &preferences,
                         SystemAppearance::available(Appearance::Dark)
-                            .with_composition(CompositionCapabilities::new(true, true)),
+                            .with_composition(CompositionCapabilities::new(true)),
                         &AvailableFonts::default(),
                     )
                     .expect("built-in Dark should resolve");
@@ -424,7 +424,7 @@ mod tests {
                 AppearanceGeneration::INITIAL,
                 &preferences,
                 SystemAppearance::available(Appearance::Light)
-                    .with_composition(CompositionCapabilities::new(true, true)),
+                    .with_composition(CompositionCapabilities::new(true)),
                 &AvailableFonts::default(),
             )
             .expect("built-in Light should resolve");
@@ -453,7 +453,7 @@ mod tests {
                     AppearanceGeneration::INITIAL,
                     &preferences,
                     SystemAppearance::available(Appearance::Light)
-                        .with_composition(CompositionCapabilities::new(true, true)),
+                        .with_composition(CompositionCapabilities::new(true)),
                     &AvailableFonts::default(),
                 )
                 .expect("built-in Light should resolve");

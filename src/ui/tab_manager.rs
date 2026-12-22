@@ -4642,7 +4642,7 @@ mod tests {
                 SystemAppearance::unavailable().with_composition(CompositionCapabilities {
                     increase_contrast,
                     show_borders,
-                    ..CompositionCapabilities::new(true, true)
+                    ..CompositionCapabilities::new(true)
                 }),
                 &AvailableFonts::default(),
             )
@@ -5040,7 +5040,7 @@ mod tests {
                 AppearanceGeneration::INITIAL,
                 &preferences,
                 SystemAppearance::unavailable()
-                    .with_composition(CompositionCapabilities::new(true, true)),
+                    .with_composition(CompositionCapabilities::new(true)),
                 &AvailableFonts::default(),
             )
             .unwrap();
