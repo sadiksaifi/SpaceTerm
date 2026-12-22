@@ -43,9 +43,7 @@ PIN_PREFIX = "pins/"
 EXPECTED = {
     ("dependencies", "gpui"),
     ("dependencies", "gpui_platform"),
-    ('target.cfg(target_os = "linux").dependencies', "gpui_platform"),
     ('target.cfg(target_os = "macos").dependencies', "gpui_platform_macos"),
-    ('target.cfg(target_os = "linux").dependencies', "gpui_renderer_wgpu"),
 }
 PATCH_SECTION = "patch.crates-io"
 COMMIT_PATTERN = re.compile(r"[0-9a-f]{40}\Z")

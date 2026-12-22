@@ -18,9 +18,7 @@ ACCESSKIT_FORK = "https://github.com/sadiksaifi/accesskit"
 ACCESSKIT_CRATES = {
     "accesskit": "accesskit",
     "accesskit_consumer": "accesskit_consumer",
-    "accesskit_atspi_common": "adapters/atspi-common",
     "accesskit_macos": "adapters/macos",
-    "accesskit_unix": "adapters/unix",
 }
 
 
