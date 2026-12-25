@@ -5487,7 +5487,6 @@ dependencies = [
  "qrcodegen",
  "raw-window-handle",
  "ring",
- "rustc-hash 2.1.3",
  "same-file",
  "serde",
  "serde_json",
