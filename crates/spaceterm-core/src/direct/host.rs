@@ -1729,8 +1729,8 @@ pub(crate) fn serve(
         client,
         agent,
         name,
-        status,
         offered,
+        ..
     } = match crate::protocol::admit_direct_machine(&mut stream, &paired, &environment.versions)? {
         crate::protocol::Admission::Work(admitted) => admitted,
         // A paired connection carries its data streams itself, so admission never selects
@@ -1750,7 +1750,7 @@ pub(crate) fn serve(
     };
     let connection = crate::protocol::random()?;
     let route = stream.destination();
-    let outbox = crate::connection::outbox::Outbox::new(Arc::clone(&wake), status.work);
+    let outbox = crate::connection::outbox::Outbox::new(Arc::clone(&wake));
     let carrier = stream.into_carrier();
     // A new name past the limit may evict only a name that holds nothing. The idle names stay
     // held while the pane service reports which hold something, and the two locks are never
@@ -2376,8 +2376,7 @@ pub(crate) mod tests {
         // A failed atomic save leaves its durable outcome uncertain. Its next authority
         // check reloads the document and replaces the Network Access listener before registering a stream.
         state.uncertain = true;
-        let outbox =
-            crate::connection::outbox::Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let outbox = crate::connection::outbox::Outbox::new(Arc::new(|| {}));
         let registered = state.register(
             &paired,
             generation,

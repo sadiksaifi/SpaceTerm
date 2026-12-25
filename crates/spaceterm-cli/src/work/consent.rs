@@ -39,12 +39,12 @@ pub fn issue(core: Id, client: Id, review: Review, now: i64) -> Result<(String, 
     let expires_at = jiff::Timestamp::from_second(expires)
         .map_err(|_| Failure::new(Code::ProtocolError))?
         .to_string();
-    Ok((format!("c2-{value}"), expires_at))
+    Ok((format!("c1-{value}"), expires_at))
 }
 
 pub fn verify(value: &str, core: Id, client: Id, now: i64) -> Result<Review, Failure> {
     let changed = || Failure::new(Code::Changed);
-    let text = value.strip_prefix("c2-").ok_or_else(changed)?;
+    let text = value.strip_prefix("c1-").ok_or_else(changed)?;
     if text.len() > MAX_TOKEN_BYTES * 2
         || !text.len().is_multiple_of(2)
         || !text.bytes().all(|b| b.is_ascii_hexdigit())

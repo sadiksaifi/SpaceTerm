@@ -147,7 +147,7 @@ impl Harness {
             connection: [8; 32],
             pairing,
         };
-        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         let recorded = Arc::new(Mutex::new(Recorded::default()));
         let mut service: Box<dyn PaneService> = Box::new(Toy(Arc::clone(&recorded)));
         service.admitted(&peer, "Build Mac".into(), outbox.clone());
@@ -499,7 +499,7 @@ fn transfer_progress_leaves_room_for_replies() {
             phase: transfer::Phase::Receiving,
         }],
     };
-    let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+    let outbox = Outbox::new(Arc::new(|| {}));
     outbox.transfer_progress(progress()).unwrap();
     let (frame, priority) = outbox.next_frame().unwrap();
     assert_eq!(priority, super::carrier::Priority::L1);

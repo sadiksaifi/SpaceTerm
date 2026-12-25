@@ -395,7 +395,7 @@ impl PendingEdits {
                 .edits
                 .front()
                 .is_some_and(|edit| edit.dispatched && edit.mutation == outcome.mutation);
-            if ours && !matches!(outcome.outcome, Outcome::Pending) {
+            if ours {
                 self.observed = Some(outcome.sequence);
                 let mut edit = self.edits.pop_front().expect("matched the front operation");
                 let awaited = edit.reply.is_some();

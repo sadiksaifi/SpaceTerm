@@ -408,7 +408,7 @@ mod tests {
             accepted: Vec::new(),
             bell,
         };
-        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         let id = crate::protocol::RequestId(1);
         outbox.begin(id).unwrap();
         outbox
@@ -510,7 +510,7 @@ mod tests {
                 accepted: Vec::new(),
                 bell,
             };
-            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let outbox = Outbox::new(Arc::new(|| {}));
             let id = RequestId(1);
             outbox.begin(id).unwrap();
             let ended = Arc::new(AtomicBool::new(false));
@@ -595,7 +595,7 @@ mod tests {
             accepted: Vec::new(),
             bell,
         };
-        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         let id = RequestId(1);
         outbox.begin(id).unwrap();
         let ended = Arc::new(AtomicBool::new(false));
@@ -630,7 +630,7 @@ mod tests {
     fn preview_checked_with(during: impl Fn(&Outbox) + Send + 'static) -> Outbox {
         use crate::protocol::preview::{PaneWindow, WindowState};
         use crate::protocol::{ReplyBody, RequestId};
-        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         let id = RequestId(1);
         outbox.begin(id).unwrap();
         let inside = outbox.clone();
@@ -744,7 +744,7 @@ mod tests {
         let revoke: Act = |outbox| outbox.goodbye(Fatal::Revoked).unwrap();
         let clear: Act = Outbox::discard_previews;
         for (revoking, act) in [(true, revoke), (false, clear)] {
-            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let outbox = Outbox::new(Arc::new(|| {}));
             let id = RequestId(1);
             outbox.begin(id).unwrap();
             let windows = |state| {
@@ -835,7 +835,7 @@ mod tests {
             // The writer offers each frame before it takes the next. `revoke_before` is the frame
             // a revocation comes right before, after the writer took it.
             let run = |revoke_before: Option<usize>| {
-                let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+                let outbox = Outbox::new(Arc::new(|| {}));
                 let id = RequestId(1);
                 outbox.begin(id).unwrap();
                 if preview {
@@ -982,7 +982,7 @@ mod tests {
             Preview,
         }
         for kind in [Kind::Normal, Kind::Page, Kind::Preview] {
-            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let outbox = Outbox::new(Arc::new(|| {}));
             let id = RequestId(1);
             outbox.begin(id).unwrap();
             match kind {
@@ -1032,7 +1032,7 @@ mod tests {
         use crate::connection::outbox::tests::scrollback_page;
         use crate::protocol::{CoreMessage, RequestId};
         for taken in [false, true] {
-            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let outbox = Outbox::new(Arc::new(|| {}));
             let id = RequestId(1);
             outbox.begin(id).unwrap();
             outbox.reply(id, scrollback_page(4)).unwrap();
@@ -1087,7 +1087,7 @@ mod tests {
         use crate::connection::outbox::tests::{preview_body, scrollback_page};
         use crate::protocol::{CoreMessage, RequestId};
         for whole in [true, false] {
-            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let outbox = Outbox::new(Arc::new(|| {}));
             let id = RequestId(1);
             outbox.begin(id).unwrap();
             // A preview the carrier took whole, or only the first frame of.
@@ -1186,7 +1186,7 @@ mod tests {
             accepted: Vec::new(),
             bell,
         };
-        let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         let preview = RequestId(1);
         outbox.begin(preview).unwrap();
         let over = Arc::new(AtomicBool::new(false));
@@ -1250,7 +1250,7 @@ mod tests {
             let (mut carrier, _) = Backpressured::new(false);
             carrier.room = true;
             carrier.retransmits_bulk = retransmits_bulk;
-            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let outbox = Outbox::new(Arc::new(|| {}));
             let id = crate::protocol::RequestId(1);
             outbox.begin(id).unwrap();
             outbox.preview_reply(id).unwrap().send(Ok(
@@ -1511,7 +1511,7 @@ mod tests {
         ] {
             let (waker, wake) = Waker::new().unwrap();
             let (sync, _) = super::super::sync::SyncWorker::spawn().unwrap();
-            let outbox = Outbox::new(wake, crate::protocol::version::WORK);
+            let outbox = Outbox::new(wake);
             let peer = super::super::service::Peer {
                 client: [1; 32],
                 connection: [2; 32],
@@ -1618,7 +1618,7 @@ mod tests {
                 connection: [2; 32],
                 pairing: None,
             },
-            super::super::outbox::Outbox::new(wake, crate::protocol::version::WORK),
+            super::super::outbox::Outbox::new(wake),
             sync,
             None,
             Instant::now(),

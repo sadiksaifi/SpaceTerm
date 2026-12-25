@@ -72,7 +72,7 @@ pub enum Operation {
     /// Replied when the write settles. `Cancel` prevents the write if it has not started;
     /// directories it already created stay.
     DirectoryCreate(directories::Creation),
-    /// Replied when the read settles. `Cancel` abandons it.
+    /// Reads the owning Machine's facts and replies immediately.
     MachineFacts,
     /// Direct-network administration. Paired connections may send only what the host allows.
     Direct(crate::direct::Management),
@@ -286,7 +286,6 @@ impl Operation {
                 | Self::Graphics { .. }
                 | Self::DirectoryRead(_)
                 | Self::DirectoryCreate(_)
-                | Self::MachineFacts
         )
     }
 }

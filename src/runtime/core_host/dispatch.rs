@@ -286,8 +286,6 @@ pub trait HostCommands: Send {
     fn mutate(
         &mut self,
         _client: [u8; 32],
-        _connection: [u8; 32],
-        _id: RequestId,
         _sequence: u64,
         _mutation: Option<spaceterm_core::hierarchy::Mutation>,
     ) -> Dispatch {
@@ -311,7 +309,6 @@ pub trait HostCommands: Send {
     /// [`Self::settled_reads`] returns its reply.
     fn read(
         &mut self,
-        _device: [u8; 32],
         _connection: [u8; 32],
         _id: RequestId,
         _read: HostRead,
@@ -807,7 +804,7 @@ impl<H: HostCommands> Served<H> {
 
     /// Starts a read and replies when it settles.
     fn read(&mut self, peer: &Peer, id: RequestId, read: HostRead) -> Dispatch {
-        match self.host.read(peer.client, peer.connection, id, read) {
+        match self.host.read(peer.connection, id, read) {
             Some(result) => Dispatch::Reply(Box::new(result)),
             None => {
                 self.reads.push(PendingRead {
@@ -1500,13 +1497,7 @@ impl<H: HostCommands> Served<H> {
                 self.on_channel(peer, channel, |lease| Request::Activate { lease })
             }
             Operation::Mutate { sequence, mutation } => {
-                return self.host.mutate(
-                    peer.client,
-                    peer.connection,
-                    id,
-                    sequence,
-                    Some(mutation),
-                );
+                return self.host.mutate(peer.client, sequence, Some(mutation));
             }
             Operation::CloseIfIdle {
                 sequence,
@@ -1515,8 +1506,6 @@ impl<H: HostCommands> Served<H> {
             } => {
                 return self.host.mutate(
                     peer.client,
-                    peer.connection,
-                    id,
                     sequence,
                     Some(spaceterm_core::hierarchy::Mutation::Close {
                         target,
@@ -1525,9 +1514,7 @@ impl<H: HostCommands> Served<H> {
                 );
             }
             Operation::Resolve { sequence } => {
-                return self
-                    .host
-                    .mutate(peer.client, peer.connection, id, sequence, None);
+                return self.host.mutate(peer.client, sequence, None);
             }
             Operation::Graphics {
                 channel,
@@ -1739,10 +1726,7 @@ mod routes_tests {
     #[test]
     fn only_a_session_that_loses_its_last_route_rings_the_host() {
         let (routes, rings) = routes();
-        let (first, second) = (
-            Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK),
-            Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK),
-        );
+        let (first, second) = (Outbox::new(Arc::new(|| {})), Outbox::new(Arc::new(|| {})));
         routes.replace(BTreeMap::from([([1; 32], vec![first.clone()])]));
         routes.replace(BTreeMap::from([([1; 32], vec![second.clone()])]));
         assert_eq!(

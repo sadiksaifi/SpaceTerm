@@ -346,11 +346,9 @@ fn mutate(link: &CoreLink, sequence: u64, mutation: Mutation) -> Result<Outcome>
     let ReplyBody::Outcome(result) = reply else {
         return fail("mutation outcome");
     };
-    if result.outcome != Outcome::Pending {
-        at("mutate", link.acknowledge(sequence))?;
-        // The retirement leaves with everything queued before this request's reply arrives.
-        request(link, "mutate", nothing())?;
-    }
+    at("mutate", link.acknowledge(sequence))?;
+    // The retirement leaves with everything queued before this request's reply arrives.
+    request(link, "mutate", nothing())?;
     Ok(result.outcome)
 }
 

@@ -659,8 +659,8 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
         "stty -echo; printf '\\033[2J\\033[HOLD-SESSION-OUTPUT\\n'\n",
     );
     await_text(&mut host, old, "OLD-SESSION-OUTPUT");
-    let queued = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
-    let probe = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+    let queued = Outbox::new(Arc::new(|| {}));
+    let probe = Outbox::new(Arc::new(|| {}));
     host.connected([3; 32], [3; 32], &queued);
     host.connected([4; 32], [4; 32], &probe);
     read_preview(&host, &queued, RequestId(1), pane);

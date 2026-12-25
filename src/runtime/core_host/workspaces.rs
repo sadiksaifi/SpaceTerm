@@ -1122,14 +1122,7 @@ impl HostCommands for WorkspaceHost {
         self.subscribe(client, connection, outbox.clone());
         self.rearm();
     }
-    fn mutate(
-        &mut self,
-        client: Id,
-        _connection: Id,
-        _id: RequestId,
-        sequence: u64,
-        mutation: Option<Mutation>,
-    ) -> Dispatch {
+    fn mutate(&mut self, client: Id, sequence: u64, mutation: Option<Mutation>) -> Dispatch {
         let dispatch = self.edit(client, sequence, mutation);
         self.rearm();
         dispatch
@@ -1162,7 +1155,6 @@ impl HostCommands for WorkspaceHost {
     }
     fn read(
         &mut self,
-        _device: Id,
         connection: Id,
         id: RequestId,
         read: super::HostRead,
@@ -1532,6 +1524,38 @@ mod tests {
     }
 
     #[test]
+    fn machine_facts_reply_immediately_without_a_workspace() {
+        use super::super::dispatch::Served;
+        use spaceterm_core::connection::service::{PaneService as _, Peer};
+        use spaceterm_core::protocol::Operation;
+
+        let mut served = Served::new(WorkspaceHost::new(host()));
+        let peer = Peer {
+            client: [1; 32],
+            connection: [1; 32],
+            pairing: None,
+        };
+        served.admitted(&peer, "Test".into(), Outbox::new(Arc::new(|| {})));
+        assert!(served.host().state.inventory.workspaces.is_empty());
+        let Dispatch::Reply(reply) = served.request(&peer, RequestId(1), Operation::MachineFacts)
+        else {
+            panic!("MachineFacts did not reply immediately");
+        };
+        let Ok(ReplyBody::MachineFacts(Ok(facts))) = *reply else {
+            panic!("MachineFacts unavailable: {reply:?}");
+        };
+        let machine = crate::platform::launch_host::terminal_machine(std::path::Path::new("/"));
+        assert_eq!(facts.machine, machine.hostname().unwrap());
+        #[cfg(target_os = "macos")]
+        assert_eq!(facts.operating_system, "macOS");
+        #[cfg(target_os = "linux")]
+        assert_eq!(facts.operating_system, "Linux");
+        assert_eq!(facts.version, env!("SPACETERM_VERSION"));
+        assert!(served.host().state.inventory.workspaces.is_empty());
+        served.shutdown().unwrap();
+    }
+
+    #[test]
     fn tab_reorder_preserves_identity_and_reaches_another_client() {
         use spaceterm_core::protocol::{CoreMessage, ReplyBody};
         let (mut host, memory) = journaled();
@@ -1564,7 +1588,7 @@ mod tests {
         ) else {
             panic!("the Pane must have a live Terminal Session")
         };
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, observer, observer, &outbox);
         let messages = drain(&outbox);
         let [CoreMessage::Inventory(before)] = messages.as_slice() else {
@@ -1572,7 +1596,7 @@ mod tests {
         };
         let before = &before.inventory.workspaces[0];
         let tab = before.tabs[1].id;
-        let mover = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let mover = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, device, device, &mover);
         let _ = drain(&mover);
         let id = RequestId(1);
@@ -1582,8 +1606,7 @@ mod tests {
             tab,
             position: spaceterm_core::hierarchy::TabPosition::Index(0),
         };
-        let Dispatch::After(work) =
-            HostCommands::mutate(&mut host, device, device, id, 2, Some(mutation))
+        let Dispatch::After(work) = HostCommands::mutate(&mut host, device, 2, Some(mutation))
         else {
             panic!("the edit must reply after it is retained")
         };
@@ -1628,7 +1651,7 @@ mod tests {
         use spaceterm_core::protocol::{CoreMessage, ReplyBody};
         let (mut host, memory) = journaled();
         let device = [1; 32];
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, device, device, &outbox);
         assert!(matches!(
             drain(&outbox).as_slice(),
@@ -1638,8 +1661,7 @@ mod tests {
         outbox.begin(id).unwrap();
         let release = memory.hold();
         let mutation = rename(&host, "Edited");
-        let Dispatch::After(work) =
-            HostCommands::mutate(&mut host, device, device, id, 1, Some(mutation))
+        let Dispatch::After(work) = HostCommands::mutate(&mut host, device, 1, Some(mutation))
         else {
             panic!("an edit replies after its write");
         };
@@ -1764,15 +1786,14 @@ mod tests {
         use std::sync::atomic::Ordering;
         let (mut host, memory) = journaled();
         let device = [1; 32];
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, device, device, &outbox);
         drain(&outbox);
         memory.fail.store(true, Ordering::SeqCst);
         let id = RequestId(1);
         outbox.begin(id).unwrap();
         let mutation = rename(&host, "Lost");
-        let Dispatch::After(work) =
-            HostCommands::mutate(&mut host, device, device, id, 1, Some(mutation))
+        let Dispatch::After(work) = HostCommands::mutate(&mut host, device, 1, Some(mutation))
         else {
             panic!("an edit replies after its write");
         };
@@ -1800,7 +1821,7 @@ mod tests {
         use spaceterm_core::protocol::CoreMessage;
         let mut host = WorkspaceHost::new(host());
         host.prepare_initial_organization().unwrap();
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, [1; 32], [1; 32], &outbox);
         let start = Instant::now();
         HostCommands::rung(&mut host);

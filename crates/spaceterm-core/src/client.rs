@@ -1506,10 +1506,7 @@ mod tests {
                                 },
                                 name,
                             },
-                            crate::connection::outbox::Outbox::new(
-                                wake,
-                                crate::protocol::version::WORK,
-                            ),
+                            crate::connection::outbox::Outbox::new(wake),
                             waker,
                             &environment,
                         );

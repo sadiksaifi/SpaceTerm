@@ -159,6 +159,7 @@ pub struct FileRule {
 }
 
 /// One change in a step from one generation to the next. Released steps never change.
+#[derive(Clone, Copy)]
 pub enum Step {
     /// Changes every file of one name.
     File {

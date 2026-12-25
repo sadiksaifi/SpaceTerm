@@ -66,7 +66,7 @@ pub const RULES: &[FileRule] = &[
 
 /// The shared migration of client records to CLI state generation 4 and desktop state generation 5.
 #[cfg(feature = "client")]
-pub const REMOVE_GIT_AND_GROUPS: &[Step] = &[
+pub const REMOVE_GIT_AND_GROUPS: &[Step; 4] = &[
     Step::File {
         name: "inventory.json",
         apply: retain_inventory,
@@ -115,15 +115,8 @@ fn retain_operations(record: &mut Value) -> Result<(), Unmigratable> {
         .get_mut("unseen")
         .and_then(Value::as_array_mut)
         .ok_or(Unmigratable)?;
-    let before = unseen.len();
     unseen.retain(|edit| !removal::removed_edit(edit));
     unseen.iter_mut().for_each(removal::strip_create_group);
-    let dropped = (before - unseen.len()) as u64;
-    let forgotten = journal
-        .get("forgotten")
-        .and_then(Value::as_u64)
-        .ok_or(Unmigratable)?;
-    journal.insert("forgotten".into(), forgotten.saturating_add(dropped).into());
     Ok(())
 }
 
@@ -172,7 +165,7 @@ mod tests {
     }
 
     #[test]
-    fn a_pending_removed_edit_drops_and_the_latest_surviving_receipt_keeps_its_sequence() {
+    fn removed_edits_drop_silently_and_a_surviving_receipt_keeps_its_sequence() {
         let fields = json!({ "name": "Build", "directory": null, "control": "Creator" });
         let mut create = fields.clone();
         create["group"] = Value::Null;
@@ -181,7 +174,10 @@ mod tests {
             "client": vec![8; 32],
             "pending": { "sequence": 7, "mutation": { "Ungroup": { "group": vec![6; 32] } } },
             "last": { "sequence": 6, "mutation": { "CreateWorkspace": create }, "outcome": "Invalid" },
-            "unseen": [{ "sequence": 6, "mutation": { "CreateWorkspace": create }, "outcome": "Invalid" }],
+            "unseen": [
+                { "sequence": 5, "mutation": { "Ungroup": { "group": vec![6; 32] } }, "outcome": "Invalid" },
+                { "sequence": 6, "mutation": { "CreateWorkspace": create }, "outcome": "Invalid" },
+            ],
             "forgotten": 1,
             "forgotten_presented": 1,
         });
@@ -190,7 +186,7 @@ mod tests {
         assert_eq!(journal["pending"], Value::Null);
         assert_eq!(journal["last"]["sequence"], 6);
         assert_eq!(journal["last"]["mutation"]["CreateWorkspace"], fields);
-        assert_eq!(journal["unseen"][0], journal["last"]);
+        assert_eq!(journal["unseen"], json!([journal["last"]]));
         assert_eq!(journal["forgotten"], 1);
     }
 }

@@ -140,22 +140,18 @@ pub(crate) const STATE: Registry = Registry {
 
 /// Shared client file steps and the desktop's retained Machine facts, in one generation.
 const STATE_STEPS: &[Step] = &{
-    const SHARED: &[Step] = migration::client_files::REMOVE_GIT_AND_GROUPS;
-    const MACHINE_FACTS: Step = Step::File {
-        name: crate::core_context::FILE,
-        apply: remove_machine_git_facts,
-    };
-
-    let mut steps = [MACHINE_FACTS; SHARED.len() + 1];
-    let mut index = 0;
-    while index < SHARED.len() {
-        steps[index] = match SHARED[index] {
-            Step::File { name, apply } => Step::File { name, apply },
-            Step::Root(apply) => Step::Root(apply),
-        };
-        index += 1;
-    }
-    steps
+    let [inventory, operations, attachments, order] =
+        *migration::client_files::REMOVE_GIT_AND_GROUPS;
+    [
+        inventory,
+        operations,
+        attachments,
+        order,
+        Step::File {
+            name: crate::core_context::FILE,
+            apply: remove_machine_git_facts,
+        },
+    ]
 };
 
 fn remove_machine_git_facts(context: &mut Value) -> Result<(), Unmigratable> {

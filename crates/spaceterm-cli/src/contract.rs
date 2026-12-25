@@ -1071,8 +1071,7 @@ pub fn from_fatal(fatal: Fatal) -> Failure {
     })
 }
 
-/// A Workspace edit's outcome. `Accepted` is success. `Pending` maps to `outcome_unconfirmed`;
-/// the caller waits up to its deadline before it maps a pending outcome.
+/// A Workspace edit's outcome. `Accepted` is success.
 pub fn from_outcome(outcome: &hierarchy::Outcome) -> Result<(), Failure> {
     Err(Failure::new(match outcome {
         hierarchy::Outcome::Accepted { .. } => return Ok(()),
@@ -1081,7 +1080,6 @@ pub fn from_outcome(outcome: &hierarchy::Outcome) -> Result<(), Failure> {
         hierarchy::Outcome::Invalid => Code::InvalidTarget,
         hierarchy::Outcome::Limit => Code::LimitReached,
         hierarchy::Outcome::StaleConfirmation => Code::Changed,
-        hierarchy::Outcome::Pending => Code::OutcomeUnconfirmed,
     }))
 }
 
@@ -2531,7 +2529,6 @@ mod tests {
             (O::Invalid, Code::InvalidTarget),
             (O::Limit, Code::LimitReached),
             (O::StaleConfirmation, Code::Changed),
-            (O::Pending, Code::OutcomeUnconfirmed),
         ] {
             assert_eq!(from_outcome(&outcome).unwrap_err().code, code);
         }
