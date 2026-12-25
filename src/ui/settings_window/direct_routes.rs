@@ -46,7 +46,7 @@ impl DirectRouteRows {
                 while changes.recv().await.is_ok() {
                     let followed = settings.update(cx, |settings, cx| {
                         settings.reconcile_machines(cx);
-                        settings.sync_machine_location(cx);
+                        settings.sync_selected_machine(cx);
                         cx.notify();
                     });
                     if followed.is_err() {
@@ -208,7 +208,7 @@ impl SettingsWindow {
                 }
                 // The selection gives way to this computer's machine once the route is gone.
                 settings.reconcile_machines(cx);
-                settings.sync_machine_location(cx);
+                settings.sync_selected_machine(cx);
                 cx.notify();
             });
         });
@@ -216,7 +216,7 @@ impl SettingsWindow {
             rows.problem = None;
             rows._work = Some(task);
         }
-        self.sync_machine_location(cx);
+        self.sync_selected_machine(cx);
         cx.notify();
     }
 

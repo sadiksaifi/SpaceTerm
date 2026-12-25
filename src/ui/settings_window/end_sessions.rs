@@ -9,7 +9,7 @@
 use super::machine_list::MachineChoice;
 use super::*;
 use crate::ui::chrome_typography::ChromeTextStyleExt as _;
-use crate::ui::core_worktrees::Client;
+use crate::ui::core_clients::Client;
 use crate::ui::sidebar_window::form::CaptionTone;
 use crate::ui::workspaces::WorkspaceRefusalReason;
 use gpui::Task;
@@ -222,8 +222,6 @@ impl SettingsWindow {
     /// Follows the selected server's writer while the Servers section shows it. Selection,
     /// section, and connection changes call this; rendering never does.
     pub(super) fn sync_end_all_sessions(&mut self, cx: &mut Context<Self>) {
-        // The presented server's facts follow the same selection, section and connection changes.
-        self.sync_machine_facts(cx);
         // Ending every Terminal Session administers the server, which only this computer's
         // server offers.
         let target = if self.active_section == SettingsSectionId::Machines {

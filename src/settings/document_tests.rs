@@ -493,8 +493,6 @@ fn every_settings_section_round_trips_replaces_and_resets_without_changing_ident
     source.clipboard.allow_write = false;
     source.clipboard.allow_read = true;
     source.notifications.terminal_attention = false;
-    source.git.show_repository_status = false;
-    source.git.show_pull_requests = false;
     source.sidebar.default_state = SidebarState::Collapsed;
     source.tabs.open_next_to_active_tab = true;
 
@@ -521,7 +519,6 @@ fn every_settings_section_round_trips_replaces_and_resets_without_changing_ident
         keybindings,
         clipboard,
         notifications,
-        git,
         sidebar,
         tabs,
         appearance,
@@ -541,7 +538,6 @@ fn every_settings_section_round_trips_replaces_and_resets_without_changing_ident
             keybindings: keybindings.clone(),
             clipboard: *clipboard,
             notifications: *notifications,
-            git: git.clone(),
             sidebar: *sidebar,
             tabs: *tabs,
             appearance: appearance.clone(),
@@ -570,17 +566,6 @@ fn every_settings_section_round_trips_replaces_and_resets_without_changing_ident
             .keybindings,
         Default::default()
     );
-}
-
-#[test]
-fn git_settings_reject_unknown_fields() {
-    let mut value = serde_json::to_value(SettingsDocument::default()).unwrap();
-    value["git"]["show_branch"] = serde_json::json!(true);
-
-    assert!(matches!(
-        parse_settings(&serde_json::to_vec(&value).unwrap()),
-        Err(SettingsDocumentError::InvalidJson)
-    ));
 }
 
 #[test]

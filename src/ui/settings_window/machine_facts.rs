@@ -1,17 +1,14 @@
 //! What SpaceTerm last observed about each server, so a server it isn't connected to shows its
 //! last-known facts.
 //!
-//! An observation comes only from something that actually reported on the server: this account's
-//! service, a paired connection, or the server's own facts over a live connection. Showing a server SpaceTerm isn't connected to is not an
-//! observation, so it never replaces what was last observed. Nothing here connects to a server:
-//! the server's own facts are read only over a connection SpaceTerm already has. Each observation
-//! merges into the retained record, so facts another part of Settings keeps, such as Git and New
-//! Worktree Location, stay.
+//! Observations come from this account’s service, a paired connection, or the Machine’s own
+//! facts over a live connection. Settings reads facts over connections SpaceTerm already has.
+//! Each observation updates the parts of the retained record it reports.
 
 use std::time::Duration;
 
 use gpui::{App, Context, Task};
-use spaceterm_core::worktree::{MachineFacts, Read, ReadReply};
+use spaceterm_core::machine::MachineFacts;
 
 use super::SettingsWindow;
 use super::catalog::SettingsSectionId;
@@ -22,7 +19,7 @@ use crate::core_context::{LastKnownFacts, ObservedCoreStatus};
 use crate::direct_connections::{DirectRouteStatus, RefusalReason};
 use crate::machine_connection::CoreError;
 use crate::machine_connection::service::ServiceStatus;
-use crate::ui::core_worktrees::Client;
+use crate::ui::core_clients::Client;
 
 /// How often the presented server's local observations are looked at again. Its own facts are
 /// read once per connection, because they change only when the server restarts.
@@ -204,15 +201,12 @@ impl SettingsWindow {
         }
     }
 
-    /// Follows the observations of the server Servers or Git presents. Selection, section and
+    /// Follows observations of the selected Machine. Selection, section and
     /// connection changes call this; rendering never does.
     pub(super) fn sync_machine_facts(&mut self, cx: &mut Context<Self>) {
-        let target = matches!(
-            self.active_section,
-            SettingsSectionId::Machines | SettingsSectionId::Git
-        )
-        .then(|| self.selected_machine())
-        .flatten();
+        let target = (self.active_section == SettingsSectionId::Machines)
+            .then(|| self.selected_machine())
+            .flatten();
         let follower = &mut self.machine_facts;
         if follower.target == target && follower.poll.is_some() {
             // A connection or read changed. What it reports now is retained at once, so a
@@ -255,8 +249,7 @@ impl SettingsWindow {
                 }
                 if read.is_none()
                     && let (Some(client), Some(link)) = (client, link)
-                    && let Ok(ReadReply::MachineFacts(facts)) =
-                        cx.update(|cx| client.read(Read::MachineFacts, cx)).await
+                    && let Ok(facts) = cx.update(|cx| client.machine_facts(cx)).await
                 {
                     read = Some((link, facts));
                 }
@@ -287,13 +280,10 @@ impl SettingsWindow {
             return None;
         }
         let client = client_for(target, cx)?;
-        let read = client.read(Read::MachineFacts, cx);
+        let read = client.machine_facts(cx);
         let target = target.clone();
         Some(cx.spawn(async move |settings, cx| {
-            let core = match read.await {
-                Ok(ReadReply::MachineFacts(facts)) => Some(facts),
-                _ => None,
-            };
+            let core = read.await.ok();
             let _ = settings.update(cx, |settings, cx| {
                 settings.remember_observation(&target, core, cx);
             });
@@ -330,7 +320,12 @@ impl SettingsWindow {
 fn client_for(target: &MachineChoice, cx: &mut App) -> Option<Client> {
     match target {
         MachineChoice::Local => Client::get(cx),
-        MachineChoice::Direct(route) => Client::presented_direct(route, cx),
+        MachineChoice::Direct(route) => {
+            match crate::ui::direct_machines::installed(cx).and_then(|direct| direct.core(route)) {
+                Some(core) => Some(Client::for_direct(*route, core, cx)),
+                None => Client::direct(route, cx),
+            }
+        }
     }
 }
 
@@ -365,7 +360,6 @@ mod tests {
         };
         let previous = LastKnownFacts {
             observed_at: 10,
-            worktree_location: Some("~/wt/{repository}/{branch}".to_owned()),
             running_sessions: Some(3),
             network_access: Some(network_access.clone()),
             paired_devices: Some(paired_devices.clone()),
@@ -383,10 +377,6 @@ mod tests {
             },
         );
 
-        assert_eq!(
-            next.worktree_location.as_deref(),
-            Some("~/wt/{repository}/{branch}")
-        );
         assert_eq!(next.running_sessions, Some(3));
         assert_eq!(next.network_access, Some(network_access));
         assert_eq!(next.paired_devices, Some(paired_devices));

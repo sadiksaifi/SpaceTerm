@@ -375,7 +375,7 @@ impl SettingsWindow {
     /// authority.
     fn direct_access_machine(&self, target: &MachineChoice) -> Option<MachineConnection> {
         match target {
-            MachineChoice::Local => self.local_core.as_ref()?.worktree_core(),
+            MachineChoice::Local => self.local_core.as_ref()?.machine_connection(),
             MachineChoice::Direct(_) => None,
         }
     }

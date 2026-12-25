@@ -40,17 +40,6 @@ pub(crate) fn profile(
             Command::NewRemoteWorkspace,
             Some(DefaultBinding::new("cmd-shift-o", &[])),
         ),
-        (Command::NewWorktree, None),
-        (Command::NewWorkspaceInGroup, None),
-        (Command::NewScratchWorkspaceInGroup, None),
-        (
-            Command::NextWorkspaceInGroup,
-            Some(DefaultBinding::new("alt-cmd-]", &[])),
-        ),
-        (
-            Command::PreviousWorkspaceInGroup,
-            Some(DefaultBinding::new("alt-cmd-[", &[])),
-        ),
         // Cmd+W closes the Focused Pane and Shift+Cmd+W the Active Tab, so Kill Workspace, which
         // always asks first, takes the Control chord.
         (
@@ -178,7 +167,6 @@ pub(crate) fn profile(
             Command::TogglePaneZoom,
             Some(DefaultBinding::new("cmd-shift-enter", &[])),
         ),
-        (Command::ShowRepositoryStatus, None),
         (
             Command::OpenTerminalFind,
             Some(DefaultBinding::new("cmd-f", &[])),
