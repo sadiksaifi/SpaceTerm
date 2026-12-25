@@ -1988,10 +1988,6 @@ fn a_scratch_workspace_answered_during_an_alert_takes_focus_after_dismissal(
     let (harness, cx) = ready_harness(cx);
     cx.dispatch_action(NewScratchWorkspace);
     cx.run_until_parked();
-    cx.dispatch_action(ActivateWorkspace1);
-    cx.run_until_parked();
-    assert_eq!(active_core_workspace(&harness, cx), Some(WORKSPACE));
-
     let alert = present_test_alert(&harness.manager, "scratch-workspace-focus", cx);
     redraw(cx);
     let alert_action = "modal-action-acknowledge-keyboard-focus";

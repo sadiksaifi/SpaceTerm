@@ -127,7 +127,6 @@ pub(crate) mod testing {
     }
 
     impl DirectoryHost {
-        const DEVICE: [u8; 32] = [3; 32];
         const CONNECTION: [u8; 32] = [4; 32];
 
         /// Starts a directory read or creation as request `id`.
