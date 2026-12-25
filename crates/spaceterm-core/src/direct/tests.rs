@@ -297,14 +297,13 @@ impl Fixture {
     pub(crate) fn serve_next_with_transfers(
         &self,
     ) -> std::thread::JoinHandle<Result<(), CoreError>> {
-        self.serve_transfers(1, crate::protocol::version::WORK)
+        self.serve_transfers(1)
     }
-    /// Serves the next `connections` connections on one host that runs Transfers and offers
-    /// the work version `work`. Each must arrive within the accept deadline.
+    /// Serves the next `connections` connections on one host that runs Transfers.
+    /// Each must arrive within the accept deadline.
     pub(crate) fn serve_transfers(
         &self,
         connections: usize,
-        work: crate::protocol::version::ProtocolVersion,
     ) -> std::thread::JoinHandle<Result<(), CoreError>> {
         let transfers = crate::transfer::TransferHost::open(
             &self.paths.uploads(),
@@ -316,7 +315,6 @@ impl Fixture {
         let serving: Vec<_> = (0..connections)
             .map(|_| {
                 let mut environment = self.environment(service(Refusing));
-                environment.versions.work = work;
                 environment.transfers = Some(Arc::clone(&transfers));
                 self.serve_next_in(environment)
             })
@@ -2795,7 +2793,6 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
     let mutation = Mutation::CreateWorkspace {
         name: "Original".into(),
         directory: None,
-        group: None,
         control: CreateControl::Creator,
     };
     let until = || Instant::now() + Duration::from_secs(5);
@@ -2837,7 +2834,6 @@ fn paired_workspace_retry_keeps_the_original_after_a_lost_reply_and_reconnect() 
             Mutation::CreateWorkspace {
                 name: "Replacement".into(),
                 directory: None,
-                group: None,
                 control: CreateControl::Creator,
             },
             until(),
@@ -2926,7 +2922,6 @@ fn paired_workspace_cancels_a_stalled_admission_before_journaling() {
             Mutation::CreateWorkspace {
                 name: "Original".into(),
                 directory: None,
-                group: None,
                 control: CreateControl::Creator,
             },
             wait,
@@ -3012,7 +3007,6 @@ fn end_all_sessions_requires_account_local_admission_but_workspace_mutations_do_
                 mutation: crate::hierarchy::Mutation::CreateWorkspace {
                     name: "Remote Workspace".into(),
                     directory: None,
-                    group: None,
                     control: crate::hierarchy::CreateControl::Creator,
                 },
             }

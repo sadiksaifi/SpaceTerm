@@ -24,7 +24,6 @@ pub mod pane;
 pub mod permissions;
 pub mod protocol;
 pub mod provisioning;
-pub mod repository;
 #[cfg(feature = "client")]
 mod retry;
 pub mod service;
@@ -36,7 +35,6 @@ mod transfer;
 pub use transfer::testing as transfer_testing;
 pub mod update;
 pub mod workspace_order;
-pub mod worktree;
 
 #[cfg(feature = "client")]
 pub use client::{CliRoute, ClientScope, MachineConnection};
@@ -45,6 +43,7 @@ pub use startup::{LaunchIntent, LocalStartup, StartupOutcome};
 pub use storage::{Directory, Lock, LockWait};
 
 pub use spaceterm_client::{AuthenticatedStatus, CoreError};
+pub use spaceterm_protocol::machine;
 
 /// The CLI's state root, `clients/cli` under the account-private server data of `identity`.
 /// It shares no file with the desktop's `clients/desktop`.

@@ -95,7 +95,7 @@ impl TransferLink for WorkLink {
 fn failure(error: LinkError) -> LinkFailure {
     match error {
         LinkError::Busy => LinkFailure::Busy,
-        LinkError::Unsupported | LinkError::OutOfBounds => LinkFailure::Unsupported,
+        LinkError::OutOfBounds => LinkFailure::Unsupported,
         _ => LinkFailure::Lost,
     }
 }

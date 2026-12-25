@@ -1,4 +1,5 @@
 //! Native and paired admission transport for SpaceTerm Core.
+#[cfg(test)]
 use super::version;
 #[cfg(test)]
 use super::version::Incompatible;
@@ -209,7 +210,7 @@ fn refuse_transfers(lane: Lane) -> Result<(), CoreError> {
 
 /// [`admit_core`] on a host that takes Transfer lane connections. `join` decides whether the
 /// connection may join its lane, once its Hello is read and before the Offer is written; for
-/// the Transfer lane it is asked only when the selected work version carries Transfers.
+/// the Transfer lane it is asked only when Work negotiation succeeds.
 /// `Err(Capacity)` answers with the capacity receipt in place of an Offer, so the client knows
 /// to try again.
 pub(crate) fn admit_core_with(
@@ -284,13 +285,11 @@ fn admit_core_transport(
         .as_ref()
         .map_or(hello.client, |agent| agent.client(&hello.client));
     let negotiated = negotiate(&hello.versions, versions.of(hello.lane));
-    // A lane without room answers before any Offer, as a full host answers. A data stream
-    // joins only a connection whose work version carries Transfers.
-    let carries = negotiated.is_ok_and(version::transfers);
-    let joined = if hello.lane != Lane::Transfer || carries {
+    // A full lane answers before any Offer. A data stream joins only after negotiation.
+    let joined = if hello.lane != Lane::Transfer || negotiated.is_ok() {
         join(hello.lane)
     } else {
-        Err(CoreError::Unsupported)
+        Ok(())
     };
     if joined == Err(CoreError::Capacity) {
         return Err(CoreError::Capacity);
@@ -507,13 +506,12 @@ mod tests {
         }
     }
 
-    /// This build's client keeps no work 1 code (ADR 0067), so a work 1 Core refuses its work
-    /// connection and names itself as the side to update. The service lane's own major still
-    /// admits the client, which offers that Core's update there.
+    /// An older Core refuses Work admission and names itself as the side to update. Its service
+    /// lane still admits the client.
     #[test]
-    fn this_build_names_a_work_1_core_as_the_side_to_update_and_keeps_its_service_lane() {
+    fn an_older_core_keeps_its_service_lane() {
         let core = CoreVersions {
-            work: v(1, 7),
+            work: v(3, 4),
             ..versions()
         };
         let (client, admitted) = admit(Lane::Work, &Lane::Work.offered(), core.clone());

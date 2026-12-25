@@ -826,9 +826,6 @@ impl Service {
                     self.wait_quiescent(data, &operation, operation.original_run.as_ref(), false)?;
                     let _intent = data.lock("service-intent.lock", false)?;
                     state = Self::state(data)?.ok_or(CoreError::NotInstalled)?;
-                    let _writes = data
-                        .lock("worktree.lock", true)
-                        .map_err(|_| CoreError::CleanupUnresolved)?;
                     let _setup = data.lock("setup.lock", false)?;
                     let saved = take_snapshot(data)?;
                     let current = state
@@ -950,9 +947,6 @@ impl Service {
                     let failure = self.classify(resumed);
                     let _intent = data.lock("service-intent.lock", false)?;
                     state = Self::state(data)?.ok_or(CoreError::NotInstalled)?;
-                    let _writes = data
-                        .lock("worktree.lock", true)
-                        .map_err(|_| CoreError::CleanupUnresolved)?;
                     let _setup = data.lock("setup.lock", false)?;
                     restore_snapshot(data, operation.saved.ok_or(CoreError::UnsafeStorage)?)?;
                     // A candidate that migrated the data left the backup it took first. This

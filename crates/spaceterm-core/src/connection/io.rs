@@ -498,7 +498,7 @@ mod tests {
             session: [2; 32],
             capture: Capture::Unavailable,
         };
-        let gone = WindowState::EndedWithCause {
+        let gone = WindowState::Ended {
             session: Some([2; 32]),
             cause: Some(crate::pane::SessionEnd::Exited { code: 3 }),
         };
@@ -585,7 +585,7 @@ mod tests {
                 state,
             }])
         };
-        let gone = WindowState::EndedWithCause {
+        let gone = WindowState::Ended {
             session: Some([2; 32]),
             cause: None,
         };
@@ -753,7 +753,7 @@ mod tests {
                     state,
                 }])
             };
-            let replacement = windows(WindowState::EndedWithCause {
+            let replacement = windows(WindowState::Ended {
                 session: Some([2; 32]),
                 cause: None,
             });

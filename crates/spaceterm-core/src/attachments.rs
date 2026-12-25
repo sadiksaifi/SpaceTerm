@@ -7,25 +7,6 @@ use std::sync::{Arc, Mutex};
 
 pub use spaceterm_protocol::attachments::Attachment;
 
-/// What this client presents on its other Machines, for a Group that spans Machines.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct OtherMachines {
-    /// The Groups of the client's attached Workspaces on its other Machines.
-    pub groups: std::collections::BTreeSet<Id>,
-    /// Whether every other Machine has published a live inventory. Until then a new member of
-    /// a Group none of them presents yet waits, since one may.
-    pub complete: bool,
-}
-impl Default for OtherMachines {
-    /// A client with no other Machine.
-    fn default() -> Self {
-        Self {
-            groups: Default::default(),
-            complete: true,
-        }
-    }
-}
-
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Choices {
@@ -33,23 +14,6 @@ struct Choices {
     next_generation: u64,
     attached: Vec<Attachment>,
     pending: Vec<Attachment>,
-    /// Owed once by a client whose choices predate Workspace Groups: its next reconciled
-    /// inventory attaches each Workspace whose `split_from` names an attached one, so the
-    /// Workspaces Core data generation 3 split from an attached Workspace stay presented
-    /// (ADR 0067). A new client owes nothing.
-    adopt_split_parts: bool,
-    /// The Workspaces this client's last reconciled inventory held, or `None` before its first.
-    /// A Workspace that later appears in a Group or repository this client presents is attached,
-    /// so Worktrees the Core adopted reach it (ADR 0068). The field is
-    /// required, `null` included, so a record from before it is never read as one with it.
-    #[serde(deserialize_with = "required")]
-    seen: Option<Vec<Id>>,
-}
-/// Reads a field that must be present, though it may be `null`.
-fn required<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Option<Vec<Id>>, D::Error> {
-    Option::deserialize(deserializer)
 }
 /// Whether `value` is a `attachments.json` this build reads.
 #[cfg(feature = "client")]
@@ -68,13 +32,8 @@ fn valid_choices(choices: &Choices) -> bool {
         .chain(&choices.pending)
         .map(|a| a.generation)
         .collect();
-    let seen: std::collections::BTreeSet<_> = choices.seen.iter().flatten().collect();
     unique.len() == choices.attached.len()
         && unique.len() <= MAX_WORKSPACES
-        && choices
-            .seen
-            .as_ref()
-            .is_none_or(|all| all.len() <= MAX_WORKSPACES && seen.len() == all.len())
         && choices.pending.len() <= MAX_WORKSPACES
         && (choices.initialized || *choices == Choices::default())
         && generations.len() == choices.attached.len() + choices.pending.len()
@@ -208,20 +167,10 @@ impl Attachments {
         inventory: &Inventory,
         workspace: Option<Id>,
     ) -> Result<bool, CoreError> {
-        self.initialize_with(inventory, workspace, &OtherMachines::default())
-    }
-    /// [`Self::initialize`], where `elsewhere` names the Groups this client presents through
-    /// attached Workspaces on its other Machines (see [`Self::reconcile_with`]).
-    pub fn initialize_with(
-        &self,
-        inventory: &Inventory,
-        workspace: Option<Id>,
-        elsewhere: &OtherMachines,
-    ) -> Result<bool, CoreError> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         if state.choices.initialized {
             drop(state);
-            self.reconcile_with(inventory, elsewhere)?;
+            self.reconcile(inventory)?;
             return Ok(false);
         }
         let mut next = state.choices.clone();
@@ -234,80 +183,16 @@ impl Attachments {
         next.initialized = true;
         state.save(next)?;
         drop(state);
-        self.reconcile_with(inventory, elsewhere)?;
+        self.reconcile(inventory)?;
         Ok(true)
     }
-    /// Forget attachments to Workspaces the server no longer has. It attaches a Workspace that
-    /// appeared since the last reconciled inventory where it joins what this client presents, and
-    /// the split parts a client that predates Workspace Groups adopts once. A detached Workspace
-    /// stays detached.
+    /// Forgets deleted Workspaces and refreshes the Pane catalog. Returns whether attachments changed.
     pub fn reconcile(&self, inventory: &Inventory) -> Result<bool, CoreError> {
-        self.reconcile_with(inventory, &OtherMachines::default())
-    }
-    /// [`Self::reconcile`], where a Group in `elsewhere` also counts as presented: this client
-    /// has an attached member of it on another Machine, so a Group spanning Machines shows its
-    /// new members on this one too. Returns whether it attached a Workspace.
-    pub fn reconcile_with(
-        &self,
-        inventory: &Inventory,
-        elsewhere: &OtherMachines,
-    ) -> Result<bool, CoreError> {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let mut next = state.choices.clone();
         next.attached
             .retain(|a| inventory.workspaces.iter().any(|w| w.id == a.workspace));
-        if next.adopt_split_parts {
-            let originals: std::collections::BTreeSet<Id> =
-                next.attached.iter().map(|a| a.workspace).collect();
-            for workspace in &inventory.workspaces {
-                if workspace
-                    .split_from
-                    .is_some_and(|original| originals.contains(&original))
-                {
-                    next.attach(workspace.id)?;
-                }
-            }
-            next.adopt_split_parts = false;
-        }
-        let mut attached = false;
-        if next.initialized {
-            // A new Workspace that does not join yet stays unseen while facts that could join it
-            // are still to come: git has not placed its pin or an attached Workspace's pin, or
-            // another Machine that may present its Group has not published yet.
-            let mut undecided = Vec::new();
-            let attached_unplaced = inventory
-                .workspaces
-                .iter()
-                .filter(|w| next.attached.iter().any(|a| a.workspace == w.id))
-                .any(|w| !placed(w, inventory));
-            if let Some(seen) = next.seen.take() {
-                let new: Vec<&crate::hierarchy::Workspace> = inventory
-                    .workspaces
-                    .iter()
-                    .filter(|w| !seen.contains(&w.id))
-                    .collect();
-                for workspace in new {
-                    if joins_presented(workspace, inventory, &next, elsewhere) {
-                        next.attach(workspace.id)?;
-                        attached = true;
-                    } else if (workspace.pinned_directory.is_some()
-                        && (attached_unplaced || !placed(workspace, inventory)))
-                        || (workspace.group.is_some() && !elsewhere.complete)
-                    {
-                        undecided.push(workspace.id);
-                    }
-                }
-            }
-            // Sorted, so a reordered inventory writes nothing.
-            let mut seen: Vec<Id> = inventory
-                .workspaces
-                .iter()
-                .map(|w| w.id)
-                .filter(|id| !undecided.contains(id))
-                .collect();
-            seen.sort_unstable();
-            next.seen = Some(seen);
-        }
+        let changed = next != state.choices;
         state.save(next)?;
         state.catalog = inventory
             .workspaces
@@ -318,7 +203,7 @@ impl Attachments {
                     .flat_map(move |t| t.panes.iter().map(move |p| (p.id, w.id)))
             })
             .collect();
-        Ok(attached)
+        Ok(changed)
     }
     pub fn changeable(&self) -> bool {
         !self.0.lock().unwrap_or_else(|e| e.into_inner()).blocked
@@ -339,7 +224,6 @@ impl Attachments {
         }
         let mut next = state.choices.clone();
         next.attach(workspace)?;
-        next.see(workspace);
         state.save(next)?;
         Ok(true)
     }
@@ -349,8 +233,6 @@ impl Attachments {
         let watchers = {
             let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
             let mut next = state.choices.clone();
-            // An explicit choice decides the Workspace, so no later reconciliation reverses it.
-            next.see(workspace);
             if let Some(index) = next.attached.iter().position(|a| a.workspace == workspace) {
                 let attachment = next.attached.remove(index);
                 // A later release subsumes earlier generations of the same Workspace, since server
@@ -506,72 +388,7 @@ pub struct PaneClaim {
     pub style: Option<crate::pane::PresentationStyle>,
 }
 
-/// Whether `workspace` joins what `choices` present: a Group with an attached member, on this
-/// Machine or in `elsewhere`, or a repository with one, where a current listing of that repository names its Pinned Directory as
-/// a Worktree, as a Worktree the Core adopted is pinned (ADR 0068).
-fn joins_presented(
-    workspace: &crate::hierarchy::Workspace,
-    inventory: &Inventory,
-    choices: &Choices,
-    elsewhere: &OtherMachines,
-) -> bool {
-    let attached = || {
-        inventory
-            .workspaces
-            .iter()
-            .filter(|w| choices.attached.iter().any(|a| a.workspace == w.id))
-    };
-    if workspace.group.as_ref().is_some_and(|group| {
-        elsewhere.groups.contains(&group.id)
-            || attached().any(|w| w.group.as_ref().map(|g| g.id) == Some(group.id))
-    }) {
-        return true;
-    }
-    let (Some(pin), Some(snapshot)) = (
-        workspace.pinned_directory.as_deref(),
-        inventory.repositories.as_ref(),
-    ) else {
-        return false;
-    };
-    let repositories: std::collections::BTreeSet<&std::path::Path> = attached()
-        .filter_map(|w| snapshot.facts(w.pinned_directory.as_deref()?))
-        .filter_map(|facts| Some(facts.worktrees.as_ref()?.main_root.as_path()))
-        .collect();
-    snapshot
-        .directories
-        .iter()
-        .filter(|facts| facts.failure.is_none())
-        .filter_map(|facts| facts.worktrees.as_ref())
-        .filter(|listing| repositories.contains(listing.main_root.as_path()))
-        .any(|listing| listing.worktrees.iter().any(|tree| tree.root == pin))
-}
-
-/// Whether git on the Workspace's Core has placed its Pinned Directory, so the repository facts
-/// that decide [`joins_presented`] have arrived. A Workspace without a pin has nothing to wait for.
-fn placed(workspace: &crate::hierarchy::Workspace, inventory: &Inventory) -> bool {
-    let Some(pin) = workspace.pinned_directory.as_deref() else {
-        return true;
-    };
-    inventory
-        .repositories
-        .as_ref()
-        .and_then(|snapshot| snapshot.facts(pin))
-        .is_some_and(|facts| {
-            facts.failure.is_some() || facts.repository.is_none() || facts.worktrees.is_some()
-        })
-}
-
 impl Choices {
-    /// Counts `workspace` as seen, so reconciliation never decides it again.
-    fn see(&mut self, workspace: Id) {
-        if let Some(seen) = &mut self.seen
-            && !seen.contains(&workspace)
-            && seen.len() < MAX_WORKSPACES
-        {
-            seen.push(workspace);
-            seen.sort_unstable();
-        }
-    }
     /// An explicit attachment is itself the client's choice, so it completes initialization.
     fn attach(&mut self, workspace: Id) -> Result<(), CoreError> {
         self.initialized = true;
@@ -623,16 +440,12 @@ mod tests {
     use crate::hierarchy::{Pane, Side, Tab, Workspace};
     pub(super) fn inventory() -> Inventory {
         Inventory {
-            repositories: None,
             revision: 1,
             close: None,
             workspaces: vec![Workspace {
                 id: [1; 32],
                 name: "work".into(),
                 name_version: 0,
-                group: None,
-                group_version: 0,
-                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: [2; 32],
@@ -645,7 +458,6 @@ mod tests {
                         side: Side::Right,
                         starting_directory: "/tmp".into(),
                         current_directory: None,
-                        repository_directory: None,
                         presentation: None,
                         activity: None,
                         confirmed_directory: None,
@@ -655,356 +467,6 @@ mod tests {
             }],
         }
     }
-    /// An inventory of `workspaces`, each a one-Tab Workspace `(id, group, split_from)` whose
-    /// Tab and Pane ids follow its own.
-    fn grouped(workspaces: &[(u8, Option<u8>, Option<u8>)]) -> Inventory {
-        let template = inventory().workspaces.remove(0);
-        Inventory {
-            workspaces: workspaces
-                .iter()
-                .map(|&(id, group, split_from)| {
-                    let mut workspace = template.clone();
-                    workspace.id = [id; 32];
-                    workspace.root_tab = [id + 100; 32];
-                    workspace.tabs[0].id = [id + 100; 32];
-                    workspace.tabs[0].root_pane = [id + 150; 32];
-                    workspace.tabs[0].panes[0].id = [id + 150; 32];
-                    workspace.group = group.map(|group| crate::hierarchy::Group {
-                        id: [group; 32],
-                        name: "api".into(),
-                        named_at: 1,
-                    });
-                    workspace.split_from = split_from.map(|original| [original; 32]);
-                    workspace
-                })
-                .collect(),
-            ..inventory()
-        }
-    }
-
-    /// A client that relaunched after the upgrade, with `attached` attached and adoption owed.
-    fn upgraded(attached: &[u8]) -> Attachments {
-        let attachments = Attachments::memory();
-        {
-            let mut state = attachments.0.lock().unwrap();
-            for workspace in attached {
-                state.choices.attach([*workspace; 32]).unwrap();
-            }
-            state.choices.adopt_split_parts = true;
-        }
-        attachments
-    }
-
-    /// Core data generation 3 split attached Workspace 1 into 1, 2 and 3 in Group 7, and
-    /// detached Workspace 4 into 4 and 5 in Group 8. Workspace 6 stands alone.
-    const SPLIT: [(u8, Option<u8>, Option<u8>); 6] = [
-        (1, Some(7), None),
-        (2, Some(7), Some(1)),
-        (3, Some(7), Some(1)),
-        (4, Some(8), None),
-        (5, Some(8), Some(4)),
-        (6, None, None),
-    ];
-
-    #[test]
-    fn the_first_inventory_after_the_upgrade_attaches_the_parts_of_an_attached_workspace() {
-        let attachments = upgraded(&[1]);
-        attachments.initialize(&grouped(&SPLIT), None).unwrap();
-        let attached: Vec<_> = (1..=6)
-            .filter(|id| attachments.is_attached([*id; 32]))
-            .collect();
-        assert_eq!(
-            attached,
-            [1, 2, 3],
-            "a detached Workspace's parts stay detached"
-        );
-    }
-
-    #[test]
-    fn a_part_moved_to_another_group_before_the_first_inventory_is_still_adopted() {
-        let attachments = upgraded(&[1]);
-        let mut moved = SPLIT.to_vec();
-        moved[2].1 = Some(8);
-        attachments.initialize(&grouped(&moved), None).unwrap();
-        assert!(attachments.is_attached([3; 32]));
-    }
-
-    #[test]
-    fn an_unrelated_workspace_added_to_the_split_group_is_not_adopted() {
-        let attachments = upgraded(&[1]);
-        let mut joined = SPLIT.to_vec();
-        joined[5].1 = Some(7);
-        attachments.initialize(&grouped(&joined), None).unwrap();
-        assert!(!attachments.is_attached([6; 32]));
-        assert!(attachments.is_attached([2; 32]));
-    }
-
-    #[test]
-    fn only_the_first_inventory_after_the_upgrade_adopts_split_parts() {
-        let attachments = upgraded(&[1]);
-        attachments.initialize(&grouped(&SPLIT), None).unwrap();
-        attachments.detach([2; 32]).unwrap();
-        let mut later = SPLIT.to_vec();
-        later.push((9, Some(7), None));
-        attachments.reconcile(&grouped(&later)).unwrap();
-        assert!(
-            !attachments.is_attached([2; 32]),
-            "a detached part stays detached"
-        );
-        assert!(
-            attachments.is_attached([9; 32]),
-            "a later member of a presented Group is attached"
-        );
-    }
-
-    #[test]
-    fn a_workspace_that_appears_in_a_presented_group_is_attached_once() {
-        let attachments = Attachments::memory();
-        let before = [(1, Some(7), None), (4, Some(8), None), (6, None, None)];
-        attachments
-            .initialize(&grouped(&before), Some([1; 32]))
-            .unwrap();
-        // The Core adopted Worktrees into Groups 7 and 8, and someone made an ungrouped one.
-        let mut after = before.to_vec();
-        after.extend([(2, Some(7), None), (5, Some(8), None), (9, None, None)]);
-        attachments.reconcile(&grouped(&after)).unwrap();
-        let attached: Vec<_> = [1, 2, 4, 5, 6, 9]
-            .into_iter()
-            .filter(|id| attachments.is_attached([*id; 32]))
-            .collect();
-        assert_eq!(attached, [1, 2], "only Group 7 has an attached member");
-
-        attachments.detach([2; 32]).unwrap();
-        attachments.reconcile(&grouped(&after)).unwrap();
-        assert!(
-            !attachments.is_attached([2; 32]),
-            "a detached member stays detached"
-        );
-    }
-
-    #[test]
-    fn a_worktree_adopted_in_a_repository_with_an_attached_workspace_is_attached() {
-        use crate::repository::{
-            DirectoryFacts, GitToolStatus, Snapshot, WorktreeHead, WorktreeInventory,
-            WorktreeRecord,
-        };
-        let listing = |roots: &[&str]| WorktreeInventory {
-            main_root: "/srv/app".into(),
-            current: Some(0),
-            worktrees: roots
-                .iter()
-                .map(|root| WorktreeRecord {
-                    root: root.into(),
-                    head: WorktreeHead::Branch("main".into()),
-                    locked: false,
-                    missing: false,
-                })
-                .collect(),
-        };
-        // Workspace 1, attached, is pinned at the Main Worktree in Group 7. The Core adopted
-        // Workspace 2 into Group 8, which another Workspace of the repository carries.
-        let mut inventory = grouped(&[(1, Some(7), None), (3, Some(8), None)]);
-        inventory.workspaces[0].pinned_directory = Some("/srv/app".into());
-        let attachments = Attachments::memory();
-        attachments.initialize(&inventory, Some([1; 32])).unwrap();
-        let mut after = grouped(&[
-            (1, Some(7), None),
-            (3, Some(8), None),
-            (2, Some(8), None),
-            (4, None, None),
-        ]);
-        after.workspaces[0].pinned_directory = Some("/srv/app".into());
-        after.workspaces[2].pinned_directory = Some("/srv/app-feature".into());
-        after.workspaces[3].pinned_directory = Some("/srv/elsewhere".into());
-        after.repositories = Some(Snapshot {
-            boot: [1; 32],
-            revision: 1,
-            git: GitToolStatus::Unknown,
-            directories: vec![DirectoryFacts {
-                directory: "/srv/app".into(),
-                repository: None,
-                worktrees: Some(listing(&["/srv/app", "/srv/app-feature"])),
-                failure: None,
-            }],
-        });
-        attachments.reconcile(&after).unwrap();
-        assert!(
-            attachments.is_attached([2; 32]),
-            "a Worktree of the repository"
-        );
-        assert!(!attachments.is_attached([3; 32]), "not new");
-        assert!(!attachments.is_attached([4; 32]), "no Worktree of it");
-    }
-
-    #[test]
-    fn a_new_workspace_whose_pin_git_has_not_placed_is_decided_when_it_is() {
-        use crate::repository::{
-            DirectoryFacts, GitToolStatus, Snapshot, WorktreeHead, WorktreeInventory,
-            WorktreeRecord,
-        };
-        let mut before = grouped(&[(1, None, None)]);
-        before.workspaces[0].pinned_directory = Some("/srv/app".into());
-        let attachments = Attachments::memory();
-        attachments.initialize(&before, Some([1; 32])).unwrap();
-        // The Core restarted: the adopted Workspace arrives before any git facts.
-        let mut after = grouped(&[(1, None, None), (2, None, None)]);
-        after.workspaces[0].pinned_directory = Some("/srv/app".into());
-        after.workspaces[1].pinned_directory = Some("/srv/app-feature".into());
-        attachments.reconcile(&after).unwrap();
-        assert!(!attachments.is_attached([2; 32]));
-        let listing = WorktreeInventory {
-            main_root: "/srv/app".into(),
-            current: Some(0),
-            worktrees: ["/srv/app", "/srv/app-feature"]
-                .into_iter()
-                .map(|root| WorktreeRecord {
-                    root: root.into(),
-                    head: WorktreeHead::Branch("main".into()),
-                    locked: false,
-                    missing: false,
-                })
-                .collect(),
-        };
-        let read = |directory: &str| DirectoryFacts {
-            directory: directory.into(),
-            repository: None,
-            worktrees: Some(listing.clone()),
-            failure: None,
-        };
-        after.repositories = Some(Snapshot {
-            boot: [1; 32],
-            revision: 1,
-            git: GitToolStatus::Unknown,
-            directories: vec![read("/srv/app"), read("/srv/app-feature")],
-        });
-        attachments.reconcile(&after).unwrap();
-        assert!(attachments.is_attached([2; 32]));
-    }
-
-    #[test]
-    fn a_new_member_of_a_group_presented_on_another_machine_is_attached() {
-        let attachments = Attachments::memory();
-        // Nothing of this Machine is attached; Group 7 is presented on another Machine.
-        attachments
-            .initialize(&grouped(&[(1, Some(8), None)]), None)
-            .unwrap();
-        let after = grouped(&[(1, Some(8), None), (2, Some(7), None), (3, Some(9), None)]);
-        let elsewhere = OtherMachines {
-            groups: std::collections::BTreeSet::from([[7; 32]]),
-            complete: true,
-        };
-        assert!(attachments.reconcile_with(&after, &elsewhere).unwrap());
-        assert!(attachments.is_attached([2; 32]));
-        assert!(!attachments.is_attached([3; 32]));
-        assert!(
-            !attachments.reconcile_with(&after, &elsewhere).unwrap(),
-            "attached once"
-        );
-    }
-
-    #[test]
-    fn a_workspace_the_person_detached_while_undecided_stays_detached() {
-        use crate::repository::{
-            DirectoryFacts, GitToolStatus, Snapshot, WorktreeHead, WorktreeInventory,
-            WorktreeRecord,
-        };
-        let mut before = grouped(&[(1, None, None)]);
-        before.workspaces[0].pinned_directory = Some("/srv/app".into());
-        let attachments = Attachments::memory();
-        attachments.initialize(&before, Some([1; 32])).unwrap();
-        let mut after = grouped(&[(1, None, None), (2, None, None)]);
-        after.workspaces[0].pinned_directory = Some("/srv/app".into());
-        after.workspaces[1].pinned_directory = Some("/srv/app-feature".into());
-        attachments.reconcile(&after).unwrap();
-        // Undecided: the person attaches it, then detaches it.
-        assert!(attachments.attach([2; 32]).unwrap());
-        attachments.detach([2; 32]).unwrap();
-        let listing = WorktreeInventory {
-            main_root: "/srv/app".into(),
-            current: Some(0),
-            worktrees: ["/srv/app", "/srv/app-feature"]
-                .into_iter()
-                .map(|root| WorktreeRecord {
-                    root: root.into(),
-                    head: WorktreeHead::Branch("main".into()),
-                    locked: false,
-                    missing: false,
-                })
-                .collect(),
-        };
-        let read = |directory: &str| DirectoryFacts {
-            directory: directory.into(),
-            repository: None,
-            worktrees: Some(listing.clone()),
-            failure: None,
-        };
-        after.repositories = Some(Snapshot {
-            boot: [1; 32],
-            revision: 1,
-            git: GitToolStatus::Unknown,
-            directories: vec![read("/srv/app"), read("/srv/app-feature")],
-        });
-        attachments.reconcile(&after).unwrap();
-        assert!(!attachments.is_attached([2; 32]));
-    }
-
-    #[test]
-    fn a_new_group_member_waits_until_every_other_machine_has_published() {
-        let attachments = Attachments::memory();
-        attachments
-            .initialize(&grouped(&[(1, Some(8), None)]), None)
-            .unwrap();
-        let after = grouped(&[(1, Some(8), None), (2, Some(7), None)]);
-        let loading = OtherMachines {
-            groups: Default::default(),
-            complete: false,
-        };
-        assert!(!attachments.reconcile_with(&after, &loading).unwrap());
-        let loaded = OtherMachines {
-            groups: std::collections::BTreeSet::from([[7; 32]]),
-            complete: true,
-        };
-        assert!(attachments.reconcile_with(&after, &loaded).unwrap());
-        assert!(attachments.is_attached([2; 32]));
-    }
-
-    #[test]
-    fn a_relaunched_client_attaches_nothing_at_its_first_inventory() {
-        let attachments = Attachments::memory();
-        attachments
-            .0
-            .lock()
-            .unwrap()
-            .choices
-            .attach([1; 32])
-            .unwrap();
-        attachments
-            .reconcile(&grouped(&[(1, Some(7), None), (2, Some(7), None)]))
-            .unwrap();
-        assert!(
-            !attachments.is_attached([2; 32]),
-            "it never saw what came before"
-        );
-        attachments
-            .reconcile(&grouped(&[
-                (1, Some(7), None),
-                (2, Some(7), None),
-                (3, Some(7), None),
-            ]))
-            .unwrap();
-        assert!(attachments.is_attached([3; 32]));
-    }
-
-    #[test]
-    fn a_fresh_client_adopts_no_split_parts() {
-        let attachments = Attachments::memory();
-        attachments
-            .initialize(&grouped(&SPLIT), Some([1; 32]))
-            .unwrap();
-        assert!(attachments.is_attached([1; 32]));
-        assert!(!attachments.is_attached([2; 32]));
-    }
-
     /// A background start of an attached Pane makes the Prepare claim.
     #[cfg(feature = "client")]
     #[test]
@@ -1054,7 +516,7 @@ mod tests {
     }
 
     #[test]
-    fn initializing_an_empty_view_never_adopts_available_work_on_reconciliation() {
+    fn an_empty_view_stays_empty_on_reconciliation() {
         let choices = Attachments::memory();
         let inventory = inventory();
         choices.initialize(&inventory, None).unwrap();

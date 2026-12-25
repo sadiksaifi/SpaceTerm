@@ -896,15 +896,10 @@ fn serve_runtime_ready(
         uninstalling: None,
         requested: Arc::clone(&requested),
     });
-    {
-        // A Git write can outlive a crashed server through its inherited lock. Restore only
-        // after that original child exits, before publishing an endpoint or admitting work.
-        let _writes = data.lock("worktree.lock", false)?;
-        panes.restore(crate::organization::OrganizationStore(Directory::open(
-            &paths.data,
-            false,
-        )?))?;
-    }
+    panes.restore(crate::organization::OrganizationStore(Directory::open(
+        &paths.data,
+        false,
+    )?))?;
     panes.ticker(Arc::clone(&stop.wake));
     let socket = paths.socket();
     if let Some(identity) = runtime.socket_identity(c"s")? {
@@ -1590,12 +1585,9 @@ pub(crate) fn serve_admitted(
         environment.management.clone(),
         Instant::now(),
     );
-    // Transfers reach only a connection whose work version carries them. A carrier with data
-    // streams of its own allows them from here on; on any other the client opens each data
-    // stream as a connection on the Transfer lane.
-    if let Some(transfers) = &environment.transfers
-        && protocol::version::transfers(outbox.work())
-    {
+    // On a carrier without data streams, the client opens each data stream as a connection
+    // on the Transfer lane.
+    if let Some(transfers) = &environment.transfers {
         let table = carrier.data_streams().map(|streams| {
             streams.enable(spaceterm_client::connection::data::MAX_DATA_STREAMS);
             spaceterm_client::connection::data::DataTable::new(outbox.waker())

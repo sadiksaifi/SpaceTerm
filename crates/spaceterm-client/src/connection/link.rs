@@ -47,9 +47,6 @@ pub enum LinkError {
     /// The link stays usable. The message exceeded a protocol bound and was not sent.
     #[error("the message exceeds a protocol bound")]
     OutOfBounds,
-    /// The request requires a later work protocol. The link stays usable.
-    #[error("the request is unsupported by the selected work protocol")]
-    Unsupported,
     /// The link stays usable. The channel was not claimed, was claimed twice, or has ended.
     #[error("the channel is not claimed")]
     Unclaimed,
@@ -72,7 +69,7 @@ impl From<LinkError> for crate::CoreError {
             // The link stays usable; a brief stall is worth a retry.
             LinkError::Busy => Self::Protocol,
             LinkError::Unclaimed => Self::StaleControl,
-            LinkError::OutOfBounds | LinkError::Unsupported => Self::Unsupported,
+            LinkError::OutOfBounds => Self::Unsupported,
             LinkError::Closed
             | LinkError::Unresponsive
             | LinkError::Stalled
@@ -364,16 +361,12 @@ impl CoreLink {
         self.lock().transfers.remove(&transfer);
     }
 
-    /// Allows data streams on `carrier` when it has them and the selected work version carries
-    /// Transfers. Called once, before the I/O thread starts.
+    /// Allows data streams on `carrier` when it has them, before the I/O thread starts.
     pub(crate) fn start_data(
         &self,
         carrier: &mut dyn super::carrier::Carrier,
     ) -> Option<super::data::DataTable> {
         let mut state = self.lock();
-        if !state.work.is_some_and(crate::protocol::version::transfers) {
-            return None;
-        }
         carrier
             .data_streams()?
             .enable(super::data::MAX_DATA_STREAMS);
@@ -464,8 +457,7 @@ impl CoreLink {
     /// [`crate::protocol::preview::MAX_WINDOW_PANES`] distinct Panes on this Machine, without
     /// opening a channel. The reply is [`ReplyBody::PanePreviewWindows`] and answers `targets`
     /// in order: every request checks this, and a reply that doesn't ends the link as
-    /// [`LinkError::Violation`]. A connection below work 3.3 refuses it as
-    /// [`LinkError::Unsupported`].
+    /// [`LinkError::Violation`].
     pub fn read_pane_preview_windows(
         &self,
         targets: Vec<crate::protocol::preview::Target>,
@@ -694,18 +686,9 @@ impl CoreLink {
                 self.fail(LinkError::Goodbye(fatal));
                 return Err(LinkError::Goodbye(fatal));
             }
-            // Progress of a Transfer nobody follows any more is dropped. A Core that pushes
-            // progress on a connection that lacks Transfers broke the protocol.
+            // Progress of a Transfer nobody follows any more is dropped.
             CoreMessage::TransferProgress(progress) => {
-                let follower = {
-                    let state = self.lock();
-                    if !crate::protocol::version::transfers(state.selected_work()) {
-                        drop(state);
-                        self.fail(LinkError::Violation);
-                        return Err(LinkError::Violation);
-                    }
-                    state.transfers.get(&progress.transfer).cloned()
-                };
+                let follower = self.lock().transfers.get(&progress.transfer).cloned();
                 if let Some(follower) = follower {
                     follower(*progress);
                 }
@@ -845,16 +828,6 @@ impl CoreLink {
 }
 
 impl State {
-    /// The work version this link's admission selected, or the first minor of this build's work
-    /// major before its owner recorded one.
-    fn selected_work(&self) -> crate::protocol::version::ProtocolVersion {
-        self.work
-            .unwrap_or(crate::protocol::version::ProtocolVersion {
-                major: crate::protocol::version::WORK.major,
-                minor: 0,
-            })
-    }
-
     fn remove_channel(&mut self, id: Channel) -> Option<ChannelState> {
         let channel = self.channels.get_mut(&id)?;
         let remaining = std::mem::take(&mut channel.input)
@@ -897,9 +870,6 @@ impl State {
             },
             operation => operation,
         };
-        if !operation.supported_at(self.selected_work()) {
-            return Err(LinkError::Unsupported);
-        }
         if self.requests.len() >= limits::MAX_REQUESTS_IN_FLIGHT {
             return Err(LinkError::Busy);
         }
@@ -910,7 +880,7 @@ impl State {
                 break id;
             }
         };
-        let expected = preview::Expected::of(&operation, self.selected_work());
+        let expected = preview::Expected::of(&operation);
         let message = ClientMessage::Request(Box::new(Request { id, operation }));
         message.validate().map_err(|_| LinkError::OutOfBounds)?;
         let wire = encode_client(&message).map_err(|_| LinkError::OutOfBounds)?;
@@ -1675,93 +1645,6 @@ mod tests {
             other.try_take(),
             Some(Err(RequestError::Link(LinkError::Violation)))
         ));
-
-        let older = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
-        older.select_work(crate::protocol::version::ProtocolVersion { major: 3, minor: 2 });
-        assert!(matches!(
-            older.read_pane_preview_windows(targets.clone()),
-            Err(LinkError::Unsupported)
-        ));
-    }
-
-    /// An ended session's cause answers a request sent at work 3.4 or later, and breaks the
-    /// protocol on an older connection, which never carries it.
-    #[test]
-    fn an_ended_cause_answers_only_a_work_3_4_preview_request() {
-        use crate::pane::SessionEnd;
-        use crate::protocol::preview::{Anchor, PaneWindow, Target, WindowState};
-        use crate::protocol::version::ProtocolVersion;
-
-        let now = Instant::now();
-        let target = Target {
-            pane: [1; 32],
-            anchor: Anchor::TopLeft,
-            columns: 40,
-            rows: 10,
-            known: None,
-        };
-        let ended = PaneWindow {
-            pane: [1; 32],
-            state: WindowState::EndedWithCause {
-                session: Some([9; 32]),
-                cause: Some(SessionEnd::Exited { code: 1 }),
-            },
-        };
-        let reply_at = |minor| {
-            let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
-            link.select_work(ProtocolVersion { major: 3, minor });
-            let pending = link.read_pane_preview_windows(vec![target]).unwrap();
-            let wire = encode_core(&CoreMessage::Reply(Box::new(Reply {
-                id: pending.id(),
-                result: Ok(ReplyBody::PanePreviewWindows(vec![ended.clone()])),
-            })))
-            .unwrap();
-            wire.frames
-                .iter()
-                .try_for_each(|bytes| link.receive(RawFrame::parse(bytes).unwrap(), now))
-        };
-        assert_eq!(reply_at(4), Ok(()));
-        assert_eq!(reply_at(3), Err(LinkError::Violation));
-    }
-
-    /// A Work 3.3 build's reply for an ended session, frozen as it went on the wire, still
-    /// answers a request on a connection that selected Work 3.3.
-    #[test]
-    fn a_work_3_3_reply_with_an_ended_session_answers_at_work_3_3() {
-        use crate::protocol::preview::{Anchor, PaneWindow, Target, WindowState};
-        use crate::protocol::version::ProtocolVersion;
-
-        let now = Instant::now();
-        let link = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
-        link.select_work(ProtocolVersion { major: 3, minor: 3 });
-        let pending = link
-            .read_pane_preview_windows(vec![Target {
-                pane: [2; 32],
-                anchor: Anchor::TopLeft,
-                columns: 40,
-                rows: 10,
-                known: None,
-            }])
-            .unwrap();
-        // The protocol crate's `work_3_3_ended_reply`, with this request's id: one window for
-        // Pane `[2; 32]`, whose session `[7; 32]` ended.
-        let id = u8::try_from(pending.id().0).unwrap();
-        assert!(id < 0x80, "the id is one varint byte");
-        let mut bytes = vec![0, 0, 0, 71, 0x42, id, 0, 11, 1];
-        bytes.extend_from_slice(&[2; 32]);
-        bytes.extend_from_slice(&[3, 1]);
-        bytes.extend_from_slice(&[7; 32]);
-
-        link.receive(RawFrame::parse(&bytes).unwrap(), now).unwrap();
-
-        assert!(matches!(
-            pending.try_take(),
-            Some(Ok(ReplyBody::PanePreviewWindows(windows)))
-                if windows == [PaneWindow {
-                    pane: [2; 32],
-                    state: WindowState::Ended { session: Some([7; 32]) },
-                }]
-        ));
     }
 
     /// A reply its caller let go is dropped when it arrives, and the handle still tells when
@@ -1864,19 +1747,6 @@ mod tests {
         push(1, 11);
         push(2, 21);
         assert_eq!(*seen.lock().unwrap(), [(1, 10), (2, 20), (2, 21)]);
-
-        // A connection without Transfers never carries their progress.
-        let older = CoreLink::new(Arc::new(|_: LinkEvent| {}), Arc::new(|| {}), now);
-        older.select_work(crate::protocol::version::ProtocolVersion { major: 3, minor: 1 });
-        let progress = encode_core(&CoreMessage::TransferProgress(Box::new(Progress {
-            transfer: TransferId([1; 16]),
-            entries: Vec::new(),
-        })))
-        .unwrap();
-        assert_eq!(
-            older.receive(RawFrame::parse(&progress.frames[0]).unwrap(), now),
-            Err(LinkError::Violation)
-        );
     }
     #[test]
     fn a_restarting_refusal_keeps_the_original_input_and_never_replays_it() {

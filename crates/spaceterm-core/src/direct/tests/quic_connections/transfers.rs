@@ -2,9 +2,9 @@
 use super::*;
 use crate::connection::carrier::Carrier;
 use crate::protocol::version::{ProtocolVersion, WORK};
-use crate::protocol::{Fatal, Kind, Lane};
+use crate::protocol::{Kind, Lane};
 use spaceterm_client::connection::data::{
-    DataStreams, DataWrite, MAX_DATA_STREAMS, read_item_header, write_item_header,
+    DataStreams, MAX_DATA_STREAMS, read_item_header, write_item_header,
 };
 use spaceterm_client::work::AdmittedWork;
 use spaceterm_protocol::transfer::{
@@ -356,87 +356,17 @@ fn open_all(carrier: &mut crate::connection::quic::QuicCarrier) -> usize {
 }
 
 #[test]
-fn only_a_connection_with_transfers_gets_credit_for_data_streams() {
+fn an_admitted_connection_gets_credit_for_data_streams() {
     let fixture = Fixture::new();
     fixture.enable();
     let credential = DeviceCredential::generate().unwrap();
     let paired = fixture.enroll(&credential);
 
-    // Work 3.2: the two level streams and the data streams.
     let core = fixture.serve_next_with_transfers();
     let mut carrier = admitted_at(&fixture, &paired, &credential, &[WORK]);
     carrier.enable(MAX_DATA_STREAMS);
     assert_eq!(open_all(&mut carrier), 2 + MAX_DATA_STREAMS);
     drop(carrier);
-    let _ = core.join().unwrap();
-
-    // Work 3.1: what a connection always had, and no more.
-    let core = fixture.serve_next_with_transfers();
-    let before = ProtocolVersion { major: 3, minor: 1 };
-    let mut carrier = admitted_at(&fixture, &paired, &credential, &[before]);
-    carrier.enable(MAX_DATA_STREAMS);
-    assert_eq!(open_all(&mut carrier), 2);
-    drop(carrier);
-    let _ = core.join().unwrap();
-}
-
-#[test]
-fn a_data_stream_on_a_connection_without_transfers_is_a_violation() {
-    let fixture = Fixture::new();
-    fixture.enable();
-    let credential = DeviceCredential::generate().unwrap();
-    let paired = fixture.enroll(&credential);
-    let core = fixture.serve_next_with_transfers();
-    let before = ProtocolVersion { major: 3, minor: 1 };
-    let mut carrier = admitted_at(&fixture, &paired, &credential, &[before]);
-    // A client that has data streams of its own opens one all the same.
-    carrier.enable(MAX_DATA_STREAMS);
-    let stream = carrier.open().unwrap();
-    assert_eq!(carrier.write(stream, b""), DataWrite::Wrote(0));
-    assert_eq!(carrier.write(stream, b"file bytes"), DataWrite::Wrote(10));
-    let (frames, _) = drive(&mut carrier, Duration::from_secs(5));
-    let goodbye = frames
-        .into_iter()
-        .find(|frame| frame.kind == Kind::Goodbye as u8)
-        .expect("the Core said goodbye");
-    let mut assembler = crate::protocol::frame::Assembler::default();
-    assert!(matches!(
-        assembler.core(goodbye),
-        Ok(Some(crate::protocol::CoreMessage::Goodbye(
-            Fatal::ProtocolViolation
-        )))
-    ));
-    drop(carrier);
-    let _ = core.join().unwrap();
-}
-
-/// A client of work 3.1 asks for nothing new, and a Core of work 3.2 serves it as before.
-#[test]
-fn a_work_3_1_client_is_served_without_transfers() {
-    let fixture = Fixture::new();
-    fixture.enable();
-    let credential = DeviceCredential::generate().unwrap();
-    let paired = fixture.enroll(&credential);
-    let core = fixture.serve_next_with_transfers();
-    let before = ProtocolVersion { major: 3, minor: 1 };
-    let carrier = admitted_at(&fixture, &paired, &credential, &[before]);
-    let link = AdmittedWork {
-        carrier: Box::new(carrier),
-        selected: before,
-    }
-    .start(Arc::new(|_| {}))
-    .unwrap();
-    assert!(link.data().is_none());
-    // The client never sends what its connection lacks.
-    assert!(matches!(
-        link.request(Operation::Transfer(transfer::Request::Capabilities)),
-        Err(LinkError::Unsupported)
-    ));
-    assert!(matches!(
-        request(&link, nothing()),
-        Err(RequestError::Refused(Refusal::Unsupported))
-    ));
-    drop(link);
     let _ = core.join().unwrap();
 }
 
@@ -468,13 +398,13 @@ impl DirectConnector for Dial {
     }
 }
 
-/// A paired Machine whose Core serves `connections` connections at work version `work`.
-fn machine(connections: usize, work: ProtocolVersion) -> Machine {
+/// A paired Machine whose Core serves `connections` connections.
+fn machine(connections: usize) -> Machine {
     let fixture = Fixture::new();
     fixture.enable();
     let credential = DeviceCredential::generate().unwrap();
     let paired = fixture.enroll(&credential);
-    let core = fixture.serve_transfers(connections, work);
+    let core = fixture.serve_transfers(connections);
     let build = paired.pin.build.clone();
     let machine = spaceterm_client::PairedMachine::new(
         &build,
@@ -515,7 +445,7 @@ impl Machine {
 
 #[test]
 fn a_paired_client_uploads_to_staging_and_to_a_path_and_gets_the_staged_path_again() {
-    let machine = machine(1, WORK);
+    let machine = machine(1);
     crate::transfer::scenarios::uploads_to_staging_and_to_a_path(
         &machine.transfers(),
         &machine.scratch,
@@ -526,14 +456,14 @@ fn a_paired_client_uploads_to_staging_and_to_a_path_and_gets_the_staged_path_aga
 
 #[test]
 fn a_paired_client_downloads_a_file_and_a_folder_tree() {
-    let machine = machine(1, WORK);
+    let machine = machine(1);
     crate::transfer::scenarios::downloads_a_file_and_a_tree(&machine.transfers(), &machine.scratch);
     machine.end();
 }
 
 #[test]
 fn a_paired_upload_resumes_on_a_new_connection_after_its_connection_is_severed() {
-    let machine = machine(2, WORK);
+    let machine = machine(2);
     let severed = machine.machine.clone();
     crate::transfer::scenarios::an_upload_resumes_after_its_connection_is_severed(
         &machine.transfers(),
@@ -545,7 +475,7 @@ fn a_paired_upload_resumes_on_a_new_connection_after_its_connection_is_severed()
 
 #[test]
 fn paired_uploads_of_one_file_take_turns_on_its_partial_file() {
-    let machine = machine(1, WORK);
+    let machine = machine(1);
     crate::transfer::scenarios::uploads_of_one_file_take_turns(
         &machine.transfers(),
         &machine.scratch,
@@ -555,18 +485,11 @@ fn paired_uploads_of_one_file_take_turns_on_its_partial_file() {
 
 #[test]
 fn cancelling_a_paired_upload_discards_its_partial_file() {
-    let machine = machine(1, WORK);
+    let machine = machine(1);
     crate::transfer::scenarios::cancel_discards_the_partial(
         &machine.transfers(),
         &machine.scratch,
         &machine.fixture.paths.uploads(),
     );
-    machine.end();
-}
-
-#[test]
-fn a_paired_core_at_work_3_1_answers_transfers_as_unsupported() {
-    let machine = machine(1, ProtocolVersion { major: 3, minor: 1 });
-    crate::transfer::scenarios::transfers_are_unsupported(&machine.transfers(), &machine.scratch);
     machine.end();
 }

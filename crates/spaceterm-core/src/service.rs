@@ -125,7 +125,7 @@ struct ServerProcess {
 /// started no earlier than that server can be its own.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Cover {
-    /// A silent restart: the server's own session, such as a Git command it ran.
+    /// A silent restart: the server's own session.
     Own,
     /// A confirmed Stop: also the sessions its confirmation named, its live Terminal Sessions'.
     Confirmed,

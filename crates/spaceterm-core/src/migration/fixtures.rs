@@ -157,15 +157,10 @@ pub fn write_client_records(directory: &Path) {
                 }],
             })
             .unwrap();
-        let mut grouped = shared.inventory.clone();
-        grouped.revision = 1;
-        grouped.workspaces[0].group = Some(crate::hierarchy::Group {
-            id: [6; 32],
-            name: "Fixture".into(),
-            named_at: 1_765_000_000_000,
-        });
+        let mut inventory = shared.inventory.clone();
+        inventory.revision = 1;
         views
-            .save_inventory(crate::client_view::RetainedInventory::retain(&grouped))
+            .save_inventory(crate::client_view::RetainedInventory::retain(&inventory))
             .unwrap();
     }
     crate::attachments::Attachments::open(open(), core, client)

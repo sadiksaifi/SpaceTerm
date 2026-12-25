@@ -46,7 +46,7 @@ pub const MAX_PANE_METADATA_BYTES: usize = 4
 /// Largest path a Pane carries, four of which it may carry.
 pub const MAX_PATH_BYTES: usize = 4096;
 /// Largest Workspace inventory revision: every Pane at its metadata and path limits, doubled for
-/// Workspaces, Tabs, repository facts and encoding overhead.
+/// Workspaces, Tabs, Panes and encoding overhead.
 pub const MAX_INVENTORY_BYTES: usize =
     2 * crate::hierarchy::MAX_PANES * (MAX_PANE_METADATA_BYTES + 4 * MAX_PATH_BYTES);
 /// Largest `UpdateFacts` message: every stranded Paired Device at its name limit with its

@@ -194,8 +194,7 @@ pub enum Cells {
     Explicit(Vec<u16>),
     /// One blank cell that ends a soft-wrapped row because the wide character after it did not
     /// fit, Ghostty's spacer head. It is the row's last run, in its last column, and `text` is
-    /// empty. Copying and Find skip the cell. Work 3.1 adds it; an older connection receives the
-    /// cell as a blank.
+    /// empty. Copying and Find skip the cell.
     SpacerHead,
 }
 
