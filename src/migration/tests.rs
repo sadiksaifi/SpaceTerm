@@ -475,9 +475,11 @@ fn pre_greenfield_settings_offer_reset_without_changing_files_and_become_writabl
         store
             .write(Area::Root, "settings.json.bak", b"earlier backup")
             .unwrap();
+        let generation = if marked { CONFIG.generations.oldest } else { 0 };
         if marked {
+            let marker = format!(r#"{{"generation":{generation}}}"#);
             store
-                .write(Area::Root, "generation.json", br#"{"generation":1}"#)
+                .write(Area::Root, "generation.json", marker.as_bytes())
                 .unwrap();
         }
         let paths = Arc::new(
@@ -502,7 +504,6 @@ fn pre_greenfield_settings_offer_reset_without_changing_files_and_become_writabl
         assert_eq!(after, before);
         settings.recover_by_reset().unwrap();
         assert_eq!(settings.snapshot().status, None);
-        let generation = if marked { 1 } else { 0 };
         assert_eq!(
             store
                 .read(Area::Reset, &format!("gen-{generation}/settings.json"))
