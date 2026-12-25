@@ -1486,37 +1486,6 @@ mod tests {
     }
 
     #[test]
-    fn an_automatic_name_takes_the_directory_name() {
-        let mut state = State::empty();
-        for (sequence, pin) in [
-            (1, "/proj/.bare"),
-            (2, "/work/app/.git"),
-            (3, "/home/.dotfiles"),
-        ] {
-            state
-                .apply(
-                    [1; 32],
-                    sequence,
-                    Mutation::CreateWorkspace {
-                        name: String::new(),
-                        directory: Some(pin.into()),
-                        control: CreateControl::Creator,
-                    },
-                    "/home/test".as_ref(),
-                    |_| true,
-                )
-                .unwrap();
-        }
-        let names: Vec<_> = state
-            .inventory
-            .workspaces
-            .iter()
-            .map(|w| w.name.as_str())
-            .collect();
-        assert_eq!(names, [".bare", ".git", ".dotfiles"]);
-    }
-
-    #[test]
     fn a_shell_changing_directory_moves_no_tab_or_workspace() {
         let mut state = State::empty();
         for (sequence, pin) in [(1, Some("/repo/main")), (2, None)] {

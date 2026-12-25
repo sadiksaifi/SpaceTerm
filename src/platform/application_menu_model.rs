@@ -389,8 +389,6 @@ mod tests {
                 ("Next Tab", Some("cmd-}")),
                 ("Move Tab Left", None),
                 ("Move Tab Right", None),
-                ("Previous Workspace in Group", Some("cmd-alt-[")),
-                ("Next Workspace in Group", Some("cmd-alt-]")),
             ])
         );
     }
@@ -416,8 +414,6 @@ mod tests {
                 ("Next Tab", Some("ctrl-tab")),
                 ("Move Tab Left", None),
                 ("Move Tab Right", Some("cmd-alt-shift-right")),
-                ("Previous Workspace in Group", Some("cmd-alt-[")),
-                ("Next Workspace in Group", Some("cmd-alt-]")),
             ])
         );
     }

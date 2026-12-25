@@ -449,8 +449,6 @@ pub(crate) struct SettingsWindow {
     /// Where each row of the presented section was laid out in the latest frame, so keyboard focus
     /// reaching a row outside the viewport can scroll it into view.
     row_bounds: Rc<RefCell<HashMap<SettingsRowId, Bounds<Pixels>>>>,
-    /// A row to scroll into view again once the next frame lays it out, for a row that grew.
-    reveal_after_layout: Rc<std::cell::Cell<Option<SettingsRowId>>>,
     focus_handle: FocusHandle,
     navigation: SidebarNavigation,
     window_movement: WindowMovement,
@@ -816,7 +814,6 @@ impl SettingsWindow {
             active_section: SettingsSectionId::Interface,
             revealed: None,
             row_bounds: Rc::default(),
-            reveal_after_layout: Rc::default(),
             focus_handle,
             navigation,
             window_movement,
@@ -1001,18 +998,6 @@ impl SettingsWindow {
         if reveal(&self.scroll, bounds) {
             cx.notify();
         }
-    }
-
-    /// Scrolls `row` into view now and again after the next layout, for a row that is about to
-    /// grow, such as one that starts showing an error.
-    pub(in crate::ui::settings_window) fn reveal_growing_row(
-        &mut self,
-        row: SettingsRowId,
-        cx: &mut Context<Self>,
-    ) {
-        self.scroll_row_into_view(row, cx);
-        self.reveal_after_layout.set(Some(row));
-        cx.notify();
     }
 
     /// The rows this desktop can present that answer the query, best first, without regard to
@@ -1547,23 +1532,12 @@ impl SettingsWindow {
                     _ => None,
                 };
                 let row_bounds = Rc::clone(&self.row_bounds);
-                let reveal_after_layout = Rc::clone(&self.reveal_after_layout);
-                let scroll = self.scroll.clone();
                 let group = FormGroup::new(group_selector(section, title), heading, members)
                     .footnote(footnote)
-                    .on_rows_prepainted(move |bounds, window, _| {
-                        let revealed = reveal_after_layout
-                            .get()
-                            .and_then(|row| Some(bounds[ids.iter().position(|id| *id == row)?]));
+                    .on_rows_prepainted(move |bounds, _, _| {
                         row_bounds
                             .borrow_mut()
                             .extend(ids.iter().copied().zip(bounds));
-                        if let Some(bounds) = revealed {
-                            reveal_after_layout.set(None);
-                            if reveal(&scroll, bounds) {
-                                window.refresh();
-                            }
-                        }
                     })
                     .render(settings)
                     .into_any_element();

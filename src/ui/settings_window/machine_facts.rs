@@ -320,12 +320,7 @@ impl SettingsWindow {
 fn client_for(target: &MachineChoice, cx: &mut App) -> Option<Client> {
     match target {
         MachineChoice::Local => Client::get(cx),
-        MachineChoice::Direct(route) => {
-            match crate::ui::direct_machines::installed(cx).and_then(|direct| direct.core(route)) {
-                Some(core) => Some(Client::for_direct(*route, core, cx)),
-                None => Client::direct(route, cx),
-            }
-        }
+        MachineChoice::Direct(route) => Client::presented_direct(route, cx),
     }
 }
 

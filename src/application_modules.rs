@@ -25,6 +25,7 @@ mod background_image;
 mod bundled_font;
 /// Byte counts and transfer rates for people, shared by the desktop and `spaceterm`.
 pub mod byte_count;
+#[cfg(feature = "desktop")]
 mod cancellation;
 #[cfg_attr(
     not(feature = "desktop"),

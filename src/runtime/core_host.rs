@@ -3,7 +3,6 @@
 use crate::appearance::resolution::AppearanceGeneration;
 use crate::appearance::terminal_theme::Appearance;
 use crate::domain::workspace_collection::ValidatedLocalDirectory;
-use crate::platform::local_filesystem::LocalFilesystemError;
 use crate::terminal::accessibility::{
     AccessibilityCellRef, AccessibilityRowId, AccessibilityScreen, TerminalAccessibilityModel,
 };

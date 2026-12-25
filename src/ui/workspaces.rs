@@ -18,12 +18,12 @@
 pub(crate) use core_workspaces::ArrangementUnavailable;
 pub(crate) use core_workspaces::{CloseConsent, CloseKeyboard};
 pub(crate) use core_workspaces::{
-    DirectMachine, DrawnAnswer, OutcomeNotice, OutcomeOwner, OutcomeTicket, WorkspaceAcceptance,
-    WorkspaceAttachmentFailure, WorkspaceCloseApproval, WorkspaceCloseIntent, WorkspaceCloseReview,
-    WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditNotifications,
-    WorkspaceEditSource, WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost,
-    WorkspacePaneOpener, WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes,
-    WorkspacePlan, WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
+    DirectMachine, OutcomeNotice, OutcomeOwner, WorkspaceAcceptance, WorkspaceAttachmentFailure,
+    WorkspaceCloseApproval, WorkspaceCloseIntent, WorkspaceCloseReview, WorkspaceCloseState,
+    WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditNotifications, WorkspaceEditSource,
+    WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost, WorkspacePaneOpener,
+    WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes, WorkspacePlan,
+    WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
     WorkspaceSubmission, WorkspaceTabs, Workspaces, close_changed_title, presenting_window,
 };
 #[cfg(test)]
@@ -248,11 +248,6 @@ mod core_workspaces {
             OutcomeTicket(Rc::downgrade(&self.answer))
         }
 
-        /// The sequence of the owned answer, once it has arrived.
-        pub(crate) fn sequence(&self) -> Option<u64> {
-            self.answer.get()
-        }
-
         /// Records that the person answered the surface showing the answer, so nothing presents
         /// it again.
         pub(crate) fn presented(&self) {
@@ -268,30 +263,6 @@ mod core_workspaces {
             self,
         ) -> impl Fn(&spaceterm_ui::ModalLifecycleEvent, &mut App) + 'static + use<> {
             when_answered(move || self.presented(), || {})
-        }
-    }
-
-    /// Whether the person's response answers what a surface shows. It does only once a render
-    /// drew that very answer, which [`Self::drawn`] records by the answer's key.
-    #[derive(Default)]
-    pub(crate) struct DrawnAnswer(Option<u64>);
-
-    impl DrawnAnswer {
-        /// A render drew the answer `key` names.
-        pub(crate) fn drawn(&mut self, key: Option<u64>) {
-            self.0 = key;
-        }
-
-        /// The person responded while the surface held the answer `key` names. Returns whether
-        /// a render had drawn that answer, so the response answers it.
-        pub(crate) fn answers(&mut self, key: Option<u64>) -> bool {
-            let drawn = self.0.take();
-            key.is_some() && key == drawn
-        }
-
-        /// The surface gave its answer up, or holds a new one no render has drawn yet.
-        pub(crate) fn forget(&mut self) {
-            self.0 = None;
         }
     }
 
@@ -1995,9 +1966,6 @@ mod core_workspaces {
         saved_views: Option<spaceterm_core::client_view::ClientView>,
         /// The arrangement this process last wrote.
         last_saved_view: Option<spaceterm_core::client_view::ClientView>,
-        /// What storage holds from this process's writes, as a test reads it back.
-        #[cfg(test)]
-        written_view: Option<spaceterm_core::client_view::ClientView>,
         /// The Workspace, Tab and Focused Pane this client last presented from this Machine, as
         /// read with the saved arrangement. Only the person's launch of SpaceTerm opens it.
         saved_selection: Option<spaceterm_core::client_view::Selection>,
@@ -2079,8 +2047,6 @@ mod core_workspaces {
                 retained_views: None,
                 saved_views: None,
                 last_saved_view: None,
-                #[cfg(test)]
-                written_view: None,
                 saved_selection: None,
                 view_error_reported: false,
                 attachment_error: None,
@@ -2470,10 +2436,6 @@ mod core_workspaces {
             if let Some(retained) = &self.retained_views {
                 retained.save(view.clone());
             }
-            #[cfg(test)]
-            {
-                self.written_view = Some(view.clone());
-            }
             self.saved_views = Some(view.clone());
             self.last_saved_view = Some(view);
         }
@@ -2504,14 +2466,6 @@ mod core_workspaces {
                 retained.save_selection(selection);
             }
             self.saved_selection = Some(selection);
-        }
-
-        /// The arrangement this process last wrote to this client's storage.
-        #[cfg(test)]
-        pub(crate) const fn written_view(
-            &self,
-        ) -> Option<&spaceterm_core::client_view::ClientView> {
-            self.written_view.as_ref()
         }
 
         #[cfg(test)]
@@ -4566,22 +4520,6 @@ mod core_workspaces {
                 self.answer_publishing(outcome, Some(inventory));
             }
 
-            /// Another client's edit, which the applying server applies and publishes.
-            pub(crate) fn apply_from_another_client(&self, mutation: Mutation) -> Outcome {
-                let (outcome, inventory) = {
-                    let mut hierarchy = self
-                        .applying
-                        .as_ref()
-                        .expect("only an applying server applies edits")
-                        .lock()
-                        .expect("hierarchy");
-                    let outcome = hierarchy.apply(mutation);
-                    (outcome, hierarchy.published())
-                };
-                self.set_inventory(inventory);
-                outcome
-            }
-
             /// The applying server ends the Terminal Session of `pane`, whose shell exited, and
             /// removes the Pane as ordinary shell exit does.
             pub(crate) fn exit_pane(&self, pane: spaceterm_core::hierarchy::Id) {
@@ -4721,32 +4659,8 @@ mod core_workspaces {
                 self.answer_publishing(outcome, None);
             }
 
-            /// Answers the last submitted edit with `outcome` while the edit still runs, as the
-            /// real transport publishes an answer before it clears the edit it answers.
-            /// [`Self::finish_edit`] clears it.
-            pub(crate) fn answer_still_running(&self, outcome: Outcome) {
-                self.answer_settling(outcome, None, false);
-            }
-
-            /// Clears the answered edit, so the server takes the next one.
-            pub(crate) fn finish_edit(&self) {
-                self.publish(|snapshot| {
-                    snapshot.pending = false;
-                    snapshot.pending_operation = None;
-                });
-            }
-
             /// Answers the last submitted edit with `outcome`, publishing `inventory` with it.
             fn answer_publishing(&self, outcome: Outcome, inventory: Option<Inventory>) {
-                self.answer_settling(outcome, inventory, true);
-            }
-
-            fn answer_settling(
-                &self,
-                outcome: Outcome,
-                inventory: Option<Inventory>,
-                finished: bool,
-            ) {
                 let mutation = self
                     .submitted
                     .lock()
@@ -4764,10 +4678,8 @@ mod core_workspaces {
                     if let Some(inventory) = inventory {
                         snapshot.inventory = Some(inventory);
                     }
-                    if finished {
-                        snapshot.pending = false;
-                        snapshot.pending_operation = None;
-                    }
+                    snapshot.pending = false;
+                    snapshot.pending_operation = None;
                     if answer.outcome.needs_presentation() {
                         snapshot.unseen.push(answer.clone());
                     }

@@ -247,8 +247,8 @@ impl<'a> Availability<'a> {
     }
 }
 
-/// The Commands that would do nothing where `availability` reads, as New Workspace in Group
-/// outside a Group, so the palette lists them disabled, as their menu items are.
+/// The Commands that would do nothing where `availability` reads, so the palette lists them
+/// disabled, as their menu items are.
 fn disabled_commands(
     availability: &Availability<'_>,
     window: &Window,
