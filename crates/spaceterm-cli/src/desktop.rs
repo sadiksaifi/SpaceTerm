@@ -349,7 +349,6 @@ mod tests {
             assert_eq!(command.is_show(), path == "show");
             assert_eq!(crate::work::execute::handles(&command), path == "show");
         }
-        assert!(parse(&["show", "--worktree", "feature-x"]).is_err());
     }
 
     struct Recorded {

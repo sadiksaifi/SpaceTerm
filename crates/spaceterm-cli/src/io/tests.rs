@@ -121,7 +121,6 @@ fn workspace(link: &CoreLink, sequence: u64) -> (Id, Id) {
             mutation: Mutation::CreateWorkspace {
                 name: format!("io {sequence}"),
                 directory: None,
-                group: None,
                 control: CreateControl::Creator,
             },
         },
@@ -1059,7 +1058,6 @@ fn list_maps_a_stale_observation_to_changed() {
         .session = Some([99; 32]);
     let snapshot = crate::scope::Snapshot {
         core: CORE,
-        repositories: inventory.repositories.clone(),
         inventory,
     };
     let resolved = crate::scope::resolve(

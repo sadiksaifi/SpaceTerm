@@ -76,13 +76,11 @@ pub struct ScopeArgs {
     pub pane: Option<Selector>,
 }
 
-/// One Workspace Inventory revision and the Repository snapshot. Every resolution step reads
-/// only this.
+/// The Workspace Inventory revision used throughout scope resolution.
 #[derive(Clone, Debug)]
 pub struct Snapshot {
     pub core: [u8; 32],
     pub inventory: Inventory,
-    pub repositories: Option<spaceterm_core::repository::Snapshot>,
 }
 
 /// The calling Pane, when `SPACETERM_PANE`, `SPACETERM_MACHINE_ID` and `SPACETERM_IDENTITY`
@@ -259,7 +257,7 @@ fn nodes(snapshot: &Snapshot) -> Vec<Node> {
         let directory = w
             .pinned_directory
             .as_deref()
-            .or_else(|| root.map(|p| p.repository_directory()));
+            .or_else(|| root.map(|p| p.presented_directory()));
         nodes.push(Node {
             level: 0,
             workspace: w.id,

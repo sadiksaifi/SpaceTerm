@@ -70,7 +70,6 @@ Machines this CLI reaches. These commands reject --machine.
 Work on the selected machine:
   list              Show Workspaces, Tabs and Panes
   workspace         Create, rename, pin, unpin and kill Workspaces
-  worktree          Create and remove Worktrees
   tab               Create and close Tabs
   pane              Split, close, run in, type into and read Panes
   cp                Copy files and folders to or from the selected machine
@@ -125,9 +124,6 @@ pub enum Command {
     /// Create, rename, pin, unpin and kill Workspaces.
     #[command(subcommand)]
     Workspace(WorkspaceCommand),
-    /// Create and remove Worktrees.
-    #[command(subcommand)]
-    Worktree(WorktreeCommand),
     /// Create and close Tabs.
     #[command(subcommand)]
     Tab(TabCommand),
@@ -648,28 +644,6 @@ pub struct CpArgs {
     pub destination: std::ffi::OsString,
 }
 
-#[derive(Debug, Subcommand)]
-pub enum WorktreeCommand {
-    /// Create a Worktree as its own Workspace, in the Workspace Group of `--workspace`.
-    Create {
-        branch: String,
-        #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
-        workspace: Option<Selector>,
-        /// Start a new branch from this ref. Defaults to the Main Worktree's branch.
-        #[arg(long, value_name = "REF")]
-        base: Option<String>,
-        #[arg(long, value_name = "DIR")]
-        path: Option<PathBuf>,
-    },
-    /// Remove the Worktree a Workspace is pinned in, and every Workspace pinned in it.
-    Remove {
-        #[arg(long, value_name = "WORKSPACE", value_parser = selector)]
-        workspace: Option<Selector>,
-        #[arg(long, value_name = "TOKEN")]
-        confirm: Option<String>,
-    },
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Eq, ValueEnum)]
 pub enum Toggle {
     On,
@@ -720,10 +694,6 @@ impl Command {
                 PaneCommand::Run(_) => "pane.run",
                 PaneCommand::Send(_) => "pane.send",
                 PaneCommand::Read(_) => "pane.read",
-            },
-            Self::Worktree(command) => match command {
-                WorktreeCommand::Create { .. } => "worktree.create",
-                WorktreeCommand::Remove { .. } => "worktree.remove",
             },
             Self::Cp(_) => "cp",
             #[cfg(target_os = "macos")]
@@ -967,8 +937,6 @@ mod tests {
             &["pane", "send", "--key", "C-c", "--key", "Enter"],
             &["pane", "read", "--tail", "20", "--wait-for", "Listening on"],
             &["pane", "read", "--wait-idle", "2s", "--format", "ansi"],
-            &["worktree", "create", "feature-y"],
-            &["worktree", "remove", "--workspace", "feature-x"],
             &["cp", "-r", "-n", "a.png", "b", ":~/assets"],
             &["cp", ":/var/log/app.log", "."],
             &["completion", "zsh"],
@@ -1055,20 +1023,7 @@ mod tests {
             &["connection", "list"],
             &["--server", "local", "list"],
             &["machine", "add", "--join"],
-            &["worktree", "create", "feature-y", "--open"],
-            &["tab", "create", "--worktree", "main-worktree"],
             &["tab", "close", "--all"],
-            &["worktree", "remove", "--worktree", "feature-x"],
-            &["list", "--worktree", "main-worktree"],
-            &["pane", "split", "--worktree", "feature-x"],
-            &[
-                "tab",
-                "close",
-                "--worktree",
-                "feature-x",
-                "--tab",
-                "id:0be4f3",
-            ],
             &["permissions", "request", "device-control"],
             &["internal", "uninstall"],
         ] {

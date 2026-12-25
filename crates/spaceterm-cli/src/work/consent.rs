@@ -2,21 +2,15 @@
 //! authenticated client's existing ability to submit that review to the server.
 use crate::contract::{Code, Failure};
 use serde::{Deserialize, Serialize};
-use spaceterm_core::{
-    hierarchy::{CloseConfirmation, CloseTarget, Id},
-    worktree::Removal,
-};
+use spaceterm_core::hierarchy::{CloseConfirmation, CloseTarget, Id};
 
 const MAX_TOKEN_BYTES: usize = 128 * 1024;
 const LIFETIME: i64 = 300;
 
-#[derive(Clone, Serialize, Deserialize)]
-pub enum Review {
-    Close {
-        target: CloseTarget,
-        confirmation: CloseConfirmation,
-    },
-    Removal(Removal),
+#[derive(Serialize, Deserialize)]
+pub struct Review {
+    pub target: CloseTarget,
+    pub confirmation: CloseConfirmation,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -45,12 +39,12 @@ pub fn issue(core: Id, client: Id, review: Review, now: i64) -> Result<(String, 
     let expires_at = jiff::Timestamp::from_second(expires)
         .map_err(|_| Failure::new(Code::ProtocolError))?
         .to_string();
-    Ok((format!("c1-{value}"), expires_at))
+    Ok((format!("c2-{value}"), expires_at))
 }
 
 pub fn verify(value: &str, core: Id, client: Id, now: i64) -> Result<Review, Failure> {
     let changed = || Failure::new(Code::Changed);
-    let text = value.strip_prefix("c1-").ok_or_else(changed)?;
+    let text = value.strip_prefix("c2-").ok_or_else(changed)?;
     if text.len() > MAX_TOKEN_BYTES * 2
         || !text.len().is_multiple_of(2)
         || !text.bytes().all(|b| b.is_ascii_hexdigit())
@@ -81,7 +75,7 @@ mod tests {
     #[test]
     fn exact_review_is_scoped_to_actor_core_and_expiry() {
         let target = CloseTarget::KillWorkspace { workspace: [3; 32] };
-        let review = Review::Close {
+        let review = Review {
             target,
             confirmation: CloseConfirmation {
                 boot: [4; 32],
@@ -96,7 +90,7 @@ mod tests {
         };
         let (token, _) = issue([1; 32], [2; 32], review, 100).unwrap();
         assert!(
-            matches!(verify(&token,[1;32],[2;32],101).unwrap(), Review::Close { target: t, .. } if t == target)
+            matches!(verify(&token,[1;32],[2;32],101).unwrap(), Review { target: t, .. } if t == target)
         );
         for (core, client, time) in [
             ([9; 32], [2; 32], 101),

@@ -497,7 +497,6 @@ mod tests {
             &["network", "off", "--confirm", "c1-00"],
             &["list"],
             &["workspace", "create", "api", "--directory", "/srv/api"],
-            &["worktree", "create", "feature"],
             &["tab", "create"],
             &["pane", "split"],
             &["pane", "read"],

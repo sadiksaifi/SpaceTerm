@@ -97,7 +97,6 @@ fn edit(name: &str, workspace: &str) -> Result<()> {
             Mutation::CreateWorkspace {
                 name: workspace.into(),
                 directory: None,
-                group: None,
                 control: CreateControl::Creator,
             },
             deadline,
@@ -125,7 +124,6 @@ fn abandon(name: &str) -> Result<()> {
     let mutation = Mutation::CreateWorkspace {
         name: format!("abandoned {name}"),
         directory: None,
-        group: None,
         control: CreateControl::Unclaimed,
     };
     journal.submit(revision.next_sequence, mutation.clone())?;
@@ -180,7 +178,6 @@ fn desktop_edit(link: &CoreLink, name: &str) -> Result<Outcome> {
             mutation: Mutation::CreateWorkspace {
                 name: name.into(),
                 directory: None,
-                group: None,
                 control: CreateControl::Creator,
             },
         })?

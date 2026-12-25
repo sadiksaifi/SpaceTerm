@@ -61,7 +61,6 @@ fn create_workspace(
         Mutation::CreateWorkspace {
             name: name.into(),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;

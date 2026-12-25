@@ -10,10 +10,7 @@ use spaceterm_core::{
 };
 
 pub enum Review {
-    Direct {
-        mutation: Mutation,
-        effects: CloseEffects,
-    },
+    Direct(Mutation),
     Confirm {
         confirmation: CloseConfirmation,
         effects: CloseEffects,
@@ -66,27 +63,23 @@ pub fn review(snapshot: &Snapshot, target: CloseTarget, actor: Id) -> Result<Rev
             })
             .collect::<Option<Vec<_>>>()
     });
-    let ends_sessions = sessions.len().try_into().unwrap_or(u32::MAX);
-    let effects = CloseEffects {
-        ends_sessions,
-        sessions,
-        removes_tab: confirmation.removes_tab,
-        removes_workspace: confirmation.removes_workspace,
-    };
     if matches!(target, CloseTarget::Pane { .. } | CloseTarget::Tab { .. })
         && !confirmation.removes_workspace
         && idle
         && own_controls.is_some()
     {
         confirmation.own_controls = own_controls;
-        return Ok(Review::Direct {
-            mutation: Mutation::Close {
-                target,
-                confirmation,
-            },
-            effects,
-        });
+        return Ok(Review::Direct(Mutation::Close {
+            target,
+            confirmation,
+        }));
     }
+    let effects = CloseEffects {
+        ends_sessions: sessions.len().try_into().unwrap_or(u32::MAX),
+        sessions,
+        removes_tab: confirmation.removes_tab,
+        removes_workspace: confirmation.removes_workspace,
+    };
     Ok(Review::Confirm {
         confirmation,
         effects,
@@ -158,10 +151,8 @@ mod tests {
             tab: id(11),
             pane: id(21),
         };
-        let Review::Direct {
-            mutation: Mutation::Close { confirmation, .. },
-            ..
-        } = review(&snapshot, target, id(5)).unwrap()
+        let Review::Direct(Mutation::Close { confirmation, .. }) =
+            review(&snapshot, target, id(5)).unwrap()
         else {
             panic!("expected own close")
         };

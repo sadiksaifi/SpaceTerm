@@ -11,10 +11,6 @@
     "workspaces": [
       {
         "directory": "/repo",
-        "group": {
-          "id": "3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c3c",
-          "name": "repo"
-        },
         "ref": {
           "id": "0101010101010101010101010101010101010101010101010101010101010101",
           "label": "api",
@@ -67,7 +63,6 @@
       },
       {
         "directory": "",
-        "group": null,
         "ref": {
           "id": "0202020202020202020202020202020202020202020202020202020202020202",
           "label": "tools",
@@ -105,7 +100,7 @@
     "name": "fixture",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v3",
+  "schema": "spaceterm.cli.v4",
   "status": "ok",
   "warnings": []
 }

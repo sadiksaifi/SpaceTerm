@@ -37,7 +37,7 @@
     "name": "penguin",
     "route": "id:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a"
   },
-  "schema": "spaceterm.cli.v3",
+  "schema": "spaceterm.cli.v4",
   "status": "ok",
   "warnings": []
 }
