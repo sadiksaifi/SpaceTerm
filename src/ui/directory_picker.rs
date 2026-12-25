@@ -23,8 +23,8 @@ use super::{
     ActivateWorkspace7, ActivateWorkspace8, ActivateWorkspace9, ClosePane, CloseTab,
     CloseTerminalFind, CopySelection, FindNext, FindPrevious, FocusNextPane, FocusPaneDown,
     FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPreviousPane, KillWorkspace, MoveTabLeft,
-    MoveTabRight, NewScratchWorkspace, NewTab, NextTab, OpenTerminalFind, PreviousTab,
-    ShowRepositoryStatus, SplitDown, SplitRight, TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
+    MoveTabRight, NewScratchWorkspace, NewTab, NextTab, OpenTerminalFind, PreviousTab, SplitDown,
+    SplitRight, TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
 };
 
 use crate::domain::ValidatedLocalDirectory;
@@ -1375,9 +1375,6 @@ pub(super) fn block_hierarchy_actions(chooser: gpui::Div) -> gpui::Div {
         .capture_action(block_parent_action::<NewScratchWorkspace>)
         .capture_action(block_parent_action::<super::NewWorkspace>)
         .capture_action(block_parent_action::<super::NewRemoteWorkspace>)
-        .capture_action(block_parent_action::<super::NewWorktree>)
-        .capture_action(block_parent_action::<super::NextWorkspaceInGroup>)
-        .capture_action(block_parent_action::<super::PreviousWorkspaceInGroup>)
         .capture_action(block_parent_action::<KillWorkspace>)
         .capture_action(block_parent_action::<ActivateWorkspace1>)
         .capture_action(block_parent_action::<ActivateWorkspace2>)
@@ -1416,7 +1413,6 @@ pub(super) fn block_hierarchy_actions(chooser: gpui::Div) -> gpui::Div {
         .capture_action(block_parent_action::<FocusPreviousPane>)
         .capture_action(block_parent_action::<FocusNextPane>)
         .capture_action(block_parent_action::<TogglePaneZoom>)
-        .capture_action(block_parent_action::<ShowRepositoryStatus>)
         .capture_action(block_parent_action::<OpenTerminalFind>)
         .capture_action(block_parent_action::<FindNext>)
         .capture_action(block_parent_action::<FindPrevious>)

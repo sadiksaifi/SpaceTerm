@@ -306,7 +306,7 @@ pub(super) struct IdentityMotion {
     presence: f32,
     /// The chip's padding on each side of its content.
     padding: Pixels,
-    /// The width of the name, and of any pin and Worktree beside it.
+    /// The width of the Workspace name.
     identity_width: Pixels,
     /// The width the name and status mark take beside the glyph, with the gap before them.
     extent: Pixels,

@@ -80,11 +80,3 @@ fn accepted_pending_pane_starts_its_presentation_at_unchanged_bounds(cx: &mut Te
         "repeated publication cannot replace the bound presentation"
     );
 }
-
-#[gpui::test]
-fn core_backed_repository_status_keeps_its_command_handler(cx: &mut TestAppContext) {
-    let (pane, cx, _) = core_terminal_pane(cx, true);
-    open_crowded_repository_popover(&pane, cx);
-    assert!(cx.debug_bounds("repository-status-popover").is_some());
-    assert!(pane.read_with(cx, |pane, _| pane.repository_popover_open()));
-}

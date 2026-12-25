@@ -9,7 +9,6 @@ use super::pane_motion::{PaneFrames, PaneMotion};
 use super::terminal_status::{
     StatusColors, StatusGlyph, TerminalProgress, reported_glyph_is_drawable, reported_title,
 };
-use crate::repository_status::presentation::{HeadGlyph, RepositoryCaption, RepositoryMark};
 use crate::ui::appearance::gpui_color;
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
@@ -19,8 +18,8 @@ use std::rc::Rc;
 use super::terminal_focus::{TerminalFocusBlocker, TerminalFocusCoordinator, TerminalProductFocus};
 use super::{
     ClosePane, FocusNextPane, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp,
-    FocusPreviousPane, PaneOrigin, ShowRepositoryStatus, SplitDown, SplitRight,
-    TERMINAL_KEY_CONTEXT, TerminalPane, TerminalPaneEvent, TogglePaneZoom,
+    FocusPreviousPane, PaneOrigin, SplitDown, SplitRight, TERMINAL_KEY_CONTEXT, TerminalPane,
+    TerminalPaneEvent, TogglePaneZoom,
 };
 
 use crate::domain::{
@@ -84,12 +83,6 @@ const PANE_CONTROL_GAP: f32 = 2.0;
 /// open Close Pane glyph reads as wider.
 const PANE_CLOSE_OPTICAL_TRIM: f32 = 1.0;
 const PANE_CONTROL_LEADING_GAP: f32 = 6.0;
-/// The air between a Pane's identity and its Repository Status.
-const PANE_REPOSITORY_LEADING_GAP: f32 = 10.0;
-/// The air between the parts of the Repository Status segment.
-const PANE_REPOSITORY_PART_GAP: f32 = 4.0;
-/// The narrowest truncated branch worth showing.
-const PANE_REPOSITORY_MINIMUM_BRANCH_WIDTH: f32 = 36.0;
 /// The share of the accent color that fills the part of a Pane a dragged Pane would take.
 const PANE_DROP_TARGET_FILL_OPACITY: u8 = 56;
 /// The status glyph and its trailing air, which every Pane Caption keeps at every width.
@@ -114,11 +107,7 @@ struct CaptionLayout {
     show_user: bool,
     show_label: bool,
     show_splits: bool,
-    repository: RepositoryCaptionLayout,
 }
-
-/// How many caption segments beyond the Pane name a narrowing caption can give up.
-const CAPTION_LADDER: usize = 8;
 
 /// Rendered widths of the caption segments, including separators and leading gaps where present.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -132,17 +121,6 @@ struct CaptionMetrics {
     /// The middle dot and the air after it.
     status_separator: Pixels,
     label: Pixels,
-    /// Repository Status widths, absent when the Pane shows none.
-    repository: Option<RepositoryCaptionMetrics>,
-}
-
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct RepositoryCaptionMetrics {
-    /// The glyph and mark, which a caption with Repository Status always keeps.
-    anchor: Pixels,
-    branch: Pixels,
-    detail: Option<Pixels>,
-    divergence: Option<Pixels>,
 }
 
 impl CaptionMetrics {
@@ -176,53 +154,8 @@ impl CaptionMetrics {
                 px(0.0)
             },
             label: measure_caption_segment(&text.label, window, appearance),
-            repository: text.repository.as_ref().map(|repository| {
-                let part = |text: &str| {
-                    appearance.spacing(PANE_REPOSITORY_PART_GAP)
-                        + measure_caption_segment(&text.to_owned().into(), window, appearance)
-                };
-                RepositoryCaptionMetrics {
-                    anchor: appearance.spacing(PANE_REPOSITORY_LEADING_GAP)
-                        + head_glyph_width(repository.glyph, appearance, |text| {
-                            measure_caption_segment(&text.to_owned().into(), window, appearance)
-                        })
-                        + repository.mark.map_or(px(0.0), |mark| part(mark.glyph())),
-                    branch: part(&repository.branch),
-                    detail: repository.detail.as_ref().map(|detail| part(&detail.text)),
-                    divergence: repository.divergence.as_deref().map(part),
-                }
-            }),
         }
     }
-
-    /// The droppable segments in the order a widening caption admits them. An absent segment is
-    /// neither admitted nor ends the ladder.
-    fn ladder(self) -> [Option<Pixels>; CAPTION_LADDER] {
-        let repository = self.repository;
-        [
-            repository.map(|repository| repository.branch),
-            Some(self.status_separator),
-            repository.and_then(|repository| repository.detail),
-            Some(self.host),
-            Some(self.directory),
-            Some(self.user),
-            Some(self.label),
-            repository.and_then(|repository| repository.divergence),
-        ]
-    }
-}
-
-/// Which parts of the Repository Status segment fit. The glyph and mark are kept whenever the
-/// segment shows.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-struct RepositoryCaptionLayout {
-    /// The glyph and mark fit beside the name, the status, and every control the Pane shows.
-    show: bool,
-    show_branch: bool,
-    /// The widest the branch may be when it does not fit whole, in whole pixels.
-    branch_limit: Option<u32>,
-    show_detail: bool,
-    show_divergence: bool,
 }
 
 impl CaptionLayout {
@@ -263,10 +196,7 @@ impl CaptionLayout {
         let fixed_width =
             (PANE_CAPTION_LEFT_PADDING + PANE_CAPTION_RIGHT_PADDING + PANE_STATUS_ICON_GAP)
                 * spacing_scale
-                + status_icon_size
-                + metrics
-                    .repository
-                    .map_or(0.0, |repository| f32::from(repository.anchor));
+                + status_icon_size;
         let show_splits = width
             >= px(fixed_width
                 + PANE_CONTROL_LEADING_GAP * spacing_scale
@@ -289,60 +219,33 @@ impl CaptionLayout {
                 control_size,
                 spacing_scale,
             );
-        // The name and status come before Repository Status. The check uses the revealed controls,
-        // so hovering a Pane never shows or hides the segment.
-        if metrics.repository.is_some()
-            && width < px(fixed_width + controls_extent) + metrics.name + metrics.status_gap
-        {
-            return Self::from_metrics(
-                has_multiple_panes,
-                width,
-                controls_reveal,
-                CaptionMetrics {
-                    repository: None,
-                    ..metrics
-                },
-                spacing_scale,
-                status_icon_size,
-                control_size,
-            );
-        }
         let available = (width
             - px(fixed_width + controls_extent * controls_reveal.clamp(0.0, 1.0)))
         .max(px(0.0));
         // The name is always kept. Every other segment is admitted in priority order and the
         // first one that does not fit ends the ladder, so segments never reappear out of order.
-        // A branch that does not fit whole is truncated when its narrowest form fits, and ends the
-        // ladder either way.
+        let segments = [
+            metrics.status_separator,
+            metrics.host,
+            metrics.directory,
+            metrics.user,
+            metrics.label,
+        ];
         let mut claimed = metrics.name + metrics.status_gap;
-        let mut shown = [false; CAPTION_LADDER];
-        let mut branch_limit = None;
-        for (index, (admitted, width)) in shown.iter_mut().zip(metrics.ladder()).enumerate() {
-            let Some(width) = width else {
-                continue;
-            };
+        let mut shown = [false; 5];
+        for (admitted, width) in shown.iter_mut().zip(segments) {
             if claimed + width > available {
-                // The branch's leading gap sits outside its width limit.
-                let remaining =
-                    f32::from(available - claimed) - PANE_REPOSITORY_PART_GAP * spacing_scale;
-                if index == 0 && remaining >= PANE_REPOSITORY_MINIMUM_BRANCH_WIDTH * spacing_scale {
-                    *admitted = true;
-                    branch_limit = Some(remaining.floor() as u32);
-                }
                 break;
             }
             claimed += width;
             *admitted = true;
         }
         let [
-            show_repository_branch,
             show_status_separator,
-            show_repository_detail,
             show_host,
             show_directory,
             show_user,
             show_label,
-            show_repository_divergence,
         ] = shown;
         Self {
             show_status_separator,
@@ -351,13 +254,6 @@ impl CaptionLayout {
             show_user,
             show_label,
             show_splits,
-            repository: RepositoryCaptionLayout {
-                show: metrics.repository.is_some(),
-                show_branch: show_repository_branch,
-                branch_limit,
-                show_detail: show_repository_detail,
-                show_divergence: show_repository_divergence,
-            },
         }
     }
 }
@@ -2277,7 +2173,6 @@ impl TabView {
                 caption: PaneCaption {
                     pane_id,
                     background: terminal.read(cx).surface_background(),
-                    terminal,
                     text: self.caption_text(pane_id),
                     focused,
                     zoomed,
@@ -3067,25 +2962,6 @@ impl TabView {
         self.binding.core_pane(pane_id)
     }
 
-    /// Presents the Repository Status the server read for each Pane's directory.
-    pub(crate) fn present_repositories(
-        &mut self,
-        view: &dyn Fn(spaceterm_core::hierarchy::Id) -> crate::repository_status::RepositoryView,
-        cx: &mut Context<Self>,
-    ) {
-        let panes: Vec<_> = self
-            .tab
-            .panes_with_ids()
-            .filter_map(|(pane_id, terminal)| Some((self.core_pane(pane_id)?, terminal.clone())))
-            .collect();
-        for (core, terminal) in panes {
-            let presented = view(core);
-            terminal.update(cx, |terminal, cx| {
-                terminal.present_core_repository(presented, cx);
-            });
-        }
-    }
-
     /// Presents the Terminal Metadata the server published for each Pane, including Panes
     /// this client never painted. `published` names the Session run and its latest metadata, or
     /// `None` while the Pane runs no Session.
@@ -3726,10 +3602,6 @@ impl TabView {
                     pane.directory_note(),
                     cx,
                 );
-                let missing_worktree = target.as_ref().is_some_and(|target| {
-                    self.binding
-                        .missing_worktree_for_directory(&target.original)
-                });
                 core_pane::render_directory_screen(
                     selector("directory-unavailable"),
                     target.and_then(|target| {
@@ -3740,7 +3612,6 @@ impl TabView {
                     }),
                     actions.buttons(),
                     status,
-                    missing_worktree,
                     pane.announcements(),
                     cx,
                 )
@@ -4386,7 +4257,6 @@ struct PaneCaptionText {
     glyph: Option<gpui::SharedString>,
     running: bool,
     progress: TerminalProgress,
-    repository: Option<RepositoryCaption>,
     /// The Pane's shell is starting and has not named itself yet. The caption and its Tab say
     /// where the shell starts and a predicted shell until its first confirmed name.
     pending: bool,
@@ -4418,7 +4288,6 @@ impl PaneCaptionText {
                 glyph: facts.glyph,
                 running: facts.running,
                 progress: facts.progress,
-                repository: facts.repository,
                 pending: false,
                 shell: facts.shell,
             };
@@ -4433,7 +4302,6 @@ impl PaneCaptionText {
             glyph: facts.glyph,
             running: facts.running,
             progress: facts.progress,
-            repository: facts.repository,
             pending: false,
             shell: facts.shell,
         }
@@ -4458,7 +4326,6 @@ fn split_directory_leaf(directory: &str) -> (gpui::SharedString, gpui::SharedStr
 #[derive(Clone, PartialEq)]
 struct PaneCaption {
     pane_id: PaneId,
-    terminal: Entity<TerminalPane>,
     /// The Pane's surface color, which the caption shares.
     background: crate::appearance::Color,
     text: PaneCaptionText,
@@ -4541,13 +4408,7 @@ fn render_pane_caption(
             #[cfg(feature = "developer-tools")]
             {
                 if let Some(facts) = super::developer_workbench::caption_fixture(cx) {
-                    let repository = caption.text.repository.take();
                     caption.text = PaneCaptionText::from_facts(facts);
-                    caption.text.repository = repository;
-                }
-                if let Some(view) = super::developer_workbench::repository_view_fixture(cx) {
-                    caption.text.repository =
-                        RepositoryCaption::from_view(&view, std::time::Instant::now());
                 }
             }
             caption.text.glyph = drawable_reported_glyph(caption.text.glyph.as_ref(), |glyph| {
@@ -4650,7 +4511,6 @@ fn render_pane_caption_content(
 ) -> AnyElement {
     let PaneCaption {
         pane_id,
-        terminal,
         background: _,
         text,
         focused,
@@ -4864,7 +4724,6 @@ fn render_pane_caption_content(
     } else {
         format!("Pane Caption, {}", text.name)
     };
-    let repository = text.repository.clone();
     let caption_content =
         render_caption_identity(pane_id, text, attention, layout, edge, appearance, &paint);
     let focus_pane = move |window: &mut Window, cx: &mut App| {
@@ -4911,22 +4770,6 @@ fn render_pane_caption_content(
             )
         })
         .child(caption_content)
-        .when_some(
-            repository.filter(|_| layout.repository.show),
-            |row, repository| {
-                row.child(whole(
-                    edge,
-                    render_repository_segment(
-                        pane_id,
-                        &repository,
-                        (terminal.downgrade(), view.clone()),
-                        layout.repository,
-                        appearance,
-                        &paint,
-                    ),
-                ))
-            },
-        )
         .child(whole(
             edge,
             controls_slot.child(controls_clip.child(controls)),
@@ -4999,135 +4842,6 @@ impl gpui::Element for WholePart {
             self.part.paint(window, cx);
         }
     }
-}
-
-/// The mark before a branch name or detached commit id, in the inherited text color.
-pub(super) fn render_head_glyph(
-    glyph: HeadGlyph,
-    appearance: &super::appearance::ChromeAppearance,
-) -> AnyElement {
-    let mark = div().flex_shrink_0().flex().items_center();
-    match glyph.text() {
-        Some(text) => mark.child(text),
-        None => mark.child(Icon::inherited(
-            IconName::GitBranch,
-            appearance.icons.metrics(IconRole::Caption).glyph_size,
-        )),
-    }
-    .into_any_element()
-}
-
-/// The width [`render_head_glyph`] takes, measuring a text mark with `measure`.
-pub(super) fn head_glyph_width(
-    glyph: HeadGlyph,
-    appearance: &super::appearance::ChromeAppearance,
-    measure: impl FnOnce(&str) -> Pixels,
-) -> Pixels {
-    glyph.text().map_or_else(
-        || appearance.icons.metrics(IconRole::Caption).glyph_size,
-        measure,
-    )
-}
-
-/// The Pane's Repository Status: glyph, branch, one mark, the detail, and the divergence.
-/// Color is never the only signal; the glyph, words, and the spoken label carry every state.
-fn render_repository_segment(
-    pane_id: PaneId,
-    repository: &RepositoryCaption,
-    (terminal, view): (gpui::WeakEntity<TerminalPane>, gpui::WeakEntity<TabView>),
-    layout: RepositoryCaptionLayout,
-    appearance: &super::appearance::ChromeAppearance,
-    paint: &crate::appearance::CaptionPaint,
-) -> AnyElement {
-    let text_color = if repository.dimmed {
-        paint.secondary
-    } else {
-        paint.foreground
-    };
-    let part = || {
-        div()
-            .flex_shrink_0()
-            .ml(appearance.spacing(PANE_REPOSITORY_PART_GAP))
-    };
-    // The segment opens the popover on click, so a press neither focuses the Pane nor starts a
-    // Pane drag; the click focuses the Pane first.
-    let show = move |window: &mut Window, cx: &mut App| {
-        let _ = view.update(cx, |view, cx| view.focus_pane(pane_id, cx));
-        let _ = terminal.update(cx, |terminal, cx| {
-            terminal.show_repository_status(&ShowRepositoryStatus, window, cx);
-        });
-    };
-    let accessible_show = show.clone();
-    let mut segment = div()
-        .id(("pane-repository", pane_id.get()))
-        .debug_selector(move || format!("pane-repository-{}", pane_id.get()))
-        .role(gpui::accesskit::Role::Button)
-        .aria_label(gpui::SharedString::from(
-            repository.accessible_label.clone(),
-        ))
-        .cursor_pointer()
-        .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_click(move |_, window, cx| show(window, cx))
-        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
-            accessible_show(window, cx);
-        })
-        .flex()
-        .items_center()
-        .min_w_0()
-        .flex_shrink_0()
-        .ml(appearance.spacing(PANE_REPOSITORY_LEADING_GAP))
-        .text_color(gpui_color(text_color))
-        .child(render_head_glyph(repository.glyph, appearance));
-    if layout.show_branch {
-        segment = segment.child(
-            part()
-                .debug_selector(move || format!("pane-repository-branch-{}", pane_id.get()))
-                .min_w_0()
-                .truncate()
-                .when_some(layout.branch_limit, |branch, limit| {
-                    branch.max_w(px(limit as f32))
-                })
-                .child(repository.branch.clone()),
-        );
-    }
-    if let Some(mark) = repository.mark {
-        let color = match mark {
-            RepositoryMark::Operation => paint.repository_operation,
-            RepositoryMark::Changes => paint.repository_changes,
-        };
-        segment = segment.child(
-            part()
-                .debug_selector(move || format!("pane-repository-mark-{}", pane_id.get()))
-                .text_color(gpui_color(if repository.dimmed {
-                    text_color
-                } else {
-                    color
-                }))
-                .child(mark.glyph()),
-        );
-    }
-    if layout.show_detail
-        && let Some(detail) = &repository.detail
-    {
-        segment = segment.child(
-            part()
-                .debug_selector(move || format!("pane-repository-detail-{}", pane_id.get()))
-                .when(detail.dimmed, |detail| {
-                    detail.text_color(gpui_color(paint.secondary))
-                })
-                .child(detail.text.clone()),
-        );
-    }
-    if layout.show_divergence
-        && let Some(divergence) = &repository.divergence
-    {
-        segment = segment.child(
-            part()
-                .debug_selector(move || format!("pane-repository-divergence-{}", pane_id.get()))
-                .child(divergence.clone()),
-        );
-    }
-    segment.into_any_element()
 }
 
 /// The Pane's identity as its caption shows it: origin, directory, name, status, and label.
@@ -7228,7 +6942,6 @@ mod tests {
             glyph: None,
             running: false,
             progress: TerminalProgress::None,
-            repository: None,
         })
     }
 
@@ -8077,7 +7790,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_narrowing_caption_with_a_branch_should_keep_its_name_whole_and_apart_from_its_status(
+    fn a_narrowing_caption_should_keep_a_fitting_name_whole_and_apart_from_its_status(
         cx: &mut TestAppContext,
     ) {
         let (root, view, records, cx) = caption_view(cx);
@@ -8095,26 +7808,11 @@ mod tests {
         metadata.directory.path = Arc::from("/Users/tester");
         publish_screen(&view, &records, 1, screen, cx);
         cx.run_until_parked();
-        view.update(cx, |view, cx| {
-            view.pane_captions
-                .entry(PaneId::new(1))
-                .or_default()
-                .repository = Some(RepositoryCaption {
-                glyph: HeadGlyph::Branch,
-                branch: "feat/workbench-fixture".into(),
-                mark: Some(RepositoryMark::Changes),
-                detail: None,
-                divergence: None,
-                dimmed: false,
-                accessible_label: "Repository Status, feat/workbench-fixture".into(),
-            });
-            cx.notify();
-        });
         crate::ui::settle_hover(cx);
         let name_width = cx.debug_bounds("pane-caption-name-1").unwrap().size.width;
 
-        let mut truncated = 0;
-        for width in (130..420).step_by(2) {
+        let mut without_separator = 0;
+        for width in (90..420).step_by(2) {
             root.update(cx, |root, cx| {
                 root.width = px(width as f32);
                 cx.notify();
@@ -8122,24 +7820,20 @@ mod tests {
             cx.run_until_parked();
             let name = cx.debug_bounds("pane-caption-name-1").unwrap();
             let status = cx.debug_bounds("pane-caption-status-1").unwrap();
-            let Some(branch) = cx.debug_bounds("pane-repository-branch-1") else {
+            if name.size.width < name_width - px(0.5) {
                 continue;
-            };
-            assert!(
-                name.size.width >= name_width - px(0.5),
-                "at {width}: the branch {branch:?} squeezed the name {name:?}"
-            );
+            }
             assert!(
                 status.left() - name.right() >= px(PANE_STATUS_LEADING_GAP - 0.5),
                 "at {width}: {name:?} {status:?}"
             );
             if cx.debug_bounds("pane-caption-status-separator-1").is_none() {
-                truncated += 1;
+                without_separator += 1;
             }
         }
         assert!(
-            truncated > 0,
-            "some widths show the branch without the middle dot"
+            without_separator > 0,
+            "some widths show the name and status without the middle dot"
         );
     }
 
@@ -8493,7 +8187,6 @@ mod tests {
             status_gap: px(PANE_STATUS_LEADING_GAP),
             status_separator: px(PANE_CAPTION_SEPARATOR_WIDTH - PANE_STATUS_LEADING_GAP),
             label: px(30.0),
-            repository: None,
         };
         let resolve = |width: f32| {
             CaptionLayout::from_metrics(
@@ -8518,7 +8211,6 @@ mod tests {
             show_user: user,
             show_label: label,
             show_splits: true,
-            repository: RepositoryCaptionLayout::default(),
         };
 
         assert_eq!(
@@ -8551,334 +8243,10 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_long_repository_branch_should_keep_its_segment_inside_the_caption_before_controls(
-        cx: &mut TestAppContext,
-    ) {
-        assert_long_repository_branch_bounds(cx, Some(RepositoryMark::Changes));
-    }
-
-    pub(super) fn assert_long_repository_branch_bounds(
-        cx: &mut TestAppContext,
-        mark: Option<RepositoryMark>,
-    ) {
-        let (root, view, records, cx) = caption_view(cx);
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.split_focused(SplitAxis::Horizontal, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        assert_eq!(view.read_with(cx, |view, _| view.pane_count()), 2);
-        let mut screen =
-            ScreenSnapshot::from_test_parts_at(Arc::from([]), Default::default(), "zsh", 1);
-        let metadata = Arc::make_mut(&mut Arc::make_mut(&mut screen).metadata);
-        metadata.context = crate::terminal::metadata::TerminalMetadataContext::local(
-            "/home/tester",
-            crate::terminal::metadata::LocalMachine::new(
-                Some("tester"),
-                Some("workstation"),
-                Some("/home/tester"),
-            ),
-        );
-        metadata.directory.path = Arc::from("/home/tester/api");
-        records
-            .event_sender(1)
-            .unwrap()
-            .try_send(TerminalSessionEvent::Screen(screen))
-            .unwrap();
-        cx.run_until_parked();
-        view.update(cx, |view, cx| {
-            view.pane_captions
-                .entry(PaneId::new(1))
-                .or_default()
-                .repository = Some(RepositoryCaption {
-                glyph: HeadGlyph::Branch,
-                branch: "fix/linux-terminal-accessibility-child-elements".into(),
-                mark,
-                detail: mark.map(|_| crate::repository_status::presentation::CaptionDetail {
-                    text: "3 changed".into(),
-                    dimmed: false,
-                }),
-                divergence: Some("\u{2191}2 \u{2193}1".into()),
-                dimmed: false,
-                accessible_label: "Repository Status, long branch, 3 changed".into(),
-            });
-            cx.notify();
-        });
-        cx.run_until_parked();
-        view.update(cx, |view, cx| view.focus_pane(PaneId::new(1), cx));
-        crate::ui::settle_hover(cx);
-        let mut branches = 0;
-        let mut segments = 0;
-        let mut overlaps = Vec::new();
-        for width in [
-            2000.0, 1280.0, 840.0, 654.0, 520.0, 400.0, 320.0, 260.0, 200.0,
-        ] {
-            root.update(cx, |root, cx| {
-                root.width = px(width);
-                cx.notify();
-            });
-            cx.run_until_parked();
-            let other_pane = cx.debug_bounds("pane-surface-2").unwrap();
-            cx.simulate_mouse_move(other_pane.center(), None, gpui::Modifiers::none());
-            view.update(cx, |view, cx| view.focus_pane(PaneId::new(2), cx));
-            crate::ui::settle_hover(cx);
-            if let Some(segment) = cx.debug_bounds("pane-repository-1") {
-                let caption = cx.debug_bounds("pane-caption-1-unfocused").unwrap();
-                if segment.right() > caption.right() {
-                    overlaps.push(format!(
-                        "at {width}: unfocused segment {segment:?} exceeds caption {caption:?}"
-                    ));
-                }
-            }
-            view.update(cx, |view, cx| view.focus_pane(PaneId::new(1), cx));
-            cx.run_until_parked();
-            for _ in 0..12 {
-                cx.executor()
-                    .advance_clock(std::time::Duration::from_millis(16));
-                cx.update(|window, cx| window.simulate_next_frame(cx));
-                cx.run_until_parked();
-                if let Some(segment) = cx.debug_bounds("pane-repository-1") {
-                    let clip = cx.debug_bounds("pane-controls-clip-1").unwrap();
-                    if clip.size.width > px(0.0) {
-                        assert!(
-                            segment.right() <= clip.left(),
-                            "at {width}: {segment:?} overlaps revealing controls {clip:?}"
-                        );
-                    }
-                }
-            }
-            crate::ui::settle_hover(cx);
-            let caption = cx.debug_bounds("pane-caption-1-focused").unwrap();
-            let Some(segment) = cx.debug_bounds("pane-repository-1") else {
-                continue;
-            };
-            segments += 1;
-            assert!(
-                segment.left() >= caption.left() && segment.right() <= caption.right(),
-                "at {width}: segment {segment:?} exceeds caption {caption:?}"
-            );
-            let control = cx
-                .debug_bounds("pane-split-right-1")
-                .or_else(|| cx.debug_bounds("pane-toggle-zoom-1"))
-                .unwrap();
-            assert!(
-                segment.right() <= control.left(),
-                "at {width}: segment {segment:?} overlaps first control {control:?}"
-            );
-            if let Some(branch) = cx.debug_bounds("pane-repository-branch-1") {
-                branches += 1;
-                assert!(
-                    branch.right() <= segment.right(),
-                    "at {width}: {branch:?} {segment:?}"
-                );
-            }
-        }
-        assert!(
-            segments >= 5,
-            "several narrow and wide Panes show Repository Status"
-        );
-        assert!(branches >= 3, "several widths exercise branch truncation");
-        assert!(overlaps.is_empty(), "{}", overlaps.join("\n"));
-    }
-
-    #[gpui::test]
-    fn repository_status_should_take_the_place_of_an_unfocused_panes_hidden_controls(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_ui::a11y_testing::A11yTree;
-
-        let (_, view, _, cx) = caption_view(cx);
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.split_focused(SplitAxis::Horizontal, window, cx);
-                view.pane_captions
-                    .entry(PaneId::new(1))
-                    .or_default()
-                    .repository = Some(RepositoryCaption {
-                    glyph: HeadGlyph::Branch,
-                    branch: "main".into(),
-                    mark: None,
-                    detail: None,
-                    divergence: None,
-                    dimmed: false,
-                    accessible_label: "Repository Status, main".into(),
-                });
-                cx.notify();
-            });
-        });
-        crate::ui::settle_hover(cx);
-        // The pointer rests over the Focused Pane, so the other Pane is not hovered.
-        let focused_pane = cx.debug_bounds("pane-surface-2").unwrap();
-        cx.simulate_mouse_move(focused_pane.center(), None, gpui::Modifiers::none());
-        crate::ui::settle_hover(cx);
-        assert_eq!(
-            view.read_with(cx, |view, _| view.focused_pane_id()),
-            PaneId::new(2)
-        );
-        let segment_right =
-            |cx: &mut VisualTestContext| cx.debug_bounds("pane-repository-1").unwrap().right();
-        // Hidden controls publish no frame that assistive technology could find under the
-        // Repository Status, so only the Focused Pane's controls are exposed.
-        let exposed_closes = |cx: &mut VisualTestContext| {
-            let tree = A11yTree::read(cx);
-            tree.with_role("Button")
-                .into_iter()
-                .filter(|node| node["aria"]["label"] == "Close Pane" && tree.exposed(node))
-                .count()
-        };
-        let trailing = cx.debug_bounds("pane-controls-clip-1").unwrap().right();
-        assert!(
-            (segment_right(cx) - trailing).abs() < px(0.5),
-            "an unfocused Pane's hidden controls leave their place to the Repository Status",
-        );
-        assert_eq!(exposed_closes(cx), 1);
-
-        view.update(cx, |view, cx| view.focus_pane(PaneId::new(1), cx));
-        crate::ui::settle_hover(cx);
-        let controls = cx.debug_bounds("pane-controls-1-full").unwrap();
-        assert!(
-            segment_right(cx) <= controls.left(),
-            "the Focused Pane's controls push the Repository Status before them",
-        );
-
-        view.update(cx, |view, cx| view.focus_pane(PaneId::new(2), cx));
-        crate::ui::settle_hover(cx);
-        assert!((segment_right(cx) - trailing).abs() < px(0.5));
-    }
-
-    #[gpui::test]
-    fn controls_growing_in_should_keep_their_gap_from_the_repository_status(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_ui::a11y_testing::A11yTree;
-
-        let (_, view, _, cx) = caption_view(cx);
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.split_focused(SplitAxis::Horizontal, window, cx);
-                view.pane_captions
-                    .entry(PaneId::new(1))
-                    .or_default()
-                    .repository = Some(RepositoryCaption {
-                    glyph: HeadGlyph::Branch,
-                    branch: "main".into(),
-                    mark: None,
-                    detail: None,
-                    divergence: Some("\u{2191}1".into()),
-                    dimmed: false,
-                    accessible_label: "Repository Status, main".into(),
-                });
-                cx.notify();
-            });
-        });
-        crate::ui::settle_hover(cx);
-        let focused_pane = cx.debug_bounds("pane-surface-2").unwrap();
-        cx.simulate_mouse_move(focused_pane.center(), None, gpui::Modifiers::none());
-        crate::ui::settle_hover(cx);
-
-        view.update(cx, |view, cx| view.focus_pane(PaneId::new(1), cx));
-        cx.run_until_parked();
-        let mut partly_revealed = false;
-        for _ in 0..12 {
-            cx.executor()
-                .advance_clock(std::time::Duration::from_millis(16));
-            cx.update(|window, cx| window.simulate_next_frame(cx));
-            cx.run_until_parked();
-            let segment = cx.debug_bounds("pane-repository-1").unwrap();
-            let clip = cx.debug_bounds("pane-controls-clip-1").unwrap();
-            let controls = cx.debug_bounds("pane-controls-1-full").unwrap();
-            if clip.size.width > px(0.0) && clip.size.width < controls.size.width {
-                partly_revealed = true;
-                // The revealing controls slide in with their clip's leading edge.
-                assert!(
-                    (controls.left() - clip.left()).abs() < px(0.5),
-                    "{controls:?} {clip:?}"
-                );
-                // Only the hovered Pane's settled controls are exposed; the revealing ones overhang
-                // their clip.
-                let tree = A11yTree::read(cx);
-                let exposed = tree
-                    .with_role("Button")
-                    .into_iter()
-                    .filter(|node| node["aria"]["label"] == "Close Pane" && tree.exposed(node))
-                    .count();
-                assert_eq!(exposed, 1);
-            }
-            if clip.size.width > px(0.0) {
-                assert!(
-                    clip.left() - segment.right() >= px(PANE_CONTROL_LEADING_GAP - 0.5),
-                    "{segment:?} {clip:?}"
-                );
-            }
-        }
-        assert!(partly_revealed, "the controls ease in over several frames");
-    }
-
-    #[gpui::test]
-    fn a_split_should_move_the_repository_status_with_its_layout_instead_of_after_it(
-        cx: &mut TestAppContext,
-    ) {
-        let (_, view, _, cx) = caption_view(cx);
-        view.update(cx, |view, cx| {
-            view.pane_captions
-                .entry(PaneId::new(1))
-                .or_default()
-                .repository = Some(RepositoryCaption {
-                glyph: HeadGlyph::Branch,
-                branch: "main".into(),
-                mark: None,
-                detail: None,
-                divergence: None,
-                dimmed: false,
-                accessible_label: "Repository Status, main".into(),
-            });
-            cx.notify();
-        });
-        cx.simulate_event(gpui::MouseExitEvent {
-            position: gpui::point(px(0.0), px(0.0)),
-            pressed_button: None,
-            modifiers: gpui::Modifiers::none(),
-        });
-        crate::ui::settle_hover(cx);
-
-        cx.update(|window, cx| {
-            view.update(cx, |view, cx| {
-                view.split_focused(SplitAxis::Horizontal, window, cx);
-            });
-        });
-        // No time passes, so only a change made with the layout shows.
-        cx.run_until_parked();
-
-        assert_eq!(
-            view.read_with(cx, |view, _| view.focused_pane_id()),
-            PaneId::new(2)
-        );
-        let segment = cx.debug_bounds("pane-repository-1").unwrap();
-        let trailing = cx.debug_bounds("pane-controls-clip-1").unwrap().right();
-        assert!((segment.right() - trailing).abs() < px(0.5));
-    }
-
-    #[gpui::test]
     fn a_caption_button_split_should_place_the_controls_it_moves_from_under_the_pointer_at_once(
         cx: &mut TestAppContext,
     ) {
         let (_, view, _, cx) = caption_view(cx);
-        view.update(cx, |view, cx| {
-            view.pane_captions
-                .entry(PaneId::new(1))
-                .or_default()
-                .repository = Some(RepositoryCaption {
-                glyph: HeadGlyph::Branch,
-                branch: "main".into(),
-                mark: None,
-                detail: None,
-                divergence: None,
-                dimmed: false,
-                accessible_label: "Repository Status, main".into(),
-            });
-            cx.notify();
-        });
         crate::ui::settle_hover(cx);
         // The pointer rests on the Pane's trailing caption control, as after clicking Split.
         let controls = cx.debug_bounds("pane-controls-1-full").unwrap();
@@ -8895,148 +8263,11 @@ mod tests {
         cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
-        let placed = (
-            cx.debug_bounds("pane-repository-1").unwrap(),
-            cx.debug_bounds("pane-controls-1-full").unwrap(),
-        );
+        let placed = cx.debug_bounds("pane-controls-1-full").unwrap();
 
         crate::ui::settle_hover(cx);
-        let settled = (
-            cx.debug_bounds("pane-repository-1").unwrap(),
-            cx.debug_bounds("pane-controls-1-full").unwrap(),
-        );
+        let settled = cx.debug_bounds("pane-controls-1-full").unwrap();
         assert_eq!(placed, settled);
-    }
-
-    #[test]
-    fn narrowing_a_caption_should_keep_the_repository_branch_and_drop_its_counts_first() {
-        let repository = RepositoryCaptionMetrics {
-            anchor: px(20.0),
-            branch: px(50.0),
-            detail: Some(px(70.0)),
-            divergence: Some(px(30.0)),
-        };
-        let metrics = CaptionMetrics {
-            user: px(40.0),
-            host: px(60.0),
-            directory: px(120.0),
-            name: px(40.0),
-            status_gap: px(PANE_STATUS_LEADING_GAP),
-            status_separator: px(PANE_CAPTION_SEPARATOR_WIDTH - PANE_STATUS_LEADING_GAP),
-            label: px(30.0),
-            repository: Some(repository),
-        };
-        let controls = PANE_CAPTION_LEFT_PADDING
-            + PANE_CAPTION_RIGHT_PADDING
-            + PANE_STATUS_WIDTH
-            + PANE_CONTROL_LEADING_GAP
-            + controls_width(2, false, PANE_CONTROL_SIZE, 1.0)
-            + 20.0;
-        let resolve = |metrics, width: f32| {
-            CaptionLayout::from_metrics(
-                false,
-                px(width),
-                1.0,
-                metrics,
-                1.0,
-                13.0,
-                PANE_CONTROL_SIZE,
-            )
-        };
-        let shown = |layout: CaptionLayout| {
-            (
-                layout.repository.show_branch,
-                layout.show_status_separator,
-                layout.repository.show_detail,
-                layout.show_host,
-                layout.show_label,
-                layout.repository.show_divergence,
-            )
-        };
-
-        let full = resolve(metrics, controls + 457.25);
-        assert_eq!(shown(full), (true, true, true, true, true, true));
-        assert_eq!(full.repository.branch_limit, None);
-        assert_eq!(
-            shown(resolve(metrics, controls + 457.0)),
-            (true, true, true, true, true, false)
-        );
-        assert_eq!(
-            shown(resolve(metrics, controls + 177.25)),
-            (true, true, true, false, false, false)
-        );
-        assert_eq!(
-            shown(resolve(metrics, controls + 177.0)),
-            (true, true, false, false, false, false)
-        );
-        assert_eq!(
-            shown(resolve(metrics, controls + 90.0)),
-            (true, false, false, false, false, false)
-        );
-
-        let truncated = resolve(metrics, controls + 89.0);
-        assert!(truncated.repository.show_branch);
-        assert_eq!(truncated.repository.branch_limit, Some(40));
-        assert!(!truncated.show_status_separator);
-        assert!(!resolve(metrics, controls + 75.0).repository.show_branch);
-
-        let without_counts = CaptionMetrics {
-            repository: Some(RepositoryCaptionMetrics {
-                detail: None,
-                divergence: None,
-                ..repository
-            }),
-            ..metrics
-        };
-        assert_eq!(
-            shown(resolve(without_counts, controls + 167.25)),
-            (true, true, false, true, false, false)
-        );
-    }
-
-    #[test]
-    fn a_pane_too_narrow_for_its_name_beside_the_repository_glyph_should_hide_repository_status() {
-        let metrics = CaptionMetrics {
-            name: px(40.0),
-            status_gap: px(PANE_STATUS_LEADING_GAP),
-            status_separator: px(PANE_CAPTION_SEPARATOR_WIDTH - PANE_STATUS_LEADING_GAP),
-            repository: Some(RepositoryCaptionMetrics {
-                anchor: px(20.0),
-                branch: px(50.0),
-                detail: None,
-                divergence: None,
-            }),
-            ..CaptionMetrics::default()
-        };
-        let needed = PANE_CAPTION_LEFT_PADDING
-            + PANE_CAPTION_RIGHT_PADDING
-            + PANE_STATUS_WIDTH
-            + 20.0
-            + PANE_CONTROL_LEADING_GAP
-            + controls_width(4, true, PANE_CONTROL_SIZE, 1.0)
-            + 40.0
-            + PANE_STATUS_LEADING_GAP;
-        let resolve = |width: f32, reveal| {
-            CaptionLayout::from_metrics(
-                true,
-                px(width),
-                reveal,
-                metrics,
-                1.0,
-                13.0,
-                PANE_CONTROL_SIZE,
-            )
-        };
-
-        let roomy = resolve(needed + 0.5, 1.0);
-        assert!(roomy.repository.show && roomy.show_splits);
-        assert!(!roomy.repository.show_branch);
-        for reveal in [0.0, 1.0] {
-            assert!(
-                !resolve(needed - 0.5, reveal).repository.show,
-                "at reveal {reveal}"
-            );
-        }
     }
 
     #[test]
@@ -9049,21 +8280,14 @@ mod tests {
             status_gap: px(PANE_STATUS_LEADING_GAP),
             status_separator: px(PANE_CAPTION_SEPARATOR_WIDTH - PANE_STATUS_LEADING_GAP),
             label: px(30.0),
-            repository: Some(RepositoryCaptionMetrics {
-                anchor: px(20.0),
-                branch: px(50.0),
-                detail: Some(px(70.0)),
-                divergence: Some(px(30.0)),
-            }),
         };
         let controls = PANE_CONTROL_LEADING_GAP + controls_width(2, false, PANE_CONTROL_SIZE, 1.0);
         let width = PANE_CAPTION_LEFT_PADDING
             + PANE_CAPTION_RIGHT_PADDING
             + PANE_STATUS_WIDTH
-            + 20.0
             + controls
             + 89.0;
-        let resolve = |metrics, reveal| {
+        let resolve = |reveal| {
             CaptionLayout::from_metrics(
                 false,
                 px(width),
@@ -9075,18 +8299,10 @@ mod tests {
             )
         };
 
-        assert_eq!(resolve(metrics, 1.0).repository.branch_limit, Some(40));
-        let hidden = resolve(metrics, 0.0);
-        assert!(hidden.repository.show_branch);
-        assert_eq!(hidden.repository.branch_limit, None);
+        assert!(!resolve(1.0).show_host);
+        let hidden = resolve(0.0);
+        assert!(hidden.show_host);
         assert!(hidden.show_splits, "hidden controls keep their set");
-
-        let without_repository = CaptionMetrics {
-            repository: None,
-            ..metrics
-        };
-        assert!(!resolve(without_repository, 1.0).show_host);
-        assert!(resolve(without_repository, 0.0).show_host);
     }
 
     #[gpui::test]

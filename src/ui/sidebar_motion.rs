@@ -13,16 +13,9 @@ use super::drag_and_drop::{Ease, PRESENCE_DURATION, now, presence_motion};
 /// during motion eases from where the sidebar was drawn.
 #[derive(Debug)]
 pub(crate) struct SidebarMotion {
-    reveal: Reveal,
     /// Whether the next change of visibility comes from an operation that announced it.
     expected: bool,
-}
-
-/// How far a part of the sidebar is revealed, easing toward whether it is shown. A change during
-/// motion eases from where the part was drawn, and reduced motion ends the motion.
-#[derive(Debug)]
-pub(crate) struct Reveal {
-    /// Whether the last frame showed the part.
+    /// Whether the last frame showed the sidebar.
     shown: bool,
     /// The reveal the last frame drew.
     drawn: f32,
@@ -30,7 +23,7 @@ pub(crate) struct Reveal {
     motion: Option<(f32, Ease)>,
 }
 
-/// How one frame presents the sidebar, or a part of it that shows and hides.
+/// How one frame presents the sidebar.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct SidebarFrame {
     /// How much of it shows, from 0 when hidden to 1 when shown.
@@ -53,8 +46,10 @@ impl SidebarFrame {
 impl SidebarMotion {
     pub(crate) fn new(shown: bool) -> Self {
         Self {
-            reveal: Reveal::new(shown),
             expected: false,
+            shown,
+            drawn: if shown { 1.0 } else { 0.0 },
+            motion: None,
         }
     }
 
@@ -74,29 +69,7 @@ impl SidebarMotion {
         now: Instant,
         motion: spaceterm_ui::ControlMotion,
     ) -> SidebarFrame {
-        let expected = std::mem::take(&mut self.expected);
-        self.reveal.present_at(shown, expected, now, motion)
-    }
-}
-
-impl Reveal {
-    pub(crate) fn new(shown: bool) -> Self {
-        Self {
-            shown,
-            drawn: if shown { 1.0 } else { 0.0 },
-            motion: None,
-        }
-    }
-
-    /// The frame that presents the part `shown` or hidden. A change moves the part only when it
-    /// `animates`; otherwise the frame presents it at rest.
-    pub(crate) fn present_at(
-        &mut self,
-        shown: bool,
-        animates: bool,
-        now: Instant,
-        motion: spaceterm_ui::ControlMotion,
-    ) -> SidebarFrame {
+        let animates = std::mem::take(&mut self.expected);
         if shown != self.shown {
             self.shown = shown;
             self.motion = animates.then(|| (self.drawn, Ease::new(PRESENCE_DURATION, now, motion)));
