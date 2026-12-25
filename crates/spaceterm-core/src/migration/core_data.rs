@@ -50,7 +50,9 @@ const RULES: &[FileRule] = &[
 
 /// The Core data root's generations, steps and records.
 pub const REGISTRY: Registry = Registry {
-    admission: crate::migration::Admission::GenerationOne,
+    admission: crate::migration::Admission::GenerationOne {
+        current_unmarked: |path| path == "identity.json",
+    },
     generations: generations::CORE_DATA,
     steps: &[&[Step::File {
         name: crate::organization::FILE,

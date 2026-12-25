@@ -150,7 +150,9 @@ const RULES: &[FileRule] = &[
 
 /// The CLI state root's generations, steps and records.
 pub const REGISTRY: Registry = Registry {
-    admission: spaceterm_core::migration::Admission::GenerationOne,
+    admission: spaceterm_core::migration::Admission::GenerationOne {
+        current_unmarked: |_| false,
+    },
     generations: migration::generations::CLI_STATE,
     steps: &[migration::client_files::REMOVE_GIT_AND_GROUPS],
     files: &[RULES, migration::client_files::RULES],
@@ -887,7 +889,9 @@ mod tests {
     /// Release 1.1.0 carries the CLI's state from generation 4, this build's, to 5. Release
     /// 1.2.0 retires generation 4, so its floor is 1.1.0.
     const STEPPING_STONE: Registry = Registry {
-        admission: spaceterm_core::migration::Admission::GenerationOne,
+        admission: spaceterm_core::migration::Admission::GenerationOne {
+            current_unmarked: |_| false,
+        },
         generations: migration::Generations {
             oldest: 4,
             current: 5,
@@ -896,7 +900,9 @@ mod tests {
         files: REGISTRY.files,
     };
     const AFTER_STONE: Registry = Registry {
-        admission: spaceterm_core::migration::Admission::GenerationOne,
+        admission: spaceterm_core::migration::Admission::GenerationOne {
+            current_unmarked: |_| false,
+        },
         generations: migration::Generations {
             oldest: 5,
             current: 6,

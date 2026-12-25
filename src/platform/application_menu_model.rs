@@ -365,7 +365,7 @@ mod tests {
     }
 
     fn shortcuts(
-        expected: [(&'static str, Option<&str>); 11],
+        expected: [(&'static str, Option<&str>); 9],
     ) -> Vec<(&'static str, Option<Shortcut>)> {
         expected
             .into_iter()

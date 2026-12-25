@@ -182,8 +182,9 @@ pub struct ArtifactRule {
 /// How a root admits retained files before its ordinary readers run.
 #[derive(Clone, Copy)]
 pub enum Admission {
-    /// Core and CLI roots that predate their markers start at generation 1.
-    GenerationOne,
+    /// Core and CLI roots that predate their markers start at generation 1, unless they hold
+    /// only files that installation writes before the first start marks the root.
+    GenerationOne { current_unmarked: fn(&str) -> bool },
     /// Desktop roots require a marker, except for selected independently versioned files.
     /// Current JSON files must pass their strict readers. Other unmarked files reset as
     /// unreadable, without a Stepping Stone. Artifacts join any reset.
@@ -194,9 +195,18 @@ pub enum Admission {
 }
 
 impl Admission {
+    fn current_unmarked(self, path: &str) -> bool {
+        match self {
+            Self::GenerationOne { current_unmarked }
+            | Self::Marked {
+                current_unmarked, ..
+            } => current_unmarked(path),
+        }
+    }
+
     fn unmarked_generation(self) -> u32 {
         match self {
-            Self::GenerationOne => 1,
+            Self::GenerationOne { .. } => 1,
             Self::Marked { .. } => 0,
         }
     }
@@ -481,18 +491,16 @@ fn bring(
             write_marker(store, Area::Root, current)?;
             return Ok(Outcome::Current);
         }
+        None if members(registry, store, Area::Root)?
+            .iter()
+            .all(|path| registry.admission.current_unmarked(path)) =>
+        {
+            current
+        }
         None => match registry.admission {
-            Admission::GenerationOne => 1,
-            Admission::Marked {
-                current_unmarked, ..
-            } => {
-                if !members(registry, store, Area::Root)?
-                    .iter()
-                    .all(|path| current_unmarked(path))
-                {
-                    return reset_rebuildable(registry, store, 0, ResetReason::Invalid);
-                }
-                current
+            Admission::GenerationOne { .. } => 1,
+            Admission::Marked { .. } => {
+                return reset_rebuildable(registry, store, 0, ResetReason::Invalid);
             }
         },
     };
