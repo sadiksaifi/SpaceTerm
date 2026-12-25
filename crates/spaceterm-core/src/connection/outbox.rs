@@ -20,7 +20,6 @@ use super::Wake;
 use super::carrier::Priority;
 use crate::protocol::frame::{EncodeError, encode_core};
 use crate::protocol::screen::ScreenUpdate;
-use crate::protocol::version::ProtocolVersion;
 use crate::protocol::{
     AccessibilityMessage, Channel, CoreMessage, Fatal, Frame, InventoryRevision, PaneEvent,
     PaneMessage, Ping, Pong, Refusal, Reply, ReplyBody, RequestId, limits,
@@ -105,8 +104,6 @@ pub struct Outbox {
 struct Shared {
     state: Mutex<State>,
     wake: Arc<dyn Wake>,
-    /// The work version this connection's admission selected.
-    work: ProtocolVersion,
     /// Set by [`Outbox::request_publication`] until the I/O thread takes it.
     publication: AtomicBool,
 }
@@ -196,21 +193,14 @@ enum Taken {
 }
 
 impl Outbox {
-    /// The outbox of a connection whose admission selected the work version `work`. It sends
-    /// each message as that version has it.
-    pub fn new(wake: Arc<dyn Wake>, work: ProtocolVersion) -> Self {
+    pub fn new(wake: Arc<dyn Wake>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(State::default()),
                 wake,
-                work,
                 publication: AtomicBool::new(false),
             }),
         }
-    }
-
-    pub fn work(&self) -> ProtocolVersion {
-        self.shared.work
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {

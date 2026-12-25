@@ -655,13 +655,17 @@ fn workspace_pin_refuses_an_empty_directory_before_dispatch() {
 
 #[test]
 fn workspace_pin_keeps_conflicts_and_unconfirmed_outcomes_without_retrying() {
-    for (outcome, code, exit) in [
-        (Outcome::Conflict, Code::Conflict, 4),
-        (Outcome::Pending, Code::OutcomeUnconfirmed, 7),
+    for (result, code, exit) in [
+        (Ok(Outcome::Conflict), Code::Conflict, 4),
+        (
+            Err(Failure::new(Code::OutcomeUnconfirmed)),
+            Code::OutcomeUnconfirmed,
+            7,
+        ),
     ] {
         let script = Rc::new(RefCell::new(Script {
             inventories: VecDeque::from([fixture().inventory]),
-            outcomes: VecDeque::from([Ok(outcome)]),
+            outcomes: VecDeque::from([result]),
             ..Default::default()
         }));
         let output = run_script(

@@ -72,7 +72,7 @@ impl Core {
         }
         let (core, peer_end) = Loopback::pair(64).unwrap();
         let (waker, wake) = Waker::new().unwrap();
-        let outbox = Outbox::new(wake, WORK);
+        let outbox = Outbox::new(wake);
         let peer = Peer {
             client: CLIENT,
             connection: [1; 32],

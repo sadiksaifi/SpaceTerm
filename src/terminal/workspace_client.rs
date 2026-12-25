@@ -439,7 +439,7 @@ fn finish(
     }
     let EditProgress::Outcome {
         outcome,
-        reconciled: Some(reconciled),
+        reconciled,
     } = dispatch_original(
         journal,
         |operation| Ok(link.request(operation)?.wait()?),
@@ -946,8 +946,7 @@ mod tests {
             ) -> (CoreLink, Connection) {
                 let (near, far) = Loopback::pair(1 << 20).unwrap();
                 let (waker, wake) = Waker::new().unwrap();
-                let outbox =
-                    Outbox::new(Arc::clone(&wake), spaceterm_core::protocol::version::WORK);
+                let outbox = Outbox::new(Arc::clone(&wake));
                 let mut connection = [0; 32];
                 getrandom::fill(&mut connection).unwrap();
                 let peer = Peer {

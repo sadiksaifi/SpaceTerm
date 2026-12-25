@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 const CHANNEL: Channel = Channel(1);
 
 fn outbox() -> Outbox {
-    Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK)
+    Outbox::new(Arc::new(|| {}))
 }
 
 /// A screen whose rows read `text`, as wire generation `generation`.
@@ -559,13 +559,10 @@ mod wakes {
                 let rings = Arc::clone(&rings);
                 move || rings.ring(|rang| rang.host = true)
             }));
-            let outbox = Outbox::new(
-                Arc::new({
-                    let rings = Arc::clone(&rings);
-                    move || rings.ring(|rang| rang.connection = true)
-                }),
-                spaceterm_core::protocol::version::WORK,
-            );
+            let outbox = Outbox::new(Arc::new({
+                let rings = Arc::clone(&rings);
+                move || rings.ring(|rang| rang.connection = true)
+            }));
             served.admitted(&FIRST, "First".into(), outbox.clone());
             let mut fixture = Self {
                 served,
@@ -771,6 +768,49 @@ mod wakes {
         let mut fixture = Fixture::new();
         fixture.command(2, "printf 'ECH%s\\n' OED");
         fixture.await_output("ECHOED");
+    }
+
+    #[test]
+    fn an_idle_core_with_a_visible_pane_has_no_wakes_or_messages() {
+        let mut fixture = Fixture::new();
+        fixture.await_message(Serve::Both, |message, _| {
+            matches!(message, CoreMessage::Frame(_))
+        });
+
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let rang = fixture.rings.rang.lock().unwrap();
+            let (rang, _) = fixture
+                .rings
+                .ready
+                .wait_timeout_while(rang, Duration::from_millis(250), |rang| {
+                    !rang.host && !rang.connection
+                })
+                .unwrap();
+            if !rang.host && !rang.connection {
+                break;
+            }
+            drop(rang);
+            assert!(Instant::now() < deadline, "the Core never became idle");
+            fixture.serve(Serve::Both, deadline);
+            fixture.receive();
+        }
+        assert_eq!(fixture.served.tick(Instant::now()), None);
+        fixture.receive();
+        let rang = fixture.rings.rang.lock().unwrap();
+        let (rang, _) = fixture
+            .rings
+            .ready
+            .wait_timeout_while(rang, Duration::from_secs(3), |rang| {
+                !rang.host && !rang.connection
+            })
+            .unwrap();
+        assert!(!rang.host, "nothing woke the Core");
+        assert!(!rang.connection, "nothing woke the connection");
+        drop(rang);
+
+        assert_eq!(fixture.served.tick(Instant::now()), None);
+        assert!(fixture.receive().is_empty(), "nothing was pushed");
     }
 
     #[test]

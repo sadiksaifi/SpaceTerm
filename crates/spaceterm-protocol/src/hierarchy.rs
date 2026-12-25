@@ -688,7 +688,6 @@ impl Mutation {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
-    Pending,
     Accepted { target: Id },
     Conflict,
     Missing,
@@ -698,9 +697,9 @@ pub enum Outcome {
 }
 impl Outcome {
     /// Whether the client that asked must present this answer itself. An accepted change
-    /// reaches every client through the inventory, and a pending one has no answer yet.
+    /// reaches every client through the inventory.
     pub const fn needs_presentation(&self) -> bool {
-        !matches!(self, Self::Pending | Self::Accepted { .. })
+        !matches!(self, Self::Accepted { .. })
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

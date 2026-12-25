@@ -51,12 +51,9 @@ fn fresh() -> (Outbox, Arc<AtomicUsize>) {
     let wakes = Arc::new(AtomicUsize::new(0));
     let counter = Arc::clone(&wakes);
     (
-        Outbox::new(
-            Arc::new(move || {
-                counter.fetch_add(1, Ordering::Relaxed);
-            }),
-            crate::protocol::version::WORK,
-        ),
+        Outbox::new(Arc::new(move || {
+            counter.fetch_add(1, Ordering::Relaxed);
+        })),
         wakes,
     )
 }

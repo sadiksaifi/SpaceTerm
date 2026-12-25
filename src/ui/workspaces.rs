@@ -3173,7 +3173,6 @@ mod core_workspaces {
         ) {
             let sequence = outcome.sequence;
             match outcome.outcome {
-                Outcome::Pending => {}
                 // An accepted change reaches every client through the inventory, which names the
                 // server's own identities rather than a reply this client could have lost. The
                 // client that asked for a creation also opens it, once.

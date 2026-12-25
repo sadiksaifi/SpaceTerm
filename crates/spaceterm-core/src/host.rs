@@ -1403,12 +1403,7 @@ fn serve_local(
         &environment.versions,
         &mut join,
     )?;
-    let protocol::Admitted {
-        client,
-        name,
-        status,
-        ..
-    } = match admission {
+    let protocol::Admitted { client, name, .. } = match admission {
         protocol::Admission::Transfer(admitted) => {
             phase.store(capacity::TRANSFER, Ordering::Release);
             let transfers = environment
@@ -1442,7 +1437,7 @@ fn serve_local(
     serve_admitted(
         Box::new(carrier),
         Served { peer, name },
-        Outbox::new(wake, status.work),
+        Outbox::new(wake),
         waker,
         environment,
     );
@@ -1680,7 +1675,7 @@ mod tests {
                         },
                         name: "Test".into(),
                     },
-                    Outbox::new(wake, crate::protocol::version::WORK),
+                    Outbox::new(wake),
                     waker,
                     &environment,
                 )
@@ -1775,7 +1770,7 @@ mod tests {
                         },
                         name: "Test".into(),
                     },
-                    Outbox::new(wake, crate::protocol::version::WORK),
+                    Outbox::new(wake),
                     waker,
                     &environment,
                 )
@@ -1815,7 +1810,6 @@ mod tests {
         use super::*;
         use crate::connection::link::{CoreLink, LinkEvent};
         use crate::protocol::InventoryRevision;
-        use crate::protocol::version::ProtocolVersion;
         use crate::update::facts::{Platform, UpdateCheck, UpdateFacts, Version};
         use crate::update::source::FactsSource;
 
@@ -1890,14 +1884,14 @@ mod tests {
         /// in arrival order.
         type Events = Arc<Mutex<Vec<Option<(u64, u32)>>>>;
 
-        /// One connection at selected work version `work`.
+        /// One Work connection.
         struct Connection {
             link: CoreLink,
             events: Events,
             serving: std::thread::JoinHandle<()>,
         }
         impl Connection {
-            fn open(environment: &Environment, work: ProtocolVersion) -> Self {
+            fn open(environment: &Environment) -> Self {
                 let (client, core) = UnixStream::pair().unwrap();
                 let (waker, wake) = Waker::new().unwrap();
                 let serving = {
@@ -1913,7 +1907,7 @@ mod tests {
                                 },
                                 name: "Test".into(),
                             },
-                            Outbox::new(wake, work),
+                            Outbox::new(wake),
                             waker,
                             &environment,
                         );
@@ -1973,7 +1967,7 @@ mod tests {
         fn a_work_connection_hears_the_update_facts_first_and_after_each_change() {
             let board = Board::new();
             let environment = environment(&board);
-            let connection = Connection::open(&environment, crate::protocol::version::WORK);
+            let connection = Connection::open(&environment);
             board.change(2, 1);
             assert_eq!(
                 connection.events(3),
@@ -1992,7 +1986,7 @@ mod tests {
         fn a_work_connection_receives_the_detailed_update_facts() {
             let board = Board::new();
             let environment = environment(&board);
-            let current = Connection::open(&environment, crate::protocol::version::WORK);
+            let current = Connection::open(&environment);
             board.change(2, 1);
             assert_eq!(current.events(3), [Some((1, 0)), None, Some((2, 1))]);
             let detailed = current.link.detailed_update_facts().unwrap();
@@ -2015,7 +2009,7 @@ mod tests {
             let environment = environment(&board);
             // The test's handle and the environment's.
             let held = Arc::strong_count(&board);
-            let first = Connection::open(&environment, crate::protocol::version::WORK);
+            let first = Connection::open(&environment);
             assert_eq!(first.events(2), [Some((1, 0)), None]);
             assert!(
                 Arc::strong_count(&board) > held,
@@ -2031,7 +2025,7 @@ mod tests {
                 held,
                 "the ended connection's follower released its source"
             );
-            let second = Connection::open(&environment, crate::protocol::version::WORK);
+            let second = Connection::open(&environment);
             board.change(2, 3);
             assert_eq!(second.events(3), [Some((1, 0)), None, Some((2, 3))]);
             // The second connection's serving thread holds the environment, and its follower
@@ -3629,7 +3623,7 @@ mod idle_restart_tests {
                 connection: [2; 32],
                 pairing: None,
             };
-            let outbox = Outbox::new(Arc::new(|| {}), crate::protocol::version::WORK);
+            let outbox = Outbox::new(Arc::new(|| {}));
             host.admitted(&peer, "fixture".into(), outbox.clone());
             let panes = Arc::new(Mutex::new(Box::new(host) as Box<dyn PaneService>));
             let escaped = Arc::new(AtomicBool::new(false));

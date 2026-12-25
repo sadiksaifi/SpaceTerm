@@ -902,9 +902,6 @@ fn an_unresolved_creation_outcome_blocks_its_close_until_that_same_creation_sett
     let original = harness.edits.submitted();
     // Publishing membership alone cannot settle a lost creation reply or authorize its close.
     harness.publish(pending_close_inventory(), cx);
-    harness.edits.answer(Outcome::Pending);
-    harness.sync(cx);
-    harness.sync(cx);
     assert_eq!(harness.edits.submitted(), original);
     assert!(cx.debug_bounds("modal-action-close-confirm").is_none());
     harness.edits.answer(Outcome::Accepted {

@@ -371,9 +371,6 @@ fn settle_journal(
 ) -> Result<Option<RecoveredOperation>, Failure> {
     if let Some(pending) = journal.pending().cloned() {
         let outcome = match resolve(journal, link, deadline)? {
-            Resolved::Outcome(outcome) if outcome.outcome == Outcome::Pending => {
-                RecoveredOutcome::unknown()
-            }
             Resolved::Outcome(outcome) => recovered_outcome(&outcome.outcome),
             Resolved::Missing => RecoveredOutcome {
                 state: RecoveredState::Refused,
@@ -475,7 +472,6 @@ fn recovered_outcome(outcome: &Outcome) -> RecoveredOutcome {
             code: None,
             target: Some(hex(target)),
         },
-        Outcome::Pending => RecoveredOutcome::unknown(),
         refused => RecoveredOutcome {
             state: RecoveredState::Refused,
             code: from_outcome(refused).err().map(|failure| failure.code),

@@ -845,7 +845,7 @@ pub(super) fn read(
     read: HostRead,
 ) -> Result<spaceterm_core::protocol::ReplyBody, Refusal> {
     let id = spaceterm_core::protocol::RequestId(id);
-    if let Some(reply) = host.read([1; 32], connection, id, read) {
+    if let Some(reply) = host.read(connection, id, read) {
         return reply;
     }
     Ok(await_read(host, connection, id))

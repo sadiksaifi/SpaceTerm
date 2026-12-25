@@ -128,7 +128,7 @@ fn inventory_reports_ambiguous_foreground_when_a_job_shares_the_shell_group() {
 }
 
 fn check_foreground_without_shell_integration(line: &str, expected: Foreground) {
-    use spaceterm_core::protocol::{CoreMessage, RawFrame, frame::Assembler, version::WORK};
+    use spaceterm_core::protocol::{CoreMessage, RawFrame, frame::Assembler};
 
     let mut host = WorkspaceHost::new(host_with_shell(
         "/bin/bash",
@@ -136,7 +136,7 @@ fn check_foreground_without_shell_integration(line: &str, expected: Foreground) 
     ));
     let (lease, target) = own_pane(&mut host);
     let observer = [2; 32];
-    let outbox = Outbox::new(Arc::new(|| {}), WORK);
+    let outbox = Outbox::new(Arc::new(|| {}));
     HostCommands::connected(&mut host, observer, observer, &outbox);
     let mut assembler = Assembler::default();
     let mut wait = |host: &mut WorkspaceHost, foreground, needs_review| {

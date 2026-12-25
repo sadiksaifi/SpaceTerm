@@ -186,9 +186,8 @@ impl State {
             .any(|d| d.device == device && !d.pending.is_empty())
     }
     /// Forgets a revoked device's record and every outcome it retains.
-    pub fn forget(&mut self, device: Id) -> bool {
+    pub fn forget(&mut self, device: Id) {
         self.devices.retain(|d| d.device != device);
-        true
     }
 
     /// Whether this Core holds as many Workspaces, Tabs or Panes as it can.
@@ -926,8 +925,7 @@ impl State {
                 return Err(invalid());
             }
             for (index, o) in d.pending.iter().enumerate() {
-                if o.outcome == Outcome::Pending
-                    || !o.mutation.is_bounded()
+                if !o.mutation.is_bounded()
                     || o.sequence
                         != d.retired
                             .checked_add(index as u64 + 1)
@@ -2152,7 +2150,7 @@ mod tests {
             state.apply([2; 32], 1, create.clone(), "/tmp".as_ref(), |_| true),
             Err(Refusal::Capacity)
         ));
-        assert!(state.forget([1; 32]));
+        state.forget([1; 32]);
         assert!(state.outcome([1; 32], 1).is_none());
         assert_eq!(state.next_sequence([1; 32]), 1);
         state
