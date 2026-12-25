@@ -765,7 +765,8 @@ fn resume_waiting(resume: Resume, cx: &mut App) {
 
 /// Connects waiting Workspace Windows, as [`resume_waiting_launches`] resumes them, each time
 /// Machine updates confirm that this computer's SpaceTerm Core answers again after they read it
-/// deliberately stopped, as after a Start from the command line. The windows only connect to the
+/// deliberately stopped, as after a Start from the command line, or that a Core SpaceTerm could
+/// not use was replaced by one it can, as after an update. The windows only connect to the
 /// running Core, so nothing here installs or starts it, even when it exits first. Reading it
 /// stopped, or unreachable, resumes nothing, so a deliberate Stop stays. Each Core run that
 /// answers resumes once.
@@ -775,6 +776,7 @@ pub(crate) fn follow_local_core_runs(cx: &mut App) {
         return;
     };
     let stopped = std::cell::Cell::new(false);
+    let incompatible = std::cell::Cell::new(false);
     cx.observe(&store, move |store, cx| {
         let Some(link) = store
             .read(cx)
@@ -787,10 +789,12 @@ pub(crate) fn follow_local_core_runs(cx: &mut App) {
         };
         match link {
             MachineLink::Stopped => stopped.set(true),
-            MachineLink::Connected | MachineLink::Incompatible(_) | MachineLink::Unreported
-                if stopped.replace(false) =>
-            {
-                resume_waiting(Resume::Connect, cx);
+            MachineLink::Connected | MachineLink::Incompatible(_) | MachineLink::Unreported => {
+                let refused = matches!(link, MachineLink::Incompatible(_));
+                let replaced = incompatible.replace(refused) && !refused;
+                if stopped.replace(false) || replaced {
+                    resume_waiting(Resume::Connect, cx);
+                }
             }
             _ => {}
         }

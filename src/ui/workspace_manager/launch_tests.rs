@@ -3335,6 +3335,30 @@ fn a_core_run_that_refuses_the_connection_says_it_is_incompatible(cx: &mut TestA
     )));
 }
 
+/// A window refused by a Core too old for it opens its Workspaces once an update replaced that
+/// Core, with no Try Again.
+#[gpui::test]
+fn an_updated_core_opens_a_window_the_old_core_refused(cx: &mut TestAppContext) {
+    use crate::updates::machines::MachineLink;
+    use spaceterm_core::protocol::version::Incompatible;
+    let read = following_local_core(cx);
+    let refused = Incompatible::ListenerTooOld;
+    let (harness, cx) = launch_harness(
+        vec![Err(CoreError::IncompatibleProtocol(refused)), ready()],
+        cx,
+    );
+    cx.run_until_parked();
+
+    read(MachineLink::Incompatible(refused), cx);
+    read(MachineLink::Offline { since: 1 }, cx);
+    assert_eq!(harness.launch.steps(), ["run"]);
+
+    read(MachineLink::Connected, cx);
+    assert_eq!(harness.launch.steps(), ["run", "connect"]);
+    assert_eq!(harness.launch_title(cx), None);
+    assert!(harness.panes.was_opened(PANE), "its retained Pane opens");
+}
+
 /// A window that Machine updates resume after reading the Core stopped and answering again only
 /// connects, and a Core gone by then leaves it stopped, with nothing started. The next Start
 /// from the command line connects it.
