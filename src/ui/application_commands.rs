@@ -157,8 +157,7 @@ impl ApplicationPalette {
             .update(cx, |palette, cx| palette.set_items(items, cx));
     }
 
-    /// Lists the entries again when a Command's availability changed while the palette is open,
-    /// as when another client takes the Active Workspace out of its Group.
+    /// Lists the entries again when a Command's availability changed while the palette is open.
     fn follow_availability(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(focus) = self.palette.read(cx).return_focus() else {
             return;
