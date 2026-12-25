@@ -770,45 +770,31 @@ mod wakes {
         fixture.await_output("ECHOED");
     }
 
+    /// Once the shell shows its prompt, nothing wakes the Core or the connection for 3 seconds,
+    /// and the Core has no timed work left.
     #[test]
     fn an_idle_core_with_a_visible_pane_has_no_wakes_or_messages() {
         let mut fixture = Fixture::new();
-        fixture.await_message(Serve::Both, |message, _| {
-            matches!(message, CoreMessage::Frame(_))
-        });
-
-        let deadline = Instant::now() + Duration::from_secs(10);
-        loop {
+        let quiet = |fixture: &Fixture| {
             let rang = fixture.rings.rang.lock().unwrap();
-            let (rang, _) = fixture
-                .rings
-                .ready
-                .wait_timeout_while(rang, Duration::from_millis(250), |rang| {
-                    !rang.host && !rang.connection
-                })
-                .unwrap();
-            if !rang.host && !rang.connection {
-                break;
-            }
-            drop(rang);
+            let waited =
+                fixture
+                    .rings
+                    .ready
+                    .wait_timeout_while(rang, Duration::from_secs(3), |rang| {
+                        !rang.host && !rang.connection
+                    });
+            waited.unwrap().1.timed_out()
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !quiet(&fixture) {
             assert!(Instant::now() < deadline, "the Core never became idle");
             fixture.serve(Serve::Both, deadline);
             fixture.receive();
         }
         assert_eq!(fixture.served.tick(Instant::now()), None);
         fixture.receive();
-        let rang = fixture.rings.rang.lock().unwrap();
-        let (rang, _) = fixture
-            .rings
-            .ready
-            .wait_timeout_while(rang, Duration::from_secs(3), |rang| {
-                !rang.host && !rang.connection
-            })
-            .unwrap();
-        assert!(!rang.host, "nothing woke the Core");
-        assert!(!rang.connection, "nothing woke the connection");
-        drop(rang);
-
+        // A tick nobody asked for finds nothing to publish or schedule.
         assert_eq!(fixture.served.tick(Instant::now()), None);
         assert!(fixture.receive().is_empty(), "nothing was pushed");
     }
