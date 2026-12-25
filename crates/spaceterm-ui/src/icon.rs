@@ -149,7 +149,6 @@ lucide_sources! {
     Folder => "folder",
     FolderOutput => "folder-output",
     FolderPlus => "folder-plus",
-    GitBranch => "git-branch",
     ImageOff => "image-off",
     Info => "info",
     Keyboard => "keyboard",

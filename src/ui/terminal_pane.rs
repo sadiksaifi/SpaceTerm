@@ -1,5 +1,4 @@
 mod report;
-mod repository;
 pub(super) mod upload_capsule;
 mod uploads;
 
@@ -613,7 +612,6 @@ pub(crate) struct TerminalPane {
     _attention_task: Option<Task<()>>,
     visibility_source: Option<Box<dyn WindowVisibilitySource>>,
     _visibility_task: Option<Task<()>>,
-    repository_status: repository::PaneRepositoryStatus,
     /// The uploads this Pane's drops started, while any remains to show.
     uploads: Option<crate::terminal::pane_upload_view::PaneUploads>,
     /// The transfers behind them, each until it is placed or cancelled.
@@ -910,7 +908,6 @@ impl TerminalPane {
             _attention_task: None,
             visibility_source,
             _visibility_task: Some(visibility_task),
-            repository_status: repository::PaneRepositoryStatus::default(),
             uploads: None,
             upload_transfers: Vec::new(),
             next_upload: 0,
@@ -1603,10 +1600,6 @@ impl TerminalPane {
             progress: super::terminal_status::TerminalProgress::from_metadata(
                 metadata,
                 self.metadata_session_running(),
-            ),
-            repository: crate::repository_status::presentation::RepositoryCaption::from_view(
-                self.repository_view(),
-                std::time::Instant::now(),
             ),
         }
     }
@@ -5277,7 +5270,6 @@ impl Render for TerminalPane {
             .map_or_else(|| Arc::from([]), |snapshot| snapshot.visible_spans.clone());
         let find_bar = self.render_find_bar(window, cx);
         let upload_capsule = self.render_upload_capsule(window, cx);
-        let repository_popover = self.render_repository_popover(window, cx);
         // Every Pane-local surface below covers terminal cells. A panel that takes input is a
         // Notice; the hovered-link preview only reports, so it is the quieter Readout.
         let notice_shell = floating_shell(FloatingRole::Notice, cx);
@@ -5520,7 +5512,6 @@ impl Render for TerminalPane {
                     && self.interactive_input_available(),
                 |root| root.on_drop(cx.listener(Self::upload_dropped_files)),
             )
-            .on_action(cx.listener(Self::show_repository_status))
             // The owning server clears its Terminal Session for the client whose input it takes.
             .when(self.interactive_input_available(), |root| {
                 root.on_action(cx.listener(Self::clear_screen_and_scrollback))
@@ -5585,7 +5576,6 @@ impl Render for TerminalPane {
             .when(self.upload_finished_announcement.is_some(), |root| {
                 root.child(upload_capsule::FinishedAnnouncement)
             })
-            .when_some(repository_popover, |root, popover| root.child(popover))
             .when(attention_visual, |root| {
                 root.child(
                     div()
@@ -6001,8 +5991,6 @@ pub(crate) struct PaneCaptionFacts {
     pub(crate) glyph: Option<SharedString>,
     pub(crate) running: bool,
     pub(crate) progress: super::terminal_status::TerminalProgress,
-    /// The Pane's Repository Status, or `None` when it shows none.
-    pub(crate) repository: Option<crate::repository_status::presentation::RepositoryCaption>,
 }
 
 /// The account and machine one Pane runs on. `remote` is the Local or Remote classification, never

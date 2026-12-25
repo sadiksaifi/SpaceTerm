@@ -58,9 +58,7 @@ pub(crate) const LIFTED_OPACITY: f32 = 0.95;
 /// slide aside to open a gap where a release would land it. A faded face of the item moves into
 /// that gap. A release anywhere settles the item into that place; a cancellation returns everything
 /// to rest.
-///
-/// The selection rests on one `Row` of an item. A strip whose items are single rows uses `()`.
-pub(crate) struct ReorderableStrip<Id, Row = ()> {
+pub(crate) struct ReorderableStrip<Id> {
     axis: Axis,
     /// How the place a removed item leaves closes.
     place_closing: PlaceClosing,
@@ -94,13 +92,13 @@ pub(crate) struct ReorderableStrip<Id, Row = ()> {
     laid_out: HashMap<Id, (Pixels, Pixels)>,
     /// When the strip prepared the frame `laid_out` comes from.
     laid_out_at: Option<Instant>,
-    /// The selected item and row at the last refresh.
-    selected: Option<(Id, Row)>,
+    /// The selected item at the last refresh.
+    selected: Option<Id>,
     /// Where the strip's [`SelectionOverlay`] drew the selection in the last frame, so the
     /// selection glides on from there.
     drawn_selection: Rc<Cell<Option<DrawnSelection>>>,
     /// The selection moving to the selected row.
-    flight: Option<Flight<Id, Row>>,
+    flight: Option<Flight<Id>>,
     /// The selection a removed item held, where it was last drawn, and when the item left.
     departing_selection: Vec<DepartingSelection>,
     /// How far the strip was scrolled along its axis in the last frame.
@@ -164,10 +162,9 @@ struct Arrival<Id> {
     first_frame: bool,
 }
 
-/// The selection moving to the row `row` of the item `id`.
-struct Flight<Id, Row> {
+/// The selection moving to item `id`.
+struct Flight<Id> {
     id: Id,
-    row: Row,
     /// Whether the selection glides there from where it was drawn. Otherwise it fades in on the
     /// row, because the item it left was removed.
     glides: bool,
@@ -478,9 +475,6 @@ struct Lift<Id> {
     session: DragSession,
     /// Where the press held the item, from the item's origin.
     grab: Point<Pixels>,
-    /// How long the lifted copy is along the strip when it shows only the start of the item's
-    /// face, as a Workspace row lifted from its group does.
-    length: Option<Pixels>,
     /// Where the lifted copy's origin stands in the window.
     origin: Option<Point<Pixels>>,
     /// Where the pointer last stood in the window.
@@ -556,7 +550,7 @@ impl ItemMotion {
     /// outside its slot, so its label never crosses a neighbor's. `measure` receives the item's
     /// natural size while it grows, which needs `slot`'s only child to be the item. Both gaps
     /// stay inside the slot, so a scrolling strip counts them and closes them without jumping.
-    pub(crate) fn frame_slot(
+    fn frame_slot(
         self,
         axis: Axis,
         slot: Div,
@@ -664,14 +658,6 @@ impl ItemMotion {
 }
 
 impl<Id: Copy + Eq + Hash> ReorderableStrip<Id> {
-    /// Moves the selection to the item `selected` from wherever it was drawn, when it differs
-    /// from the last refresh. Call it on every render, after [`Self::refresh`].
-    pub(crate) fn follow_selection(&mut self, selected: Option<Id>, window: &mut Window, cx: &App) {
-        self.follow_row_selection(selected.map(|id| (id, ())), window, cx);
-    }
-}
-
-impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
     /// Closes the places removed items leave as `closing` says.
     pub(crate) fn with_place_closing(mut self, closing: PlaceClosing) -> Self {
         self.place_closing = closing;
@@ -937,7 +923,7 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
         }
         // The selection leaves from where the other strip drew it, which the overlay finds
         // relative to the strip's visible start, where this strip stands too.
-        let flight = self.selected.zip(from.selection).map(|((id, row), from)| {
+        let flight = self.selected.zip(from.selection).map(|(id, from)| {
             self.drawn_selection.set(Some(DrawnSelection {
                 span: from,
                 at: now,
@@ -945,7 +931,6 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
             }));
             Flight {
                 id,
-                row,
                 glides: true,
                 ease: Ease::new(SELECTION_LIMIT, now, motion),
             }
@@ -1014,16 +999,11 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
         }
     }
 
-    /// Moves the selection to `selected`, a row of an item, from wherever the selection was
-    /// drawn, when the row differs from the last refresh. A selection that leaves a removed item
+    /// Moves the selection to `selected` from wherever it was drawn, when the selection differs
+    /// from the last refresh. A selection that leaves a removed item
     /// fades in on its new row instead, while the removed item fades with the selection it held.
     /// Call it on every render, after [`Self::refresh`].
-    pub(crate) fn follow_row_selection(
-        &mut self,
-        selected: Option<(Id, Row)>,
-        window: &mut Window,
-        cx: &App,
-    ) {
+    pub(crate) fn follow_selection(&mut self, selected: Option<Id>, window: &mut Window, cx: &App) {
         let now = self.refreshed_at.unwrap_or_else(|| now(cx));
         if self.lift.is_some() {
             self.flight = None;
@@ -1032,7 +1012,7 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
             self.arrival = None;
             let previous = std::mem::replace(&mut self.selected, selected);
             let motion = presence_motion(cx);
-            let removed = previous.is_some_and(|(previous, _)| {
+            let removed = previous.is_some_and(|previous| {
                 self.known
                     .as_ref()
                     .is_some_and(|ids| !ids.contains(&previous))
@@ -1047,7 +1027,7 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
                 let from = self
                     .flight
                     .as_ref()
-                    .filter(|flight| Some((flight.id, flight.row)) == previous && !flight.glides)
+                    .filter(|flight| Some(flight.id) == previous && !flight.glides)
                     .map_or(1.0, |flight| flight.ease.progress(now));
                 self.departing_selection.push(DepartingSelection {
                     span: drawn.span,
@@ -1057,11 +1037,10 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
             }
             self.flight = selected
                 .filter(|_| self.lift.is_none() && motion != spaceterm_ui::ControlMotion::Reduced)
-                .and_then(|(id, row)| {
+                .and_then(|id| {
                     if removed {
                         return Some(Flight {
                             id,
-                            row,
                             glides: false,
                             ease: Ease::new(LEAVING_FADE, now, motion),
                         });
@@ -1075,7 +1054,6 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
                     }));
                     Some(Flight {
                         id,
-                        row,
                         glides: true,
                         ease: Ease::new(SELECTION_LIMIT, now, motion),
                     })
@@ -1101,16 +1079,15 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
         }
     }
 
-    /// How the strip draws its selection on the row `row` of the item `id` this frame, for a
-    /// [`SelectionOverlay`] to place.
-    pub(crate) fn selection_motion(&self, id: Id, row: Row, cx: &App) -> SelectionMotion {
+    /// How the strip draws its selection on item `id` this frame.
+    pub(crate) fn selection_motion(&self, id: Id, cx: &App) -> SelectionMotion {
         // The selection moves by the time the frame's items were prepared at, so it keeps pace
         // with their growth however long the frame takes to paint.
         let now = self.refreshed_at.unwrap_or_else(|| now(cx));
         let flight = self
             .flight
             .as_ref()
-            .filter(|flight| flight.id == id && flight.row == row && self.lift.is_none());
+            .filter(|flight| flight.id == id && self.lift.is_none());
         // A selection moving to an item that grows in keeps pace with its growth, so it never
         // runs past the end of the item's slot.
         let glide = if self.entering.contains_key(&id) {
@@ -1145,7 +1122,7 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
         ids: &[Id],
         items: &ScrollHandle,
         cx: &App,
-    ) -> impl FnOnce(&App) -> Option<Bounds<Pixels>> + use<Id, Row> {
+    ) -> impl FnOnce(&App) -> Option<Bounds<Pixels>> + use<Id> {
         let axis = self.axis;
         let position = ids.iter().position(|candidate| *candidate == id);
         let motion = self.motion(id, cx);
@@ -1525,11 +1502,6 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
         }
     }
 
-    /// When the strip prepared its last frame.
-    pub(crate) fn painted_at(&self, cx: &App) -> Instant {
-        self.refreshed_at.unwrap_or_else(|| now(cx))
-    }
-
     /// The removed items whose place still closes before the item `id`, and after it, in
     /// presentation order.
     pub(crate) fn leaving_beside(&self, id: Id) -> (&[Leaving<Id>], &[Leaving<Id>]) {
@@ -1562,13 +1534,10 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
     }
 
     /// Lifts the item `id`, one of the strip's `ids` in presentation order. It keeps its place
-    /// until a release lands it elsewhere. A lifted copy that shows only the start of the item's
-    /// face is `length` long along the strip; otherwise it shows the whole face.
-    #[allow(clippy::too_many_arguments)]
+    /// until a release lands it elsewhere.
     pub(crate) fn begin(
         &mut self,
         id: Id,
-        length: Option<Pixels>,
         session: DragSession,
         items: &ScrollHandle,
         ids: &[Id],
@@ -1597,7 +1566,6 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
             id,
             session,
             grab,
-            length,
             origin: None,
             pointer: None,
             scrolled_at: None,
@@ -1694,11 +1662,6 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
         }
     }
 
-    /// Whether the item `id` is growing into the strip, or reached its full size this frame.
-    pub(crate) fn is_entering(&self, id: Id) -> bool {
-        self.entering.contains_key(&id) || self.grown.contains(&id)
-    }
-
     pub(crate) fn dragged(&self) -> Option<Id> {
         self.lift.as_ref().map(|lift| lift.id)
     }
@@ -1710,16 +1673,7 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
 
     /// How the item `id` presents this frame.
     pub(crate) fn motion(&self, id: Id, cx: &App) -> ItemMotion {
-        self.motion_at(id, now(cx))
-    }
-
-    /// How the item `id` presented in the last frame the strip prepared, which the strip's
-    /// last layout shows.
-    pub(crate) fn painted_motion(&self, id: Id, cx: &App) -> ItemMotion {
-        self.motion_at(id, self.painted_at(cx))
-    }
-
-    fn motion_at(&self, id: Id, now: Instant) -> ItemMotion {
+        let now = now(cx);
         let slide = self.slides.get(&id);
         let entering = self
             .entering
@@ -1805,12 +1759,7 @@ impl<Id: Copy + Eq + Hash, Row: Copy + Eq> ReorderableStrip<Id, Row> {
             .iter()
             .position(|candidate| *candidate == lift.id)
             .filter(|_| faces.len() == ids.len() && slots.len() == ids.len());
-        let copy = current.map(|current| {
-            let face = faces[current];
-            lift.length.map_or(face, |length| {
-                Bounds::new(face.origin, face.size.apply_along(axis, |_| length))
-            })
-        });
+        let copy = current.map(|current| faces[current]);
         let origin = copy.map_or(pointer - lift.grab, |copy| {
             confine(axis, items.bounds(), copy, pointer - lift.grab)
         });
@@ -2506,13 +2455,10 @@ impl<Id> Leaving<Id> {
         if presence_motion(cx) == spaceterm_ui::ControlMotion::Reduced {
             return 0.0;
         }
-        self.opacity_at(now(cx))
-    }
-
-    /// How opaque the removed item drew at `now`.
-    pub(crate) fn opacity_at(&self, now: Instant) -> f32 {
-        let faded =
-            now.saturating_duration_since(self.left_at).as_secs_f32() / LEAVING_FADE.as_secs_f32();
+        let faded = now(cx)
+            .saturating_duration_since(self.left_at)
+            .as_secs_f32()
+            / LEAVING_FADE.as_secs_f32();
         1.0 - faded.min(1.0)
     }
 }
@@ -3342,7 +3288,7 @@ mod tests {
         let (view, cx) = selecting_strip(&[1, 2], 2, drawn, cx);
         let motion = |cx: &mut VisualTestContext| {
             view.read_with(cx, |view, cx| {
-                let motion = view.strip.selection_motion(1, (), cx);
+                let motion = view.strip.selection_motion(1, cx);
                 (motion.glide.is_some(), motion.opacity)
             })
         };
@@ -3381,7 +3327,7 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(500));
         present(&view, &[1, 2], 1, cx);
         let (gliding, opacity, from) = view.read_with(cx, |view, cx| {
-            let motion = view.strip.selection_motion(1, (), cx);
+            let motion = view.strip.selection_motion(1, cx);
             (motion.glide.is_some(), motion.opacity, motion.drawn.get())
         });
 
@@ -3399,7 +3345,7 @@ mod tests {
         // prepared at, so it keeps pace with their growth.
         let prepared = cx.update(|_, cx| now(cx));
         cx.executor().advance_clock(Duration::from_millis(40));
-        let painting_at = view.read_with(cx, |view, cx| view.strip.selection_motion(1, (), cx).at);
+        let painting_at = view.read_with(cx, |view, cx| view.strip.selection_motion(1, cx).at);
         assert_eq!(painting_at, prepared);
     }
 
