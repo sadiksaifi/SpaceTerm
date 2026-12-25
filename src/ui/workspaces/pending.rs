@@ -28,24 +28,11 @@ struct Edit {
     projected: bool,
     reply: Option<Reply>,
     owner: Option<Owner>,
-    /// Whether this edit was admitted only to go to the server at once, never to wait out a
-    /// lost connection or a Core restart before the server admits it.
-    live: bool,
 }
 
 impl Edit {
     fn is_batch_close(&self) -> bool {
         self.owner.is_some() && matches!(self.mutation, Mutation::Close { .. })
-    }
-
-    /// Whether the surface that owns this edit presents its refusal itself.
-    fn owner_presents(&self) -> bool {
-        self.is_batch_close() || self.live
-    }
-
-    /// Whether this edit waits for a restarting Core to reconnect before the Core admits it.
-    fn waits_for_restart(&self) -> bool {
-        !self.owner_presents()
     }
 
     /// Returns whether the window still owes a disconnect notice for this edit.
@@ -54,7 +41,7 @@ impl Edit {
             .reply
             .as_ref()
             .is_some_and(|reply| reply.try_send(Err(WorkspaceRefusalReason::Offline)).is_ok());
-        !delivered || !self.owner_presents()
+        !delivered || !self.is_batch_close()
     }
 }
 
@@ -145,50 +132,10 @@ impl PendingEdits {
 
     pub fn push(
         &mut self,
-        mutation: Mutation,
-        reply: Option<Reply>,
-        owner: Option<Owner>,
-        close: Option<SubmittedClose>,
-    ) -> Result<(), WorkspaceRefusalReason> {
-        self.admit(mutation, reply, owner, close, false)
-    }
-
-    /// Admits an edit that goes to the server now or not at all: only while nothing waits ahead
-    /// of it. The caller dispatches it at once and withdraws it with [`Self::withdraw_live`] if
-    /// it could not. Once dispatched, a lost connection before the server admits it refuses it
-    /// rather than keeping it for a reconnect.
-    pub fn push_live(
-        &mut self,
-        mutation: Mutation,
-        reply: Reply,
-        owner: Owner,
-    ) -> Result<(), WorkspaceRefusalReason> {
-        if !self.edits.is_empty() {
-            return Err(WorkspaceRefusalReason::Pending);
-        }
-        self.admit(mutation, Some(reply), Some(owner), None, true)
-    }
-
-    /// Withdraws the live edit [`Self::push_live`] admitted when it could not be dispatched at
-    /// once. Returns whether one was withdrawn.
-    pub fn withdraw_live(&mut self) -> bool {
-        let undispatched = self
-            .edits
-            .back()
-            .is_some_and(|edit| edit.live && !edit.dispatched);
-        if undispatched {
-            self.edits.pop_back();
-        }
-        undispatched
-    }
-
-    fn admit(
-        &mut self,
         mut mutation: Mutation,
         reply: Option<Reply>,
         owner: Option<Owner>,
         close: Option<SubmittedClose>,
-        live: bool,
     ) -> Result<(), WorkspaceRefusalReason> {
         if self.full() {
             return Err(WorkspaceRefusalReason::Pending);
@@ -244,7 +191,6 @@ impl PendingEdits {
             projected: false,
             reply,
             owner,
-            live,
         });
         Ok(())
     }
@@ -472,17 +418,10 @@ impl PendingEdits {
                 } else if let Some(ids) = edit.creation {
                     self.reject_dependencies(ids);
                 }
-                // Accepted batch closes still tell the Workspace Window whose removal this is,
-                // and New Worktree's accepted Workspace is attached and opened like any other
-                // creation. Other awaited answers have their own surface.
-                let accepted = matches!(outcome.outcome, Outcome::Accepted { .. });
-                let accepted_close = accepted && matches!(edit.mutation, Mutation::Close { .. });
-                let accepted_worktree = accepted
-                    && matches!(
-                        edit.mutation,
-                        Mutation::Worktree(spaceterm_core::worktree::Operation::Create { .. })
-                    );
-                if !awaited || edit.creation.is_some() || accepted_close || accepted_worktree {
+                // An accepted batch close still tells the window whose removal this is.
+                let accepted_close = matches!(outcome.outcome, Outcome::Accepted { .. })
+                    && matches!(edit.mutation, Mutation::Close { .. });
+                if !awaited || edit.creation.is_some() || accepted_close {
                     self.completed.push_back(Completion {
                         outcome: outcome.clone(),
                         inventory: snapshot.inventory.clone(),
@@ -498,7 +437,12 @@ impl PendingEdits {
                 .front()
                 .is_some_and(|edit| edit.dispatched && &edit.mutation == rejected)
         {
-            if self.waiting_for_restart && self.edits.front().is_some_and(Edit::waits_for_restart) {
+            if self.waiting_for_restart
+                && self
+                    .edits
+                    .front()
+                    .is_some_and(|edit| !edit.is_batch_close())
+            {
                 self.edits
                     .front_mut()
                     .expect("matched rejected operation")
@@ -621,7 +565,7 @@ impl PendingEdits {
         }
         let mut needs_notice = had_close_intents;
         self.edits.retain(|edit| {
-            if edit.dispatched || (self.waiting_for_restart && edit.waits_for_restart()) {
+            if edit.dispatched || (self.waiting_for_restart && !edit.is_batch_close()) {
                 return true;
             }
             needs_notice |= edit.reject_disconnected();
@@ -748,9 +692,9 @@ fn references(mutation: &Mutation) -> Vec<Id> {
             beside,
             ..
         } => vec![*workspace, *tab, *into, *beside],
-        Mutation::RenameWorkspace { workspace, .. }
-        | Mutation::PinWorkspace { workspace, .. }
-        | Mutation::SetWorkspaceGroup { workspace, .. } => vec![*workspace],
+        Mutation::RenameWorkspace { workspace, .. } | Mutation::PinWorkspace { workspace, .. } => {
+            vec![*workspace]
+        }
         // Close approvals and operations with external effects are never retargeted.
         _ => vec![],
     }
@@ -823,9 +767,9 @@ fn remap(mutation: &mut Mutation, id: impl Fn(Id) -> Id) {
             *into = id(*into);
             *beside = id(*beside);
         }
-        Mutation::RenameWorkspace { workspace, .. }
-        | Mutation::PinWorkspace { workspace, .. }
-        | Mutation::SetWorkspaceGroup { workspace, .. } => *workspace = id(*workspace),
+        Mutation::RenameWorkspace { workspace, .. } | Mutation::PinWorkspace { workspace, .. } => {
+            *workspace = id(*workspace)
+        }
         _ => {}
     }
 }
@@ -837,7 +781,6 @@ fn new_pane(id: Id, source: Option<Id>, side: Side, directory: std::path::PathBu
         side,
         starting_directory: directory,
         current_directory: None,
-        repository_directory: None,
         presentation: None,
         activity: None,
         confirmed_directory: None,
@@ -879,10 +822,7 @@ fn machine_home(inventory: &Inventory) -> Option<std::path::PathBuf> {
 
 fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Creation>) {
     if let Mutation::CreateWorkspace {
-        name,
-        directory,
-        group,
-        ..
+        name, directory, ..
     } = mutation
     {
         if let Some(ids) = creation {
@@ -898,9 +838,6 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
                     name.clone()
                 },
                 name_version: 0,
-                group: group.clone(),
-                group_version: 0,
-                split_from: None,
                 pin_version: 0,
                 pinned_directory: directory.clone(),
                 root_tab: tab,
@@ -946,47 +883,9 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
             .retain(|workspace| !workspace.tabs.is_empty());
         return;
     }
-    match mutation {
-        // A Group edit reaches every Workspace of this Core that carries the Group.
-        Mutation::RenameGroup {
-            group,
-            name,
-            named_at,
-        } => {
-            let named = spaceterm_core::hierarchy::Group {
-                id: *group,
-                name: name.clone(),
-                named_at: *named_at,
-            };
-            for carried in inventory
-                .workspaces
-                .iter_mut()
-                .filter_map(|workspace| workspace.group.as_mut())
-                .filter(|carried| carried.id == *group && named.named_after(carried))
-            {
-                carried.clone_from(&named);
-            }
-            return;
-        }
-        Mutation::Ungroup { group } => {
-            for workspace in &mut inventory.workspaces {
-                if workspace
-                    .group
-                    .as_ref()
-                    .is_some_and(|carried| carried.id == *group)
-                {
-                    workspace.group = None;
-                    workspace.group_version += 1;
-                }
-            }
-            return;
-        }
-        _ => {}
-    }
     let workspace = match mutation {
         Mutation::RenameWorkspace { workspace, .. }
         | Mutation::PinWorkspace { workspace, .. }
-        | Mutation::SetWorkspaceGroup { workspace, .. }
         | Mutation::CreateTab { workspace, .. }
         | Mutation::SplitPane { workspace, .. }
         | Mutation::MovePane { workspace, .. }
@@ -1010,10 +909,6 @@ fn project(inventory: &mut Inventory, mutation: &Mutation, creation: Option<Crea
         } => {
             workspace.pinned_directory.clone_from(directory);
             workspace.pin_version = *version;
-        }
-        Mutation::SetWorkspaceGroup { group, version, .. } => {
-            workspace.group.clone_from(group);
-            workspace.group_version = *version + 1;
         }
         Mutation::CreateTab {
             source, position, ..

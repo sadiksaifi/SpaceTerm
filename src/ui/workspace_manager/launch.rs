@@ -209,7 +209,7 @@ impl WorkspaceCoreConnector for AccountConnector {
         cx: &mut App,
     ) -> Option<WorkspaceMachineConnection> {
         // Server Settings and the Workspace Window share one edit writer for this client.
-        let client = crate::ui::core_worktrees::Client::get(cx)?;
+        let client = crate::ui::core_clients::Client::get(cx)?;
         let core = client.core.clone();
         Some(WorkspaceMachineConnection {
             edits: client.source,
@@ -1663,16 +1663,12 @@ pub(crate) mod testing {
                 _: &mut gpui::App,
             ) -> Option<super::WorkspaceMachineConnection> {
                 let inventory = Inventory {
-                    repositories: None,
                     revision: 1,
                     close: None,
                     workspaces: vec![Workspace {
                         id: [51; 32],
                         name: "Default".to_owned(),
                         name_version: 0,
-                        group: None,
-                        group_version: 0,
-                        split_from: None,
                         pin_version: 0,
                         pinned_directory: None,
                         root_tab: [52; 32],
@@ -1685,7 +1681,6 @@ pub(crate) mod testing {
                                 side: Side::Right,
                                 starting_directory: std::env::temp_dir(),
                                 current_directory: None,
-                                repository_directory: None,
                                 presentation: None,
                                 activity: None,
                                 confirmed_directory: None,
