@@ -377,7 +377,7 @@ fn delete_unassigns_and_the_row_reset_restores_the_default(cx: &mut TestAppConte
 #[gpui::test]
 fn an_override_reserved_here_is_explained_and_its_default_stays_active(cx: &mut TestAppContext) {
     let (window, cx) = open_keybindings(
-        with_keybindings(r#"{"new_tab":"ctrl-c","new_worktree":"cmd-q"}"#),
+        with_keybindings(r#"{"new_tab":"ctrl-c","move_tab_right":"cmd-q"}"#),
         cx,
     );
 
@@ -395,9 +395,9 @@ fn an_override_reserved_here_is_explained_and_its_default_stays_active(cx: &mut 
             .cloned()),
         Some(shortcut("cmd-t"))
     );
-    // New Worktree has no default to fall back to.
+    // Move Tab Right has no default to fall back to.
     assert_eq!(
-        description(&window, Command::NewWorktree, cx),
+        description(&window, Command::MoveTabRight, cx),
         Some(ShortcutDescription {
             text: "Primary+Q is reserved for Quit.".into(),
             tone: CaptionTone::Error,
@@ -409,7 +409,7 @@ fn an_override_reserved_here_is_explained_and_its_default_stays_active(cx: &mut 
         Some(Some(shortcut("ctrl-c")))
     );
     assert_eq!(
-        retained(&window, Command::NewWorktree, cx),
+        retained(&window, Command::MoveTabRight, cx),
         Some(Some(shortcut("cmd-q")))
     );
     // Focus scrolls the row, which sits below the first screen of Commands, into view.
@@ -421,19 +421,19 @@ fn an_override_reserved_here_is_explained_and_its_default_stays_active(cx: &mut 
 
 #[gpui::test]
 fn a_displaced_default_is_explained_and_its_reset_reclaims_it(cx: &mut TestAppContext) {
-    let (window, cx) = open_keybindings(with_keybindings(r#"{"new_worktree":"cmd-n"}"#), cx);
+    let (window, cx) = open_keybindings(with_keybindings(r#"{"move_tab_right":"cmd-n"}"#), cx);
 
     assert_eq!(
         description(&window, Command::NewScratchWorkspace, cx),
         Some(ShortcutDescription {
-            text: "Default shortcut assigned to New Worktree.".into(),
+            text: "Default shortcut assigned to Move Tab Right.".into(),
             tone: CaptionTone::Warning,
         })
     );
     click("settings-row-shortcut-new-scratch-workspace-reset", cx);
 
     assert_eq!(retained(&window, Command::NewScratchWorkspace, cx), None);
-    assert_eq!(retained(&window, Command::NewWorktree, cx), None);
+    assert_eq!(retained(&window, Command::MoveTabRight, cx), None);
     assert_eq!(description(&window, Command::NewScratchWorkspace, cx), None);
 }
 

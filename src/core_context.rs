@@ -2,7 +2,7 @@
 use std::{collections::BTreeSet, ffi::OsStr, net::SocketAddr, sync::Arc};
 
 use serde::{Deserialize, Serialize};
-use spaceterm_core::{direct::NetworkAddresses, repository::GitToolStatus};
+use spaceterm_core::direct::NetworkAddresses;
 
 use crate::platform::{
     app_directories::AppDirectoryRoot,
@@ -183,9 +183,6 @@ pub(crate) struct LastKnownFacts {
     pub(crate) version: Option<String>,
     pub(crate) starts_automatically: Option<bool>,
     pub(crate) running_sessions: Option<u32>,
-    pub(crate) git: GitToolStatus,
-    /// Last observed display copy. Edits and writability checks require the owning server.
-    pub(crate) worktree_location: Option<String>,
     pub(crate) network_access: Option<NetworkAccessFacts>,
     pub(crate) paired_devices: Option<PairedDevicesFacts>,
 }
@@ -202,11 +199,6 @@ impl LastKnownFacts {
             .into_iter()
             .flatten()
             .any(|value| value.len() > 512 || value.chars().any(char::is_control))
-        {
-            return Err(ContextError::Malformed);
-        }
-        if let Some(template) = &self.worktree_location
-            && spaceterm_core::worktree::path_template::validate(template).is_err()
         {
             return Err(ContextError::Malformed);
         }
@@ -314,7 +306,7 @@ impl Document {
     }
 }
 
-/// One app-owned context shared by Servers and Git. Accessors do no I/O or discovery.
+/// One app-owned context for the Machines section. Accessors do no I/O or discovery.
 /// Load and changes use private storage and should run off the UI thread.
 pub(crate) struct CoreContext {
     paths: Arc<AppPaths>,

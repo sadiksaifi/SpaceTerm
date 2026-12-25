@@ -433,10 +433,7 @@ fn malformed_network_records_are_preserved_during_load_and_later_updates() {
 fn selection_and_last_known_facts_survive_relaunch_without_connection_authority() {
     let (paths, filesystem) = storage();
     let key = MachineKey::Direct([1; 32]);
-    let expected = LastKnownFacts {
-        worktree_location: Some("/owning-server-only/{repository}/{branch}".into()),
-        ..facts(20, ObservedCoreStatus::Running)
-    };
+    let expected = facts(20, ObservedCoreStatus::Running);
     {
         let mut context = CoreContext::load(paths.clone()).unwrap();
         context.select(key.clone()).unwrap();
@@ -452,46 +449,6 @@ fn selection_and_last_known_facts_survive_relaunch_without_connection_authority(
             .values
             .keys()
             .all(|path| path.file_name() == Some(OsStr::new(FILE)))
-    );
-}
-
-#[test]
-fn malformed_worktree_location_observations_preserve_the_prior_retained_record() {
-    let (paths, filesystem) = storage();
-    let key = MachineKey::Direct([1; 32]);
-    let mut context = CoreContext::load(paths.clone()).unwrap();
-    let expected = LastKnownFacts {
-        worktree_location: Some("~/worktrees/{repository}/{branch}".into()),
-        ..facts(20, ObservedCoreStatus::Running)
-    };
-    context.remember(key.clone(), expected.clone()).unwrap();
-    let prior = filesystem.files.lock().unwrap().values.clone();
-    let oversized = format!("/{}{{branch}}", "a".repeat(1024));
-    for template in [
-        "",
-        "~/worktrees/{unknown}/{branch}",
-        "~/worktrees/{repository}",
-        "worktrees/{branch}",
-        "~/../{branch}",
-        "~/\n/{branch}",
-        "~/\0/{branch}",
-        &oversized,
-    ] {
-        let invalid = LastKnownFacts {
-            observed_at: 21,
-            worktree_location: Some(template.into()),
-            ..expected.clone()
-        };
-        assert_eq!(
-            context.remember(key.clone(), invalid),
-            Err(ContextError::Malformed)
-        );
-        assert_eq!(context.facts(&key), Some(&expected));
-    }
-    assert_eq!(filesystem.files.lock().unwrap().values, prior);
-    assert_eq!(
-        CoreContext::load(paths).unwrap().facts(&key),
-        Some(&expected)
     );
 }
 

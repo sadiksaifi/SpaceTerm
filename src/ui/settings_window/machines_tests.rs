@@ -504,11 +504,6 @@ fn presenting_machines_checks_the_connection_without_setting_up(cx: &mut TestApp
     click(NAVIGATION_SELECTOR, cx);
     assert_eq!(core.refreshes(), 1);
 
-    // Git shows the same server picker, so moving between them reads nothing more.
-    click("settings-navigation-settings-section-git", cx);
-    click(NAVIGATION_SELECTOR, cx);
-    assert_eq!(core.refreshes(), 1);
-
     // Returning from a section without the picker checks again.
     click("settings-navigation-settings-section-interface", cx);
     click(NAVIGATION_SELECTOR, cx);
