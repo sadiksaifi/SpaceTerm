@@ -7,7 +7,7 @@ use super::{
     *,
 };
 use crate::{
-    args::{Command, Global, PaneCommand, TabCommand, WorkspaceCommand, WorktreeCommand},
+    args::{Command, Global, PaneCommand, TabCommand, WorkspaceCommand},
     contract::*,
     list,
     scope::{self, ScopeArgs, TargetData},
@@ -15,7 +15,6 @@ use crate::{
 use spaceterm_core::{
     hierarchy::{self, CloseTarget, Outcome},
     labels,
-    worktree::{Read as WorktreeRead, ReadReply, Removal},
 };
 use std::path::Path;
 
@@ -41,7 +40,6 @@ pub fn handles(command: &Command) -> bool {
             Command::List(_)
                 | Command::Workspace(_)
                 | Command::Tab(_)
-                | Command::Worktree(_)
                 | Command::Pane(PaneCommand::Split { .. } | PaneCommand::Close { .. })
         )
 }
@@ -88,9 +86,6 @@ pub fn validate(command: &Command, local: bool) -> Result<(), Failure> {
         }
         Command::Workspace(WorkspaceCommand::Pin { directory, .. }) => {
             path(Some(directory), local, "<DIR>")?
-        }
-        Command::Worktree(WorktreeCommand::Create { path: p, .. }) => {
-            path(p.as_deref(), local, "--path")?
         }
         _ => {}
     }
@@ -218,11 +213,9 @@ impl From<WorkError> for Error {
 }
 
 fn snapshot(reader: &mut dyn Read, core: Id) -> Result<Snapshot, Error> {
-    let inventory = reader.inventory()?;
     Ok(Snapshot {
         core,
-        repositories: inventory.repositories.clone(),
-        inventory,
+        inventory: reader.inventory()?,
     })
 }
 fn submit(journal: &mut dyn Dispatch, mutation: Mutation) -> Result<Id, Error> {
@@ -269,11 +262,7 @@ fn execute(
                 scope::Effect::Passive,
             )?;
             let facts = reader.panes(&initial, &target)?;
-            let ReadReply::MachineFacts(facts_machine) =
-                reader.worktree(WorktreeRead::MachineFacts)?
-            else {
-                return Err(Code::ProtocolError.into());
-            };
+            let facts_machine = reader.machine_facts()?;
             let sessions = initial.inventory.close.as_ref().map_or(0, |c| {
                 c.sessions
                     .iter()
@@ -576,176 +565,6 @@ fn execute(
                 core,
             )
         }
-        Command::Worktree(WorktreeCommand::Create {
-            branch,
-            base,
-            path: p,
-            ..
-        }) => {
-            let target = scope::resolve(
-                &initial,
-                &args,
-                current.as_ref(),
-                scope::Want::Workspace,
-                scope::Effect::Mutating,
-            )?;
-            let workspace = target.workspace.ok_or(Code::NotFound)?;
-            let repos = initial.repositories.as_ref().ok_or(Code::NotFound)?;
-            let root =
-                spaceterm_core::organize::workspace_worktrees(&initial.inventory, repos, workspace)
-                    .ok_or(Code::NotFound)?
-                    .main_root
-                    .clone();
-            let ReadReply::Context {
-                settings,
-                home: core_home,
-                branches,
-                ..
-            } = reader.worktree(WorktreeRead::Context { root })?
-            else {
-                return Err(Code::ProtocolError.into());
-            };
-            let paths = paths::Paths {
-                local: env.local,
-                cwd: env.cwd,
-                home: &core_home,
-            };
-            let context = worktree::Context {
-                branches: &branches,
-                settings: &settings,
-                paths: &paths,
-            };
-            let plan = worktree::create(
-                &initial,
-                &args,
-                current.as_ref(),
-                &worktree::CreateArgs {
-                    name: branch,
-                    base: base.as_deref(),
-                    path: p.as_deref(),
-                    control,
-                },
-                &context,
-            )?;
-            let Mutation::Worktree(spaceterm_core::worktree::Operation::Create { branch, .. }) =
-                &plan.mutation
-            else {
-                unreachable!()
-            };
-            let branch = branch.name().to_owned();
-            let id = submit(journal, plan.mutation)?;
-            let updated = snapshot(reader, initial.core)?;
-            let created = updated
-                .inventory
-                .workspaces
-                .iter()
-                .find(|w| w.id == id)
-                .ok_or(Code::ProtocolError)?;
-            let actual_path = created
-                .pinned_directory
-                .as_ref()
-                .ok_or(Code::ProtocolError)?;
-            let pane = created
-                .tabs
-                .iter()
-                .find(|t| t.id == created.root_tab)
-                .and_then(|t| t.panes.iter().find(|p| p.id == t.root_pane))
-                .ok_or(Code::ProtocolError)?;
-            let mut steps = scope::target_steps(&initial, &plan.target);
-            steps.push(TargetStep {
-                level: Level::Workspace,
-                id: Some(hex(&id)),
-                label: Some(created.name.clone()),
-                source: Source::Created,
-            });
-            let data = WorktreeCreate {
-                target: steps.clone(),
-                workspace: workspace_ref(created),
-                group: created.group.as_ref().map(WorkspaceGroup::from),
-                worktree: WorktreeRef {
-                    path: actual_path.to_string_lossy().into_owned(),
-                    branch,
-                },
-                directory: pane.starting_directory.to_string_lossy().into_owned(),
-                revision: updated.inventory.revision,
-            };
-            let text = format!(
-                "Created Worktree.\nDirectory: {}\nCreated Workspace id:{}\n",
-                data.directory,
-                hex(&id),
-            );
-            Ok(Output::ok(path, core.clone(), data, text, &steps))
-        }
-        Command::Worktree(WorktreeCommand::Remove { confirm, .. }) => {
-            let (target, root, tree) = worktree::remove(&initial, &args, current.as_ref())?;
-            let token = confirm.as_deref().or(env.confirmation);
-            let removal = if let Some(token) = token {
-                let consent::Review::Removal(removal) =
-                    consent::verify(token, initial.core, journal.client_id(), env.now)?
-                else {
-                    return Err(Code::Changed.into());
-                };
-                if removal.root != root
-                    || removal.path != tree
-                    || !removal.matches_inventory(&initial.inventory)
-                {
-                    return Err(Code::Changed.into());
-                }
-                removal
-            } else {
-                let ReadReply::Removal(removal) =
-                    reader.worktree(WorktreeRead::CheckRemoval { root, path: tree })?
-                else {
-                    return Err(Code::ProtocolError.into());
-                };
-                // The preview shows the inventory, so it may sign only a review naming exactly
-                // the Tabs, Panes and Terminal Sessions that inventory shows.
-                if !removal.matches_inventory(&initial.inventory) {
-                    return Err(Code::Changed.into());
-                }
-                let effects = removal_effects(&initial, &removal, journal.client_id())?;
-                let (token, expires_at) = consent::issue(
-                    initial.core,
-                    journal.client_id(),
-                    consent::Review::Removal(removal),
-                    env.now,
-                )?;
-                let text = format!(
-                    "{}Confirm with --confirm {}\n",
-                    output::worktree_preview(&effects),
-                    token
-                );
-                return Ok(Output::confirmation(
-                    path,
-                    core.clone(),
-                    Confirmation {
-                        token,
-                        expires_at,
-                        effects,
-                    },
-                    text,
-                ));
-            };
-            let closed = removal
-                .tabs
-                .iter()
-                .flat_map(|t| t.panes.iter().map(|p| hex(&p.id)))
-                .collect();
-            submit(journal, worktree::confirmed_removal(&removal))?;
-            let updated = snapshot(reader, initial.core)?;
-            let steps = scope::target_steps(&initial, &target);
-            Ok(Output::ok(
-                path,
-                core.clone(),
-                Closed {
-                    target: steps.clone(),
-                    closed,
-                    revision: updated.inventory.revision,
-                },
-                "Removed Worktree.\n".into(),
-                &steps,
-            ))
-        }
         _ => Err(Code::Unsupported.into()),
     }
 }
@@ -771,20 +590,17 @@ fn close_work(
         token,
     } = request;
     let mutation = if let Some(token) = token {
-        let consent::Review::Close {
+        let consent::Review {
             target: reviewed,
             confirmation,
-        } = consent::verify(token, snapshot.core, journal.client_id(), env.now)?
-        else {
-            return Err(Code::Changed.into());
-        };
+        } = consent::verify(token, snapshot.core, journal.client_id(), env.now)?;
         if reviewed != close {
             return Err(Code::Changed.into());
         }
         close::confirmed(snapshot, close, confirmation)?
     } else {
         match close::review(snapshot, close, journal.client_id())? {
-            close::Review::Direct { mutation, .. } => mutation,
+            close::Review::Direct(mutation) => mutation,
             close::Review::Confirm {
                 confirmation,
                 effects,
@@ -792,7 +608,7 @@ fn close_work(
                 let (token, expires_at) = consent::issue(
                     snapshot.core,
                     journal.client_id(),
-                    consent::Review::Close {
+                    consent::Review {
                         target: close,
                         confirmation,
                     },
@@ -836,50 +652,6 @@ fn close_work(
     ))
 }
 
-/// Everything removing the Worktree destroys, from the Core's review of it: the Worktree, what
-/// Git discards, every Workspace pinned in it and the Terminal Sessions they end.
-fn removal_effects(
-    snapshot: &Snapshot,
-    removal: &Removal,
-    actor: Id,
-) -> Result<WorktreeRemoveEffects, Error> {
-    let mut effects = WorktreeRemoveEffects {
-        worktree: removal.path.to_string_lossy().into_owned(),
-        discards_changes: removal.changes,
-        deletes_submodules: removal.submodules,
-        kills_workspaces: Vec::new(),
-        ends_sessions: 0,
-        sessions: Vec::new(),
-    };
-    for tab in &removal.tabs {
-        if !effects
-            .kills_workspaces
-            .iter()
-            .any(|killed| killed.id == hex(&tab.workspace))
-        {
-            let workspace = snapshot
-                .inventory
-                .workspaces
-                .iter()
-                .find(|w| w.id == tab.workspace)
-                .ok_or(Code::Changed)?;
-            effects.kills_workspaces.push(workspace_ref(workspace));
-        }
-        let target = CloseTarget::Tab {
-            workspace: tab.workspace,
-            tab: tab.tab,
-        };
-        let review = close::review(snapshot, target, actor)?;
-        let additional = match review {
-            close::Review::Confirm { effects, .. } | close::Review::Direct { effects, .. } => {
-                effects
-            }
-        };
-        effects.sessions.extend(additional.sessions);
-        effects.ends_sessions += additional.ends_sessions;
-    }
-    Ok(effects)
-}
 fn workspace_ref(workspace: &hierarchy::Workspace) -> Ref {
     Ref {
         id: hex(&workspace.id),
@@ -924,12 +696,6 @@ fn command_scope(command: &Command) -> ScopeArgs {
         Command::Pane(PaneCommand::Split { scope, .. } | PaneCommand::Close { scope, .. }) => {
             scope.args()
         }
-        Command::Worktree(
-            WorktreeCommand::Create { workspace, .. } | WorktreeCommand::Remove { workspace, .. },
-        ) => ScopeArgs {
-            workspace: workspace.clone(),
-            ..Default::default()
-        },
         _ => ScopeArgs::default(),
     }
 }

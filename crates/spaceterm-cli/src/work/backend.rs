@@ -6,10 +6,10 @@ use crate::{
 };
 use spaceterm_core::{
     connection::link::CoreLink,
-    hierarchy::{Id, Inventory},
+    hierarchy::Inventory,
+    machine::MachineFacts,
     pane::directories,
     protocol::{Operation, ReplyBody},
-    worktree::{Read as WorktreeRead, ReadReply},
 };
 use std::{
     path::PathBuf,
@@ -19,13 +19,12 @@ use std::{
 pub trait Read {
     fn inventory(&mut self) -> Result<Inventory, Failure>;
     fn home(&mut self) -> Result<PathBuf, Failure>;
-    fn worktree(&mut self, read: WorktreeRead) -> Result<ReadReply, Failure>;
+    fn machine_facts(&mut self) -> Result<MachineFacts, Failure>;
     fn panes(&mut self, snapshot: &Snapshot, target: &Resolved) -> Result<Vec<PaneFacts>, Failure>;
 }
 
 pub struct Connected {
     pub link: CoreLink,
-    pub actor: Id,
     pub deadline: Instant,
 }
 
@@ -70,10 +69,10 @@ impl Read for Connected {
         }
     }
 
-    fn worktree(&mut self, read: WorktreeRead) -> Result<ReadReply, Failure> {
-        match self.request(Operation::WorktreeRead(read))? {
-            ReplyBody::Worktree(Ok(reply)) => Ok(reply),
-            ReplyBody::Worktree(Err(error)) => Err(from_worktree_error(error)),
+    fn machine_facts(&mut self) -> Result<MachineFacts, Failure> {
+        match self.request(Operation::MachineFacts)? {
+            ReplyBody::MachineFacts(Ok(reply)) => Ok(reply),
+            ReplyBody::MachineFacts(Err(_)) => Err(Failure::new(Code::MachineFactsUnavailable)),
             _ => Err(Failure::new(Code::ProtocolError)),
         }
     }

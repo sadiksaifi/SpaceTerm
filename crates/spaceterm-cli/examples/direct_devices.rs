@@ -1068,7 +1068,6 @@ mod exercise {
             Mutation::CreateWorkspace {
                 name: name.clone(),
                 directory: Some(home.clone()),
-                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         )?;

@@ -80,8 +80,7 @@ pub fn round_trip(link: &CoreLink) -> Result<()> {
     done(link, no_op())
 }
 
-/// Dispatches a Workspace edit, or its Original Operation again after a lost reply. The reply
-/// waits for any Worktree write the outcome depends on.
+/// Dispatches a Workspace edit, or its Original Operation again after a lost reply.
 pub fn mutate(link: &CoreLink, sequence: u64, mutation: Mutation) -> Result<RetainedOutcome> {
     outcome(request(link, Operation::Mutate { sequence, mutation })?)
 }
@@ -143,7 +142,6 @@ pub fn first_pane(link: &CoreLink, create: bool) -> Result<Id> {
     let mutation = Mutation::CreateWorkspace {
         name: "Workspace".into(),
         directory: None,
-        group: None,
         control: spaceterm_core::hierarchy::CreateControl::Creator,
     };
     mutate(link, sequence, mutation)?;

@@ -95,7 +95,7 @@ impl<'a> Editor<'a> {
     }
 
     /// Runs `mutation` as this identity's next edit. An outcome other than `Accepted` maps
-    /// through [`from_outcome`], so `Conflict` is `conflict` and a Worktree failure its own code.
+    /// through [`from_outcome`], so `Conflict` is `conflict`.
     ///
     /// A reply that does not arrive by `deadline` leaves the edit in the journal and fails with
     /// `outcome_unconfirmed`. The next command of any identity on this route resolves it.
@@ -162,7 +162,7 @@ enum Resolved {
     Outcome(Box<RetainedOutcome>),
     /// The server recorded no such sequence, so it never applied it.
     Missing,
-    /// The outcome waits for a Worktree write, or the server did not answer in time.
+    /// The server did not settle the outcome in time.
     Unknown,
 }
 

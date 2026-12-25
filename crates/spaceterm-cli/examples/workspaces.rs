@@ -78,7 +78,6 @@ fn attachment_workflow(a: &MachineConnection, b: &MachineConnection) -> Result<(
         Mutation::CreateWorkspace {
             name: "Attachments smoke".into(),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;
@@ -165,7 +164,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Shared smoke".into(),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;
@@ -322,7 +320,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Survivor".into(),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;
@@ -335,14 +332,14 @@ fn main() -> Result<(), Box<dyn Error>> {
         .tabs[0]
         .root_pane;
     let survivor_shell = attached(select(&first, survivor_pane, true)?, "survivor first use")?;
-    // Pin to a real disposable Git Worktree and verify that deletion never reaches its files.
-    let repository = Repository::new(major)?;
+    // Pin to a disposable directory and verify that Kill leaves its files intact.
+    let directory = FixtureDirectory::new()?;
     mutate(
         &first,
         Mutation::PinWorkspace {
             workspace,
             version: 2,
-            directory: Some(repository.worktree()),
+            directory: Some(directory.0.clone()),
         },
     )?;
     let current = inventory(&first)?.0;
@@ -372,11 +369,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     assert_eq!(saved, replayed);
     assert_eq!(saved.outcome, Outcome::Accepted { target: workspace });
     first.acknowledge(sequence)?;
-    assert_eq!(
-        std::fs::read(repository.worktree().join("keep"))?,
-        b"repository contents"
-    );
-    assert!(repository.worktree().join(".git").is_file());
+    assert_eq!(std::fs::read(directory.0.join("keep"))?, b"pinned contents");
     assert!(
         !inventory(&first)?
             .0
@@ -409,7 +402,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     support::done(&first, Operation::Shutdown)?;
     host.0.wait()?;
     println!(
-        "Shared edits, detach/reattach, exact control release, cross-client Kill, Root succession, lost replies, restart and Git Worktree preservation passed on protocol {major}."
+        "Shared edits, detach/reattach, exact control release, cross-client Kill, Root succession, lost replies, restart and Pinned Directory preservation passed on protocol {major}."
     );
     Ok(())
 }
@@ -426,48 +419,19 @@ fn close(link: &CoreLink, target: CloseTarget) -> Result<Id, Box<dyn Error>> {
     )
 }
 
-struct Repository(std::path::PathBuf);
-impl Repository {
-    fn new(major: u16) -> Result<Self, Box<dyn Error>> {
-        use std::process::{Command, Stdio};
-        let root =
-            std::env::temp_dir().join(format!("spaceterm-close-{}-{major}", std::process::id()));
-        std::fs::create_dir(&root)?;
-        let repository = Self(root);
-        for args in [
-            vec!["init", "--quiet"],
-            vec![
-                "-c",
-                "user.name=SpaceTerm test",
-                "-c",
-                "user.email=test@invalid",
-                "commit",
-                "--quiet",
-                "--allow-empty",
-                "-m",
-                "fixture",
-            ],
-            vec!["worktree", "add", "--quiet", "-b", "close-test", "worktree"],
-        ] {
-            if !Command::new("git")
-                .args(args)
-                .current_dir(&repository.0)
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()?
-                .success()
-            {
-                return Err("repository fixture".into());
-            }
-        }
-        std::fs::write(repository.worktree().join("keep"), b"repository contents")?;
-        Ok(repository)
-    }
-    fn worktree(&self) -> std::path::PathBuf {
-        self.0.join("worktree")
+struct FixtureDirectory(std::path::PathBuf);
+
+impl FixtureDirectory {
+    fn new() -> std::io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("spaceterm-close-{}", std::process::id()));
+        std::fs::create_dir(&path)?;
+        let fixture = Self(path);
+        std::fs::write(fixture.0.join("keep"), b"pinned contents")?;
+        Ok(fixture)
     }
 }
-impl Drop for Repository {
+
+impl Drop for FixtureDirectory {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.0);
     }

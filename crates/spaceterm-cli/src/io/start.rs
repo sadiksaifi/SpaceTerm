@@ -205,11 +205,7 @@ fn target(
         _ => unreachable!("start handles only terminal I/O"),
     };
     let inventory = reader.inventory().map_err(fail)?;
-    let snapshot = Snapshot {
-        core,
-        repositories: inventory.repositories.clone(),
-        inventory,
-    };
+    let snapshot = Snapshot { core, inventory };
     let current = scope::current_from_context(
         &snapshot,
         env!("SPACETERM_CLI_IDENTITY"),

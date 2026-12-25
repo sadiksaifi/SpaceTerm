@@ -1,4 +1,4 @@
-//! The one result of `cp`: its `spaceterm.cli.v3` envelope, and in text mode one destination
+//! The one result of `cp`: its `spaceterm.cli.v4` envelope, and in text mode one destination
 //! path per placed item on stdout.
 use crate::contract::*;
 use crate::work::output::{Output, value};

@@ -13,7 +13,6 @@ pub fn create(
     Ok(Mutation::CreateWorkspace {
         name,
         directory,
-        group: None,
         control,
     })
 }

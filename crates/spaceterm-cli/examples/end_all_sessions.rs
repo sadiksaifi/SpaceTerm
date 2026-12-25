@@ -187,14 +187,13 @@ mod exercise {
         let directory =
             std::env::temp_dir().join(format!("spaceterm-end-all-{stamp}-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&directory)?;
-        fs::write(directory.join("retained-file"), b"repository-file-witness")?;
+        fs::write(directory.join("retained-file"), b"retained-file-witness")?;
         let workspace = mutate(
             &first,
             &a,
             Mutation::CreateWorkspace {
                 name: name.clone(),
                 directory: Some(directory.clone()),
-                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         )?;
@@ -339,8 +338,8 @@ mod exercise {
         {
             return Err("ended output survived in Scrollback".into());
         }
-        if fs::read(directory.join("retained-file"))? != b"repository-file-witness" {
-            return Err("End All Sessions changed a repository-file witness".into());
+        if fs::read(directory.join("retained-file"))? != b"retained-file-witness" {
+            return Err("End All Sessions changed a file in the Workspace directory".into());
         }
         let current = inventory(&a)?.0;
         let target = CloseTarget::KillWorkspace { workspace };

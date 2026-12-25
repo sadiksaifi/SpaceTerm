@@ -607,7 +607,7 @@ mod tests {
         assert_eq!(copied.items[1].source, "/var/log/b.log");
         assert_eq!(statuses(&copied), [CopyStatus::NotPlaced; 2]);
 
-        // A folder on the machine without -r, a missing parent, and a Core without transfers
+        // A folder without -r, a missing parent, and an unsupported transfer direction
         // are refused before the transfer starts.
         let folder = copy(dir.path(), &[":/var/log/old", "."], &mut machine, None).unwrap_err();
         assert_eq!(folder.code, Code::InvalidArguments);

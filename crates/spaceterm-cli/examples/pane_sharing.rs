@@ -36,7 +36,6 @@ fn main() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Pane sharing check".into(),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         },
     )?;

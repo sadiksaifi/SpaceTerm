@@ -1,10 +1,6 @@
 //! Reconnect and semantic terminal proof confined to one test-created Workspace over private IPC.
-#[path = "support/repository.rs"]
-#[expect(
-    dead_code,
-    reason = "this exercise uses only shared hierarchy fixture operations"
-)]
-mod repository;
+#[path = "support/journal.rs"]
+mod journal;
 #[expect(
     dead_code,
     reason = "this exercise selects Panes and never uses `support::attach`"
@@ -12,14 +8,9 @@ mod repository;
 mod support;
 #[path = "support/terminal_semantics.rs"]
 mod terminal_semantics;
-#[path = "support/worktree.rs"]
-#[expect(
-    dead_code,
-    reason = "this exercise uses only journaled hierarchy mutations"
-)]
-mod worktree_fixture;
 use spaceterm_core::{
     CoreError, MachineConnection,
+    connection::link::CoreLink,
     hierarchy::{CloseTarget, Mutation, Outcome},
     pane::*,
     protocol::{Channel, Operation},
@@ -31,6 +22,19 @@ use std::{
 use support::Claimed;
 use terminal_semantics::{Failure, stage};
 
+fn connect(core: &MachineConnection) -> Result<CoreLink, Box<dyn Error>> {
+    let until = Instant::now() + Duration::from_secs(8);
+    loop {
+        match core.link() {
+            Ok(link) => return Ok(link),
+            Err(CoreError::NotRunning) if Instant::now() < until => {
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            Err(error) => return Err(error.into()),
+        }
+    }
+}
+
 fn main() -> Result<(), Box<dyn Error>> {
     if !spaceterm_core::service::Service::for_identity("spaceterm-development")?
         .status()?
@@ -39,8 +43,8 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err(CoreError::NotInstalled.into());
     }
     let core = MachineConnection::for_development_client("persistent-pane-native")?;
-    let first = repository::connect(&core)?;
-    let baseline = repository::inventory(&first)?.0;
+    let first = connect(&core)?;
+    let baseline = support::inventory(&first)?.0;
     let shutdown = std::env::args().any(|argument| argument == "--shutdown");
     if shutdown
         && baseline
@@ -50,13 +54,12 @@ fn main() -> Result<(), Box<dyn Error>> {
     {
         return Err("shutdown fixture refuses existing terminal work".into());
     }
-    let created = worktree_fixture::journaled_mutation(
+    let created = journal::journaled_mutation(
         &core,
         &first,
         Mutation::CreateWorkspace {
             name: "IPC native semantics".into(),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )
@@ -65,7 +68,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         return Err("fixture Workspace creation refused".into());
     };
     let exercise = (|| -> Result<_, Failure> {
-        let current = stage("ipc-fixture-inventory", repository::inventory(&first))?.0;
+        let current = stage("ipc-fixture-inventory", support::inventory(&first))?.0;
         let pane = current
             .workspaces
             .iter()
@@ -97,7 +100,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         first.close();
         drop(started);
         std::thread::sleep(Duration::from_secs(3));
-        let second = stage("ipc-reconnect-transport", repository::connect(&core))?;
+        let second = stage("ipc-reconnect-transport", connect(&core))?;
         let Claimed::Attached(resumed) = stage(
             "ipc-resume-fixture-pane",
             support::select(&second, pane, true, size),
@@ -145,13 +148,13 @@ fn main() -> Result<(), Box<dyn Error>> {
     if core.operation_journal()?.pending().is_some() {
         return Err("fixture cleanup waits for original-operation recovery".into());
     }
-    let cleanup = repository::connect(&core)?;
-    let current = repository::inventory(&cleanup)?.0;
+    let cleanup = connect(&core)?;
+    let current = support::inventory(&cleanup)?.0;
     let target = CloseTarget::KillWorkspace { workspace };
     let confirmation = current
         .close_confirmation(target)
         .ok_or("fixture close target missing")?;
-    let closed = worktree_fixture::journaled_mutation(
+    let closed = journal::journaled_mutation(
         &core,
         &cleanup,
         Mutation::Close {
@@ -163,7 +166,7 @@ fn main() -> Result<(), Box<dyn Error>> {
     if !matches!(closed.outcome, Outcome::Accepted { .. }) {
         return Err("fixture close refused".into());
     }
-    let after = repository::inventory(&cleanup)?.0;
+    let after = support::inventory(&cleanup)?.0;
     if !baseline
         .workspaces
         .iter()

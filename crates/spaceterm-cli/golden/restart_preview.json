@@ -35,14 +35,14 @@
     "name": "penguin",
     "route": "id:4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e4e"
   },
-  "schema": "spaceterm.cli.v3",
+  "schema": "spaceterm.cli.v4",
   "status": "confirmation_required",
   "warnings": [
     {
       "code": "client_major_differs",
       "details": {
-        "client_major": 3,
-        "core_major": 4
+        "client_major": 4,
+        "core_major": 5
       },
       "message": "After this update, work commands need a CLI with SpaceTerm Core's protocol major."
     }
