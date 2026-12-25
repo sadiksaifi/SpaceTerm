@@ -312,6 +312,18 @@ const MENU_ITEM_ICONS: &[MenuItemIcon] = &[
     MenuItemIcon {
         menu: "Window",
         submenu: None,
+        item: "Previous Workspace",
+        symbol: "chevron.backward.2",
+    },
+    MenuItemIcon {
+        menu: "Window",
+        submenu: None,
+        item: "Next Workspace",
+        symbol: "chevron.forward.2",
+    },
+    MenuItemIcon {
+        menu: "Window",
+        submenu: None,
         item: "Bring All to Front",
         symbol: "macwindow.on.rectangle",
     },

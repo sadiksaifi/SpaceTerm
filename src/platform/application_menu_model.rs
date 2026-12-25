@@ -13,9 +13,9 @@ use crate::ui::{
     ChooseWorkspace, ClosePane, CloseTab, DecreaseTerminalFontSize, ExportTerminalDiagnostics,
     FindNext, FindPrevious, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp,
     IncreaseTerminalFontSize, KillWorkspace, MoveTabLeft, MoveTabRight, NewScratchWorkspace,
-    NewTab, NextTab, OpenTerminalFind, PreviousTab, ResetTerminalFontSize, ScrollPageDown,
-    ScrollPageUp, ScrollToBottom, ScrollToTop, SplitDown, SplitRight, TogglePaneZoom,
-    ToggleSidebar, ToggleSidebarFocus,
+    NewTab, NextTab, NextWorkspace, OpenTerminalFind, PreviousTab, PreviousWorkspace,
+    ResetTerminalFontSize, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, SplitDown,
+    SplitRight, TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
 };
 
 pub(crate) const TOGGLE_PANE_ZOOM_TITLE: &str = "Toggle Pane Zoom";
@@ -195,6 +195,9 @@ pub(crate) fn window_menu() -> Menu {
             MenuItem::action("Move Tab Left", MoveTabLeft),
             MenuItem::action("Move Tab Right", MoveTabRight),
             MenuItem::separator(),
+            MenuItem::action("Previous Workspace", PreviousWorkspace),
+            MenuItem::action("Next Workspace", NextWorkspace),
+            MenuItem::separator(),
             MenuItem::action("Bring All to Front", BringAllWindowsToFront),
         ],
     }
@@ -227,7 +230,7 @@ mod tests {
     use super::*;
     use crate::keybindings::{Command, KeybindingPreferences, Shortcut};
 
-    const MENU_COMMANDS: [(&str, &str, Command); 9] = [
+    const MENU_COMMANDS: [(&str, &str, Command); 11] = [
         (
             "SpaceTerm",
             "Keyboard Shortcuts…",
@@ -241,6 +244,8 @@ mod tests {
         ("Window", "Next Tab", Command::NextTab),
         ("Window", "Move Tab Left", Command::MoveTabLeft),
         ("Window", "Move Tab Right", Command::MoveTabRight),
+        ("Window", "Previous Workspace", Command::PreviousWorkspace),
+        ("Window", "Next Workspace", Command::NextWorkspace),
     ];
 
     fn menu_action<'a>(menus: &'a [Menu], menu: &str, title: &str) -> &'a dyn Action {
@@ -330,6 +335,9 @@ mod tests {
                 "Move Tab Left",
                 "Move Tab Right",
                 "|",
+                "Previous Workspace",
+                "Next Workspace",
+                "|",
                 "Bring All to Front"
             ]
         );
@@ -365,7 +373,7 @@ mod tests {
     }
 
     fn shortcuts(
-        expected: [(&'static str, Option<&str>); 9],
+        expected: [(&'static str, Option<&str>); 11],
     ) -> Vec<(&'static str, Option<Shortcut>)> {
         expected
             .into_iter()
@@ -389,6 +397,8 @@ mod tests {
                 ("Next Tab", Some("cmd-}")),
                 ("Move Tab Left", None),
                 ("Move Tab Right", None),
+                ("Previous Workspace", Some("cmd-alt-[")),
+                ("Next Workspace", Some("cmd-alt-]")),
             ])
         );
     }
@@ -414,6 +424,8 @@ mod tests {
                 ("Next Tab", Some("ctrl-tab")),
                 ("Move Tab Left", None),
                 ("Move Tab Right", Some("cmd-alt-shift-right")),
+                ("Previous Workspace", Some("cmd-alt-[")),
+                ("Next Workspace", Some("cmd-alt-]")),
             ])
         );
     }

@@ -156,6 +156,8 @@ actions!(
         ActivateWorkspace7,
         ActivateWorkspace8,
         ActivateWorkspace9,
+        NextWorkspace,
+        PreviousWorkspace,
         ClosePane,
         CloseTab,
         KillWorkspace,

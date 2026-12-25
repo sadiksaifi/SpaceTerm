@@ -226,6 +226,8 @@ _Avoid_ in the interface: idle
 
 **Next Tab** / **Previous Tab**: The Commands activating the neighboring Tab in Workspace order.
 
+**Next Workspace** / **Previous Workspace**: The Commands activating the neighboring Workspace in sidebar order, wrapping at either end.
+
 **Move Tab Right** / **Move Tab Left**: The Commands moving the Active Tab among its Workspace's Tabs.
 
 **Focused Pane**: The Pane selected by a Tab for Pane actions and focus restoration.

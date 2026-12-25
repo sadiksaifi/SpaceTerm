@@ -45,7 +45,7 @@ macro_rules! commands {
         pub enum Command { $($command),+ }
 
         impl Command {
-            pub const ALL: [Self; 54] = [$(Self::$command),+];
+            pub const ALL: [Self; 56] = [$(Self::$command),+];
             pub const fn id(self) -> &'static str {
                 match self { $(Self::$command => $id),+ }
             }
@@ -74,6 +74,8 @@ commands! {
     NewWorkspace => ("new_workspace", "New Workspace", Workspace, Application, crate::ui::NewWorkspace),
     NewRemoteWorkspace => ("new_remote_workspace", "New Remote Workspace", Workspace, Application, crate::ui::NewRemoteWorkspace),
     KillWorkspace => ("kill_workspace", "Kill Workspace", Workspace, Application, crate::ui::KillWorkspace),
+    NextWorkspace => ("next_workspace", "Next Workspace", Workspace, Workspace, crate::ui::NextWorkspace),
+    PreviousWorkspace => ("previous_workspace", "Previous Workspace", Workspace, Workspace, crate::ui::PreviousWorkspace),
     ActivateWorkspace1 => ("activate_workspace1", "Workspace 1", Workspace, Workspace, crate::ui::ActivateWorkspace1),
     ActivateWorkspace2 => ("activate_workspace2", "Workspace 2", Workspace, Workspace, crate::ui::ActivateWorkspace2),
     ActivateWorkspace3 => ("activate_workspace3", "Workspace 3", Workspace, Workspace, crate::ui::ActivateWorkspace3),

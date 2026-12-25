@@ -664,21 +664,25 @@ fn every_desktop_config_migration_fixture_migrates_and_reads_strictly() {
 const GENERATION_THREE_SETTINGS: &[u8] =
     include_bytes!("../../fixtures/migrations/desktop-config/gen-3/settings.json");
 
-fn assert_surviving_shortcut_kept(migrated: &crate::settings::SettingsDocument) {
+fn assert_shortcuts_carried(migrated: &crate::settings::SettingsDocument) {
     assert_eq!(
         serde_json::to_value(&migrated.keybindings).unwrap(),
-        serde_json::json!({ "close_tab": "shift-cmd-x" })
+        serde_json::json!({
+            "next_workspace": "alt-cmd-right",
+            "previous_workspace": null,
+            "close_tab": "shift-cmd-x"
+        })
     );
 }
 
 #[test]
-fn importing_generation_three_settings_keeps_the_surviving_shortcut() {
+fn importing_generation_three_settings_carries_shortcuts() {
     let imported = crate::settings::import_settings(GENERATION_THREE_SETTINGS).unwrap();
-    assert_surviving_shortcut_kept(&imported);
+    assert_shortcuts_carried(&imported);
 }
 
 #[test]
-fn launching_on_generation_three_config_keeps_the_surviving_shortcut() {
+fn launching_on_generation_three_config_carries_shortcuts() {
     use migration::{Area, Store};
 
     let root = fixtures::scratch("desktop-config-shortcuts");
@@ -692,7 +696,7 @@ fn launching_on_generation_three_config_keeps_the_surviving_shortcut() {
         "{outcome:?}"
     );
     let bytes = store.read(Area::Root, SETTINGS).unwrap().unwrap();
-    assert_surviving_shortcut_kept(&crate::settings::parse_settings(&bytes).unwrap());
+    assert_shortcuts_carried(&crate::settings::parse_settings(&bytes).unwrap());
     std::fs::remove_dir_all(&root).unwrap();
 }
 

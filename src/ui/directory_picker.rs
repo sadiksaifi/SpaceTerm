@@ -1376,6 +1376,8 @@ pub(super) fn block_hierarchy_actions(chooser: gpui::Div) -> gpui::Div {
         .capture_action(block_parent_action::<super::NewWorkspace>)
         .capture_action(block_parent_action::<super::NewRemoteWorkspace>)
         .capture_action(block_parent_action::<KillWorkspace>)
+        .capture_action(block_parent_action::<super::NextWorkspace>)
+        .capture_action(block_parent_action::<super::PreviousWorkspace>)
         .capture_action(block_parent_action::<ActivateWorkspace1>)
         .capture_action(block_parent_action::<ActivateWorkspace2>)
         .capture_action(block_parent_action::<ActivateWorkspace3>)

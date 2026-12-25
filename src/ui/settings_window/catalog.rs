@@ -1015,6 +1015,8 @@ shortcut_rows! {
     NewWorkspace => "new-workspace",
     NewRemoteWorkspace => "new-remote-workspace",
     KillWorkspace => "kill-workspace",
+    NextWorkspace => "next-workspace",
+    PreviousWorkspace => "previous-workspace",
     ActivateWorkspace1 => "activate-workspace-1",
     ActivateWorkspace2 => "activate-workspace-2",
     ActivateWorkspace3 => "activate-workspace-3",

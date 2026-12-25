@@ -5782,6 +5782,23 @@ fn workspace_switcher_creation_rows_should_start_in_the_checkmark_column(cx: &mu
 }
 
 #[gpui::test]
+fn next_and_previous_workspace_should_follow_sidebar_order_and_wrap(cx: &mut TestAppContext) {
+    let (manager, _, cx) = workspace_manager(cx);
+    for _ in 0..2 {
+        publish_workspace(cx);
+    }
+    cx.run_until_parked();
+    let order = workspace_order(&manager, cx);
+    cx.simulate_keystrokes("ctrl-1");
+    let visited = ["alt-cmd-[", "alt-cmd-[", "alt-cmd-]", "alt-cmd-]"].map(|keys| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, _| manager.workspaces.active_id().get())
+    });
+    assert_eq!(visited, [order[2], order[1], order[2], order[0]]);
+}
+
+#[gpui::test]
 fn workspace_activation_hints_should_follow_sidebar_order_after_closing(cx: &mut TestAppContext) {
     let (manager, _, cx) = workspace_manager(cx);
     for _ in 0..9 {

@@ -482,6 +482,12 @@
         "kill_workspace": {
           "$ref": "#/$defs/shortcutOverride"
         },
+        "next_workspace": {
+          "$ref": "#/$defs/shortcutOverride"
+        },
+        "previous_workspace": {
+          "$ref": "#/$defs/shortcutOverride"
+        },
         "activate_workspace1": {
           "$ref": "#/$defs/shortcutOverride"
         },

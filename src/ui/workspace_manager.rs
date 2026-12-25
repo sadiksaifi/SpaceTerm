@@ -34,9 +34,9 @@ use super::{
     CloseTab, CloseTerminalFind, CopySelection, FindNext, FindPrevious, FocusNextPane,
     FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPreviousPane, KillWorkspace,
     MoveTabLeft, MoveTabRight, NewRemoteWorkspace, NewScratchWorkspace, NewTab, NewWorkspace,
-    NextTab, OpenTerminalFind, PreviousTab, ScrollPageDown, ScrollPageUp, ScrollToBottom,
-    ScrollToTop, SplitDown, SplitRight, TERMINAL_KEY_CONTEXT, TabManager, TabManagerEvent,
-    TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
+    NextTab, NextWorkspace, OpenTerminalFind, PreviousTab, PreviousWorkspace, ScrollPageDown,
+    ScrollPageUp, ScrollToBottom, ScrollToTop, SplitDown, SplitRight, TERMINAL_KEY_CONTEXT,
+    TabManager, TabManagerEvent, TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
 };
 use crate::appearance::Color;
 use crate::close_confirmation::{CloseConfirmation, CloseTarget};
@@ -1819,6 +1819,19 @@ impl WorkspaceManager {
         self.activate_workspace(workspace_id, window, cx);
     }
 
+    /// Activates the neighboring Workspace in sidebar order, wrapping at either end.
+    fn step_workspace(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let order: Vec<_> = self.workspaces.iter().map(WorkspaceEntry::id).collect();
+        let active = self.workspaces.active_workspace_id();
+        let Some(index) = order.iter().position(|id| Some(*id) == active) else {
+            return;
+        };
+        if order.len() > 1 {
+            let step = if forward { 1 } else { order.len() - 1 };
+            self.activate_workspace(order[(index + step) % order.len()], window, cx);
+        }
+    }
+
     fn request_close(&mut self, target: CloseTarget, window: &mut Window, cx: &mut Context<Self>) {
         // A SpaceTerm Server owns every Workspace's Tabs, Panes, and Sessions, so closing one
         // asks the server to end them for every client.
@@ -2193,6 +2206,24 @@ impl WorkspaceManager {
         if let Some(workspace_id) = self.workspaces.active_workspace_id() {
             self.request_close(CloseTarget::KillWorkspace(workspace_id), window, cx);
         }
+    }
+
+    fn on_next_workspace(
+        &mut self,
+        _: &NextWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_workspace(true, window, cx);
+    }
+
+    fn on_previous_workspace(
+        &mut self,
+        _: &PreviousWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_workspace(false, window, cx);
     }
 
     fn on_activate_workspace_1(
@@ -5418,6 +5449,8 @@ impl WorkspaceManager {
                     .on_action(cx.listener(Self::on_new_workspace))
                     .on_action(cx.listener(Self::on_new_remote_workspace))
                     .on_action(cx.listener(Self::on_kill_workspace))
+                    .on_action(cx.listener(Self::on_next_workspace))
+                    .on_action(cx.listener(Self::on_previous_workspace))
                     .on_action(cx.listener(Self::on_activate_workspace_1))
                     .on_action(cx.listener(Self::on_activate_workspace_2))
                     .on_action(cx.listener(Self::on_activate_workspace_3))

@@ -57,11 +57,17 @@ fn remove_git_settings(settings: &mut Value) -> Result<(), Unmigratable> {
             "new_worktree",
             "new_workspace_in_group",
             "new_scratch_workspace_in_group",
-            "next_workspace_in_group",
-            "previous_workspace_in_group",
             "show_repository_status",
         ] {
             keybindings.remove(command);
+        }
+        for (from, to) in [
+            ("next_workspace_in_group", "next_workspace"),
+            ("previous_workspace_in_group", "previous_workspace"),
+        ] {
+            if let Some(shortcut) = keybindings.remove(from) {
+                keybindings.insert(to.into(), shortcut);
+            }
         }
     }
     Ok(())

@@ -47,6 +47,14 @@ pub(crate) fn profile(
             Some(DefaultBinding::new("ctrl-cmd-w", &[])),
         ),
         (
+            Command::NextWorkspace,
+            Some(DefaultBinding::new("alt-cmd-]", &[])),
+        ),
+        (
+            Command::PreviousWorkspace,
+            Some(DefaultBinding::new("alt-cmd-[", &[])),
+        ),
+        (
             Command::ActivateWorkspace1,
             Some(DefaultBinding::new("ctrl-1", &[])),
         ),
