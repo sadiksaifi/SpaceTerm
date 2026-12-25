@@ -1982,6 +1982,39 @@ fn the_create_workspace_menu_creates_and_opens_a_machine_workspace(cx: &mut Test
 }
 
 #[gpui::test]
+fn a_scratch_workspace_answered_during_an_alert_takes_focus_after_dismissal(
+    cx: &mut TestAppContext,
+) {
+    let (harness, cx) = ready_harness(cx);
+    cx.dispatch_action(NewScratchWorkspace);
+    cx.run_until_parked();
+    cx.dispatch_action(ActivateWorkspace1);
+    cx.run_until_parked();
+    assert_eq!(active_core_workspace(&harness, cx), Some(WORKSPACE));
+
+    let alert = present_test_alert(&harness.manager, "scratch-workspace-focus", cx);
+    redraw(cx);
+    let alert_action = "modal-action-acknowledge-keyboard-focus";
+    assert!(cx.debug_bounds(alert_action).is_some());
+
+    accept_creation(&harness, None, cx);
+    redraw(cx);
+    assert_eq!(active_core_workspace(&harness, cx), Some(CREATED));
+    assert!(
+        cx.debug_bounds(alert_action).is_some(),
+        "the alert keeps the keyboard when creation is accepted"
+    );
+
+    cx.update(|window, cx| alert.dismiss(window, cx).unwrap());
+    redraw(cx);
+    let (_, tabs) = active_tab_manager(&harness.manager, cx);
+    assert!(
+        cx.update(|window, cx| tabs.read(cx).focused_terminal_is_focused(window, cx)),
+        "the created Workspace's Pane takes the keyboard after the alert closes"
+    );
+}
+
+#[gpui::test]
 fn switcher_keyboard_acceptance_creates_exactly_one_workspace_without_a_picker(
     cx: &mut TestAppContext,
 ) {

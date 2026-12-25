@@ -911,10 +911,9 @@ fn present_local_sessions(
     local: Rc<crate::ui::workspaces::testing::ScriptedEdits>,
     cx: &mut TestAppContext,
 ) -> Machines<'_> {
-    use crate::ui::core_clients::testing::{ScriptedReads, present_local};
+    use crate::ui::core_clients::testing::present_local;
 
-    let reads = ScriptedReads::new();
-    cx.update(|cx| present_local(local, reads, cx));
+    cx.update(|cx| present_local(local, cx));
     let machines = open_machines(true, &["bravo"], cx);
     machines.cx.run_until_parked();
     machines

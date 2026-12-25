@@ -230,13 +230,8 @@ impl Client {
 pub(crate) mod testing {
     use super::*;
     use crate::ui::workspaces::testing::ScriptedEdits;
-    pub(crate) struct ScriptedReads;
 
-    impl ScriptedReads {
-        pub(crate) fn new() -> Arc<Self> {
-            Arc::new(Self)
-        }
-    }
+    struct ScriptedReads;
 
     impl MachineReads for ScriptedReads {
         fn machine_facts(&self) -> Result<MachineFacts, MachineFactsUnavailable> {
@@ -246,14 +241,14 @@ pub(crate) mod testing {
 
     /// Registers this computer's server writer, as the Workspace Window does when it presents
     /// the account-local server.
-    pub(crate) fn present_local(edits: Rc<ScriptedEdits>, reads: Arc<ScriptedReads>, cx: &mut App) {
+    pub(crate) fn present_local(edits: Rc<ScriptedEdits>, cx: &mut App) {
         let client = Client {
             core: MachineConnection::for_identity("spaceterm-development")
                 .expect("the development identity resolves"),
             controls: Arc::default(),
             source: WorkspaceEditSource::new(edits.clone()),
             edits,
-            reads,
+            reads: Arc::new(ScriptedReads),
         };
         cx.set_global(client);
     }
@@ -273,7 +268,6 @@ pub(crate) mod testing {
     pub(crate) fn present_direct(
         route: crate::direct_connections::DirectRouteId,
         edits: Rc<ScriptedEdits>,
-        reads: Arc<ScriptedReads>,
         cx: &mut App,
     ) {
         // The writer wraps the server the registry presents, as a real presentation's does.
@@ -290,7 +284,7 @@ pub(crate) mod testing {
             controls: Arc::default(),
             source,
             edits,
-            reads,
+            reads: Arc::new(ScriptedReads),
         };
         cx.default_global::<DirectClients>().0.insert(route, client);
     }
@@ -300,7 +294,7 @@ pub(crate) mod testing {
 mod tests {
     use super::*;
     use crate::ui::workspaces::testing::ScriptedEdits;
-    use testing::{ScriptedReads, forget_routes, present_local};
+    use testing::{forget_routes, present_local};
 
     /// A new connection to the same paired server gets its own writer, so edits never travel
     /// through an earlier connection's.
@@ -312,7 +306,7 @@ mod tests {
         let first = MachineConnection::for_identity("spaceterm-development").unwrap();
         let later = MachineConnection::for_identity("spaceterm-development").unwrap();
         cx.update(|cx| {
-            present_local(Rc::new(ScriptedEdits::new(None)), ScriptedReads::new(), cx);
+            present_local(Rc::new(ScriptedEdits::new(None)), cx);
             let local = Client::get(cx).unwrap();
             let original = Client::for_direct(route, first.clone(), cx);
             let again = Client::for_direct(route, first.clone(), cx);

@@ -1562,12 +1562,7 @@ fn present_paired_machine(
     )));
     let route = named_route("penguin");
     let remote_key = cx.update(|window, cx| {
-        crate::ui::core_clients::testing::present_direct(
-            route,
-            Rc::clone(&remote_edits),
-            crate::ui::core_clients::testing::ScriptedReads::new(),
-            cx,
-        );
+        crate::ui::core_clients::testing::present_direct(route, Rc::clone(&remote_edits), cx);
         harness.manager.update(cx, |manager, cx| {
             let key = manager.present_core_workspaces(
                 MachineOrigin::Direct(DirectMachine {

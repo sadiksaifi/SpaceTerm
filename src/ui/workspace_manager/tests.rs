@@ -7428,11 +7428,18 @@ fn each_machines_workspaces_should_take_edits_and_withdrawal_only_from_their_own
     let here = named("Here", cx).expect("the local server's Workspace should be presented");
     let there = named("There", cx).expect("the paired server's Workspace should be presented");
 
-    cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            assert!(manager.rename_workspace(there, "Renamed", None, window, cx));
-        });
-    });
+    cx.update(|window, _| window.activate_window());
+    redraw(cx);
+    let machine: &'static str = format!("workspace-machine-{}", there.get()).leak();
+    assert!(cx.debug_bounds(machine).is_some());
+    let row = workspace_row(&manager, there.get(), cx);
+    right_click(row, cx);
+    click("workspace-menu-row-rename", cx);
+    assert!(
+        cx.debug_bounds(machine).is_none(),
+        "the Machine name is hidden while the Workspace is being renamed"
+    );
+    cx.simulate_keystrokes("cmd-a R e n a m e d enter");
     assert_eq!(
         remote.submitted().last(),
         Some(&Mutation::RenameWorkspace {
@@ -7670,12 +7677,7 @@ impl MultiMachineHarness {
 
         let panes = ScriptedPanes::new(Self::session_factory());
         let key = cx.update(|window, cx| {
-            crate::ui::core_clients::testing::present_direct(
-                route,
-                Rc::clone(edits),
-                crate::ui::core_clients::testing::ScriptedReads::new(),
-                cx,
-            );
+            crate::ui::core_clients::testing::present_direct(route, Rc::clone(edits), cx);
             self.manager.update(cx, |manager, cx| {
                 let key = manager.present_core_workspaces(
                     MachineOrigin::Direct(DirectMachine {
