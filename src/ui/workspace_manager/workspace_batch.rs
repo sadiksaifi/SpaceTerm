@@ -160,7 +160,7 @@ impl WorkspaceManager {
                 ),
             ],
             DialogInitialFocus::Action(CloseConfirmationAction::Cancel),
-        ).description("This ends their Terminal Sessions and permanently removes their saved organization for every client. Repository files and Worktrees stay on disk.")
+        ).description("This ends their Terminal Sessions and permanently removes their saved organization for every client.")
          .body(cx.new(|_| BatchWorkspaceList(list)));
         let presented = self.with_sidebar_rename_held(
             window,

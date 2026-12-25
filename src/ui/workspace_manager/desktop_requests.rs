@@ -463,7 +463,7 @@ pub(crate) fn serve(
 pub(super) fn presented_core(origin: &MachineOrigin, cx: &App) -> Option<Id> {
     match origin {
         MachineOrigin::Local => cx
-            .try_global::<crate::ui::core_worktrees::Client>()?
+            .try_global::<crate::ui::core_clients::Client>()?
             .core
             .admitted_machine_id()
             .ok(),

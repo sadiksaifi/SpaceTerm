@@ -15,30 +15,19 @@
 //! one asks the server to end exactly the Panes and Sessions a person reviewed, so a confirmation
 //! that another client's change made stale ends nothing.
 //!
-//! The server reads Repository Status and Worktree inventory for every directory its Workspaces
-//! show, so inactive Workspaces stay current too. This client adds its own Git Settings and Pull
-//! Requests from its own GitHub CLI, and never reads git for a Workspace itself.
-//!
 pub(crate) use core_workspaces::ArrangementUnavailable;
 pub(crate) use core_workspaces::{CloseConsent, CloseKeyboard};
 pub(crate) use core_workspaces::{
-    DirectMachine, DrawnAnswer, EditReservation, OutcomeNotice, OutcomeOwner, OutcomeTicket,
-    ReservationInterrupted, WorkspaceAcceptance, WorkspaceAttachmentFailure,
-    WorkspaceCloseApproval, WorkspaceCloseIntent, WorkspaceCloseReview, WorkspaceCloseState,
-    WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditNotifications, WorkspaceEditSource,
-    WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost, WorkspacePaneOpener,
-    WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes, WorkspacePlan,
-    WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
+    DirectMachine, DrawnAnswer, OutcomeNotice, OutcomeOwner, OutcomeTicket, WorkspaceAcceptance,
+    WorkspaceAttachmentFailure, WorkspaceCloseApproval, WorkspaceCloseIntent, WorkspaceCloseReview,
+    WorkspaceCloseState, WorkspaceCloseUnavailable, WorkspaceConflict, WorkspaceEditNotifications,
+    WorkspaceEditSource, WorkspaceEditability, WorkspaceEdits, WorkspaceFacts, WorkspaceHost,
+    WorkspacePaneOpener, WorkspacePaneSessions, WorkspacePaneSubscription, WorkspacePanes,
+    WorkspacePlan, WorkspaceRefusal, WorkspaceRefusalReason, WorkspaceRemoval, WorkspaceRowStatus,
     WorkspaceSubmission, WorkspaceTabs, Workspaces, close_changed_title, presenting_window,
 };
 #[cfg(test)]
 pub(crate) use core_workspaces::{WorkspaceOwner, testing};
-
-#[path = "workspaces/repositories.rs"]
-mod repositories;
-pub(crate) use repositories::{
-    CoreRepositories, LocalPresentation, pane_directory, workspace_directory,
-};
 
 #[cfg(test)]
 #[path = "workspaces/tests.rs"]
@@ -54,7 +43,7 @@ pub(crate) use direct_route::{
 };
 
 mod core_workspaces {
-    use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
+    use std::collections::{BTreeMap, BTreeSet, VecDeque};
     use std::path::{Path, PathBuf};
     use std::rc::Rc;
     use std::sync::Arc;
@@ -235,9 +224,6 @@ mod core_workspaces {
         /// own inventory, even on a connected transport.
         standing_in: Rc<std::cell::Cell<bool>>,
         pending: Rc<std::cell::RefCell<super::pending::PendingEdits>>,
-        /// Whether an [`EditReservation`] holds this source for one Workspace Group edit, so no
-        /// other edit goes to the server until it ends.
-        reserved: Rc<std::cell::Cell<bool>>,
         subscribers: Rc<std::cell::RefCell<Vec<async_channel::Sender<()>>>>,
         /// Unseen outcomes a surface holds to present, so no other surface presents them too.
         held: Rc<std::cell::RefCell<BTreeSet<u64>>>,
@@ -247,57 +233,8 @@ mod core_workspaces {
         forgotten_acknowledged: Rc<std::cell::Cell<u64>>,
     }
 
-    /// Holds one server's edits for a Workspace Group edit that changes several servers or
-    /// several Workspaces. It is taken only while the connection is live, no restart is
-    /// announced and no edit waits or runs, and while it lives no other edit is admitted, so
-    /// each of the Group edit's own edits finds the server free. Dropping it frees the server.
-    pub(crate) struct EditReservation {
-        source: WorkspaceEditSource,
-    }
-
-    /// Why a held server stopped before the next edit of a Workspace Group edit could go.
-    #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-    pub(crate) enum ReservationInterrupted {
-        Disconnected,
-        Restarting,
-    }
-
-    impl EditReservation {
-        /// Waits until the held server has finished the last edit sent under this reservation,
-        /// so the next one finds it free. The transport publishes an answer before it clears
-        /// the edit it answers, so the answer alone does not free the server. Stops when the
-        /// connection drops or a restart begins first.
-        pub(crate) async fn idle(&self) -> Result<(), ReservationInterrupted> {
-            let source = &self.source;
-            let updates = source.notifications();
-            loop {
-                let snapshot = source.snapshot();
-                if source.restart_progress().is_some() {
-                    return Err(ReservationInterrupted::Restarting);
-                }
-                if !snapshot.connected || source.standing_in.get() || source.restart_expired() {
-                    return Err(ReservationInterrupted::Disconnected);
-                }
-                if !snapshot.pending && !source.has_pending() {
-                    return Ok(());
-                }
-                if updates.recv().await.is_err() {
-                    return Err(ReservationInterrupted::Disconnected);
-                }
-            }
-        }
-    }
-
-    impl Drop for EditReservation {
-        fn drop(&mut self) {
-            self.source.reserved.set(false);
-            self.source.hint();
-        }
-    }
-
-    /// A surface that presents the answer to its own edit, as the New Worktree form presents
-    /// its Create's. Until it presents that answer or drops this, no other surface presents it;
-    /// dropping it unpresented leaves the answer to the Workspace Window.
+    /// Holds an edit's answer for the surface that asked for it. Dropping it unpresented leaves
+    /// the answer to the Workspace Window.
     pub(crate) struct OutcomeOwner {
         source: WorkspaceEditSource,
         answer: Rc<std::cell::Cell<Option<u64>>>,
@@ -475,7 +412,6 @@ mod core_workspaces {
                 pending: Rc::new(std::cell::RefCell::new(
                     super::pending::PendingEdits::default(),
                 )),
-                reserved: Rc::default(),
                 subscribers: Rc::default(),
                 held: Rc::default(),
                 acknowledged: Rc::default(),
@@ -649,12 +585,6 @@ mod core_workspaces {
         }
 
         fn editability(&self) -> WorkspaceEditability {
-            self.editability_holding(false)
-        }
-
-        /// Whether an edit can be asked for now, for an asker that holds the source's
-        /// [`EditReservation`] when `holding`. Every other asker waits while one is held.
-        fn editability_holding(&self, holding: bool) -> WorkspaceEditability {
             let restart = self.restart_progress();
             if (!self.transport().availability().0
                 || self.standing_in.get()
@@ -662,97 +592,11 @@ mod core_workspaces {
                 && restart.is_none()
             {
                 WorkspaceEditability::Offline
-            } else if self.pending.borrow().full() || (self.reserved.get() && !holding) {
+            } else if self.pending.borrow().full() {
                 WorkspaceEditability::Pending
             } else {
                 WorkspaceEditability::Available
             }
-        }
-
-        /// Why an edit that may not wait out a SpaceTerm Core restart can't go to the server
-        /// now. Unlike [`Self::editability`], an announced restart blocks it, so it is sent over
-        /// a live connection or not at all.
-        fn live_blocker(&self) -> Option<&'static str> {
-            self.live_blocker_holding(false)
-        }
-
-        fn live_blocker_holding(&self, holding: bool) -> Option<&'static str> {
-            if self.restart_progress().is_some() {
-                Some(RESTARTING_EXPLANATION)
-            } else if !self.transport().availability().0
-                || self.standing_in.get()
-                || self.restart_expired()
-            {
-                Some(WorkspaceEditability::Offline.explanation())
-            } else {
-                let editability = self.editability_holding(holding);
-                (!editability.available()).then(|| editability.explanation())
-            }
-        }
-
-        /// Holds this source for one Workspace Group edit, or says why it can't be held now:
-        /// the connection isn't live, a restart is announced, another reservation holds it, or
-        /// an edit waits or runs.
-        pub(crate) fn reserve(&self) -> Result<EditReservation, &'static str> {
-            self.snapshot();
-            if let Some(reason) = self.live_blocker() {
-                return Err(reason);
-            }
-            if self.transport().availability().1 || self.has_pending() {
-                return Err(WorkspaceEditability::Pending.explanation());
-            }
-            self.reserved.set(true);
-            self.hint();
-            Ok(EditReservation {
-                source: self.clone(),
-            })
-        }
-
-        /// Like [`Self::submit_owned`], for an edit that may not wait for its turn: it goes to
-        /// the server now or is refused. It is refused unless `reservation` holds this source,
-        /// the connection is live, no restart is announced, and no other edit waits or runs
-        /// ahead of it. If its connection
-        /// is lost before the server admits it, it is refused rather than kept for the reconnect,
-        /// while one the server may have admitted still recovers under its original identity.
-        fn submit_live(
-            &self,
-            mutation: Mutation,
-            owner: OutcomeTicket,
-            reservation: &EditReservation,
-        ) -> Result<
-            async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
-            &'static str,
-        > {
-            let busy = WorkspaceEditability::Pending.explanation();
-            if !Rc::ptr_eq(&reservation.source.reserved, &self.reserved) {
-                return Err(busy);
-            }
-            self.snapshot();
-            if let Some(reason) = self.live_blocker_holding(true) {
-                return Err(reason);
-            }
-            if !mutation.is_bounded() {
-                return Err(WorkspaceRefusalReason::Value.explanation());
-            }
-            if self.transport().availability().1 {
-                return Err(busy);
-            }
-            let (reply, receiver) = async_channel::bounded(1);
-            self.pending
-                .borrow_mut()
-                .push_live(mutation, reply, owner.0)
-                .map_err(|_| busy)?;
-            self.dispatch();
-            if self.pending.borrow_mut().withdraw_live() {
-                return Err(busy);
-            }
-            self.subscribers.borrow_mut().retain(|sender| {
-                !matches!(
-                    sender.try_send(()),
-                    Err(async_channel::TrySendError::Closed(()))
-                )
-            });
-            Ok(receiver)
         }
 
         pub(crate) fn submit(&self, mutation: Mutation) -> WorkspaceSubmission {
@@ -921,10 +765,6 @@ mod core_workspaces {
             self.pending.borrow_mut().take_presentation()
         }
     }
-
-    /// What an edit that may not wait out a SpaceTerm Core restart says while one runs.
-    const RESTARTING_EXPLANATION: &str =
-        "Wait for SpaceTerm Core to finish restarting, then try again.";
 
     /// Whether a shared edit can be asked for now.
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1212,12 +1052,8 @@ mod core_workspaces {
 
     impl WorkspaceFacts {
         pub(crate) fn from_core(workspace: &CoreWorkspace) -> Self {
-            let directory = workspace
-                .tabs
-                .iter()
-                .find(|tab| tab.id == workspace.root_tab)
-                .and_then(|tab| tab.panes.iter().find(|pane| pane.id == tab.root_pane))
-                .map_or_else(PathBuf::new, |pane| pane.presented_directory().to_owned());
+            let directory =
+                Self::root_directory(workspace).map_or_else(PathBuf::new, Path::to_owned);
             Self {
                 core: workspace.id,
                 confirmed: true,
@@ -1229,10 +1065,16 @@ mod core_workspaces {
             }
         }
 
-        /// The directory line the sidebar shows: the Pinned Directory when the Workspace has one,
-        /// and the Root Pane's directory otherwise.
-        pub(crate) fn displayed_directory(&self) -> &Path {
-            self.pinned_directory.as_deref().unwrap_or(&self.directory)
+        /// The directory the server reports for the Workspace's Root Pane.
+        pub(crate) fn root_directory(workspace: &CoreWorkspace) -> Option<&Path> {
+            let tab = workspace
+                .tabs
+                .iter()
+                .find(|tab| tab.id == workspace.root_tab)?;
+            tab.panes
+                .iter()
+                .find(|pane| pane.id == tab.root_pane)
+                .map(|pane| pane.presented_directory())
         }
 
         pub(crate) fn pinned(&self) -> bool {
@@ -1835,32 +1677,6 @@ mod core_workspaces {
                 .any(|&pane| self.edits.canonical(pane) == core)
         }
 
-        pub(crate) fn missing_worktree_for_directory(&self, directory: &Path) -> bool {
-            let snapshot = self.edits.snapshot();
-            let Some(inventory) = snapshot.inventory else {
-                return false;
-            };
-            // A Worktree's Workspace is pinned in its Worktree, which its server's git names.
-            let Some(workspace) = inventory
-                .workspaces
-                .iter()
-                .find(|w| w.id == self.workspace)
-                .filter(|w| {
-                    w.pinned_directory
-                        .as_ref()
-                        .is_some_and(|pin| directory.starts_with(pin))
-                })
-            else {
-                return false;
-            };
-            inventory.repositories.as_ref().is_some_and(|snapshot| {
-                snapshot
-                    .pinned_worktree(workspace)
-                    .is_some_and(|pinned| pinned.worktree.missing)
-                    || super::repositories::pin_missing(snapshot, workspace) == Some(true)
-            })
-        }
-
         pub(crate) fn view(&self, pane_id: PaneId) -> Option<&CorePaneView> {
             self.views.get(&pane_id)
         }
@@ -2123,8 +1939,6 @@ mod core_workspaces {
         pub(crate) name: String,
         /// Whether the Workspace has a Pinned Directory.
         pub(crate) pinned: bool,
-        /// Still attached, but out of the sidebar while its linked checkout is missing.
-        pub(crate) hidden_checkout: bool,
         pub(crate) local: Option<WorkspaceId>,
     }
     #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -2160,7 +1974,6 @@ mod core_workspaces {
         connection_error: Option<spaceterm_core::CoreError>,
         failed_attempts: u64,
         pending: bool,
-        pending_operation: Option<Mutation>,
         /// Unread refused edits, each retaining its own draft and authoritative snapshot.
         conflicts: VecDeque<PendingConflict>,
         /// Refusals still to present, each with the unseen outcomes it stands for. Outcomes
@@ -2168,32 +1981,19 @@ mod core_workspaces {
         refusals: VecDeque<(WorkspaceRefusal, Vec<u64>)>,
         /// The forgotten total the notice that some outcomes went unseen would record.
         forgotten: Option<u64>,
-        /// Failed Worktree operations no surface has presented yet.
-        worktree_failures: VecDeque<WorktreeFailure>,
         /// Outcomes this reading handed to alerts the person has not answered yet.
         handed: Rc<std::cell::RefCell<BTreeSet<u64>>>,
         /// The inventory the server published last, including the live Session facts a close
         /// confirmation reads. Those facts can change without a new membership revision.
         latest: Option<Inventory>,
-        /// The Git facts the server read with its latest inventory.
-        repositories: super::CoreRepositories,
         /// The close confirmation a person is reviewing now.
         review: Option<WorkspaceCloseReview>,
         stale_closes: VecDeque<StaleClose>,
         attachments: spaceterm_core::attachments::Attachments,
-        /// The reading of git and the other Machines' presentation the attachments last
-        /// reconciled with.
-        attachment_facts: Option<(
-            Option<(Id, u64)>,
-            spaceterm_core::attachments::OtherMachines,
-        )>,
         retained_views: Option<crate::ui::client_view_state::RetainedClientViews>,
-        /// This client's saved arrangement as it stands now: as read or last saved, with each
-        /// Tab view moved to the Workspace the live inventory holds its Tab in.
+        /// This client's saved arrangement as it stands now, as read or last saved.
         saved_views: Option<spaceterm_core::client_view::ClientView>,
-        /// The arrangement this process last wrote, exactly as written. A save writes only what
-        /// differs from it, so a Tab view a live inventory moved is written even when nothing
-        /// else changed.
+        /// The arrangement this process last wrote.
         last_saved_view: Option<spaceterm_core::client_view::ClientView>,
         /// What storage holds from this process's writes, as a test reads it back.
         #[cfg(test)]
@@ -2228,15 +2028,6 @@ mod core_workspaces {
         authoritative: SharedString,
     }
 
-    /// A failed Worktree operation the Workspace Window presents, unless the surface that asked
-    /// for it does.
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub(crate) struct WorktreeFailure {
-        pub(crate) sequence: u64,
-        pub(crate) operation: spaceterm_core::worktree::Operation,
-        pub(crate) error: spaceterm_core::worktree::Error,
-    }
-
     impl Drop for Workspaces {
         fn drop(&mut self) {
             self.edits
@@ -2255,11 +2046,6 @@ mod core_workspaces {
                 )
                 .chain(self.forgotten.map(|_| FORGOTTEN))
                 .chain(self.stale_closes.iter().map(|close| close.sequence))
-                .chain(
-                    self.worktree_failures
-                        .iter()
-                        .map(|failure| failure.sequence),
-                )
                 .chain(std::mem::take(&mut *self.handed.borrow_mut()))
                 .collect();
             for sequence in sequences {
@@ -2282,18 +2068,14 @@ mod core_workspaces {
                 connection_error: None,
                 failed_attempts: 0,
                 pending: false,
-                pending_operation: None,
                 conflicts: VecDeque::new(),
                 refusals: VecDeque::new(),
                 forgotten: None,
-                worktree_failures: VecDeque::new(),
                 handed: Rc::default(),
                 latest: None,
-                repositories: super::CoreRepositories::default(),
                 review: None,
                 stale_closes: VecDeque::new(),
                 attachments: spaceterm_core::attachments::Attachments::memory(),
-                attachment_facts: None,
                 retained_views: None,
                 saved_views: None,
                 last_saved_view: None,
@@ -2455,8 +2237,6 @@ mod core_workspaces {
                         core: workspace.id,
                         name: workspace.name.clone(),
                         pinned: workspace.pinned_directory.is_some(),
-                        hidden_checkout: self.repositories.hidden_checkout(workspace)
-                            && self.attachments.is_attached(workspace.id),
                         local,
                     })
                 })
@@ -2526,11 +2306,6 @@ mod core_workspaces {
                 })
         }
 
-        /// The Git facts the server read for the directories its Workspaces show.
-        pub(crate) const fn repositories(&self) -> &super::CoreRepositories {
-            &self.repositories
-        }
-
         /// Whether this client is connected to the server now.
         pub(crate) const fn connected(&self) -> bool {
             self.connected
@@ -2556,10 +2331,7 @@ mod core_workspaces {
                 return Err(WorkspaceAttachmentFailure::Unchanged);
             }
             match self.attachments.attach(core) {
-                Ok(true) => {
-                    self.repositories.reopen_checkout(core);
-                    Ok(())
-                }
+                Ok(true) => Ok(()),
                 Ok(false) => Err(WorkspaceAttachmentFailure::Unchanged),
                 Err(_) => Err(if self.attachments.changeable() {
                     WorkspaceAttachmentFailure::Unchanged
@@ -2645,7 +2417,6 @@ mod core_workspaces {
                         .as_ref()
                         .and_then(|views| views.selection());
                     self.saved_views = Some(saved);
-                    self.redistribute_saved_views();
                     Ok(true)
                 }
                 Some(Err(error)) => Err(error),
@@ -2664,22 +2435,6 @@ mod core_workspaces {
                 .iter()
                 .find(|view| view.workspace == workspace.id)
                 .cloned()
-        }
-
-        /// Moves each saved Tab view to the Workspace that holds its Tab in the server's live
-        /// inventory. A Tab keeps its identity when it moves, as when the upgrade to Workspace
-        /// Groups split a Workspace by Worktree, so its Layout and ratios follow it to its new
-        /// Workspace, detached or not, before saving its old Workspace's arrangement drops it.
-        fn redistribute_saved_views(&mut self) {
-            if self.standing_in {
-                return;
-            }
-            let Some(inventory) = self.latest.as_ref() else {
-                return;
-            };
-            if let Some(view) = self.saved_views.as_mut() {
-                redistribute_tab_views(view, inventory);
-            }
         }
 
         pub(crate) fn save_arrangements(
@@ -2759,17 +2514,6 @@ mod core_workspaces {
             self.written_view.as_ref()
         }
 
-        /// Reads `view` as the arrangement this client's storage holds, as a relaunched client
-        /// reads it before its first inventory.
-        #[cfg(test)]
-        pub(crate) fn read_saved_view_for_test(
-            &mut self,
-            view: spaceterm_core::client_view::ClientView,
-        ) {
-            self.saved_views = Some(view);
-            self.redistribute_saved_views();
-        }
-
         #[cfg(test)]
         pub(crate) fn retain_selection_for_test(
             &mut self,
@@ -2804,40 +2548,8 @@ mod core_workspaces {
             self.retained_views.take();
         }
 
-        pub(crate) fn worktree_status(
-            &self,
-            workspace: Id,
-            repository: Option<&Path>,
-        ) -> Option<&'static str> {
-            if !self.pending || !self.connected {
-                return None;
-            }
-            match self.pending_operation.as_ref() {
-                Some(Mutation::Worktree(spaceterm_core::worktree::Operation::Create {
-                    workspace: target,
-                    ..
-                })) if *target == workspace => Some("Creating Worktree…"),
-                Some(Mutation::Worktree(spaceterm_core::worktree::Operation::Remove {
-                    root,
-                    ..
-                })) if repository == Some(root.as_path()) => Some("Removing Worktree…"),
-                _ => None,
-            }
-        }
-        /// What `workspace`'s sidebar row says in place of its directory, if anything.
-        ///
-        /// Ordinary name and pin edits project their values immediately. Worktree operations
-        /// retain their progress, "Stopped" follows the person's Stop, and "Not connected" waits
-        /// for an established connection loss. An announced SpaceTerm Core restart shows
-        /// nothing, because the title bar owns update progress.
-        pub(crate) fn row_status(
-            &self,
-            workspace: Id,
-            repository: Option<&Path>,
-        ) -> Option<WorkspaceRowStatus> {
-            if let Some(text) = self.worktree_status(workspace, repository) {
-                return Some(WorkspaceRowStatus::progress(text));
-            }
+        /// What a Workspace's sidebar row says in place of its directory, if anything.
+        pub(crate) fn row_status(&self) -> Option<WorkspaceRowStatus> {
             match self.edits.editability() {
                 // The person stopped the server, so its rows say so quietly: nothing failed.
                 WorkspaceEditability::Offline
@@ -3091,52 +2803,6 @@ mod core_workspaces {
             Ok(completion)
         }
 
-        /// Why a Workspace Group edit can't go to this Core now. Rename Group and Ungroup change
-        /// every Core holding the Group or none, so a Group edit goes over a live connection
-        /// only: during an announced restart it is refused rather than queued, so no Core
-        /// applies it after another Core's copy already moved on.
-        pub(crate) fn group_edit_blocker(&self) -> Option<&'static str> {
-            self.edits.live_blocker()
-        }
-
-        /// Holds this Core's edits for one Workspace Group edit, or says why it can't now. A
-        /// Group edit holds every Core it changes before it sends anything, so a Core that is
-        /// busy finishing another edit holds the whole change rather than refusing its part.
-        pub(crate) fn reserve_group_edits(&self) -> Result<EditReservation, &'static str> {
-            self.edits.reserve()
-        }
-
-        /// Submits one Workspace Group edit whose answer `owner` presents beside the other edits
-        /// it sent, as a batch Kill presents its closes. It goes to the Core now under
-        /// `reservation`, or is refused for [`Self::group_edit_blocker`]'s reason: it never waits
-        /// for a turn another holder's copy of the edit did not wait for.
-        pub(crate) fn submit_group_edit(
-            &mut self,
-            mutation: Mutation,
-            owner: OutcomeTicket,
-            reservation: &EditReservation,
-        ) -> Result<
-            async_channel::Receiver<Result<RetainedOutcome, WorkspaceRefusalReason>>,
-            &'static str,
-        > {
-            let completion = self.edits.submit_live(mutation, owner, reservation)?;
-            self.record_submission();
-            Ok(completion)
-        }
-
-        /// The oldest failed Worktree operation still to present, and its alert's presentation.
-        /// It stays until [`Self::take_worktree_failure`].
-        pub(crate) fn next_worktree_failure(&self) -> Option<(WorktreeFailure, OutcomeNotice)> {
-            let failure = self.worktree_failures.front()?.clone();
-            let notice = self.notice([failure.sequence]);
-            Some((failure, notice))
-        }
-        pub(crate) fn take_worktree_failure(&mut self) -> Option<WorktreeFailure> {
-            let failure = self.worktree_failures.pop_front()?;
-            self.hand(failure.sequence);
-            Some(failure)
-        }
-
         /// Records that an admitted alert presents `sequence` until the person answers it.
         fn hand(&self, sequence: u64) {
             if sequence == FORGOTTEN || !self.edits.acknowledged.borrow().contains(&sequence) {
@@ -3200,24 +2866,6 @@ mod core_workspaces {
 
         pub(crate) fn facts(&self, workspace: WorkspaceId) -> Option<&WorkspaceFacts> {
             self.workspaces.get(&workspace)
-        }
-
-        /// The Workspace Groups this client presents on this Machine: those of its attached
-        /// Workspaces in the inventory the server published last. `None` until a live
-        /// inventory has arrived, since a retained copy may be out of date.
-        pub(crate) fn presented_groups(&self) -> Option<BTreeSet<Id>> {
-            if !self.connected || self.standing_in {
-                return None;
-            }
-            Some(
-                self.latest
-                    .as_ref()?
-                    .workspaces
-                    .iter()
-                    .filter(|workspace| self.attachments.is_attached(workspace.id))
-                    .filter_map(|workspace| workspace.group.as_ref().map(|group| group.id))
-                    .collect(),
-            )
         }
 
         pub(crate) fn contains_workspace(&self, workspace: WorkspaceId) -> bool {
@@ -3334,17 +2982,7 @@ mod core_workspaces {
         /// it rejected, because that draft is a person's work; only an answer this process asked
         /// for reports an acceptance the window may act on, so a publication from another client
         /// never moves the Active Workspace, Tab, or Pane.
-        #[cfg(test)]
         pub(crate) fn poll(&mut self) -> WorkspacePoll {
-            self.poll_with(&spaceterm_core::attachments::OtherMachines::default())
-        }
-
-        /// [`Self::poll`], where `elsewhere` is what this client presents on its other Machines,
-        /// so a Group that spans Machines shows a new member here too (ADR 0068).
-        pub(crate) fn poll_with(
-            &mut self,
-            elsewhere: &spaceterm_core::attachments::OtherMachines,
-        ) -> WorkspacePoll {
             if let Some(core) = self.sessions.opener.connection() {
                 *self.edits.machine.borrow_mut() = Some(core);
             }
@@ -3414,10 +3052,7 @@ mod core_workspaces {
                 // A new client's first view presents the server's first Workspace. Retained
                 // choices, including a deliberately empty view, always win.
                 let initial = inventory.workspaces.first().map(|workspace| workspace.id);
-                match self
-                    .attachments
-                    .initialize_with(inventory, initial, elsewhere)
-                {
+                match self.attachments.initialize(inventory, initial) {
                     Ok(true) => poll.initial = initial,
                     Ok(false) => {}
                     Err(error) => {
@@ -3426,26 +3061,7 @@ mod core_workspaces {
                     }
                 }
                 self.revision = Some(revision(inventory));
-                self.attachment_facts = Some((facts_revision(inventory), elsewhere.clone()));
                 poll.changed = true;
-            } else if let Some(inventory) = snapshot
-                .inventory
-                .as_ref()
-                .filter(|inventory| {
-                    self.attachment_facts != Some((facts_revision(inventory), elsewhere.clone()))
-                })
-                .filter(|_| !standing_in)
-            {
-                // Git facts, or another Machine's presentation, that arrive after a new
-                // Workspace can still attach it.
-                self.attachment_facts = Some((facts_revision(inventory), elsewhere.clone()));
-                match self.attachments.reconcile_with(inventory, elsewhere) {
-                    Ok(attached) => poll.changed |= attached,
-                    Err(error) => {
-                        self.attachment_error = Some(error);
-                        return poll;
-                    }
-                }
             }
             let completed = self.edits.pending.borrow_mut().take_completions();
             for completion in completed {
@@ -3456,11 +3072,8 @@ mod core_workspaces {
                     continue;
                 }
                 // Attachment authority records only server identities, never provisional ones.
-                // New Worktree creates a Workspace too, which its creator presents.
                 if let RetainedOutcome {
-                    mutation:
-                        Mutation::CreateWorkspace { .. }
-                        | Mutation::Worktree(spaceterm_core::worktree::Operation::Create { .. }),
+                    mutation: Mutation::CreateWorkspace { .. },
                     outcome: Outcome::Accepted { target },
                     ..
                 } = &completion.outcome
@@ -3488,8 +3101,6 @@ mod core_workspaces {
                 }
                 poll.changed = true;
             }
-            self.pending_operation
-                .clone_from(&snapshot.pending_operation);
             if self.connection_error != snapshot.error
                 || self.failed_attempts != snapshot.failed_attempts
             {
@@ -3531,7 +3142,6 @@ mod core_workspaces {
             // that read it.
             if snapshot.inventory.is_some() && self.latest != snapshot.inventory {
                 self.latest.clone_from(&snapshot.inventory);
-                self.redistribute_saved_views();
                 poll.changed = true;
             }
             if self.retains_copies
@@ -3580,23 +3190,7 @@ mod core_workspaces {
                     poll.changed = true;
                 }
             }
-            // Git facts carry their own revision, so a new reading reaches every view even when
-            // membership is unchanged. Facts kept from before a disconnection stay presented as
-            // last known.
             if let Some(inventory) = snapshot.inventory {
-                let git_changed = self
-                    .repositories
-                    .accept(inventory.repositories.as_ref(), std::time::Instant::now());
-                if !standing_in
-                    && (git_changed
-                        || self
-                            .presentation
-                            .as_ref()
-                            .is_none_or(|last| last.revision != inventory.revision))
-                {
-                    self.repositories.reconcile_checkouts(&inventory.workspaces);
-                }
-                poll.changed |= git_changed;
                 let projected = self.edits.pending.borrow_mut().project(inventory);
                 if self.presentation.as_ref() != Some(&projected) {
                     self.presentation = Some(projected.clone());
@@ -3626,16 +3220,6 @@ mod core_workspaces {
             let sequence = outcome.sequence;
             match outcome.outcome {
                 Outcome::Pending => {}
-                Outcome::WorktreeFailed(error) => match &outcome.mutation {
-                    Mutation::Worktree(operation) => {
-                        self.worktree_failures.push_back(WorktreeFailure {
-                            sequence,
-                            operation: operation.clone(),
-                            error,
-                        });
-                    }
-                    _ => self.edits.presented(sequence),
-                },
                 // An accepted change reaches every client through the inventory, which names the
                 // server's own identities rather than a reply this client could have lost. The
                 // client that asked for a creation also opens it, once.
@@ -3798,13 +3382,9 @@ mod core_workspaces {
                 | Mutation::MergeTab { .. }
                 | Mutation::ReorderTab { .. } => None,
                 // A stale close is answered with its own outcome rather than a field conflict.
-                Mutation::Close { .. } | Mutation::Worktree(_) => None,
+                Mutation::Close { .. } => None,
                 // Ending Sessions edits no field, and its refusals reach Settings directly.
                 Mutation::EndAllSessions { .. } => None,
-                // A Group edit presents its own answer beside the others it sent.
-                Mutation::SetWorkspaceGroup { .. }
-                | Mutation::RenameGroup { .. }
-                | Mutation::Ungroup { .. } => None,
             }
         }
 
@@ -3816,12 +3396,6 @@ mod core_workspaces {
                 if !self.attachments.is_attached(workspace.id)
                     && !self.edits.provisional(workspace.id)
                 {
-                    continue;
-                }
-                if self.repositories.hidden_checkout(workspace) {
-                    if let Some(local) = self.local(workspace.id) {
-                        plan.push(WorkspacePlan::Hide { local });
-                    }
                     continue;
                 }
                 let mut facts = WorkspaceFacts::from_core(workspace);
@@ -3843,18 +3417,15 @@ mod core_workspaces {
             plan
         }
 
-        /// Asks the server for a Workspace, pinned at `directory` with its first Pane there, and
-        /// in `group` from the start.
+        /// Asks the server for a Workspace, pinned at `directory` with its first Pane there.
         pub(crate) fn create_workspace(
             &mut self,
             name: String,
             directory: Option<PathBuf>,
-            group: Option<spaceterm_core::hierarchy::Group>,
         ) -> WorkspaceSubmission {
             self.ask(Mutation::CreateWorkspace {
                 name,
                 directory,
-                group,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             })
         }
@@ -3999,45 +3570,6 @@ mod core_workspaces {
         Pane,
         Tab,
         Workspace,
-    }
-
-    /// Moves each Tab view in `view` to the Workspace whose Tabs include it in `inventory`. A
-    /// Tab no Workspace holds stays where it is.
-    fn redistribute_tab_views(
-        view: &mut spaceterm_core::client_view::ClientView,
-        inventory: &Inventory,
-    ) {
-        let holders: HashMap<Id, Id> = inventory
-            .workspaces
-            .iter()
-            .flat_map(|workspace| workspace.tabs.iter().map(|tab| (tab.id, workspace.id)))
-            .collect();
-        let mut moved = Vec::new();
-        for saved in &mut view.workspaces {
-            saved.tabs.retain(|tab| match holders.get(&tab.tab) {
-                Some(&holder) if holder != saved.workspace => {
-                    moved.push((holder, tab.clone()));
-                    false
-                }
-                _ => true,
-            });
-        }
-        for (holder, tab) in moved {
-            match view
-                .workspaces
-                .iter_mut()
-                .find(|saved| saved.workspace == holder)
-            {
-                Some(saved) if saved.tabs.iter().any(|kept| kept.tab == tab.tab) => {}
-                Some(saved) => saved.tabs.push(tab),
-                None => view
-                    .workspaces
-                    .push(spaceterm_core::client_view::WorkspaceView {
-                        workspace: holder,
-                        tabs: vec![tab],
-                    }),
-            }
-        }
     }
 
     impl WorkspaceCloseApproval {
@@ -4202,17 +3734,11 @@ mod core_workspaces {
             }
         }
 
-        /// What the close keeps, and whether it can be undone.
+        /// Whether the removal of saved Workspace organization can be undone.
         pub(crate) fn detail(&self) -> Option<&'static str> {
-            match self.target {
-                MachineCloseTarget::KillWorkspace { .. } => {
-                    Some("Repository files and Worktrees stay on disk.")
-                }
-                _ if self.confirmation.removes_workspace => Some(
-                    "Repository files and Worktrees stay on disk. This can\u{2019}t be undone.",
-                ),
-                _ => None,
-            }
+            (self.confirmation.removes_workspace
+                && !matches!(self.target, MachineCloseTarget::KillWorkspace { .. }))
+            .then_some("This can\u{2019}t be undone.")
         }
 
         /// The title of the notice that replaces a confirmation another client made stale.
@@ -4364,14 +3890,6 @@ mod core_workspaces {
         }
     }
 
-    /// The reading of git an inventory carries, by its server boot and revision.
-    fn facts_revision(inventory: &Inventory) -> Option<(Id, u64)> {
-        inventory
-            .repositories
-            .as_ref()
-            .map(|snapshot| (snapshot.boot, snapshot.revision))
-    }
-
     /// What one authoritative reading and its pending presentation changed.
     #[derive(Default)]
     pub(crate) struct WorkspacePoll {
@@ -4396,9 +3914,6 @@ mod core_workspaces {
 
     /// One step of applying a server inventory to this client's own Workspaces.
     pub(crate) enum WorkspacePlan {
-        Hide {
-            local: WorkspaceId,
-        },
         Create {
             facts: WorkspaceFacts,
         },
@@ -5006,7 +4521,6 @@ mod core_workspaces {
                 let created = hierarchy.apply(Mutation::CreateWorkspace {
                     name: String::new(),
                     directory: None,
-                    group: None,
                     control: spaceterm_core::hierarchy::CreateControl::Creator,
                 });
                 assert!(
@@ -5262,18 +4776,7 @@ mod core_workspaces {
                 *sequence += 1;
             }
 
-            /// The connection drops before the writer claimed the submitted edit, so it never
-            /// reached the journal and the client publishes its refusal with the loss.
-            pub(crate) fn lose_unclaimed(&self) {
-                self.publish(|snapshot| {
-                    snapshot.rejected = snapshot.pending_operation.take();
-                    snapshot.pending = false;
-                    snapshot.connected = false;
-                });
-            }
-
-            /// The same server's writer in a relaunched process, which reads this one's journal:
-            /// the last answer and every answer nobody presented.
+            /// Reads the same server's retained answers as a relaunched client.
             pub(crate) fn relaunched(&self) -> Self {
                 let snapshot = self.snapshot.lock().expect("snapshot").clone();
                 let relaunched = Self::new(snapshot.inventory.clone());
@@ -5490,7 +4993,7 @@ mod restart_tests {
             );
             assert!(binding.take_close_intent().is_none());
             assert_eq!(
-                binding.row_status([1; 32], None),
+                binding.row_status(),
                 None,
                 "the sidebar shows no update status while the Core restarts"
             );
@@ -5506,196 +5009,6 @@ mod restart_tests {
             );
         }
     }
-    #[test]
-    fn group_edits_wait_for_no_core_restart() {
-        use super::tests::{inventory, pane, tab};
-        let core = MachineConnection::for_identity("spaceterm-development").unwrap();
-        let link = CoreLink::new(Arc::new(|_| {}), Arc::new(|| {}), Instant::now());
-        core.adopt(link.clone());
-        let sessions = WorkspacePaneSessions::with_opener(
-            Rc::new(Panes(core)),
-            &crate::ui::pane_lifecycle::PaneConstruction::testing(),
-        );
-        let edits = Rc::new(testing::ScriptedEdits::new(Some(inventory(
-            1,
-            vec![tab([2; 32], vec![pane([3; 32], None, Axis::Right)])],
-        ))));
-        let source = WorkspaceEditSource::new(edits.clone());
-        let mut binding = Workspaces::new(source.clone(), sessions);
-        binding.poll();
-        let rename = Mutation::RenameGroup {
-            group: [9; 32],
-            name: "Group".to_owned(),
-            named_at: 1,
-        };
-        publish(
-            &link,
-            Some(Operation::Restarting {
-                to: Version::parse("0.11.2").unwrap(),
-            }),
-        );
-        for connected in [true, false] {
-            edits.set_connected(connected);
-            binding.poll();
-            assert!(
-                binding.group_edit_blocker().is_some(),
-                "an announced restart blocks Group edits, connected or not"
-            );
-            assert!(binding.reserve_group_edits().is_err());
-        }
-        publish(&link, None);
-        edits.reconnect();
-        binding.poll();
-        assert!(
-            edits.submitted().is_empty(),
-            "a refused Group edit never runs after the reconnect"
-        );
-        assert_eq!(binding.group_edit_blocker(), None);
-        let owner = source.owner();
-        let reservation = binding.reserve_group_edits().unwrap();
-        assert!(
-            binding
-                .submit_group_edit(rename.clone(), owner.ticket(), &reservation)
-                .is_ok()
-        );
-        assert_eq!(edits.submitted(), vec![rename]);
-    }
-
-    /// A window bound to one Core, with the handle that announces its restarts.
-    fn restartable() -> (
-        CoreLink,
-        Rc<testing::ScriptedEdits>,
-        WorkspaceEditSource,
-        Workspaces,
-    ) {
-        use super::tests::{inventory, pane, tab};
-        let core = MachineConnection::for_identity("spaceterm-development").unwrap();
-        let link = CoreLink::new(Arc::new(|_| {}), Arc::new(|| {}), Instant::now());
-        core.adopt(link.clone());
-        let sessions = WorkspacePaneSessions::with_opener(
-            Rc::new(Panes(core)),
-            &crate::ui::pane_lifecycle::PaneConstruction::testing(),
-        );
-        let edits = Rc::new(testing::ScriptedEdits::new(Some(inventory(
-            1,
-            vec![tab([2; 32], vec![pane([3; 32], None, Axis::Right)])],
-        ))));
-        let source = WorkspaceEditSource::new(edits.clone());
-        let mut binding = Workspaces::new(source.clone(), sessions);
-        binding.poll();
-        (link, edits, source, binding)
-    }
-
-    fn restarting() -> Option<Operation> {
-        Some(Operation::Restarting {
-            to: Version::parse("0.11.2").unwrap(),
-        })
-    }
-
-    /// A Group edit goes to its Core now or not at all, so it never waits behind another edit
-    /// and runs after a restart another holder's copy of the edit did not wait for.
-    #[test]
-    fn a_group_edit_behind_a_busy_connection_is_refused_rather_than_queued() {
-        let (link, edits, source, mut binding) = restartable();
-        let create = Mutation::CreateTab {
-            workspace: [1; 32],
-            source: Some([3; 32]),
-            position: None,
-            control: spaceterm_core::hierarchy::CreateControl::Creator,
-        };
-        assert_eq!(
-            source.submit(create.clone()),
-            WorkspaceSubmission::Submitted
-        );
-        assert!(
-            binding.reserve_group_edits().is_err(),
-            "the connection is busy with the new Tab"
-        );
-        publish(&link, restarting());
-        edits.set_connected(false);
-        binding.poll();
-        publish(&link, None);
-        edits.reconnect();
-        edits.answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [7; 32] });
-        binding.poll();
-        assert_eq!(
-            edits.submitted(),
-            vec![create],
-            "the refused Ungroup never runs after the reconnect"
-        );
-    }
-
-    /// A Group edit holds its Core from before its first edit until its last answer, so no
-    /// other edit takes the Core between them. Dropping the hold frees the Core.
-    #[test]
-    fn a_held_core_admits_only_the_group_edit_that_holds_it() {
-        let (_link, edits, source, mut binding) = restartable();
-        let reservation = binding.reserve_group_edits().unwrap();
-        assert!(
-            binding.reserve_group_edits().is_err(),
-            "one Group edit holds the Core at a time"
-        );
-        let create = Mutation::CreateTab {
-            workspace: [1; 32],
-            source: Some([3; 32]),
-            position: None,
-            control: spaceterm_core::hierarchy::CreateControl::Creator,
-        };
-        assert_eq!(
-            source.submit(create.clone()),
-            WorkspaceSubmission::Refused(WorkspaceRefusalReason::Pending),
-            "another edit waits for the Group edit"
-        );
-        let ungroup = Mutation::Ungroup { group: [9; 32] };
-        let owner = source.owner();
-        assert!(
-            binding
-                .submit_group_edit(ungroup.clone(), owner.ticket(), &reservation)
-                .is_ok()
-        );
-        edits.answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [9; 32] });
-        binding.poll();
-        drop(reservation);
-        assert_eq!(
-            source.submit(create.clone()),
-            WorkspaceSubmission::Submitted
-        );
-        assert_eq!(edits.submitted(), vec![ungroup, create]);
-    }
-
-    /// A Group edit whose connection drops before its Core admits it is refused, even while
-    /// ordinary edits wait out an announced restart.
-    #[test]
-    fn a_group_edit_lost_before_its_core_admits_it_does_not_wait_for_the_restart() {
-        let (link, edits, source, mut binding) = restartable();
-        let rename = Mutation::RenameGroup {
-            group: [9; 32],
-            name: "Group".to_owned(),
-            named_at: 1,
-        };
-        let owner = source.owner();
-        let reservation = binding.reserve_group_edits().unwrap();
-        let completion = binding
-            .submit_group_edit(rename.clone(), owner.ticket(), &reservation)
-            .unwrap();
-        assert_eq!(edits.submitted(), vec![rename.clone()], "it went at once");
-        publish(&link, restarting());
-        edits.lose_unclaimed();
-        binding.poll();
-        assert_eq!(
-            completion.try_recv().unwrap().unwrap_err(),
-            WorkspaceRefusalReason::Offline
-        );
-        publish(&link, None);
-        edits.reconnect();
-        binding.poll();
-        assert_eq!(edits.submitted(), vec![rename], "it is not sent again");
-        assert!(
-            binding.next_refusal().is_none(),
-            "the Group edit's own surface presents its refusal"
-        );
-    }
-
     #[test]
     fn intents_waiting_for_a_restart_expire_at_their_own_deadline() {
         use crate::terminal::core_session::restart::RECONNECT_LIMIT;

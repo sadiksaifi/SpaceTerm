@@ -46,138 +46,6 @@ fn top_chrome_height(cx: &mut VisualTestContext) -> Pixels {
     })
 }
 
-/// The air between a row's content and the row's trailing edge.
-fn row_trailing_padding(cx: &mut VisualTestContext) -> Pixels {
-    cx.update(|_, cx| {
-        let appearance = crate::ui::appearance::chrome(cx);
-        WorkspaceFrame::for_appearance(appearance, cx).sidebar_chip_trailing_inset()
-            + appearance.spacing(crate::ui::workspace_sidebar::SIDEBAR_ROW_CHIP_PADDING)
-    })
-}
-
-/// A row's Pull Request ends its second line, after the directory, and opens in the browser
-/// without changing the Active Workspace.
-#[gpui::test]
-fn a_pull_request_should_end_its_row_and_open_in_the_browser(cx: &mut TestAppContext) {
-    use crate::repository_status::testing::{FakeRunner, exit};
-    use crate::repository_status::{
-        RepositoryStatusPreferences, RepositoryToolDiscovery, ToolInventory,
-    };
-    use crate::ui::repository_status_store::{
-        InstalledRepositoryStatus, RepositoryStatusAdapters, RepositoryStatusStore,
-    };
-    use spaceterm_core::repository::{
-        ChangeSummary, DirectoryFacts, GitHubRepository, GitToolStatus, PullRequestQuery,
-        Repository, RepositoryHead, Snapshot, ToolVersion,
-    };
-
-    struct Tools;
-    impl RepositoryToolDiscovery for Tools {
-        fn discover(&self) -> ToolInventory {
-            ToolInventory {
-                git: None,
-                github_cli: Some("/usr/local/bin/gh".into()),
-            }
-        }
-    }
-
-    // Git facts come from the server; the client's GitHub CLI finds the draft Pull Request.
-    let runner = FakeRunner::new([
-        exit(
-            0,
-            r#"{"hosts":{"example.invalid":[{"state":"success","active":true}]}}"#,
-        ),
-        exit(0, ""),
-        exit(
-            0,
-            r#"[{"number":478,"title":"Sidebar Pull Request","isDraft":true,"url":"https://example.invalid/pull/478","headRefName":"feature","baseRefName":"main","headRepositoryOwner":{"login":"owner"},"isCrossRepository":false}]"#,
-        ),
-    ]);
-    let store = cx.new(|cx| {
-        RepositoryStatusStore::new(
-            RepositoryStatusPreferences::default(),
-            RepositoryStatusAdapters {
-                runner,
-                discovery: Arc::new(Tools),
-                physical_home: "/home/person".into(),
-                github_cli_environment: Vec::new(),
-            },
-            Arc::new(|work| {
-                work();
-                true
-            }),
-            cx,
-        )
-    });
-    cx.update(|cx| cx.set_global(InstalledRepositoryStatus(store)));
-    cx.run_until_parked();
-
-    let (manager, _records, cx) = workspace_manager(cx);
-    let core = local_core(cx);
-    let mut inventory = core.edits.applied_inventory();
-    let directory = inventory.workspaces[0].tabs[0].panes[0]
-        .starting_directory
-        .clone();
-    inventory.repositories = Some(Snapshot {
-        boot: [1; 32],
-        revision: 1,
-        git: GitToolStatus::Ready(ToolVersion {
-            major: 2,
-            minor: 47,
-            patch: 0,
-        }),
-        directories: vec![DirectoryFacts {
-            directory: directory.clone(),
-            repository: Some(Repository {
-                root: directory,
-                head: RepositoryHead::Branch("feature".into()),
-                commit: Some("a1b2c3d".into()),
-                upstream: None,
-                operation: None,
-                changes: Ok(ChangeSummary::default()),
-                counting: None,
-                pull_request: Some(PullRequestQuery {
-                    repository: GitHubRepository {
-                        host: "example.invalid".into(),
-                        owner: "owner".into(),
-                        name: "app".into(),
-                    },
-                    head_branch: "feature".into(),
-                    head_owner: None,
-                }),
-            }),
-            worktrees: None,
-            failure: None,
-        }],
-    });
-    core.edits.set_inventory(inventory);
-    cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.sync_workspaces(MachineKey::LOCAL, window, cx);
-        });
-    });
-    cx.run_until_parked();
-
-    let row = cx.debug_bounds("workspace-row-1-active").unwrap();
-    let number = cx
-        .debug_bounds("workspace-row-pull-request-1")
-        .expect("the Pull Request number replaces the branch");
-    let path = cx.debug_bounds("workspace-row-path-1").unwrap();
-    assert!(path.right() <= number.left());
-    assert_eq!(number.right(), row.right() - row_trailing_padding(cx));
-    let active = manager.read_with(cx, |manager, _| manager.workspaces.active_id());
-    cx.simulate_click(number.center(), Modifiers::none());
-    cx.run_until_parked();
-    assert_eq!(
-        cx.opened_url().as_deref(),
-        Some("https://example.invalid/pull/478")
-    );
-    assert_eq!(
-        manager.read_with(cx, |manager, _| manager.workspaces.active_id()),
-        active
-    );
-}
-
 #[gpui::test]
 fn sidebar_rows_contain_semantic_text_in_both_densities(cx: &mut TestAppContext) {
     let (_manager, _records, cx) = workspace_manager(cx);
@@ -416,7 +284,7 @@ fn publish_workspace(cx: &mut VisualTestContext) {
             .flatten()
             .expect("the window presents a Workspace manager");
         manager.update(cx, |manager, cx| {
-            manager.create_workspace(String::new(), None, None, window, cx);
+            manager.create_workspace(String::new(), None, window, cx);
         });
     });
     cx.run_until_parked();
@@ -1356,6 +1224,28 @@ fn a_local_workspace_should_pin_the_directory_typed_in_the_directory_picker(
         "the server pins the directory"
     );
     assert!(manager.read_with(cx, |manager, _| manager.pin_picker.is_none()));
+    cx.update(|window, cx| {
+        manager.update(cx, |manager, cx| {
+            let workspace = manager.workspaces.active_id();
+            assert!(
+                manager
+                    .sidebar_rows(cx)
+                    .iter()
+                    .any(|row| row.workspace_id == workspace && row.unpins)
+            );
+            manager.perform_workspace_menu_command(
+                workspace,
+                WorkspaceMenuCommand::UnpinDirectory,
+                window,
+                cx,
+            );
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        local_core(cx).edits.applied_inventory().workspaces[0].pinned_directory,
+        None
+    );
     fs::remove_dir_all(project).unwrap();
 }
 
@@ -6490,7 +6380,7 @@ fn assert_rendered_text(
 }
 
 #[gpui::test]
-fn workspace_rows_publish_a_tree_that_selects_on_press(cx: &mut TestAppContext) {
+fn workspace_rows_publish_a_list_that_selects_on_press(cx: &mut TestAppContext) {
     use gpui::accesskit::Action;
     use spaceterm_ui::a11y_testing::{A11yTree, perform};
 
@@ -6499,16 +6389,11 @@ fn workspace_rows_publish_a_tree_that_selects_on_press(cx: &mut TestAppContext) 
 
     let tree = A11yTree::read(cx);
     let list = tree.node("Workspaces");
-    assert_eq!(list["aria"]["role"], "Tree");
-    let rows = tree.with_role("TreeItem");
+    assert_eq!(list["aria"]["role"], "ListBox");
+    let rows = tree.with_role("ListBoxOption");
     assert_eq!(rows.len(), 2);
-    assert!(
-        rows.iter()
-            .all(|row| row["aria"]["level"] == 1 && row["aria"]["expanded"].is_null()),
-        "Workspaces outside a repository are top-level items with nothing to expand"
-    );
     let selected = |tree: &A11yTree| {
-        tree.with_role("TreeItem")
+        tree.with_role("ListBoxOption")
             .iter()
             .map(|row| row["aria"]["selected"] == true)
             .collect::<Vec<_>>()
@@ -6519,7 +6404,11 @@ fn workspace_rows_publish_a_tree_that_selects_on_press(cx: &mut TestAppContext) 
     let tree = A11yTree::read(cx);
     assert_eq!(selected(&tree), [true, false]);
 
-    perform(cx, tree.with_role("TreeItem")[0], Action::ShowContextMenu);
+    perform(
+        cx,
+        tree.with_role("ListBoxOption")[0],
+        Action::ShowContextMenu,
+    );
     assert_eq!(A11yTree::read(cx).with_role("Menu").len(), 1);
 }
 
@@ -7349,16 +7238,12 @@ fn a_pin_chosen_while_another_client_pins_should_submit_the_version_it_opened_at
 
     // One server Workspace at `pin_version`, with the Pinned Directory it published.
     let published = |revision: u64, pin_version: u64, pinned: Option<PathBuf>| Inventory {
-        repositories: None,
         revision,
         close: None,
         workspaces: vec![Workspace {
             id: CORE_WORKSPACE,
             name: "Build".to_owned(),
             name_version: 0,
-            group: None,
-            group_version: 0,
-            split_from: None,
             pin_version,
             pinned_directory: pinned,
             root_tab: CORE_TAB,
@@ -7371,7 +7256,6 @@ fn a_pin_chosen_while_another_client_pins_should_submit_the_version_it_opened_at
                     side: Side::Right,
                     starting_directory: PathBuf::from("/server/work"),
                     current_directory: None,
-                    repository_directory: None,
                     presentation: None,
                     activity: None,
                     confirmed_directory: None,
@@ -7466,16 +7350,12 @@ fn each_machines_workspaces_should_take_edits_and_withdrawal_only_from_their_own
 
     // Both servers name their only Workspace, Tab, and Pane with the same identities.
     let published = |name: &str| Inventory {
-        repositories: None,
         revision: 1,
         close: None,
         workspaces: vec![Workspace {
             id: [1; 32],
             name: name.to_owned(),
             name_version: 0,
-            group: None,
-            group_version: 0,
-            split_from: None,
             pin_version: 0,
             pinned_directory: None,
             root_tab: [2; 32],
@@ -7488,7 +7368,6 @@ fn each_machines_workspaces_should_take_edits_and_withdrawal_only_from_their_own
                     side: Side::Right,
                     starting_directory: PathBuf::from("/srv/work"),
                     current_directory: None,
-                    repository_directory: None,
                     presentation: None,
                     activity: None,
                     confirmed_directory: None,
@@ -7609,7 +7488,6 @@ fn core_inventory(
     use spaceterm_core::hierarchy::{Inventory, Pane, Side, Tab, Workspace};
 
     Inventory {
-        repositories: None,
         revision,
         close: None,
         workspaces: workspaces
@@ -7618,9 +7496,6 @@ fn core_inventory(
                 id: [*number; 32],
                 name: (*name).to_owned(),
                 name_version: 0,
-                group: None,
-                group_version: 0,
-                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: [number + 50; 32],
@@ -7633,7 +7508,6 @@ fn core_inventory(
                         side: Side::Right,
                         starting_directory: PathBuf::from("/srv/work"),
                         current_directory: None,
-                        repository_directory: None,
                         presentation: None,
                         activity: None,
                         confirmed_directory: None,
@@ -7796,10 +7670,10 @@ impl MultiMachineHarness {
 
         let panes = ScriptedPanes::new(Self::session_factory());
         let key = cx.update(|window, cx| {
-            crate::ui::core_worktrees::testing::present_direct(
+            crate::ui::core_clients::testing::present_direct(
                 route,
                 Rc::clone(edits),
-                crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}"),
+                crate::ui::core_clients::testing::ScriptedReads::new(),
                 cx,
             );
             self.manager.update(cx, |manager, cx| {
@@ -7905,8 +7779,8 @@ impl MultiMachineHarness {
         cx.update(|window, cx| {
             self.manager.update(cx, |manager, cx| {
                 manager.handle_sidebar_event(
-                    SidebarEvent::MoveItem {
-                        item: crate::ui::workspace_sidebar::ItemKey::Workspace(workspace_id),
+                    SidebarEvent::Move {
+                        workspace_id,
                         position,
                     },
                     window,
@@ -8119,10 +7993,8 @@ fn routes_paired_separately_to_one_machine_should_stay_independent(cx: &mut Test
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
             manager.handle_sidebar_event(
-                SidebarEvent::MoveItem {
-                    item: crate::ui::workspace_sidebar::ItemKey::Workspace(
-                        newer_far.expect("the newer route presents Far"),
-                    ),
+                SidebarEvent::Move {
+                    workspace_id: newer_far.expect("the newer route presents Far"),
                     position: 0,
                 },
                 window,
@@ -8185,7 +8057,6 @@ fn routes_paired_separately_to_one_machine_should_stay_independent(cx: &mut Test
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(std::path::PathBuf::from("/srv/new")),
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
@@ -8202,7 +8073,7 @@ fn a_pending_creation_should_keep_the_place_it_was_moved_to(cx: &mut TestAppCont
     harness.publish(MachineKey::LOCAL, &harness.local, &[("A", 1), ("B", 2)], cx);
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
-            manager.create_workspace("C".to_owned(), None, None, window, cx);
+            manager.create_workspace("C".to_owned(), None, window, cx);
             manager.sync_workspaces(MachineKey::LOCAL, window, cx);
         });
     });
@@ -8235,19 +8106,21 @@ fn the_sidebar_should_list_every_machines_workspaces_together(cx: &mut TestAppCo
     redraw(cx);
     let here = harness.named("Here", cx).get();
     let far = harness.named("Far", cx).get();
-    let bounds = |selector: String, cx: &mut VisualTestContext| {
-        cx.debug_bounds(selector.leak())
-            .expect("the sidebar should present it")
-    };
-    let list = bounds("workspace-list".to_owned(), cx);
-    let groups = [far, here].map(|id| bounds(format!("workspace-group-{id}"), cx));
+    let list = cx
+        .debug_bounds("workspace-list")
+        .expect("the Workspace list");
+    let rows = [far, here].map(|id| {
+        let selector = workspace_row(&harness.manager, id, cx);
+        cx.debug_bounds(selector).unwrap()
+    });
 
-    assert_eq!(groups[0].top(), list.top(), "the first row starts the list");
     assert!(
-        groups
-            .windows(2)
-            .all(|pair| (pair[1].top() - pair[0].bottom()).abs() < px(0.5)),
-        "each row follows the one before it with nothing between them: {groups:?}"
+        list.top() <= rows[0].top() && rows[1].bottom() <= list.bottom(),
+        "the list contains both Workspace rows"
+    );
+    assert!(
+        rows[0].bottom() <= rows[1].top(),
+        "rows follow Workspace order"
     );
     assert!(
         spaceterm_ui::a11y_testing::A11yTree::read(cx)
@@ -8276,7 +8149,7 @@ fn same_named_remote_rows_should_each_name_their_machine(cx: &mut TestAppContext
     redraw(cx);
 
     let mut machines: Vec<String> = A11yTree::read(cx)
-        .with_role("TreeItem")
+        .with_role("ListBoxOption")
         .into_iter()
         .filter(|node| {
             node["aria"]["label"]
@@ -8411,7 +8284,6 @@ fn pane_harness(cx: &mut TestAppContext) -> (WorkspacePaneHarness, &mut VisualTe
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     let published = Inventory {
-        repositories: None,
         revision: 1,
         close: None,
         workspaces: vec![
@@ -8419,9 +8291,6 @@ fn pane_harness(cx: &mut TestAppContext) -> (WorkspacePaneHarness, &mut VisualTe
                 id: FOCUS_WORKSPACE,
                 name: "Build".to_owned(),
                 name_version: 0,
-                group: None,
-                group_version: 0,
-                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: FOCUS_TAB,
@@ -8434,7 +8303,6 @@ fn pane_harness(cx: &mut TestAppContext) -> (WorkspacePaneHarness, &mut VisualTe
                         side: Side::Right,
                         starting_directory: PathBuf::from("/server/work"),
                         current_directory: None,
-                        repository_directory: None,
                         presentation: None,
                         activity: None,
                         confirmed_directory: None,
@@ -8793,9 +8661,6 @@ fn close_other() -> spaceterm_core::hierarchy::Workspace {
         id: CLOSE_OTHER_WORKSPACE,
         name: "Other".to_owned(),
         name_version: 0,
-        group: None,
-        group_version: 0,
-        split_from: None,
         pin_version: 0,
         pinned_directory: None,
         root_tab: CLOSE_OTHER_TAB,
@@ -8808,7 +8673,6 @@ fn close_other() -> spaceterm_core::hierarchy::Workspace {
                 side: Side::Right,
                 starting_directory: PathBuf::from("/server/work"),
                 current_directory: None,
-                repository_directory: None,
                 presentation: None,
                 activity: None,
                 confirmed_directory: None,
@@ -8823,7 +8687,6 @@ fn close_remaining(revision: u64) -> spaceterm_core::hierarchy::Inventory {
     use spaceterm_core::hierarchy::{CloseInventory, ConfirmedPane, Inventory};
 
     Inventory {
-        repositories: None,
         revision,
         close: Some(CloseInventory {
             controls: Vec::new(),
@@ -8853,7 +8716,6 @@ fn close_inventory(
         side: Side::Right,
         starting_directory: PathBuf::from("/server/work"),
         current_directory: None,
-        repository_directory: None,
         presentation: None,
         activity: None,
         confirmed_directory: None,
@@ -8872,7 +8734,6 @@ fn close_inventory(
         })
         .collect::<Vec<_>>();
     Inventory {
-        repositories: None,
         revision,
         close: Some(CloseInventory {
             controls: Vec::new(),
@@ -8895,9 +8756,6 @@ fn close_inventory(
                 id: CLOSE_WORKSPACE,
                 name: "Build".to_owned(),
                 name_version: 0,
-                group: None,
-                group_version: 0,
-                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: tabs[0].0,
@@ -10157,9 +10015,6 @@ fn attachment_inventory() -> spaceterm_core::hierarchy::Inventory {
         id,
         name: name.to_owned(),
         name_version: 0,
-        group: None,
-        group_version: 0,
-        split_from: None,
         pin_version: 0,
         pinned_directory: None,
         root_tab: tab,
@@ -10172,7 +10027,6 @@ fn attachment_inventory() -> spaceterm_core::hierarchy::Inventory {
                 side: Side::Right,
                 starting_directory: PathBuf::from("/server/work"),
                 current_directory: None,
-                repository_directory: None,
                 presentation: None,
                 activity: None,
                 confirmed_directory: None,
@@ -10181,7 +10035,6 @@ fn attachment_inventory() -> spaceterm_core::hierarchy::Inventory {
         }],
     };
     Inventory {
-        repositories: None,
         revision: 1,
         close: Some(spaceterm_core::hierarchy::CloseInventory {
             boot: [27; 32],
@@ -10684,11 +10537,7 @@ fn workspace_batch_menu_should_target_the_range_without_activating_it(cx: &mut T
     assert_eq!(harness.active(cx), Some(WorkspaceId::new(1)));
     assert_eq!(
         menu_item_labels(cx),
-        [
-            "Group 2 Workspaces…",
-            "Detach 2 Workspaces",
-            "Kill 2 Workspaces…"
-        ]
+        ["Detach 2 Workspaces", "Kill 2 Workspaces…"]
     );
 }
 
@@ -11198,31 +11047,20 @@ fn the_empty_views_workspace_switcher_should_slide_with_the_sidebar_like_its_tog
     );
 }
 
-/// One Workspace with a Tab in each of two Worktrees, its Git facts published by the
-/// server, beside the local Workspace the window keeps active.
-mod workspace_repositories {
-    use std::path::PathBuf;
-    use std::rc::Rc;
-
-    use gpui::{Entity, TestAppContext, VisualTestContext};
-    use spaceterm_core::hierarchy::{Inventory, Pane, Side, Tab, Workspace};
-    use spaceterm_core::repository::{
-        ChangeSummary, ChangeTotal, DirectoryFacts, GitToolStatus, Repository, RepositoryHead,
-        Snapshot, ToolVersion, WorktreeHead, WorktreeInventory, WorktreeRecord,
-    };
-
+mod pane_requests {
     use super::*;
-    use crate::ui::workspace_sidebar::{ItemKey, WorktreeRemoval};
+    use gpui::Entity;
+    use spaceterm_core::hierarchy::{Inventory, Pane, Side, Tab, Workspace};
+
     use crate::ui::workspaces::testing::{ScriptedEdits, ScriptedPanes};
     use crate::ui::workspaces::{WorkspaceEditSource, WorkspacePaneSessions};
 
     const WORKSPACE: [u8; 32] = [21; 32];
     const ROOT_TAB: [u8; 32] = [22; 32];
     const ROOT_PANE: [u8; 32] = [23; 32];
-    const FEATURE_TAB: [u8; 32] = [24; 32];
-    const FEATURE_PANE: [u8; 32] = [25; 32];
-    const MAIN_ROOT: &str = "/srv/app";
-    const FEATURE_ROOT: &str = "/srv/app-feature";
+    const SECOND_TAB: [u8; 32] = [24; 32];
+    const SECOND_PANE: [u8; 32] = [25; 32];
+    const ROOT_DIRECTORY: &str = "/srv/app";
 
     fn pane(id: [u8; 32], directory: &str) -> Pane {
         Pane {
@@ -11231,7 +11069,6 @@ mod workspace_repositories {
             side: Side::Right,
             starting_directory: PathBuf::from(directory),
             current_directory: None,
-            repository_directory: None,
             presentation: None,
             activity: None,
             confirmed_directory: Some(PathBuf::from(directory)),
@@ -11239,72 +11076,14 @@ mod workspace_repositories {
         }
     }
 
-    fn record(root: &str, branch: &str, missing: bool) -> WorktreeRecord {
-        WorktreeRecord {
-            root: root.into(),
-            head: WorktreeHead::Branch(branch.to_owned()),
-            locked: false,
-            missing,
-        }
-    }
-
-    fn facts(directory: &str, branch: &str, listed: &[WorktreeRecord]) -> DirectoryFacts {
-        DirectoryFacts {
-            directory: directory.into(),
-            repository: Some(Repository {
-                root: directory.into(),
-                head: RepositoryHead::Branch(branch.into()),
-                commit: Some("abc1234".into()),
-                upstream: None,
-                operation: None,
-                counting: None,
-                changes: Ok(ChangeSummary {
-                    total: ChangeTotal::Exact(1),
-                    modified: 1,
-                    ..ChangeSummary::default()
-                }),
-                pull_request: None,
-            }),
-            worktrees: Some(WorktreeInventory {
-                main_root: MAIN_ROOT.into(),
-                current: listed
-                    .iter()
-                    .position(|record| record.root == std::path::Path::new(directory)),
-                worktrees: listed.to_vec(),
-            }),
-            failure: None,
-        }
-    }
-
-    /// The server's inventory at organization revision 1, with Git facts at `revision`.
-    fn published(revision: u64, main_branch: &str, feature_listed: bool) -> Inventory {
-        let mut listed = vec![record(MAIN_ROOT, main_branch, false)];
-        let mut directories = Vec::new();
-        if feature_listed {
-            listed.push(record(FEATURE_ROOT, "feature", false));
-            directories.push(facts(FEATURE_ROOT, "feature", &listed));
-        }
-        directories.insert(0, facts(MAIN_ROOT, main_branch, &listed));
+    fn published() -> Inventory {
         Inventory {
-            repositories: Some(Snapshot {
-                boot: [1; 32],
-                revision,
-                git: GitToolStatus::Ready(ToolVersion {
-                    major: 2,
-                    minor: 47,
-                    patch: 0,
-                }),
-                directories,
-            }),
             revision: 1,
             close: None,
             workspaces: vec![Workspace {
                 id: WORKSPACE,
                 name: "Build".to_owned(),
                 name_version: 0,
-                group: None,
-                group_version: 0,
-                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: ROOT_TAB,
@@ -11312,61 +11091,16 @@ mod workspace_repositories {
                     Tab {
                         id: ROOT_TAB,
                         root_pane: ROOT_PANE,
-                        panes: vec![pane(ROOT_PANE, MAIN_ROOT)],
+                        panes: vec![pane(ROOT_PANE, ROOT_DIRECTORY)],
                     },
                     Tab {
-                        id: FEATURE_TAB,
-                        root_pane: FEATURE_PANE,
-                        panes: vec![pane(FEATURE_PANE, FEATURE_ROOT)],
+                        id: SECOND_TAB,
+                        root_pane: SECOND_PANE,
+                        panes: vec![pane(SECOND_PANE, "/srv/other")],
                     },
                 ],
             }],
         }
-    }
-
-    /// `inventory` with the Workspace pinned to the feature Worktree, as New Worktree creates it.
-    fn pinned_to_feature(mut inventory: Inventory) -> Inventory {
-        inventory.workspaces[0].pinned_directory = Some(FEATURE_ROOT.into());
-        inventory
-    }
-
-    #[gpui::test]
-    fn a_removed_linked_checkout_leaves_the_sidebar_and_can_be_reopened(cx: &mut TestAppContext) {
-        use spaceterm_core::repository::RepositoryReadError;
-        use spaceterm_ui::a11y_testing::A11yTree;
-        let present = |revision| pinned_to_feature(published(revision, "main", true));
-        let removed = |revision, failure| {
-            let mut inventory = present(revision);
-            let directories = &mut inventory.repositories.as_mut().unwrap().directories;
-            directories[0].worktrees.as_mut().unwrap().worktrees.pop();
-            directories[1].failure = Some(failure);
-            inventory
-        };
-        let (harness, cx) = harness(cx, present(1));
-        let rows = |cx: &mut VisualTestContext| {
-            harness
-                .manager
-                .read_with(cx, |manager, cx| manager.sidebar_rows(cx).len())
-        };
-        harness.publish(removed(2, RepositoryReadError::Unavailable), cx);
-        assert_eq!(rows(cx), 2, "a failed Git read does not hide a Workspace");
-        harness.publish(removed(3, RepositoryReadError::DirectoryMissing), cx);
-        assert_eq!(rows(cx), 1);
-        harness.publish(present(4), cx);
-        assert_eq!(rows(cx), 2, "the checkout returned");
-        harness.publish(removed(5, RepositoryReadError::DirectoryMissing), cx);
-        assert_eq!(rows(cx), 1);
-        open_workspace_switcher(cx);
-        let tree = A11yTree::read(cx);
-        let hidden = tree
-            .with_role("ListBoxOption")
-            .into_iter()
-            .find(|item| item["aria"]["label"] == "Build")
-            .expect("missing Workspace");
-        assert_eq!(hidden["aria"]["description"], "Worktree Missing");
-        click(DETACHED_BUILD_RESULT, cx);
-        harness.publish(removed(6, RepositoryReadError::DirectoryMissing), cx);
-        assert_eq!(rows(cx), 2, "the Switcher can reopen the missing Workspace");
     }
 
     /// A Reveal moves the view only from the Focused Pane, and only while nothing newer was
@@ -11384,12 +11118,12 @@ mod workspace_repositories {
         };
 
         fn with_new_tab() -> Inventory {
-            let mut inventory = published(1, "main", false);
+            let mut inventory = published();
             inventory.revision = 2;
             inventory.workspaces[0].tabs.push(Tab {
                 id: NEW_TAB,
                 root_pane: NEW_PANE,
-                panes: vec![pane(NEW_PANE, MAIN_ROOT)],
+                panes: vec![pane(NEW_PANE, ROOT_DIRECTORY)],
             });
             inventory
         }
@@ -11407,7 +11141,7 @@ mod workspace_repositories {
 
         /// The Workspace is active with its Root Tab's Pane focused.
         fn opened(cx: &mut TestAppContext) -> (Harness, &mut VisualTestContext) {
-            let (harness, cx) = harness(cx, published(1, "main", false));
+            let (harness, cx) = harness(cx, published());
             let tabs = tabs(&harness, cx);
             cx.update(|window, cx| {
                 window.activate_window();
@@ -11457,11 +11191,11 @@ mod workspace_repositories {
             let origin = tabs.read_with(cx, |tabs, cx| tabs.active_terminal_identity(cx));
             reveal(&harness, origin, cx);
             cx.update(|window, cx| {
-                tabs.update(cx, |tabs, cx| tabs.open_accepted(FEATURE_PANE, window, cx));
+                tabs.update(cx, |tabs, cx| tabs.open_accepted(SECOND_PANE, window, cx));
             });
             cx.run_until_parked();
             harness.publish(with_new_tab(), cx);
-            assert_eq!(focused(&harness, cx), Some(FEATURE_PANE));
+            assert_eq!(focused(&harness, cx), Some(SECOND_PANE));
         }
 
         /// A forged `SPACETERM_PANE` makes the server reveal on that Pane's channel. Unless it is
@@ -11506,11 +11240,11 @@ mod workspace_repositories {
 
         /// The published inventory, with each Pane's live Terminal Session.
         fn live() -> Inventory {
-            let mut inventory = published(1, "main", true);
+            let mut inventory = published();
             inventory.close = Some(CloseInventory {
                 boot: [1; 32],
                 controls: Vec::new(),
-                sessions: [ROOT_PANE, FEATURE_PANE]
+                sessions: [ROOT_PANE, SECOND_PANE]
                     .map(|id| ConfirmedPane {
                         id,
                         session: Some(SESSION),
@@ -11645,15 +11379,15 @@ mod workspace_repositories {
                 Request::Show {
                     core: LOCAL,
                     workspace: WORKSPACE,
-                    tab: Some(FEATURE_TAB),
-                    pane: Some(FEATURE_PANE),
+                    tab: Some(SECOND_TAB),
+                    pane: Some(SECOND_PANE),
                 },
                 cx,
             );
             assert_eq!(reply, Reply::Done);
             assert_eq!(
                 view(&harness, cx),
-                (Some(harness.binding), Some(FEATURE_PANE))
+                (Some(harness.binding), Some(SECOND_PANE))
             );
         }
 
@@ -11664,7 +11398,7 @@ mod workspace_repositories {
                 (PENGUIN, WORKSPACE, None, None),
                 (LOCAL, [77; 32], None, None),
                 (LOCAL, WORKSPACE, Some([77; 32]), None),
-                (LOCAL, WORKSPACE, Some(ROOT_TAB), Some(FEATURE_PANE)),
+                (LOCAL, WORKSPACE, Some(ROOT_TAB), Some(SECOND_PANE)),
             ] {
                 let request = Request::Show {
                     core,
@@ -11808,7 +11542,7 @@ mod workspace_repositories {
                     core: LOCAL,
                     workspace: WORKSPACE,
                     tab: None,
-                    pane: Some(FEATURE_PANE),
+                    pane: Some(SECOND_PANE),
                 },
                 &context,
                 cx,
@@ -11959,12 +11693,12 @@ mod workspace_repositories {
                     .with_client_filesystem(crate::runtime::local_filesystem()),
                 crate::runtime::local_filesystem(),
             );
-            let reply = ask(&harness, open(LOCAL, FEATURE_PANE, &files.file(), true), cx);
+            let reply = ask(&harness, open(LOCAL, SECOND_PANE, &files.file(), true), cx);
             assert_eq!(reply, Reply::Done);
             assert_eq!(*preview.0.borrow(), [files.file()]);
             assert_eq!(
                 view(&harness, cx),
-                (Some(harness.binding), Some(FEATURE_PANE))
+                (Some(harness.binding), Some(SECOND_PANE))
             );
             assert_eq!(cx.opened_url(), None);
         }
@@ -12001,7 +11735,7 @@ mod workspace_repositories {
                 ),
             );
             let window_thread = std::thread::current().id();
-            let reply = ask(&harness, open(LOCAL, FEATURE_PANE, &files.file(), true), cx);
+            let reply = ask(&harness, open(LOCAL, SECOND_PANE, &files.file(), true), cx);
             assert_eq!(reply, Reply::Done);
             assert_eq!(*preview.0.borrow(), [files.file()]);
             // A refused preview returns its file the same way.
@@ -12080,7 +11814,7 @@ mod workspace_repositories {
             cx.update(|window, cx| {
                 manager.update(cx, |manager, cx| {
                     let penguin = super::super::named_route("penguin");
-                    let source = crate::ui::core_worktrees::Client::route_source(penguin, cx);
+                    let source = crate::ui::core_clients::Client::route_source(penguin, cx);
                     source.replace_transport(Rc::clone(&edits) as Rc<_>);
                     let session_factory = WorkspaceTerminalSessionFactory::new_core(Rc::new(
                         TestTerminalSessionFactory::new(TestTerminalSessionRecords::default()),
@@ -12125,7 +11859,7 @@ mod workspace_repositories {
     const OTHER_TAB: [u8; 32] = [62; 32];
     const OTHER_PANE: [u8; 32] = [63; 32];
 
-    /// `inventory` with the server's other Workspace first, outside every repository.
+    /// Adds the server's other Workspace first.
     fn with_other(mut inventory: Inventory) -> Inventory {
         inventory.workspaces.insert(
             0,
@@ -12133,9 +11867,6 @@ mod workspace_repositories {
                 id: OTHER_WORKSPACE,
                 name: "Other".to_owned(),
                 name_version: 0,
-                group: None,
-                group_version: 0,
-                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: OTHER_TAB,
@@ -12167,33 +11898,6 @@ mod workspace_repositories {
                 });
             });
             cx.run_until_parked();
-        }
-
-        fn row(&self, cx: &mut VisualTestContext) -> WorkspaceRowViewModel {
-            cx.update(|_, cx| {
-                self.manager
-                    .read(cx)
-                    .sidebar_rows(cx)
-                    .into_iter()
-                    .find(|row| row.workspace_id == self.binding)
-                    .expect("the Workspace has a row")
-            })
-        }
-
-        /// Each Pane's Repository Status caption, as its Pane presents it.
-        fn captions(&self, cx: &mut VisualTestContext) -> Vec<Option<String>> {
-            cx.update(|_, cx| {
-                let manager = self.manager.read(cx);
-                let tabs = manager
-                    .workspaces
-                    .workspace(self.binding)
-                    .expect("the Workspace")
-                    .payload()
-                    .read(cx);
-                tabs.terminal_panes(cx)
-                    .map(|(_, _, pane)| pane.caption().repository.map(|caption| caption.branch))
-                    .collect()
-            })
         }
     }
 
@@ -12254,2579 +11958,6 @@ mod workspace_repositories {
             },
             cx,
         )
-    }
-
-    /// Presents `initial` as the Workspaces of penguin's paired server, whose writer accepts
-    /// Worktree writes and records each Worktree read it is asked.
-    fn paired_harness(
-        cx: &mut TestAppContext,
-        initial: Inventory,
-    ) -> (
-        Harness,
-        Rc<ScriptedEdits>,
-        Arc<crate::ui::core_worktrees::testing::ScriptedReads>,
-        &mut VisualTestContext,
-    ) {
-        let (manager, _, cx) = workspace_manager(cx);
-        let edits = Rc::new(ScriptedEdits::new(Some(initial)));
-        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
-        cx.update(|window, cx| {
-            crate::ui::core_worktrees::testing::present_direct(
-                super::named_route("penguin"),
-                Rc::clone(&edits),
-                Arc::clone(&reads),
-                cx,
-            );
-            manager.update(cx, |manager, cx| {
-                present_penguin(manager, &edits, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let binding = manager
-            .read_with(cx, |manager, _| {
-                manager
-                    .workspaces
-                    .iter()
-                    .map(|workspace| workspace.id())
-                    .find(|id| manager.has_workspace(*id) && !manager.is_local_core_workspace(*id))
-            })
-            .expect("penguin's Workspace joins the sidebar");
-        (
-            Harness {
-                manager,
-                edits: Rc::clone(&edits),
-                binding,
-            },
-            edits,
-            reads,
-            cx,
-        )
-    }
-
-    /// Presents penguin's Workspaces in `manager`'s window, read through `edits`. Penguin's writer
-    /// queues through the window's interactions, as a connected route's does.
-    fn present_penguin(
-        manager: &mut WorkspaceManager,
-        edits: &Rc<ScriptedEdits>,
-        window: &mut Window,
-        cx: &mut Context<WorkspaceManager>,
-    ) {
-        present_route(manager, super::named_route("penguin"), edits, window, cx);
-    }
-
-    /// Presents the paired server `penguin`'s route reaches, as penguin, through `edits`.
-    fn present_route(
-        manager: &mut WorkspaceManager,
-        penguin: crate::direct_connections::DirectRouteId,
-        edits: &Rc<ScriptedEdits>,
-        window: &mut Window,
-        cx: &mut Context<WorkspaceManager>,
-    ) {
-        let session_factory = WorkspaceTerminalSessionFactory::new_core(Rc::new(
-            TestTerminalSessionFactory::new(TestTerminalSessionRecords::default()),
-        ));
-        // As launch does, the window presents the route through its one source.
-        let source = crate::ui::core_worktrees::Client::route_source(penguin, cx);
-        source.replace_transport(Rc::clone(edits) as Rc<_>);
-        let key = manager.present_core_workspaces(
-            MachineOrigin::Direct(crate::ui::workspaces::DirectMachine {
-                route: penguin,
-                name: "penguin".into(),
-            }),
-            source.clone(),
-            WorkspacePaneSessions::with_opener(
-                ScriptedPanes::new(session_factory) as Rc<_>,
-                &PaneConstruction::testing(),
-            ),
-            window,
-            cx,
-        );
-        manager.sync_workspaces(key, window, cx);
-    }
-
-    /// Closes `cx`'s window, as Cmd+Q does while SpaceTerm keeps running.
-    fn close_window(cx: &mut VisualTestContext) {
-        cx.update(|window, _| window.remove_window());
-        cx.run_until_parked();
-    }
-
-    /// A Workspace Window SpaceTerm opens over `edits`, as after Cmd+Q closed the last one, or
-    /// in a relaunched process when `edits` is [`ScriptedEdits::relaunched`].
-    fn reopened_window(edits: &Rc<ScriptedEdits>, cx: &VisualTestContext) -> VisualTestContext {
-        let mut app = cx.cx.clone();
-        let session_factory: Rc<dyn TerminalSessionFactory> = Rc::new(
-            core_sessions(TestTerminalSessionRecords::default()).with_fallback_title("zsh"),
-        );
-        let handle = app.add_window(|window, cx| {
-            local_core_manager(
-                session_factory,
-                std::env::temp_dir(),
-                workspace_adapters(),
-                SidebarState::Expanded,
-                window,
-                cx,
-            )
-        });
-        let edits = Rc::clone(edits);
-        handle
-            .update(&mut app, |manager, window, cx| {
-                present_penguin(manager, &edits, window, cx);
-            })
-            .expect("the reopened window is open");
-        let reopened = VisualTestContext::from_window(handle.into(), &app);
-        reopened.run_until_parked();
-        reopened
-    }
-
-    /// A Workspace Window in a relaunched process, which starts with none of this process's
-    /// routes, over `edits`, which is [`ScriptedEdits::relaunched`].
-    fn relaunched_window(edits: &Rc<ScriptedEdits>, cx: &VisualTestContext) -> VisualTestContext {
-        cx.cx
-            .update(crate::ui::core_worktrees::testing::forget_routes);
-        reopened_window(edits, cx)
-    }
-
-    /// Whether the window shows the alert for a failed Worktree operation nobody else presented.
-    fn alerts_worktree_failure(cx: &mut VisualTestContext) -> bool {
-        cx.run_until_parked();
-        cx.debug_bounds("modal-action-server-worktree-operation-failed-ok")
-            .is_some()
-    }
-
-    /// Whether the form shows `error` for its Create.
-    fn form_reports(error: &str, cx: &mut VisualTestContext) -> bool {
-        spaceterm_ui::a11y_testing::A11yTree::read(cx)
-            .find_text(error)
-            .is_some()
-    }
-
-    /// A paired server's Workspace offers New Worktree and Remove Worktree, because that server
-    /// runs Git on its own computer.
-    #[gpui::test]
-    fn a_paired_machine_workspace_should_offer_worktree_writes_through_its_machine(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, _, _, cx) = paired_harness(cx, pinned_to_feature(published(1, "main", true)));
-        let row = harness.row(cx);
-
-        assert!(
-            row.creates_worktrees,
-            "New Worktree reaches penguin's server"
-        );
-        assert_eq!(row.worktree_removal, Some(WorktreeRemoval::Allowed));
-    }
-
-    /// Remove Worktree names each Workspace it kills, with its Machine when that is another
-    /// computer, as Kill Workspaces does.
-    #[gpui::test]
-    fn the_removal_alert_should_name_each_workspace_it_kills(cx: &mut TestAppContext) {
-        let close = spaceterm_core::hierarchy::CloseInventory {
-            boot: [1; 32],
-            sessions: Vec::new(),
-            controls: Vec::new(),
-        };
-        let mut initial = pinned_to_feature(published(1, "main", true));
-        initial.close = Some(close.clone());
-        let (harness, _, reads, cx) = paired_harness(cx, initial.clone());
-        reads.review_removals_as(spaceterm_core::worktree::Removal {
-            boot: close.boot,
-            confirmation: [5; 32],
-            root: MAIN_ROOT.into(),
-            path: FEATURE_ROOT.into(),
-            changes: false,
-            submodules: false,
-            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
-        });
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, window, cx);
-            })
-        });
-        cx.run_until_parked();
-
-        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
-        assert!(
-            tree.with_role("Label")
-                .into_iter()
-                .any(
-                    |node| node["aria"]["value"].as_str().is_some_and(|text| text
-                        .ends_with(" Kills \u{201C}Build\u{201D} (penguin) for every client."))
-                ),
-            "the alert names the Workspace and its Machine"
-        );
-    }
-
-    /// The removal alert for the feature Worktree is open when the Root Pane runs `cd` into
-    /// another repository. The feature Worktree still exists, so the alert stays.
-    #[gpui::test]
-    fn an_open_removal_alert_should_survive_the_root_pane_leaving_the_repository(
-        cx: &mut TestAppContext,
-    ) {
-        let close = spaceterm_core::hierarchy::CloseInventory {
-            boot: [1; 32],
-            sessions: Vec::new(),
-            controls: Vec::new(),
-        };
-        let mut initial = pinned_to_feature(published(1, "main", true));
-        initial.close = Some(close.clone());
-        let (harness, edits, reads, cx) = paired_harness(cx, initial.clone());
-        reads.review_removals_as(spaceterm_core::worktree::Removal {
-            boot: close.boot,
-            confirmation: [5; 32],
-            root: MAIN_ROOT.into(),
-            path: FEATURE_ROOT.into(),
-            changes: false,
-            submodules: false,
-            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
-        });
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, window, cx);
-            })
-        });
-        cx.run_until_parked();
-        let asked = cx
-            .debug_bounds("modal-action-worktree-removal-confirm")
-            .is_some();
-
-        let mut moved = pinned_to_feature(published(2, "main", true));
-        moved.close = Some(close);
-        moved.workspaces[0].tabs[0].panes[0].repository_directory = Some("/srv/other".into());
-        if let Some(snapshot) = &mut moved.repositories {
-            let mut other = facts("/srv/other", "main", &[record("/srv/other", "main", false)]);
-            other.worktrees.as_mut().unwrap().main_root = "/srv/other".into();
-            snapshot.directories.push(other);
-        }
-        edits.set_inventory(moved);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                for key in manager.binding.keys() {
-                    manager.sync_workspaces(key, window, cx);
-                }
-            })
-        });
-        cx.run_until_parked();
-
-        assert!(asked, "the removal alert opened");
-        assert!(
-            cx.debug_bounds("modal-action-worktree-removal-confirm")
-                .is_some(),
-            "the alert stays open"
-        );
-        assert!(
-            cx.debug_bounds("modal-action-worktree-removal-failed-ok")
-                .is_none(),
-            "nothing says the Worktree was removed"
-        );
-
-        // Git then removes the feature Worktree, so the alert closes and says so.
-        let mut removed = pinned_to_feature(published(3, "main", false));
-        removed.close = initial.close;
-        edits.set_inventory(removed);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                for key in manager.binding.keys() {
-                    manager.sync_workspaces(key, window, cx);
-                }
-            })
-        });
-        cx.run_until_parked();
-
-        assert!(
-            cx.debug_bounds("modal-action-worktree-removal-confirm")
-                .is_none()
-        );
-        assert!(
-            cx.debug_bounds("modal-action-worktree-removal-failed-ok")
-                .is_some()
-        );
-    }
-
-    /// While Git removes one Worktree, Remove is unavailable on every Worktree row, because one
-    /// removal runs at a time.
-    #[gpui::test]
-    fn remove_should_be_unavailable_while_another_removal_runs(cx: &mut TestAppContext) {
-        let close = spaceterm_core::hierarchy::CloseInventory {
-            boot: [1; 32],
-            sessions: Vec::new(),
-            controls: Vec::new(),
-        };
-        let mut initial = pinned_to_feature(published(1, "main", true));
-        initial.close = Some(close.clone());
-        let (harness, edits, reads, cx) = paired_harness(cx, initial.clone());
-        reads.review_removals_as(spaceterm_core::worktree::Removal {
-            boot: close.boot,
-            confirmation: [5; 32],
-            root: MAIN_ROOT.into(),
-            path: FEATURE_ROOT.into(),
-            changes: false,
-            submodules: false,
-            tabs: initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT)),
-        });
-        let removal = |cx: &mut VisualTestContext| {
-            harness
-                .row(cx)
-                .worktree_removal
-                .expect("the feature Worktree's Workspace offers Remove Worktree")
-        };
-        let before = removal(cx);
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, window, cx);
-            })
-        });
-        cx.run_until_parked();
-
-        click("modal-action-worktree-removal-confirm", cx);
-        let running = removal(cx);
-        edits.answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [1; 32] });
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(100));
-        cx.run_until_parked();
-
-        assert_eq!(
-            (before, running, removal(cx)),
-            (
-                WorktreeRemoval::Allowed,
-                WorktreeRemoval::RemovalRunning,
-                WorktreeRemoval::Allowed
-            )
-        );
-    }
-
-    /// A removal that discards changes and submodules and closes Tabs in other Workspaces gets
-    /// the specific confirmation. It names everything `--force` deletes.
-    #[gpui::test]
-    fn the_specific_removal_confirmation_should_name_submodule_directories(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_core::hierarchy::ConfirmedPane;
-        use spaceterm_core::worktree::AffectedTab;
-
-        let close = spaceterm_core::hierarchy::CloseInventory {
-            boot: [1; 32],
-            sessions: Vec::new(),
-            controls: Vec::new(),
-        };
-        let mut initial = pinned_to_feature(published(1, "main", true));
-        initial.close = Some(close.clone());
-        let (harness, _, reads, cx) = paired_harness(cx, initial);
-        // Tabs in two Workspaces this window doesn't present, each with a running Session.
-        let tab = |id: u8| AffectedTab {
-            workspace: [id; 32],
-            tab: [id; 32],
-            panes: vec![ConfirmedPane {
-                id: [id; 32],
-                session: Some([id; 32]),
-            }],
-        };
-        reads.review_removals_as(spaceterm_core::worktree::Removal {
-            boot: close.boot,
-            confirmation: [5; 32],
-            root: MAIN_ROOT.into(),
-            path: FEATURE_ROOT.into(),
-            changes: true,
-            submodules: true,
-            tabs: vec![tab(40), tab(41)],
-        });
-
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, window, cx);
-            })
-        });
-        cx.run_until_parked();
-
-        assert!(form_reports(
-            "This deletes its uncommitted changes, untracked files, and submodule directories on \u{201C}penguin\u{201D}, kills 2 Workspaces, and ends 2 Terminal Sessions for every client. The branch \u{201C}feature\u{201D} is kept.",
-            cx
-        ));
-    }
-
-    /// Git found changes after the removal closed the feature Worktree's Tabs. The alert says
-    /// the Tabs closed instead of saying nothing was removed.
-    #[gpui::test]
-    fn a_removal_that_failed_after_closing_tabs_should_say_they_closed(cx: &mut TestAppContext) {
-        let close = spaceterm_core::hierarchy::CloseInventory {
-            boot: [1; 32],
-            sessions: Vec::new(),
-            controls: Vec::new(),
-        };
-        let mut initial = pinned_to_feature(published(1, "main", true));
-        initial.close = Some(close.clone());
-        let (harness, edits, reads, cx) = paired_harness(cx, initial.clone());
-        let tabs = initial.affected_worktree_tabs(std::path::Path::new(FEATURE_ROOT));
-        assert!(!tabs.is_empty(), "the feature Worktree has a Tab");
-        reads.review_removals_as(spaceterm_core::worktree::Removal {
-            boot: close.boot,
-            confirmation: [5; 32],
-            root: MAIN_ROOT.into(),
-            path: FEATURE_ROOT.into(),
-            changes: false,
-            submodules: false,
-            tabs,
-        });
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, window, cx);
-            })
-        });
-        cx.run_until_parked();
-        click("modal-action-worktree-removal-confirm", cx);
-
-        answer_worktree(
-            &edits,
-            spaceterm_core::worktree::Error::ChangedAfterClosing,
-            cx,
-        );
-
-        assert!(form_reports(
-            "Git kept the Worktree because it changed after its Tabs closed and their Terminal Sessions ended. Review it before removing it.",
-            cx
-        ));
-        assert!(!form_reports("Nothing was removed.", cx));
-    }
-
-    /// New Worktree and Remove Worktree on a paired server's Workspace ask that server, over its
-    /// own route, about its own paths. This computer's server is never asked and no client-local
-    /// Git or filesystem check runs on the other computer's paths.
-    #[gpui::test]
-    fn paired_machine_worktree_operations_should_read_only_through_that_machine(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_core::worktree::Read;
-
-        let (harness, edits, reads, cx) =
-            paired_harness(cx, pinned_to_feature(published(1, "main", true)));
-
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                assert!(manager.new_worktree(harness.binding, window, cx));
-                manager.request_machine_worktree_removal(harness.binding, window, cx);
-            })
-        });
-        cx.run_until_parked();
-
-        let mut asked: Vec<_> = reads
-            .reads()
-            .into_iter()
-            .map(|read| match read {
-                Read::Context { root } => format!("context {}", root.display()),
-                Read::CheckRemoval { root, path } => {
-                    format!("check {} {}", root.display(), path.display())
-                }
-                other => format!("{other:?}"),
-            })
-            .collect();
-        asked.sort();
-        assert_eq!(
-            asked,
-            vec![
-                format!("check {MAIN_ROOT} {FEATURE_ROOT}"),
-                format!("context {MAIN_ROOT}"),
-            ]
-        );
-        assert!(
-            cx.update(|_, cx| cx
-                .try_global::<crate::ui::core_worktrees::Client>()
-                .is_none()),
-            "this computer's server writer is never created for penguin's Worktrees"
-        );
-        assert_eq!(
-            edits.submitted(),
-            Vec::new(),
-            "nothing is written before review"
-        );
-    }
-
-    #[gpui::test]
-    fn a_new_worktree_uses_the_owning_machines_location(cx: &mut TestAppContext) {
-        use spaceterm_core::hierarchy::Mutation;
-        use spaceterm_core::worktree::{Branch, BranchName, Operation};
-        use spaceterm_ui::a11y_testing::A11yTree;
-
-        // This server uses ~/{branch}; the client's retained default is ~/.worktrees/....
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                assert!(manager.new_worktree(harness.binding, window, cx));
-            });
-        });
-        cx.run_until_parked();
-        click("new-worktree-name", cx);
-        cx.simulate_input("topic/new");
-        cx.run_until_parked();
-        assert_eq!(
-            A11yTree::read(cx).node("Location")["aria"]["value"],
-            "~/topic-new"
-        );
-        click("modal-action-new-worktree-create", cx);
-        cx.run_until_parked();
-        assert_eq!(
-            edits.submitted(),
-            [Mutation::Worktree(Operation::Create {
-                control: spaceterm_core::hierarchy::CreateControl::Creator,
-                workspace: WORKSPACE,
-                root: MAIN_ROOT.into(),
-                path: "/srv/home/topic-new".into(),
-                branch: Branch::New {
-                    name: "topic/new".into(),
-                    base: BranchName::Local("main".into()),
-                },
-            })]
-        );
-    }
-
-    /// New Worktree from the sidebar's menu opens the Workspace it creates as any explicit
-    /// opening does: its Focused Pane takes the keyboard once the form closes.
-    #[gpui::test]
-    fn the_workspace_new_worktree_creates_should_take_the_keyboard(cx: &mut TestAppContext) {
-        use spaceterm_core::hierarchy::Outcome;
-
-        const CREATED: [u8; 32] = [71; 32];
-        const CREATED_TAB: [u8; 32] = [72; 32];
-        const CREATED_PANE: [u8; 32] = [73; 32];
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        let row = harness.manager.read_with(cx, |manager, _| {
-            let position = manager
-                .numbered_workspaces()
-                .iter()
-                .position(|id| *id == harness.binding)
-                .expect("penguin's Workspace is presented");
-            let state = if manager.workspaces.active_workspace_id() == Some(harness.binding) {
-                "active"
-            } else {
-                "inactive"
-            };
-            &*format!("workspace-row-{}-{state}", position + 1).leak()
-        });
-        cx.update(|window, _| window.activate_window());
-        right_click(row, cx);
-        click("workspace-menu-row-new-worktree", cx);
-        cx.run_until_parked();
-        click("new-worktree-name", cx);
-        cx.simulate_input("topic/new");
-        cx.run_until_parked();
-        click("modal-action-new-worktree-create", cx);
-
-        let mut created = published(2, "main", true);
-        created.revision = 2;
-        created.workspaces.push(Workspace {
-            id: CREATED,
-            name: "topic-new".to_owned(),
-            name_version: 0,
-            group: None,
-            group_version: 0,
-            split_from: None,
-            pin_version: 0,
-            pinned_directory: Some("/srv/home/topic-new".into()),
-            root_tab: CREATED_TAB,
-            tabs: vec![Tab {
-                id: CREATED_TAB,
-                root_pane: CREATED_PANE,
-                panes: vec![pane(CREATED_PANE, "/srv/home/topic-new")],
-            }],
-        });
-        edits.set_inventory(created);
-        edits.answer(Outcome::Accepted { target: CREATED });
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(200));
-        redraw(cx);
-
-        let (active, focused) = cx.update(|window, cx| {
-            let manager = harness.manager.read(cx);
-            let active = manager.workspaces.active_workspace_id().and_then(|id| {
-                manager
-                    .binding
-                    .owning(id)
-                    .and_then(|binding| binding.core_workspace(id))
-                    .map(|workspace| workspace.id)
-            });
-            let focused = manager
-                .workspaces
-                .active()
-                .payload()
-                .read(cx)
-                .focused_terminal_is_focused(window, cx);
-            (active, focused)
-        });
-        assert_eq!(active, Some(CREATED), "the created Workspace is active");
-        assert!(focused, "its Focused Pane takes the keyboard");
-    }
-
-    /// Opens the New Worktree form for penguin's Workspace and asks git for `topic/new`.
-    fn create_worktree(harness: &Harness, cx: &mut VisualTestContext) {
-        create_named_worktree(harness, "topic/new", cx);
-    }
-
-    /// Opens the New Worktree form for penguin's Workspace and types `branch`.
-    fn open_worktree_form(harness: &Harness, branch: &str, cx: &mut VisualTestContext) {
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                assert!(manager.new_worktree(harness.binding, window, cx));
-            });
-        });
-        cx.run_until_parked();
-        click("new-worktree-name", cx);
-        cx.simulate_input(branch);
-        cx.run_until_parked();
-    }
-
-    /// Opens the New Worktree form for penguin's Workspace and asks git for `branch`.
-    fn create_named_worktree(harness: &Harness, branch: &str, cx: &mut VisualTestContext) {
-        open_worktree_form(harness, branch, cx);
-        click("modal-action-new-worktree-create", cx);
-    }
-
-    /// Starts a Create in a form that the person then cancels while the connection is lost. The
-    /// Create stays in flight with no form waiting for it.
-    fn create_and_abandon(
-        harness: &Harness,
-        edits: &ScriptedEdits,
-        branch: &str,
-        cx: &mut VisualTestContext,
-    ) {
-        create_named_worktree(harness, branch, cx);
-        edits.set_connected(false);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(200));
-        cx.run_until_parked();
-        click("modal-action-new-worktree-cancel", cx);
-        edits.set_connected(true);
-        cx.run_until_parked();
-    }
-
-    /// Answers the form's Create, which reads the answer on its next poll.
-    fn answer_worktree(
-        edits: &ScriptedEdits,
-        error: spaceterm_core::worktree::Error,
-        cx: &mut VisualTestContext,
-    ) {
-        edits.answer(spaceterm_core::hierarchy::Outcome::WorktreeFailed(error));
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(50));
-        cx.run_until_parked();
-    }
-
-    #[gpui::test]
-    fn a_branch_git_finds_taken_should_be_reported_on_the_branch_name(cx: &mut TestAppContext) {
-        use spaceterm_ui::a11y_testing::A11yTree;
-
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        create_worktree(&harness, cx);
-
-        answer_worktree(&edits, spaceterm_core::worktree::Error::BranchExists, cx);
-
-        let tree = A11yTree::read(cx);
-        assert!(
-            tree.with_role("Label")
-                .iter()
-                .any(|node| node["aria"]["value"] == "Branch name already exists."),
-            "the name field reports the taken branch"
-        );
-    }
-
-    /// The form presents its own failed Create. Neither the window, a window reopened after
-    /// Cmd+Q, nor a relaunched process presents it again.
-    #[gpui::test]
-    fn a_failure_the_form_presented_should_never_alert(cx: &mut TestAppContext) {
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        create_worktree(&harness, cx);
-        answer_worktree(&edits, spaceterm_core::worktree::Error::BranchExists, cx);
-        let reported = form_reports("Branch name already exists.", cx);
-        click("modal-action-new-worktree-cancel", cx);
-        let alerted = alerts_worktree_failure(cx);
-
-        close_window(cx);
-        let mut reopened = reopened_window(&edits, cx);
-        let reopened_alerts = alerts_worktree_failure(&mut reopened);
-        close_window(&mut reopened);
-        let mut relaunched = relaunched_window(&Rc::new(edits.relaunched()), &reopened);
-
-        assert!(reported, "the form reports the taken branch");
-        assert!(!alerted);
-        assert!(!reopened_alerts, "a reopened window presents nothing");
-        assert!(
-            !alerts_worktree_failure(&mut relaunched),
-            "a relaunched process presents nothing"
-        );
-        assert!(edits.unseen().is_empty());
-    }
-
-    /// The process ends after git's answer arrived but before the form presented it. The
-    /// relaunched process alerts once, and never again after that.
-    #[gpui::test]
-    fn an_answer_a_crash_interrupted_should_alert_once_after_the_relaunch(cx: &mut TestAppContext) {
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        create_worktree(&harness, cx);
-        edits.answer(spaceterm_core::hierarchy::Outcome::WorktreeFailed(
-            spaceterm_core::worktree::Error::BranchExists,
-        ));
-        let relaunched = Rc::new(edits.relaunched());
-        close_window(cx);
-
-        let mut first = relaunched_window(&relaunched, cx);
-        let alerted = alerts_worktree_failure(&mut first);
-        click(
-            "modal-action-server-worktree-operation-failed-ok",
-            &mut first,
-        );
-        close_window(&mut first);
-        let mut reopened = reopened_window(&relaunched, &first);
-        let reopened_alerts = alerts_worktree_failure(&mut reopened);
-        close_window(&mut reopened);
-        let mut later = relaunched_window(&Rc::new(relaunched.relaunched()), &reopened);
-
-        assert!(
-            alerted,
-            "the relaunched process presents the unseen failure"
-        );
-        assert!(!reopened_alerts, "a presented failure never returns");
-        assert!(!alerts_worktree_failure(&mut later));
-    }
-
-    /// A Create whose form closed is still in flight when a second form asks for another. Both
-    /// fail: the open form presents its own, and the window alerts the other once that form
-    /// closes.
-    #[gpui::test]
-    fn two_failed_creates_should_each_reach_the_person_once(cx: &mut TestAppContext) {
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        create_and_abandon(&harness, &edits, "topic/one", cx);
-        create_named_worktree(&harness, "topic/two", cx);
-
-        answer_worktree(&edits, spaceterm_core::worktree::Error::Location, cx);
-        answer_worktree(&edits, spaceterm_core::worktree::Error::BranchExists, cx);
-        let reported = form_reports("Branch name already exists.", cx);
-        let alerted_behind_the_form = alerts_worktree_failure(cx);
-        click("modal-action-new-worktree-cancel", cx);
-        let alerted = alerts_worktree_failure(cx);
-        let names_the_first = spaceterm_ui::a11y_testing::A11yTree::read(cx)
-            .in_order()
-            .iter()
-            .any(|node| node["aria"].to_string().contains("topic-one"));
-
-        assert_eq!(
-            edits.submitted().len(),
-            2,
-            "both Creates reached the server"
-        );
-        assert!(reported, "the open form presents its own Create's failure");
-        assert!(!alerted_behind_the_form, "the alert waits behind the form");
-        assert!(alerted, "the window alerts the Create whose form closed");
-        assert!(names_the_first);
-        click("modal-action-server-worktree-operation-failed-ok", cx);
-        assert!(edits.unseen().is_empty());
-    }
-
-    /// An alert still queued behind a dialog when Cmd+Q closes the window has not been seen.
-    /// The reopened window presents it once.
-    #[gpui::test]
-    fn a_queued_alert_should_survive_cmd_q_and_appear_once(cx: &mut TestAppContext) {
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        create_and_abandon(&harness, &edits, "topic/one", cx);
-        open_worktree_form(&harness, "topic/two", cx);
-        answer_worktree(&edits, spaceterm_core::worktree::Error::Location, cx);
-        let queued = !alerts_worktree_failure(cx) && edits.unseen().len() == 1;
-
-        close_window(cx);
-        let mut reopened = reopened_window(&edits, cx);
-        let alerted = alerts_worktree_failure(&mut reopened);
-        click(
-            "modal-action-server-worktree-operation-failed-ok",
-            &mut reopened,
-        );
-        close_window(&mut reopened);
-        let mut again = reopened_window(&edits, &reopened);
-        let alerted_again = alerts_worktree_failure(&mut again);
-        close_window(&mut again);
-        let mut relaunched = relaunched_window(&Rc::new(edits.relaunched()), &again);
-
-        assert!(queued, "the alert waits behind the open form");
-        assert!(alerted, "the reopened window presents the queued failure");
-        assert!(!alerted_again);
-        assert!(!alerts_worktree_failure(&mut relaunched));
-    }
-
-    /// The server stopped before it could confirm a Create. The form closes and the window asks
-    /// the person to check the Worktree, once.
-    #[gpui::test]
-    fn an_interrupted_create_should_ask_for_a_check_once(cx: &mut TestAppContext) {
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        create_worktree(&harness, cx);
-        answer_worktree(&edits, spaceterm_core::worktree::Error::Interrupted, cx);
-        let form_closed = cx
-            .debug_bounds("modal-action-new-worktree-create")
-            .is_none();
-        let asked = cx
-            .debug_bounds("modal-action-server-worktree-interrupted-ok")
-            .is_some();
-        click("modal-action-server-worktree-interrupted-ok", cx);
-        close_window(cx);
-        let mut reopened = reopened_window(&edits, cx);
-        reopened.run_until_parked();
-
-        assert!(form_closed);
-        assert!(asked, "the window asks the person to check the Worktree");
-        assert!(
-            reopened
-                .debug_bounds("modal-action-server-worktree-interrupted-ok")
-                .is_none()
-        );
-        assert!(edits.unseen().is_empty());
-    }
-
-    /// The person never answers an alert before Cmd+Q closes its window and SpaceTerm relaunches,
-    /// so the failure shows again, once.
-    #[gpui::test]
-    fn an_unanswered_alert_should_show_again_after_a_relaunch(cx: &mut TestAppContext) {
-        use spaceterm_core::worktree::{Branch, BranchName, Operation};
-
-        let (_, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        edits.submit_for_recovery(spaceterm_core::hierarchy::Mutation::Worktree(
-            Operation::Create {
-                control: spaceterm_core::hierarchy::CreateControl::Creator,
-                workspace: WORKSPACE,
-                root: MAIN_ROOT.into(),
-                path: "/srv/home/topic-unanswered".into(),
-                branch: Branch::New {
-                    name: "topic/unanswered".into(),
-                    base: BranchName::Local("main".into()),
-                },
-            },
-        ));
-        edits.answer(spaceterm_core::hierarchy::Outcome::WorktreeFailed(
-            spaceterm_core::worktree::Error::BranchExists,
-        ));
-        let opened = alerts_worktree_failure(cx);
-        close_window(cx);
-        let relaunched = Rc::new(edits.relaunched());
-
-        let mut first = relaunched_window(&relaunched, cx);
-        let shown_again = alerts_worktree_failure(&mut first);
-        click(
-            "modal-action-server-worktree-operation-failed-ok",
-            &mut first,
-        );
-        close_window(&mut first);
-        let mut later = relaunched_window(&Rc::new(relaunched.relaunched()), &first);
-
-        assert!(opened, "the alert opened");
-        assert!(shown_again, "an unanswered alert was never seen");
-        assert!(
-            !alerts_worktree_failure(&mut later),
-            "an answered alert never returns"
-        );
-    }
-
-    /// The form shows its failure, but the window closes before the person responds to the form.
-    /// The failure was never answered, so the next window alerts it once.
-    #[gpui::test]
-    fn a_form_closed_without_a_response_should_hand_its_failure_back(cx: &mut TestAppContext) {
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        create_worktree(&harness, cx);
-        answer_worktree(&edits, spaceterm_core::worktree::Error::BranchExists, cx);
-        let reported = form_reports("Branch name already exists.", cx);
-
-        close_window(cx);
-        let mut reopened = reopened_window(&edits, cx);
-        let alerted = alerts_worktree_failure(&mut reopened);
-        click(
-            "modal-action-server-worktree-operation-failed-ok",
-            &mut reopened,
-        );
-        close_window(&mut reopened);
-        let mut again = reopened_window(&edits, &reopened);
-
-        assert!(reported, "the form showed the failure");
-        assert!(
-            alerted,
-            "the next window presents what the person never answered"
-        );
-        assert!(!alerts_worktree_failure(&mut again));
-    }
-
-    /// A New Worktree Location change fails after Settings closed or moved to another server, so
-    /// Settings never showed it. The window alerts it once, and records it once the person
-    /// answers that alert.
-    #[gpui::test]
-    fn a_location_failure_settings_never_showed_should_alert_once(cx: &mut TestAppContext) {
-        let (_, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        edits.submit_for_recovery(spaceterm_core::hierarchy::Mutation::Worktree(
-            spaceterm_core::worktree::Operation::SetLocation {
-                version: 0,
-                template: "~/elsewhere/{branch}".into(),
-            },
-        ));
-        edits.answer(spaceterm_core::hierarchy::Outcome::WorktreeFailed(
-            spaceterm_core::worktree::Error::Changed,
-        ));
-        cx.run_until_parked();
-        let alerted = cx
-            .debug_bounds("modal-action-server-worktree-location-failed-ok")
-            .is_some();
-        click("modal-action-server-worktree-location-failed-ok", cx);
-        close_window(cx);
-        let mut reopened = reopened_window(&edits, cx);
-        reopened.run_until_parked();
-
-        assert!(alerted);
-        assert!(edits.unseen().is_empty());
-        assert!(
-            reopened
-                .debug_bounds("modal-action-server-worktree-location-failed-ok")
-                .is_none()
-        );
-    }
-
-    /// The form presents a failure, the person retries at the same location, then cancels
-    /// while the connection is lost. The retry's own failure alerts once.
-    #[gpui::test]
-    fn a_retry_whose_form_closed_should_alert_its_own_failure_once(cx: &mut TestAppContext) {
-        let (harness, edits, _, cx) = paired_harness(cx, published(1, "main", true));
-        create_worktree(&harness, cx);
-        answer_worktree(&edits, spaceterm_core::worktree::Error::BranchExists, cx);
-        click("modal-action-new-worktree-create", cx);
-        edits.set_connected(false);
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(200));
-        cx.run_until_parked();
-        click("modal-action-new-worktree-cancel", cx);
-        edits.set_connected(true);
-
-        answer_worktree(&edits, spaceterm_core::worktree::Error::Branch, cx);
-        let alerted = alerts_worktree_failure(cx);
-        click("modal-action-server-worktree-operation-failed-ok", cx);
-        close_window(cx);
-        let mut reopened = reopened_window(&edits, cx);
-
-        let submitted = edits.submitted();
-        assert_eq!(submitted.len(), 2);
-        assert_eq!(
-            submitted[0], submitted[1],
-            "the retry asks for the same location"
-        );
-        assert!(alerted, "the retry's failure reaches the person");
-        assert!(!alerts_worktree_failure(&mut reopened));
-    }
-
-    /// The server reads Git for a Workspace nobody is looking at, and a new reading reaches its
-    /// row and every Pane even though its organization revision never changes.
-    #[gpui::test]
-    fn an_inactive_workspace_should_present_each_new_git_reading(cx: &mut TestAppContext) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        let first_badge = harness
-            .row(cx)
-            .repository
-            .map(|badge| badge.text().to_owned());
-        let first_captions = harness.captions(cx);
-
-        harness.publish(published(2, "next", true), cx);
-
-        let active = harness
-            .manager
-            .read_with(cx, |manager, _| manager.workspaces.active_workspace_id());
-        let next_badge = harness
-            .row(cx)
-            .repository
-            .map(|badge| badge.text().to_owned());
-        let next_captions = harness.captions(cx);
-
-        assert_ne!(
-            active,
-            Some(harness.binding),
-            "the local Workspace stays active"
-        );
-        assert_eq!(first_badge.as_deref(), Some("main"));
-        assert_eq!(next_badge.as_deref(), Some("next"));
-        assert_eq!(
-            first_captions,
-            vec![Some("main".to_owned()), Some("feature".to_owned())]
-        );
-        assert_eq!(
-            next_captions,
-            vec![Some("next".to_owned()), Some("feature".to_owned())],
-            "every Pane presents the server's reading, including one outside the Active Tab"
-        );
-        assert_eq!(harness.edits.submitted(), Vec::new());
-    }
-
-    const THIRD_WORKSPACE: [u8; 32] = [64; 32];
-    const THIRD_TAB: [u8; 32] = [65; 32];
-    const THIRD_PANE: [u8; 32] = [66; 32];
-    const PENGUIN_WORKSPACE: [u8; 32] = [67; 32];
-    const GROUP: [u8; 32] = [71; 32];
-
-    fn group(name: &str, named_at: u64) -> spaceterm_core::hierarchy::Group {
-        spaceterm_core::hierarchy::Group {
-            id: GROUP,
-            name: name.to_owned(),
-            named_at,
-        }
-    }
-
-    fn lone_workspace(id: [u8; 32], tab: [u8; 32], pane_id: [u8; 32], name: &str) -> Workspace {
-        Workspace {
-            id,
-            name: name.to_owned(),
-            name_version: 0,
-            group: None,
-            group_version: 0,
-            split_from: None,
-            pin_version: 0,
-            pinned_directory: None,
-            root_tab: tab,
-            tabs: vec![Tab {
-                id: tab,
-                root_pane: pane_id,
-                panes: vec![pane(pane_id, "/srv/third")],
-            }],
-        }
-    }
-
-    /// This Mac's Workspaces: Other alone, then Build and Third, both in `group`.
-    fn grouped(group: Option<spaceterm_core::hierarchy::Group>) -> Inventory {
-        let mut inventory = with_other(published(1, "main", true));
-        // A new organization revision, so the window reads it.
-        inventory.revision = 2;
-        inventory.workspaces[1].group = group.clone();
-        inventory.workspaces.push(Workspace {
-            group,
-            ..lone_workspace(THIRD_WORKSPACE, THIRD_TAB, THIRD_PANE, "Third")
-        });
-        inventory
-    }
-
-    /// Publishes `inventory` as This Mac's complete inventory, and reads it.
-    fn publish_local(harness: &Harness, inventory: Inventory, cx: &mut VisualTestContext) {
-        harness.edits.set_inventory(inventory);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.sync_workspaces(MachineKey::LOCAL, window, cx);
-            });
-        });
-        cx.run_until_parked();
-    }
-
-    /// A window presenting `inventory`, which [`grouped`] built, with Third attached.
-    fn grouped_harness(
-        cx: &mut TestAppContext,
-        inventory: Inventory,
-    ) -> (Harness, &mut VisualTestContext) {
-        let (harness, cx) = harness(cx, published(1, "main", true));
-        publish_local(&harness, inventory, cx);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.attach_detached_workspace(MachineKey::LOCAL, THIRD_WORKSPACE, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        (harness, cx)
-    }
-
-    /// The sidebar's items, as `Name` for a Workspace alone and `Group [Members]` for a Group.
-    fn layout(harness: &Harness, cx: &mut VisualTestContext) -> Vec<String> {
-        cx.update(|_, cx| {
-            harness
-                .manager
-                .read(cx)
-                .sidebar_items(cx)
-                .into_iter()
-                .map(|item| match item {
-                    crate::ui::workspace_sidebar::SidebarItem::Workspace(row) => {
-                        row.name.to_string()
-                    }
-                    crate::ui::workspace_sidebar::SidebarItem::Group(group) => format!(
-                        "{} [{}]{}",
-                        group.name,
-                        group
-                            .members
-                            .iter()
-                            .map(|member| member.name.to_string())
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        if group.expanded { "" } else { " collapsed" }
-                    ),
-                })
-                .collect()
-        })
-    }
-
-    /// The presented Workspace named `name`.
-    fn named(harness: &Harness, name: &str, cx: &mut VisualTestContext) -> WorkspaceId {
-        harness.manager.read_with(cx, |manager, _| {
-            manager
-                .workspaces
-                .iter()
-                .find(|workspace| workspace.name() == name)
-                .map(|workspace| workspace.id())
-                .unwrap_or_else(|| panic!("{name} is presented"))
-        })
-    }
-
-    fn active_name(harness: &Harness, cx: &mut VisualTestContext) -> String {
-        harness.manager.read_with(cx, |manager, _| {
-            manager.workspaces.active().name().to_owned()
-        })
-    }
-
-    fn row_named(
-        harness: &Harness,
-        name: &str,
-        cx: &mut VisualTestContext,
-    ) -> WorkspaceRowViewModel {
-        let workspace_id = named(harness, name, cx);
-        cx.update(|_, cx| {
-            harness
-                .manager
-                .read(cx)
-                .sidebar_rows(cx)
-                .into_iter()
-                .find(|row| row.workspace_id == workspace_id)
-                .expect("the Workspace has a row")
-        })
-    }
-
-    /// A Group stands where its first member is in this client's order, and moving it moves
-    /// every member, so they stay together.
-    #[gpui::test]
-    fn a_group_should_stand_at_its_first_member_and_move_with_its_members(cx: &mut TestAppContext) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        assert_eq!(layout(&harness, cx), ["Other", "app [Build, Third]"]);
-
-        cx.update(|_, cx| {
-            harness.manager.update(cx, |manager, _| {
-                manager.move_sidebar_item(ItemKey::Group(GROUP), 0);
-            });
-        });
-        let order: Vec<String> = harness.manager.read_with(cx, |manager, _| {
-            manager
-                .workspaces
-                .iter()
-                .map(|workspace| workspace.name().to_owned())
-                .collect()
-        });
-
-        assert_eq!(layout(&harness, cx), ["app [Build, Third]", "Other"]);
-        assert_eq!(order, ["Build", "Third", "Other"]);
-    }
-
-    /// Position shortcuts count Workspace rows top to bottom, members of a collapsed Group
-    /// included, and activating a hidden member expands its Group.
-    #[gpui::test]
-    fn position_shortcuts_should_number_collapsed_members_and_expand_their_group(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        // Another device left Other between the members in this client's order.
-        let other = named(&harness, "Other", cx);
-        cx.update(|_, cx| {
-            harness.manager.update(cx, |manager, _| {
-                manager.workspaces.move_workspace(other, 1).unwrap();
-                manager.set_group_expanded(GROUP, false);
-            });
-        });
-        assert_eq!(
-            layout(&harness, cx),
-            ["app [Build, Third] collapsed", "Other"]
-        );
-
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace_at(1, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(active_name(&harness, cx), "Third");
-        assert_eq!(layout(&harness, cx), ["app [Build, Third]", "Other"]);
-    }
-
-    /// A Group's collapse state is kept with this client's Workspace order, so the order a
-    /// later launch reads shows it collapsed again. A Group collapsed while that order was still
-    /// being read stays collapsed.
-    #[gpui::test]
-    fn a_collapsed_group_should_stay_collapsed_from_the_saved_order(cx: &mut TestAppContext) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let mut saved = spaceterm_core::workspace_order::WorkspaceOrder::default();
-        saved.set_collapsed(GROUP, true).unwrap();
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.display_order_read(Some(saved.clone()), window, cx);
-            });
-        });
-        assert_eq!(
-            layout(&harness, cx),
-            ["Other", "app [Build, Third] collapsed"]
-        );
-
-        let mut other = spaceterm_core::workspace_order::WorkspaceOrder::default();
-        other.set_collapsed([99; 32], true).unwrap();
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.set_group_expanded(GROUP, true);
-                manager.read_display_order_later();
-                manager.set_group_expanded(GROUP, false);
-                manager.display_order_read(Some(other), window, cx);
-            });
-        });
-        assert_eq!(
-            layout(&harness, cx),
-            ["Other", "app [Build, Third] collapsed"],
-            "the collapse made while reading wins over the saved order"
-        );
-    }
-
-    /// Next and Previous Workspace in Group step through the Active Workspace's Group in sidebar
-    /// order and wrap. Outside a Group they do nothing.
-    #[gpui::test]
-    fn stepping_in_a_group_should_wrap_and_do_nothing_outside_one(cx: &mut TestAppContext) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let step = |forward: bool, cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                harness.manager.update(cx, |manager, cx| {
-                    manager.step_in_group(forward, window, cx);
-                });
-            });
-            cx.run_until_parked();
-            active_name(&harness, cx)
-        };
-        let other = named(&harness, "Other", cx);
-        let third = named(&harness, "Third", cx);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(other, window, cx);
-            });
-        });
-        assert!(
-            !harness
-                .manager
-                .read_with(cx, |manager, _| manager.steps_in_group())
-        );
-        assert_eq!(step(true, cx), "Other");
-
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(third, window, cx);
-            });
-        });
-        assert_eq!(
-            [step(true, cx), step(true, cx), step(false, cx)],
-            ["Build", "Third", "Build"]
-        );
-    }
-
-    /// The Group each Workspace creation `harness`'s window asked This Mac's Core for names.
-    fn created_groups(harness: &Harness) -> Vec<Option<String>> {
-        harness
-            .edits
-            .submitted()
-            .into_iter()
-            .filter_map(|mutation| match mutation {
-                spaceterm_core::hierarchy::Mutation::CreateWorkspace { group, .. } => {
-                    Some(group.map(|group| group.name))
-                }
-                _ => None,
-            })
-            .collect()
-    }
-
-    /// New Scratch Workspace in Group asks This Mac's Core for a Workspace already in the Active
-    /// Workspace's Group, so its Core creates it there in one edit.
-    #[gpui::test]
-    fn new_scratch_workspace_in_group_should_create_the_workspace_in_the_group(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let build = named(&harness, "Build", cx);
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.activate_workspace(build, window, cx);
-                manager.focus(window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        cx.dispatch_action(crate::ui::NewScratchWorkspaceInGroup);
-        cx.run_until_parked();
-
-        assert_eq!(created_groups(&harness), [Some("app".to_owned())]);
-    }
-
-    /// The Group menu's New Scratch Workspace creates its Workspace in that Group. A creation
-    /// outside a Group that follows it stays outside every Group.
-    #[gpui::test]
-    fn the_group_menus_new_scratch_workspace_should_create_it_in_that_group(
-        cx: &mut TestAppContext,
-    ) {
-        use crate::ui::workspace_sidebar::GroupMenuCommand;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.perform_group_command(
-                    GROUP,
-                    GroupMenuCommand::NewScratchWorkspace,
-                    window,
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-        assert_eq!(created_groups(&harness), [Some("app".to_owned())]);
-
-        harness
-            .edits
-            .answer(spaceterm_core::hierarchy::Outcome::Limit);
-        cx.run_until_parked();
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.sync_workspaces(MachineKey::LOCAL, window, cx);
-                manager.run_workspace_creation(WorkspaceCreation::Scratch, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(
-            created_groups(&harness),
-            [Some("app".to_owned()), None],
-            "an ordinary creation never joins the Group an earlier one named"
-        );
-    }
-
-    /// The Group menu's creations open their Workspace as any explicit opening does: its
-    /// Focused Pane takes the keyboard.
-    #[gpui::test]
-    fn the_group_menus_creations_should_give_the_created_workspace_the_keyboard(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_core::hierarchy::Outcome;
-
-        const CREATED: [u8; 32] = [74; 32];
-        const CREATED_TAB: [u8; 32] = [75; 32];
-        const CREATED_PANE: [u8; 32] = [76; 32];
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let mut bytes = [0; 8];
-        bytes.copy_from_slice(&GROUP[..8]);
-        let number = u64::from_le_bytes(bytes) | (1 << 63);
-        let row = &*format!("group-row-name-{number}").leak();
-        cx.update(|window, _| window.activate_window());
-        right_click(row, cx);
-        click("group-menu-new-scratch-workspace", cx);
-        cx.run_until_parked();
-
-        let mut created = grouped(Some(group("app", 1)));
-        created.revision = 3;
-        created.workspaces.push(Workspace {
-            group: Some(group("app", 1)),
-            ..lone_workspace(CREATED, CREATED_TAB, CREATED_PANE, "Created")
-        });
-        harness.edits.set_inventory(created);
-        harness.edits.answer(Outcome::Accepted { target: CREATED });
-        redraw(cx);
-
-        let focused = cx.update(|window, cx| {
-            let manager = harness.manager.read(cx);
-            assert_eq!(manager.workspaces.active().name(), "Created");
-            manager
-                .workspaces
-                .active()
-                .payload()
-                .read(cx)
-                .focused_terminal_is_focused(window, cx)
-        });
-        assert!(
-            focused,
-            "the created Workspace's Focused Pane takes the keyboard"
-        );
-    }
-
-    /// A Group spans Machines. The newest name wins, and the client writes it to the reachable
-    /// Cores that hold an older one. A Machine the window stops presenting takes its members
-    /// along.
-    #[gpui::test]
-    fn a_group_across_machines_should_present_the_newest_name_and_repair_stale_cores(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
-        let mut penguin_inventory = with_other(published(1, "main", false));
-        penguin_inventory.workspaces = vec![Workspace {
-            name: "Penguin".to_owned(),
-            group: Some(group("new", 5)),
-            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
-        }];
-        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
-        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
-        cx.update(|window, cx| {
-            crate::ui::core_worktrees::testing::present_direct(
-                super::named_route("penguin"),
-                Rc::clone(&penguin),
-                Arc::clone(&reads),
-                cx,
-            );
-            harness.manager.update(cx, |manager, cx| {
-                present_penguin(manager, &penguin, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(
-            layout(&harness, cx),
-            ["Other", "new [Build, Third, Penguin]"]
-        );
-        assert!(
-            harness
-                .edits
-                .submitted()
-                .contains(&spaceterm_core::hierarchy::Mutation::RenameGroup {
-                    group: GROUP,
-                    name: "new".to_owned(),
-                    named_at: 5,
-                }),
-            "This Mac's Core takes the newest name"
-        );
-        assert!(
-            !penguin.submitted().iter().any(|mutation| matches!(
-                mutation,
-                spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
-            )),
-            "penguin already holds the newest name"
-        );
-
-        let key = harness.manager.read_with(cx, |manager, _| {
-            manager
-                .binding
-                .keys()
-                .into_iter()
-                .find(|key| *key != MachineKey::LOCAL)
-                .expect("penguin is presented")
-        });
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.withdraw_core_workspaces(key, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(layout(&harness, cx), ["Other", "old [Build, Third]"]);
-    }
-
-    /// This Mac's members leave the Group before its Core answers a repair, so it answers
-    /// Missing. When a member carrying the older name returns there, the window repairs it again.
-    #[gpui::test]
-    fn a_repair_answered_missing_should_be_asked_again_when_a_member_returns(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_core::hierarchy::{Mutation, Outcome};
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
-        let mut penguin_inventory = with_other(published(1, "main", false));
-        penguin_inventory.workspaces = vec![Workspace {
-            group: Some(group("new", 5)),
-            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
-        }];
-        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
-        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
-        cx.update(|window, cx| {
-            crate::ui::core_worktrees::testing::present_direct(
-                super::named_route("penguin"),
-                Rc::clone(&penguin),
-                Arc::clone(&reads),
-                cx,
-            );
-            harness.manager.update(cx, |manager, cx| {
-                present_penguin(manager, &penguin, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let repairs = |harness: &Harness| {
-            harness
-                .edits
-                .submitted()
-                .iter()
-                .filter(|mutation| matches!(mutation, Mutation::RenameGroup { .. }))
-                .count()
-        };
-        assert_eq!(repairs(&harness), 1);
-
-        let mut left = grouped(None);
-        left.revision = 3;
-        // The Core publishes the departure before it answers.
-        harness.edits.set_inventory(left.clone());
-        harness.edits.answer(Outcome::Missing);
-        publish_local(&harness, left, cx);
-        assert_eq!(repairs(&harness), 1, "no member there, nothing to repair");
-
-        let mut returned = grouped(Some(group("old", 1)));
-        returned.revision = 4;
-        publish_local(&harness, returned, cx);
-
-        assert_eq!(
-            repairs(&harness),
-            2,
-            "the returning member's older name is repaired"
-        );
-    }
-
-    /// Penguin's Core, holding a member of [`GROUP`] named "new" at 5, presented in this window.
-    fn present_penguin_named_new(
-        harness: &Harness,
-        connected: bool,
-        cx: &mut VisualTestContext,
-    ) -> Rc<ScriptedEdits> {
-        let mut penguin_inventory = with_other(published(1, "main", false));
-        penguin_inventory.workspaces = vec![Workspace {
-            group: Some(group("new", 5)),
-            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
-        }];
-        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
-        penguin.set_connected(connected);
-        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
-        cx.update(|window, cx| {
-            crate::ui::core_worktrees::testing::present_direct(
-                super::named_route("penguin"),
-                Rc::clone(&penguin),
-                Arc::clone(&reads),
-                cx,
-            );
-            harness.manager.update(cx, |manager, cx| {
-                present_penguin(manager, &penguin, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        penguin
-    }
-
-    /// How many Group name repairs This Mac's Core was sent.
-    fn local_repairs(harness: &Harness) -> usize {
-        harness
-            .edits
-            .submitted()
-            .iter()
-            .filter(|mutation| {
-                matches!(
-                    mutation,
-                    spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
-                )
-            })
-            .count()
-    }
-
-    /// Penguin isn't connected, and the name it holds may be newer than the one this window
-    /// read, so This Mac's older name is not repaired until penguin connects.
-    #[gpui::test]
-    fn name_repair_should_wait_while_another_holder_is_not_connected(cx: &mut TestAppContext) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
-        let penguin = present_penguin_named_new(&harness, false, cx);
-        assert_eq!(local_repairs(&harness), 0, "This Mac waits for penguin");
-
-        penguin.reconnect();
-        let key = harness.manager.read_with(cx, |manager, _| {
-            manager
-                .binding
-                .keys()
-                .into_iter()
-                .find(|key| *key != MachineKey::LOCAL)
-                .expect("penguin is presented")
-        });
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.sync_workspaces(key, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert_eq!(local_repairs(&harness), 1, "penguin connected");
-    }
-
-    /// This Mac's Core took a repair, then its members left the Group and rejoined it with
-    /// another client's older name. They return at newer Group versions, so the window repairs
-    /// them again.
-    #[gpui::test]
-    fn a_repaired_core_should_be_repaired_again_when_its_members_rejoin_with_an_older_name(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_core::hierarchy::Outcome;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
-        present_penguin_named_new(&harness, true, cx);
-        assert_eq!(local_repairs(&harness), 1);
-
-        let mut renamed = grouped(Some(group("new", 5)));
-        renamed.revision = 3;
-        harness.edits.set_inventory(renamed.clone());
-        harness.edits.answer(Outcome::Accepted { target: GROUP });
-        publish_local(&harness, renamed, cx);
-        assert_eq!(local_repairs(&harness), 1, "This Mac holds the newest name");
-
-        let mut left = grouped(None);
-        left.revision = 4;
-        for member in &mut left.workspaces[1..] {
-            member.group_version = 1;
-        }
-        publish_local(&harness, left, cx);
-        let mut rejoined = grouped(Some(group("old", 1)));
-        rejoined.revision = 5;
-        for member in &mut rejoined.workspaces[1..] {
-            member.group_version = 2;
-        }
-        publish_local(&harness, rejoined, cx);
-
-        assert_eq!(
-            local_repairs(&harness),
-            2,
-            "the rejoined members' older name is repaired"
-        );
-    }
-
-    /// This Mac's Core took a repair, and before the window read its answer the members left
-    /// the Group and rejoined it with another client's older name. The answer covers the
-    /// members it was sent for, not the rejoined ones, so the window repairs them again.
-    #[gpui::test]
-    fn a_repair_answered_after_its_members_rejoined_should_repair_them_again(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_core::hierarchy::Outcome;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
-        present_penguin_named_new(&harness, true, cx);
-        assert_eq!(local_repairs(&harness), 1);
-
-        let mut rejoined = grouped(Some(group("old", 1)));
-        rejoined.revision = 3;
-        for member in &mut rejoined.workspaces[1..] {
-            member.group_version = 2;
-        }
-        harness.edits.set_inventory(rejoined.clone());
-        harness.edits.answer(Outcome::Accepted { target: GROUP });
-        publish_local(&harness, rejoined, cx);
-
-        assert_eq!(
-            local_repairs(&harness),
-            2,
-            "the rejoined members' older name is repaired"
-        );
-    }
-
-    /// A repair the window asked for while This Mac's Core was busy is refused, and the Machine
-    /// disconnects. The next reading after it reconnects asks again.
-    #[gpui::test]
-    fn a_repair_dropped_before_it_was_sent_should_be_asked_again(cx: &mut TestAppContext) {
-        use spaceterm_core::hierarchy::Mutation;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("old", 1))));
-        // An edit from an earlier run keeps This Mac's Core busy, so the repair is refused.
-        harness
-            .edits
-            .submit_for_recovery(Mutation::RenameWorkspace {
-                workspace: WORKSPACE,
-                version: 0,
-                name: "Build".to_owned(),
-            });
-        let mut penguin_inventory = with_other(published(1, "main", false));
-        penguin_inventory.workspaces = vec![Workspace {
-            group: Some(group("new", 5)),
-            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
-        }];
-        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
-        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
-        cx.update(|window, cx| {
-            crate::ui::core_worktrees::testing::present_direct(
-                super::named_route("penguin"),
-                Rc::clone(&penguin),
-                Arc::clone(&reads),
-                cx,
-            );
-            harness.manager.update(cx, |manager, cx| {
-                present_penguin(manager, &penguin, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let repairs = |harness: &Harness| {
-            harness
-                .edits
-                .submitted()
-                .iter()
-                .filter(|mutation| matches!(mutation, Mutation::RenameGroup { .. }))
-                .count()
-        };
-        assert_eq!(repairs(&harness), 0, "the busy Core refuses the repair");
-
-        harness.edits.set_connected(false);
-        harness
-            .edits
-            .set_error(spaceterm_core::CoreError::NotRunning);
-        publish_local(&harness, grouped(Some(group("old", 1))), cx);
-        harness.edits.reconnect();
-        harness
-            .edits
-            .answer(spaceterm_core::hierarchy::Outcome::Accepted { target: WORKSPACE });
-        let mut reconnected = grouped(Some(group("old", 1)));
-        reconnected.revision = 3;
-        publish_local(&harness, reconnected, cx);
-
-        assert_eq!(
-            harness.edits.submitted().last(),
-            Some(&Mutation::RenameGroup {
-                group: GROUP,
-                name: "new".to_owned(),
-                named_at: 5,
-            }),
-            "This Mac's Core is asked again for the newest name"
-        );
-    }
-
-    /// Penguin holds a member of the Group that this window keeps detached, behind a Workspace in
-    /// no Group that it presents. Returns penguin's edits and key.
-    fn with_detached_penguin_member(
-        harness: &Harness,
-        cx: &mut VisualTestContext,
-    ) -> (Rc<ScriptedEdits>, MachineKey) {
-        let mut penguin_inventory = with_other(published(1, "main", false));
-        penguin_inventory.workspaces = vec![
-            lone_workspace([72; 32], [73; 32], [74; 32], "Lone"),
-            Workspace {
-                group: Some(group("app", 1)),
-                ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
-            },
-        ];
-        let penguin = Rc::new(ScriptedEdits::new(Some(penguin_inventory)));
-        let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
-        cx.update(|window, cx| {
-            crate::ui::core_worktrees::testing::present_direct(
-                super::named_route("penguin"),
-                Rc::clone(&penguin),
-                Arc::clone(&reads),
-                cx,
-            );
-            harness.manager.update(cx, |manager, cx| {
-                present_penguin(manager, &penguin, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let key = harness.manager.read_with(cx, |manager, _| {
-            manager
-                .binding
-                .keys()
-                .into_iter()
-                .find(|key| *key != MachineKey::LOCAL)
-                .expect("penguin is presented")
-        });
-        (penguin, key)
-    }
-
-    /// Kill closes the members this window presents, so only their Machines gate it. A detached
-    /// member on a disconnected Machine holds Rename Group and Ungroup, which change every
-    /// holder, but not Kill.
-    #[gpui::test]
-    fn a_detached_offline_member_should_leave_group_kill_available(cx: &mut TestAppContext) {
-        use spaceterm_core::hierarchy::{CloseInventory, ConfirmedPane};
-        use spaceterm_ui::a11y_testing::A11yTree;
-
-        let mut inventory = grouped(Some(group("app", 1)));
-        inventory.close = Some(CloseInventory {
-            boot: [1; 32],
-            controls: Vec::new(),
-            sessions: inventory
-                .workspaces
-                .iter()
-                .flat_map(|workspace| &workspace.tabs)
-                .flat_map(|tab| &tab.panes)
-                .map(|pane| ConfirmedPane {
-                    id: pane.id,
-                    session: None,
-                })
-                .collect(),
-        });
-        let (harness, cx) = grouped_harness(cx, inventory);
-        let (penguin, key) = with_detached_penguin_member(&harness, cx);
-        penguin.set_connected(false);
-        penguin.set_error(spaceterm_core::CoreError::NotRunning);
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.sync_workspaces(key, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        let mut bytes = [0; 8];
-        bytes.copy_from_slice(&GROUP[..8]);
-        let number = u64::from_le_bytes(bytes) | (1 << 63);
-        right_click(&*format!("group-row-name-{number}").leak(), cx);
-        let tree = A11yTree::read(cx);
-        let disabled = |label: &str| {
-            tree.find(label)
-                .unwrap_or_else(|| panic!("the Group menu lists {label}"))["aria"]["disabled"]
-                == true
-        };
-        assert!(disabled("Rename Group\u{2026}"), "Rename waits for penguin");
-        assert!(
-            !disabled("Kill 2 Workspaces\u{2026}"),
-            "Kill closes only the presented members on This Mac"
-        );
-    }
-
-    /// Whether any Core was sent a Rename Group or an Ungroup.
-    fn sent_group_wide_edits(edits: &[&Rc<ScriptedEdits>]) -> bool {
-        edits.iter().any(|edits| {
-            edits.submitted().iter().any(|mutation| {
-                matches!(
-                    mutation,
-                    spaceterm_core::hierarchy::Mutation::RenameGroup { .. }
-                        | spaceterm_core::hierarchy::Mutation::Ungroup { .. }
-                )
-            })
-        })
-    }
-
-    /// Rename Group and Ungroup change every Core that holds the Group, detached members
-    /// included, or none. A holder whose Machine disconnects while the name dialog is open
-    /// holds the rename at confirmation, and holds Ungroup, so nothing applies partly.
-    #[gpui::test]
-    fn group_wide_edits_should_wait_for_every_holder_including_detached_members(
-        cx: &mut TestAppContext,
-    ) {
-        use crate::ui::workspace_sidebar::GroupMenuCommand;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let (penguin, key) = with_detached_penguin_member(&harness, cx);
-        assert_eq!(
-            layout(&harness, cx),
-            ["Other", "app [Build, Third]", "Lone"],
-            "penguin's member stays detached"
-        );
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.perform_group_command(GROUP, GroupMenuCommand::Rename, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        penguin.set_connected(false);
-        penguin.set_error(spaceterm_core::CoreError::NotRunning);
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.sync_workspaces(key, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.simulate_input("Renamed");
-        click("modal-action-group-name-confirm", cx);
-        cx.run_until_parked();
-        assert!(
-            !sent_group_wide_edits(&[&harness.edits, &penguin]),
-            "the rename waits for penguin"
-        );
-        click("modal-action-workspace-unavailable-ok", cx);
-
-        let reason = cx.update(|_, cx| {
-            harness
-                .manager
-                .read(cx)
-                .sidebar_items(cx)
-                .into_iter()
-                .find_map(|item| match item {
-                    crate::ui::workspace_sidebar::SidebarItem::Group(group) => {
-                        Some(group.edits_blocker)
-                    }
-                    crate::ui::workspace_sidebar::SidebarItem::Workspace(_) => None,
-                })
-                .expect("the Group is presented")
-        });
-        assert!(
-            reason.is_some(),
-            "the Group's menu says penguin isn't connected"
-        );
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        assert!(
-            !sent_group_wide_edits(&[&harness.edits, &penguin]),
-            "Ungroup waits for penguin"
-        );
-    }
-
-    /// Unpin Directory needs a pinned Workspace on This Mac whose Pinned Directory is not a
-    /// Worktree. Remove Worktree needs a Workspace pinned to a Worktree other than the Main
-    /// Worktree.
-    #[gpui::test]
-    fn pin_and_worktree_commands_should_follow_what_the_workspace_is_pinned_to(
-        cx: &mut TestAppContext,
-    ) {
-        let mut inventory = with_outside_read(grouped(None));
-        inventory.workspaces[1].pinned_directory = Some(FEATURE_ROOT.into());
-        inventory.workspaces[2].pinned_directory = Some("/srv/third".into());
-        let (harness, cx) = grouped_harness(cx, inventory.clone());
-        let facts = |name: &str, cx: &mut VisualTestContext| {
-            let row = row_named(&harness, name, cx);
-            (row.unpins, row.worktree_removal.is_some())
-        };
-
-        assert_eq!(facts("Build", cx), (false, true));
-        assert_eq!(facts("Third", cx), (true, false));
-        assert_eq!(
-            facts("Other", cx),
-            (false, false),
-            "a Scratch Workspace has no pin"
-        );
-
-        inventory.workspaces[1].pinned_directory = Some(MAIN_ROOT.into());
-        inventory.revision = 3;
-        publish_local(&harness, inventory, cx);
-
-        assert_eq!(
-            facts("Build", cx),
-            (false, false),
-            "the Main Worktree is a Worktree, and it is never removed"
-        );
-    }
-
-    /// A remote Core refused removing its Worktree at a path where This Mac keeps a checkout of
-    /// its own. Review is offered only for a Workspace on the refusing Machine pinned in that
-    /// Worktree of that repository, never for This Mac's checkout.
-    #[gpui::test]
-    fn a_failed_remote_removal_should_never_review_a_local_checkout_at_the_same_path(
-        cx: &mut TestAppContext,
-    ) {
-        let mut inventory = with_outside_read(grouped(None));
-        inventory.workspaces[1].pinned_directory = Some(FEATURE_ROOT.into());
-        let (harness, cx) = grouped_harness(cx, inventory);
-        let (_, penguin) = with_detached_penguin_member(&harness, cx);
-        let retry = |machine: MachineKey, root: &str, cx: &mut VisualTestContext| {
-            harness.manager.read_with(cx, |manager, _| {
-                manager
-                    .removal_retry(
-                        machine,
-                        std::path::Path::new(root),
-                        std::path::Path::new(FEATURE_ROOT),
-                    )
-                    .is_some()
-            })
-        };
-
-        assert!(
-            !retry(penguin, MAIN_ROOT, cx),
-            "penguin's refusal never reviews This Mac's checkout"
-        );
-        assert!(retry(MachineKey::LOCAL, MAIN_ROOT, cx));
-        assert!(
-            !retry(MachineKey::LOCAL, "/srv/other-repository", cx),
-            "another repository's Worktree at the same path is not the one reviewed"
-        );
-    }
-
-    /// `inventory` with its server's reading of `/srv/third`, a directory outside every
-    /// repository.
-    fn with_outside_read(mut inventory: Inventory) -> Inventory {
-        if let Some(snapshot) = inventory.repositories.as_mut() {
-            snapshot
-                .directories
-                .push(spaceterm_core::repository::DirectoryFacts {
-                    directory: "/srv/third".into(),
-                    repository: None,
-                    worktrees: None,
-                    failure: None,
-                });
-            snapshot.revision += 1;
-        }
-        inventory
-    }
-
-    /// Until its server has read a Pinned Directory, nothing says whether it is a Worktree, so
-    /// Unpin Directory waits for that reading, and the Command rechecks when it runs.
-    #[gpui::test]
-    fn unpin_directory_should_wait_for_its_server_to_read_the_pin(cx: &mut TestAppContext) {
-        use crate::ui::workspace_sidebar::WorkspaceMenuCommand;
-
-        let mut inventory = grouped(None);
-        inventory.workspaces[2].pinned_directory = Some("/srv/third".into());
-        let (harness, cx) = grouped_harness(cx, inventory.clone());
-        let third = named(&harness, "Third", cx);
-        assert!(
-            !row_named(&harness, "Third", cx).unpins,
-            "an unread pin offers no Unpin Directory"
-        );
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.perform_workspace_menu_command(
-                    third,
-                    WorkspaceMenuCommand::UnpinDirectory,
-                    window,
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-        assert!(
-            !harness.edits.submitted().iter().any(|mutation| matches!(
-                mutation,
-                spaceterm_core::hierarchy::Mutation::PinWorkspace { .. }
-            )),
-            "the Command rechecks the pin and sends nothing"
-        );
-
-        inventory.revision = 3;
-        publish_local(&harness, with_outside_read(inventory), cx);
-        assert!(row_named(&harness, "Third", cx).unpins);
-    }
-
-    /// A newly pinned linked Worktree: its server publishes the repository before git lists
-    /// its Worktrees, so until that listing completes nothing says it is a Worktree. Unpin
-    /// Directory waits for the listing, and a failed read places it nowhere either.
-    #[gpui::test]
-    fn unpin_directory_should_wait_for_git_to_list_the_pins_worktrees(cx: &mut TestAppContext) {
-        use crate::ui::workspace_sidebar::WorkspaceMenuCommand;
-
-        const NEW_ROOT: &str = "/srv/app-new";
-        let mut inventory = grouped(None);
-        inventory.workspaces[2].pinned_directory = Some(NEW_ROOT.into());
-        let listed = [
-            record(MAIN_ROOT, "main", false),
-            record(FEATURE_ROOT, "feature", false),
-            record(NEW_ROOT, "new", false),
-        ];
-        let read = facts(NEW_ROOT, "new", &listed);
-        let with_read = |inventory: &Inventory, read: DirectoryFacts, revision: u64| {
-            let mut inventory = inventory.clone();
-            inventory.revision = revision;
-            if let Some(snapshot) = inventory.repositories.as_mut() {
-                snapshot.directories.push(read);
-                snapshot.revision += revision;
-            }
-            inventory
-        };
-        let early = DirectoryFacts {
-            worktrees: None,
-            ..read.clone()
-        };
-        let (harness, cx) = grouped_harness(cx, with_read(&inventory, early, 3));
-        let third = named(&harness, "Third", cx);
-        assert!(
-            !row_named(&harness, "Third", cx).unpins,
-            "the repository alone does not say whether the pin is a Worktree"
-        );
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.perform_workspace_menu_command(
-                    third,
-                    WorkspaceMenuCommand::UnpinDirectory,
-                    window,
-                    cx,
-                );
-            });
-        });
-        cx.run_until_parked();
-        assert!(
-            !harness.edits.submitted().iter().any(|mutation| matches!(
-                mutation,
-                spaceterm_core::hierarchy::Mutation::PinWorkspace { .. }
-            )),
-            "the Command rechecks the pin and sends nothing"
-        );
-
-        let failed = DirectoryFacts {
-            repository: None,
-            worktrees: None,
-            failure: Some(spaceterm_core::repository::RepositoryReadError::Unavailable),
-            ..read.clone()
-        };
-        publish_local(&harness, with_read(&inventory, failed, 4), cx);
-        assert!(
-            !row_named(&harness, "Third", cx).unpins,
-            "a failed read places the pin nowhere"
-        );
-
-        publish_local(&harness, with_read(&inventory, read, 5), cx);
-        let row = row_named(&harness, "Third", cx);
-        assert_eq!(
-            (row.unpins, row.worktree_removal.is_some()),
-            (false, true),
-            "git listed the pin as a linked Worktree"
-        );
-    }
-
-    /// The pin spelling of the feature Worktree through a symbolic link, as `/tmp` names
-    /// `/private/tmp`. Its server's git reads the directory as inside the feature Worktree.
-    const FEATURE_LINK: &str = "/links/app-feature";
-
-    /// `inventory` with its server's reading of [`FEATURE_LINK`].
-    fn with_feature_link(mut inventory: Inventory) -> Inventory {
-        let listed = [
-            record(MAIN_ROOT, "main", false),
-            record(FEATURE_ROOT, "feature", false),
-        ];
-        let mut link = facts(FEATURE_LINK, "feature", &listed);
-        if let Some(read) = link.worktrees.as_mut() {
-            read.current = Some(1);
-        }
-        if let Some(snapshot) = inventory.repositories.as_mut() {
-            snapshot.directories.push(link);
-            snapshot.revision += 1;
-        }
-        inventory
-    }
-
-    /// A Workspace pinned to its Worktree through a symbolic link is a Worktree Workspace: it
-    /// offers Remove Worktree… and no Unpin Directory.
-    #[gpui::test]
-    fn a_pin_through_a_symbolic_link_should_follow_its_worktree(cx: &mut TestAppContext) {
-        let mut inventory = with_feature_link(grouped(None));
-        inventory.workspaces[1].pinned_directory = Some(FEATURE_LINK.into());
-        let (harness, cx) = grouped_harness(cx, inventory);
-
-        let row = row_named(&harness, "Build", cx);
-
-        assert_eq!((row.unpins, row.worktree_removal.is_some()), (false, true));
-    }
-
-    /// Remove Worktree reviews the Worktree its server's git names for a pin through a symbolic
-    /// link, not the link's spelling.
-    #[gpui::test]
-    fn removing_a_worktree_pinned_through_a_link_should_review_the_worktree(
-        cx: &mut TestAppContext,
-    ) {
-        let mut initial = with_feature_link(published(1, "main", true));
-        initial.workspaces[0].pinned_directory = Some(FEATURE_LINK.into());
-        let (harness, _, reads, cx) = paired_harness(cx, initial);
-        assert_eq!(
-            harness.row(cx).worktree_removal,
-            Some(WorktreeRemoval::Allowed)
-        );
-
-        cx.update(|window, cx| {
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_machine_worktree_removal(harness.binding, window, cx);
-            })
-        });
-        cx.run_until_parked();
-
-        assert!(
-            reads.reads().iter().any(|read| matches!(
-                read,
-                spaceterm_core::worktree::Read::CheckRemoval { root, path }
-                    if root == std::path::Path::new(MAIN_ROOT)
-                        && path == std::path::Path::new(FEATURE_ROOT)
-            )),
-            "the review names the Worktree, which is what its server removes"
-        );
-    }
-
-    /// A Group's Rename, Ungroup and Kill wait, with the Machine's reason, while a member's
-    /// Machine is not connected.
-    #[gpui::test]
-    fn group_edits_should_wait_while_a_members_machine_is_offline(cx: &mut TestAppContext) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let reason = |cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                harness
-                    .manager
-                    .read(cx)
-                    .sidebar_items(cx)
-                    .into_iter()
-                    .find_map(|item| match item {
-                        crate::ui::workspace_sidebar::SidebarItem::Group(group) => {
-                            Some(group.edits_blocker)
-                        }
-                        crate::ui::workspace_sidebar::SidebarItem::Workspace(_) => None,
-                    })
-                    .expect("the Group is presented")
-            })
-        };
-        assert_eq!(reason(cx), None);
-
-        harness.edits.set_connected(false);
-        harness
-            .edits
-            .set_error(spaceterm_core::CoreError::NotRunning);
-        let mut offline = grouped(Some(group("app", 1)));
-        offline.revision = 3;
-        publish_local(&harness, offline, cx);
-
-        assert!(reason(cx).is_some());
-    }
-
-    /// While This Mac isn't connected, the Group menu's Rename Group and Ungroup are disabled
-    /// and each names the Machine they wait for, with its reason as their description.
-    #[gpui::test]
-    fn group_wide_edits_should_name_the_machine_they_wait_for(cx: &mut TestAppContext) {
-        use spaceterm_ui::a11y_testing::A11yTree;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        harness.edits.set_connected(false);
-        harness
-            .edits
-            .set_error(spaceterm_core::CoreError::NotRunning);
-        let mut offline = grouped(Some(group("app", 1)));
-        offline.revision = 3;
-        publish_local(&harness, offline, cx);
-        let mut bytes = [0; 8];
-        bytes.copy_from_slice(&GROUP[..8]);
-        let number = u64::from_le_bytes(bytes) | (1 << 63);
-        let row = &*format!("group-row-name-{number}").leak();
-        cx.update(|window, _| window.activate_window());
-        right_click(row, cx);
-        cx.run_until_parked();
-
-        let machine = crate::desktop_profile::THIS_MAC;
-        let tree = A11yTree::read(cx);
-        for label in ["Rename Group\u{2026}", "Ungroup"] {
-            let item = tree.node(label);
-            assert_eq!(item["aria"]["disabled"], true, "{label} waits");
-            assert!(
-                item["aria"]["description"]
-                    .as_str()
-                    .is_some_and(|description| description.starts_with(&format!("{machine}: "))),
-                "{label} says why"
-            );
-        }
-        assert!(tree.find(&format!("{machine} unavailable")).is_some());
-        for selector in ["group-menu-rename-detail", "group-menu-ungroup-detail"] {
-            assert!(
-                cx.debug_bounds(selector).is_some(),
-                "{selector} names the Machine it waits for"
-            );
-        }
-    }
-
-    /// Group N Workspaces names a new Group and puts each selected Workspace in it, one edit at a
-    /// time on This Mac. A Workspace that was in another Group leaves it.
-    #[gpui::test]
-    fn grouping_a_selection_should_move_each_workspace_into_the_new_group(cx: &mut TestAppContext) {
-        use spaceterm_core::hierarchy::Mutation;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let selection = vec![named(&harness, "Other", cx), named(&harness, "Build", cx)];
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_new_group(selection, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let disabled = spaceterm_ui::a11y_testing::A11yTree::read(cx)
-            .find("Create")
-            .is_some_and(|button| button["aria"]["disabled"] == true);
-        cx.simulate_input("  Team  ");
-        click("modal-action-group-name-confirm", cx);
-        let first = harness.edits.submitted();
-        harness
-            .edits
-            .answer(spaceterm_core::hierarchy::Outcome::Accepted {
-                target: OTHER_WORKSPACE,
-            });
-        cx.executor()
-            .advance_clock(std::time::Duration::from_millis(100));
-        cx.run_until_parked();
-        let groups: Vec<_> = harness
-            .edits
-            .submitted()
-            .into_iter()
-            .filter_map(|mutation| match mutation {
-                Mutation::SetWorkspaceGroup {
-                    workspace,
-                    group: Some(group),
-                    ..
-                } => Some((workspace, group)),
-                _ => None,
-            })
-            .collect();
-
-        assert!(disabled, "Create waits for a name");
-        assert_eq!(
-            first
-                .iter()
-                .filter(|mutation| matches!(mutation, Mutation::SetWorkspaceGroup { .. }))
-                .count(),
-            1,
-            "This Mac's second edit waits for the first answer"
-        );
-        assert_eq!(
-            groups
-                .iter()
-                .map(|(workspace, group)| (*workspace, group.name.as_str()))
-                .collect::<Vec<_>>(),
-            [(OTHER_WORKSPACE, "Team"), (WORKSPACE, "Team")]
-        );
-        assert_ne!(groups[0].1.id, GROUP, "the selection forms a new Group");
-        assert_eq!(groups[0].1.id, groups[1].1.id);
-    }
-
-    /// Groups Other and Build on This Mac into a new Group named "Team".
-    fn group_other_and_build(harness: &Harness, cx: &mut VisualTestContext) {
-        let selection = vec![named(harness, "Other", cx), named(harness, "Build", cx)];
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_new_group(selection, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        cx.simulate_input("Team");
-        click("modal-action-group-name-confirm", cx);
-        cx.run_until_parked();
-    }
-
-    /// How many Workspaces This Mac's Core was asked to put in a Group.
-    fn grouped_edits(harness: &Harness) -> usize {
-        harness
-            .edits
-            .submitted()
-            .iter()
-            .filter(|mutation| {
-                matches!(
-                    mutation,
-                    spaceterm_core::hierarchy::Mutation::SetWorkspaceGroup { group: Some(_), .. }
-                )
-            })
-            .count()
-    }
-
-    /// This Mac's Core answers the first edit of a grouping before it is free for the next. The
-    /// next edit goes once it is free, rather than finding it busy and being refused.
-    #[gpui::test]
-    fn grouping_a_selection_should_send_each_edit_once_its_core_is_free(cx: &mut TestAppContext) {
-        use spaceterm_core::hierarchy::Outcome;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        group_other_and_build(&harness, cx);
-        assert_eq!(grouped_edits(&harness), 1);
-
-        harness.edits.answer_still_running(Outcome::Accepted {
-            target: OTHER_WORKSPACE,
-        });
-        cx.run_until_parked();
-        assert_eq!(grouped_edits(&harness), 1, "the Core is still busy");
-
-        harness.edits.finish_edit();
-        cx.run_until_parked();
-        assert_eq!(
-            grouped_edits(&harness),
-            2,
-            "the next edit goes once it is free"
-        );
-        harness
-            .edits
-            .answer(Outcome::Accepted { target: WORKSPACE });
-        cx.run_until_parked();
-        assert!(
-            cx.debug_bounds("modal-action-group-edit-result-ok")
-                .is_none(),
-            "every edit took"
-        );
-    }
-
-    /// This Mac disconnects after answering the first edit of a grouping and before it is free
-    /// again. The rest is not sent, and the result says what changed and what wasn't sent.
-    #[gpui::test]
-    fn grouping_a_selection_should_stop_when_its_core_disconnects_between_edits(
-        cx: &mut TestAppContext,
-    ) {
-        use spaceterm_core::hierarchy::Outcome;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        group_other_and_build(&harness, cx);
-        harness.edits.answer_still_running(Outcome::Accepted {
-            target: OTHER_WORKSPACE,
-        });
-        cx.run_until_parked();
-        harness.edits.set_connected(false);
-        cx.run_until_parked();
-
-        assert_eq!(grouped_edits(&harness), 1, "the rest is not sent");
-        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
-        let lines: Vec<String> = tree
-            .with_role("Label")
-            .into_iter()
-            .filter_map(|node| node["aria"]["value"].as_str().map(str::to_owned))
-            .filter(|line| line.contains(": "))
-            .collect();
-        assert!(
-            lines.iter().any(|line| line.ends_with(": Changed.")),
-            "the result says what changed: {lines:?}"
-        );
-        assert!(
-            lines.iter().any(
-                |line| line.ends_with(": The Machine disconnected before the change was sent.")
-            ),
-            "the result says what wasn't sent: {lines:?}"
-        );
-    }
-
-    /// Two Saved Connections reach penguin's Core, one over the local network and one over
-    /// Tailscale, and each presents its member of the Group. Ungroup goes to that Core once.
-    #[gpui::test]
-    fn ungroup_should_reach_a_core_two_saved_connections_present_once(cx: &mut TestAppContext) {
-        use crate::ui::workspace_sidebar::GroupMenuCommand;
-        use spaceterm_core::hierarchy::Mutation;
-
-        // The registry connects each route on its own thread.
-        cx.executor().allow_parking();
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let (direct, routes) = crate::direct_connections::tests::connected_routes_to_one_core(
-            &["penguin lan", "penguin tailscale"],
-            [0x5E; 32],
-        );
-        cx.update(|_, cx| crate::ui::direct_machines::install(direct, cx));
-        let mut penguin_inventory = with_other(published(1, "main", false));
-        penguin_inventory.workspaces = vec![Workspace {
-            group: Some(group("app", 1)),
-            ..lone_workspace(PENGUIN_WORKSPACE, [68; 32], [69; 32], "Penguin")
-        }];
-        let edits: Vec<Rc<ScriptedEdits>> = routes
-            .iter()
-            .map(|_| Rc::new(ScriptedEdits::new(Some(penguin_inventory.clone()))))
-            .collect();
-        for (route, edits) in routes.iter().zip(&edits) {
-            let reads = crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}");
-            cx.update(|window, cx| {
-                crate::ui::core_worktrees::testing::present_direct(
-                    *route,
-                    Rc::clone(edits),
-                    reads,
-                    cx,
-                );
-                harness.manager.update(cx, |manager, cx| {
-                    present_route(manager, *route, edits, window, cx);
-                });
-            });
-            cx.run_until_parked();
-        }
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        let ungroups = |edits: &ScriptedEdits| {
-            edits
-                .submitted()
-                .iter()
-                .filter(|mutation| matches!(mutation, Mutation::Ungroup { .. }))
-                .count()
-        };
-        assert_eq!(ungroups(&harness.edits), 1);
-        assert_eq!(
-            edits.iter().map(|edits| ungroups(edits)).sum::<usize>(),
-            1,
-            "penguin's Core is asked once"
-        );
-    }
-
-    /// New Workspace in Group chose its Group before its directory picker opened. At
-    /// confirmation the creation takes the Group's current name, and once another client has
-    /// moved the Group's last member out, it is refused rather than bringing the Group back.
-    #[gpui::test]
-    fn a_creation_in_a_group_should_read_the_group_again_when_it_is_confirmed(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let create = |cx: &mut VisualTestContext| {
-            cx.update(|window, cx| {
-                harness.manager.update(cx, |manager, cx| {
-                    manager.create_workspace(String::new(), None, Some(group("app", 1)), window, cx)
-                })
-            })
-        };
-        let mut renamed = grouped(Some(group("renamed", 2)));
-        renamed.revision = 3;
-        publish_local(&harness, renamed, cx);
-        assert!(create(cx));
-        assert_eq!(created_groups(&harness), [Some("renamed".to_owned())]);
-        harness
-            .edits
-            .answer(spaceterm_core::hierarchy::Outcome::Accepted { target: [90; 32] });
-
-        let mut ended = grouped(None);
-        ended.revision = 4;
-        publish_local(&harness, ended, cx);
-        cx.update(|window, _| window.activate_window());
-
-        assert!(!create(cx), "the ended Group is refused");
-        cx.run_until_parked();
-        assert_eq!(created_groups(&harness).len(), 1, "nothing more is created");
-        assert!(
-            cx.debug_bounds("modal-action-workspace-unavailable-ok")
-                .is_some(),
-            "the refusal says why"
-        );
-    }
-
-    /// Move to Group chose a Group that another client ended while the dialog was open. The
-    /// move is refused rather than bringing the Group back.
-    #[gpui::test]
-    fn move_to_group_should_refuse_a_group_that_ended_while_its_dialog_was_open(
-        cx: &mut TestAppContext,
-    ) {
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let other = named(&harness, "Other", cx);
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.request_move_to_group(other, window, cx);
-            });
-        });
-        cx.run_until_parked();
-        let mut ended = grouped(None);
-        ended.revision = 3;
-        publish_local(&harness, ended, cx);
-        click("move-to-group-choice-0", cx);
-        click("modal-action-move-to-group-move", cx);
-        cx.run_until_parked();
-
-        assert_eq!(grouped_edits(&harness), 0, "nothing is sent");
-        assert!(
-            cx.debug_bounds("modal-action-workspace-unavailable-ok")
-                .is_some(),
-            "the refusal says why"
-        );
-    }
-
-    /// Ungroup changes every holder or none. This Mac's Core is still finishing another edit
-    /// while penguin's is free, so nothing is sent to either and the reason is presented.
-    #[gpui::test]
-    fn a_group_wide_edit_should_send_nothing_while_one_holder_is_busy(cx: &mut TestAppContext) {
-        use crate::ui::workspace_sidebar::GroupMenuCommand;
-
-        let (harness, cx) = grouped_harness(cx, grouped(Some(group("app", 1))));
-        let (penguin, _) = with_detached_penguin_member(&harness, cx);
-        harness
-            .edits
-            .submit_for_recovery(spaceterm_core::hierarchy::Mutation::RenameWorkspace {
-                workspace: WORKSPACE,
-                version: 0,
-                name: "Build".to_owned(),
-            });
-        cx.update(|window, cx| {
-            window.activate_window();
-            harness.manager.update(cx, |manager, cx| {
-                manager.perform_group_command(GROUP, GroupMenuCommand::Ungroup, window, cx);
-            });
-        });
-        cx.run_until_parked();
-
-        assert!(
-            !sent_group_wide_edits(&[&harness.edits, &penguin]),
-            "Ungroup waits for This Mac's Core"
-        );
-        assert!(
-            cx.debug_bounds("modal-action-workspace-unavailable-ok")
-                .is_some(),
-            "the reason is presented"
-        );
     }
 }
 
@@ -15051,13 +12182,7 @@ fn choosing_a_machine_should_browse_its_directories(cx: &mut TestAppContext) {
 
     cx.update(|window, cx| {
         harness.manager.update(cx, |manager, cx| {
-            manager.start_workspace_creation(
-                WorkspaceCreation::Remote,
-                String::new(),
-                None,
-                window,
-                cx,
-            );
+            manager.start_workspace_creation(WorkspaceCreation::Remote, String::new(), window, cx);
         })
     });
     cx.run_until_parked();
@@ -15339,7 +12464,6 @@ fn new_remote_workspace_should_pin_on_its_machine_and_reuse_a_workspace_pinned_t
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(PathBuf::from("/srv/other")),
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
@@ -15387,7 +12511,6 @@ fn a_late_directory_creation_should_never_override_newer_navigation(cx: &mut Tes
             vec![Mutation::CreateWorkspace {
                 name: String::new(),
                 directory: Some(PathBuf::from("/srv/new")),
-                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             }]
         )
@@ -15639,7 +12762,6 @@ fn new_remote_workspace_should_wait_for_the_machines_edits(cx: &mut TestAppConte
         vec![Mutation::CreateWorkspace {
             name: String::new(),
             directory: Some(PathBuf::from("/srv/app")),
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         }]
     );
