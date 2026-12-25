@@ -404,10 +404,7 @@ fn every_operation_round_trips() {
         Operation::DirectoryCreate(directories::Creation {
             path: PathBuf::from("/a/new"),
         }),
-        Operation::WorktreeRead(crate::worktree::Read::Location {
-            root: PathBuf::from("/repo"),
-            location: "../wt".into(),
-        }),
+        Operation::MachineFacts,
         Operation::Direct(crate::direct::Management::Status),
         Operation::Direct(crate::direct::Management::Invite { advertise: None }),
         Operation::Shutdown,
@@ -486,50 +483,23 @@ fn every_client_message_round_trips() {
 }
 
 fn inventory() -> hierarchy::Inventory {
-    use crate::repository::{
-        DirectoryFacts, GitToolStatus, Repository, RepositoryHead, RepositoryReadError, Snapshot,
-    };
     let pane = |current: Option<PathBuf>| hierarchy::Pane {
         id: [3; 32],
         source: None,
         side: hierarchy::Side::Right,
         starting_directory: PathBuf::from("/home/a"),
         current_directory: current,
-        repository_directory: None,
         presentation: None,
         activity: None,
         confirmed_directory: Some(PathBuf::from("/home/a")),
         creator: Some([9; 32]),
     };
     hierarchy::Inventory {
-        repositories: Some(Snapshot {
-            boot: [1; 32],
-            revision: 2,
-            git: GitToolStatus::NotFound,
-            directories: vec![DirectoryFacts {
-                directory: PathBuf::from("/repo"),
-                repository: Some(Repository {
-                    root: PathBuf::from("/repo"),
-                    head: RepositoryHead::Branch("main".into()),
-                    commit: None,
-                    upstream: None,
-                    operation: None,
-                    changes: Err(RepositoryReadError::Unavailable),
-                    counting: None,
-                    pull_request: None,
-                }),
-                worktrees: None,
-                failure: None,
-            }],
-        }),
         revision: 4,
         workspaces: vec![hierarchy::Workspace {
             id: [1; 32],
             name: "SpaceTerm".into(),
             name_version: 1,
-            group: None,
-            group_version: 0,
-            split_from: None,
             pin_version: 0,
             pinned_directory: None,
             root_tab: [2; 32],
@@ -651,12 +621,11 @@ fn every_core_message_round_trips() {
             truncated: false,
         })),
         ReplyBody::Directory(Ok(directories::Value::Match { index: None })),
-        ReplyBody::Worktree(Ok(crate::worktree::ReadReply::Settings(
-            crate::worktree::Settings::default(),
-        ))),
-        ReplyBody::Worktree(Ok(crate::worktree::ReadReply::MachineFacts(
-            crate::worktree::MachineFacts::new("penguin", "Linux", "6.1").unwrap(),
-        ))),
+        ReplyBody::MachineFacts(Ok(crate::machine::MachineFacts::new(
+            "penguin", "Linux", "6.1",
+        )
+        .unwrap())),
+        ReplyBody::MachineFacts(Err(crate::machine::MachineFactsUnavailable)),
         ReplyBody::Direct(Ok(crate::direct::ManagementReply::Invitation(
             "spaceterm://pair/x".into(),
         ))),
@@ -1081,7 +1050,7 @@ fn screen_updates_refuse_inconsistent_tables_cells_and_cursors() {
 }
 
 #[test]
-fn a_spacer_head_is_one_empty_cell_that_only_work_3_1_carries() {
+fn a_spacer_head_is_one_empty_cell() {
     let run = Run {
         style: StyleRef::Default,
         link: None,
@@ -1104,10 +1073,6 @@ fn a_spacer_head_is_one_empty_cell_that_only_work_3_1_carries() {
         links: Vec::new(),
     };
     assert!(page.validate().is_ok());
-    let version = |minor| crate::version::ProtocolVersion { major: 3, minor };
-    assert!(!crate::version::spacer_heads(version(0)));
-    assert!(crate::version::spacer_heads(version(1)));
-    assert!(crate::version::spacer_heads(crate::version::WORK));
 }
 
 #[test]
@@ -1245,7 +1210,7 @@ fn update_facts_travel_as_their_own_kind_within_their_bound() {
     );
 }
 
-/// Work 3 Pane event discriminants and the run receipt's encoding.
+/// Pane event discriminants and the run receipt's encoding.
 #[test]
 fn pane_discriminants_and_run_receipt_are_frozen() {
     let receipt = RunReceipt {
@@ -1373,7 +1338,7 @@ fn decode_client(bytes: &[u8]) -> Result<Option<ClientMessage>, DecodeError> {
     Assembler::default().client(RawFrame::parse(bytes).unwrap())
 }
 
-/// Work 3.2's Transfer bytes, derived by hand from postcard's rules: varint lengths and indices,
+/// Transfer bytes, derived by hand from postcard's rules: varint lengths and indices,
 /// zigzag signed integers, fixed-width arrays, and each open kind as a tag and a length-prefixed
 /// body.
 #[test]
@@ -1381,7 +1346,7 @@ fn transfer_messages_have_frozen_wire_bytes() {
     use crate::transfer::*;
     assert_eq!(
         client_bytes(&transfer(Request::Capabilities)),
-        [0, 0, 0, 4, 0x01, 7, 26, 0]
+        [0, 0, 0, 4, 0x01, 7, 25, 0]
     );
     let upload = transfer(Request::Upload(Upload {
         destination: Destination::Path {
@@ -1400,7 +1365,7 @@ fn transfer_messages_have_frozen_wire_bytes() {
         }],
         more: false,
     }));
-    let mut expected = vec![0, 0, 0, 33, 0x01, 7, 26, 1]; // header, id, Transfer, Upload
+    let mut expected = vec![0, 0, 0, 33, 0x01, 7, 25, 1]; // header, id, Transfer, Upload
     expected.extend_from_slice(b"\x04path\x04\x02/t\x01"); // tag "path", body: "/t", Replace
     expected.extend_from_slice(b"\x01\x01d"); // one entry at "d"
     expected.extend_from_slice(b"\x09directory\x04\xed\x03\x02\x02"); // 0o755, 1 s, 2 ns
@@ -1412,7 +1377,7 @@ fn transfer_messages_have_frozen_wire_bytes() {
             entry: 2,
             offset: 300,
         }))[..8],
-        [0, 0, 0, 23, 0x01, 7, 26, 5]
+        [0, 0, 0, 23, 0x01, 7, 25, 5]
     );
 
     assert_eq!(
@@ -1728,7 +1693,7 @@ fn every_transfer_message_round_trips() {
 #[test]
 fn unknown_transfer_kinds_decode_and_malformed_known_ones_do_not() {
     use crate::transfer::*;
-    let mut bytes = vec![0, 0, 0, 0, 0x01, 7, 26, 1]; // header, id, Transfer, Upload
+    let mut bytes = vec![0, 0, 0, 0, 0x01, 7, 25, 1]; // header, id, Transfer, Upload
     bytes.extend_from_slice(b"\x05cloud\x03\x01\x02\x03"); // a destination from a newer build
     bytes.extend_from_slice(b"\x01\x01x\x04fifo\x00"); // one entry of an unknown kind
     bytes.push(0);
@@ -1744,7 +1709,7 @@ fn unknown_transfer_kinds_decode_and_malformed_known_ones_do_not() {
     assert_eq!(upload.entries[0].kind, EntryKind::Unknown(Tag::new("fifo")));
 
     let frame = |destination: &[u8]| {
-        let mut bytes = vec![0, 0, 0, 0, 0x01, 7, 26, 1];
+        let mut bytes = vec![0, 0, 0, 0, 0x01, 7, 25, 1];
         bytes.extend_from_slice(destination);
         bytes.extend_from_slice(&[0, 0]); // no entries, no more
         let length = (bytes.len() - 4) as u32;
@@ -1958,10 +1923,8 @@ fn preview_window() -> preview::Window {
     }
 }
 
-/// Work 3.3 replaced both preview operations in place, so the variants after them keep the
-/// indices that released builds send: `Activate` stays 25 and `Transfer` 26.
 #[test]
-fn preview_windows_take_the_preview_slot_and_keep_later_indices() {
+fn preview_windows_and_activation_have_frozen_wire_bytes() {
     use preview::{Anchor, Target};
     let target = Target {
         pane: [1; 32],
@@ -1981,7 +1944,7 @@ fn preview_windows_take_the_preview_slot_and_keep_later_indices() {
         client_bytes(&request(Operation::Activate {
             channel: Channel(1)
         })),
-        [0, 0, 0, 4, 0x01, 7, 25, 1]
+        [0, 0, 0, 4, 0x01, 7, 24, 1]
     );
     assert_eq!(
         core_bytes(&reply(ReplyBody::PanePreviewWindows(vec![
@@ -1994,12 +1957,10 @@ fn preview_windows_take_the_preview_slot_and_keep_later_indices() {
     );
 }
 
-/// Work 3.4 appends why a session ended after the variants a work 3.3 client reads, and a work
-/// 3.3 connection receives only the cause-free state.
 #[test]
-fn an_ended_cause_is_appended_and_left_out_below_work_3_4() {
+fn an_ended_preview_carries_its_cause() {
     use preview::{PaneWindow, WindowState};
-    let ended = WindowState::EndedWithCause {
+    let ended = WindowState::Ended {
         session: Some([7; 32]),
         cause: Some(pane::SessionEnd::Exited { code: 1 }),
     };
@@ -2009,7 +1970,7 @@ fn an_ended_cause_is_appended_and_left_out_below_work_3_4() {
     }])));
     // The reply variant, one window, its Pane, then the state's variant index.
     assert_eq!(bytes[7..10], [11, 1, 2]);
-    assert_eq!(bytes[41], 4);
+    assert_eq!(bytes[41], 3);
     for cause in [
         None,
         Some(pane::SessionEnd::EndAllSessions),
@@ -2018,51 +1979,11 @@ fn an_ended_cause_is_appended_and_left_out_below_work_3_4() {
     ] {
         core_round_trip(reply(ReplyBody::PanePreviewWindows(vec![PaneWindow {
             pane: [2; 32],
-            state: WindowState::EndedWithCause {
+            state: WindowState::Ended {
                 session: None,
                 cause,
             },
         }])));
-    }
-    let work = |minor| version::ProtocolVersion { major: 3, minor };
-    assert_eq!(ended.clone().at(work(4)), ended);
-    assert_eq!(
-        ended.at(work(3)),
-        WindowState::Ended {
-            session: Some([7; 32])
-        }
-    );
-    assert_eq!(WindowState::NotStarted.at(work(3)), WindowState::NotStarted);
-}
-
-/// A Work 3.3 reply with an ended session, as Work 3.3 builds encode it: request id 7, one
-/// window for Pane `[2; 32]` whose session `[7; 32]` ended.
-fn work_3_3_ended_reply() -> Vec<u8> {
-    let mut bytes = vec![0, 0, 0, 71, 0x42, 7, 0, 11, 1];
-    bytes.extend_from_slice(&[2; 32]);
-    bytes.extend_from_slice(&[3, 1]); // `Ended`, then `Some`.
-    bytes.extend_from_slice(&[7; 32]);
-    bytes
-}
-
-/// An ended cause sent to a Work 3.3 connection encodes exactly as Work 3.3 builds send `Ended`.
-#[test]
-fn an_ended_cause_downgraded_to_work_3_3_encodes_as_work_3_3_did() {
-    use preview::{PaneWindow, WindowState};
-    let work_3_3 = version::ProtocolVersion { major: 3, minor: 3 };
-    for cause in [None, Some(pane::SessionEnd::Exited { code: 1 })] {
-        let state = WindowState::EndedWithCause {
-            session: Some([7; 32]),
-            cause,
-        }
-        .at(work_3_3);
-        assert_eq!(
-            core_bytes(&reply(ReplyBody::PanePreviewWindows(vec![PaneWindow {
-                pane: [2; 32],
-                state,
-            }]))),
-            work_3_3_ended_reply()
-        );
     }
 }
 
@@ -2227,12 +2148,16 @@ fn preview_windows_round_trip_and_refuse_what_no_request_can_ask_for() {
         live(Capture::Unavailable),
         PaneWindow {
             pane: [5; 32],
-            state: WindowState::Ended { session: None },
+            state: WindowState::Ended {
+                session: None,
+                cause: None,
+            },
         },
         PaneWindow {
             pane: [6; 32],
             state: WindowState::Ended {
                 session: Some([7; 32]),
+                cause: Some(pane::SessionEnd::Signaled),
             },
         },
     ])));

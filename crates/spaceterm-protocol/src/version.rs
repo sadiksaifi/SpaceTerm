@@ -10,13 +10,8 @@ pub struct ProtocolVersion {
     pub minor: u16,
 }
 
-/// This build's work protocol version. Work 3.0 lets every client use every Pane and sizes each
-/// Terminal Session by its Active Client under ADR 0069. It carries everything work 2.1 had and
-/// replaces work 2 in place. Work 3.1 adds the spacer-head cells of [`MINOR_SPACER_HEADS`].
-/// Work 3.2 adds the Transfers of [`MINOR_TRANSFERS`]. Work 3.3 replaces the Pane previews with the
-/// client-sized windows of [`MINOR_PREVIEW_WINDOWS`]. Work 3.4 adds the ended-session causes of
-/// [`MINOR_ENDED_CAUSES`].
-pub const WORK: ProtocolVersion = ProtocolVersion { major: 3, minor: 4 };
+/// This build's work protocol version.
+pub const WORK: ProtocolVersion = ProtocolVersion { major: 4, minor: 0 };
 /// The work protocol major carried in build documents.
 pub const MAJOR: u16 = WORK.major;
 
@@ -30,9 +25,7 @@ pub const SERVICE: ProtocolVersion = ProtocolVersion { major: 1, minor: 5 };
 /// This build's Desktop Channel version.
 pub const DESKTOP_CHANNEL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
 
-/// The previous work major at its last minor, which this build still speaks as a caller. Work 3
-/// keeps no work 2 code under ADR 0069, so a Work 3 client names a work 2 Core as the side to
-/// update.
+/// The previous work major this build speaks as a caller.
 pub const PREVIOUS_WORK: Option<ProtocolVersion> = None;
 /// The previous service major at its last minor.
 pub const PREVIOUS_SERVICE: Option<ProtocolVersion> = None;
@@ -72,49 +65,6 @@ pub fn negotiate(
     }
 }
 
-/// Work minor that sends a wide character's spacer head as a `Cells::SpacerHead` run, so a
-/// client copies and finds a soft-wrapped line without a space where the character did not fit.
-/// An older connection receives the cell as a blank.
-pub const MINOR_SPACER_HEADS: u16 = 1;
-
-/// Whether a work connection at `selected` carries spacer-head cells.
-pub fn spacer_heads(selected: ProtocolVersion) -> bool {
-    selected.major > WORK.major
-        || (selected.major == WORK.major && selected.minor >= MINOR_SPACER_HEADS)
-}
-
-/// Work minor that carries Transfers under ADR 0070: `Operation::Transfer`, `ReplyBody::Transfer`,
-/// `CoreMessage::TransferProgress`, the data stream header kinds, `Lane::Transfer` and the
-/// `Entries` directory read. A sender never sends them on an older connection.
-pub const MINOR_TRANSFERS: u16 = 2;
-
-/// Whether a work connection at `selected` carries Transfers.
-pub fn transfers(selected: ProtocolVersion) -> bool {
-    selected.major > WORK.major
-        || (selected.major == WORK.major && selected.minor >= MINOR_TRANSFERS)
-}
-
-/// Work minor that carries `Operation::PanePreviewWindows` and `ReplyBody::PanePreviewWindows`.
-/// They replaced work 3.2's Pane previews in place, a one-time exception that ADR 0035 records.
-/// A sender never sends them on an older connection.
-pub const MINOR_PREVIEW_WINDOWS: u16 = 3;
-
-/// Whether a work connection at `selected` carries Pane preview windows.
-pub fn preview_windows(selected: ProtocolVersion) -> bool {
-    selected.major > WORK.major
-        || (selected.major == WORK.major && selected.minor >= MINOR_PREVIEW_WINDOWS)
-}
-
-/// Work minor that carries `preview::WindowState::EndedWithCause`, which says why a Pane's
-/// session ended. An older connection receives `preview::WindowState::Ended` instead.
-pub const MINOR_ENDED_CAUSES: u16 = 4;
-
-/// Whether a work connection at `selected` carries why a previewed Pane's session ended.
-pub fn ended_causes(selected: ProtocolVersion) -> bool {
-    selected.major > WORK.major
-        || (selected.major == WORK.major && selected.minor >= MINOR_ENDED_CAUSES)
-}
-
 /// Service minor that adds the Stop grant.
 pub const MINOR_IDLE_RESTART: u16 = 3;
 
@@ -139,24 +89,6 @@ mod tests {
         assert_eq!(negotiate(&[v(2, 3), v(1, 7)], v(2, 1)), Ok(v(2, 1)));
         assert_eq!(negotiate(&[v(2, 3), v(1, 7)], v(2, 5)), Ok(v(2, 3)));
         assert_eq!(negotiate(&[v(2, 3), v(1, 7)], v(1, 9)), Ok(v(1, 7)));
-    }
-
-    #[test]
-    fn only_work_3_2_and_later_carry_transfers() {
-        assert!(!transfers(v(3, 0)));
-        assert!(!transfers(v(3, 1)));
-        assert!(transfers(v(3, 2)));
-        assert!(transfers(v(3, 7)));
-        assert!(!transfers(v(2, 9)));
-    }
-
-    #[test]
-    fn only_work_3_4_and_later_carry_ended_causes() {
-        assert!(!ended_causes(v(3, 3)));
-        assert!(ended_causes(v(3, 4)));
-        assert!(ended_causes(v(3, 9)));
-        assert!(ended_causes(v(4, 0)));
-        assert!(!ended_causes(v(2, 9)));
     }
 
     #[test]

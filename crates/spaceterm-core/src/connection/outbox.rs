@@ -368,17 +368,12 @@ impl Outbox {
         })
     }
 
-    /// Queues a Transfer's progress (ADR 0070). A connection whose work version has no
-    /// Transfers is sent nothing. Progress only feeds a display, so it is dropped rather than
-    /// queued while half of L1 is taken: it never stalls a connection, and replies carry
-    /// every error.
+    /// Queues a Transfer's progress (ADR 0070). Progress only feeds a display, so it is
+    /// dropped while half of L1 is taken. Replies carry every error.
     pub fn transfer_progress(
         &self,
         progress: spaceterm_protocol::transfer::Progress,
     ) -> Result<(), OutboxError> {
-        if !crate::protocol::version::transfers(self.shared.work) {
-            return Ok(());
-        }
         let frames = encode(&CoreMessage::TransferProgress(Box::new(progress)))?;
         self.with(|state| {
             state.open()?;

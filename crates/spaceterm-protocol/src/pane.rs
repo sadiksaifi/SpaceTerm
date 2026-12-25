@@ -376,7 +376,6 @@ pub enum Request {
 /// The reply to one [`Request`], in process only.
 #[derive(Clone, Debug)]
 pub enum Reply {
-    MutationPending,
     GraphicsChunk(Result<graphics::Chunk, graphics::Error>),
     Paste(PasteOutcome),
     Inventory {

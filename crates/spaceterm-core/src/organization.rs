@@ -3,9 +3,6 @@
 use crate::{CoreError, storage::Directory};
 use serde::{Deserialize, Serialize};
 
-/// The Worktree write lock. It ends when dropped unless a Git child must inherit it.
-pub use crate::storage::Lock as WorktreeLock;
-
 /// The retained shared hierarchy.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -44,12 +41,6 @@ pub(crate) fn readable(value: &serde_json::Value) -> bool {
 /// the directory after renaming it. Two syncs remain per publication.
 pub struct OrganizationStore(pub(crate) Directory);
 impl OrganizationStore {
-    /// A Git child retains this lock across exec through [`WorktreeLock::into_inheritable`],
-    /// fencing recovery after a server crash until the original write exits. Never infer
-    /// process authority from a saved PID.
-    pub fn worktree_lock(&self) -> Result<WorktreeLock, CoreError> {
-        self.0.lock("worktree.lock", true)
-    }
     pub fn read(&self) -> Result<Option<Organization>, CoreError> {
         let Some(bytes) = self.0.read_bytes(FILE)? else {
             return Ok(None);

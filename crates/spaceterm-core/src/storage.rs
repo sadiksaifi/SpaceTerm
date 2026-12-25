@@ -14,7 +14,7 @@ use std::{
     path::{Component, Path},
 };
 
-// Bound retained hierarchy and edit records independently of live repository snapshots.
+// Bound retained hierarchy and edit records.
 // The authenticated transport also enforces its own 16 MiB frame limit.
 pub(crate) const MAX_RECORD: usize = 12 * 1024 * 1024;
 #[derive(Serialize, Deserialize)]
@@ -55,13 +55,6 @@ impl Lock {
             return Err(CoreError::StorageUnavailable);
         }
         Ok(Self(file))
-    }
-    /// Give up unlock-on-drop. The lock then lasts until every copy of its descriptor closes,
-    /// including a copy that a child process inherits across exec.
-    pub fn into_inheritable(self) -> File {
-        let lock = std::mem::ManuallyDrop::new(self);
-        // SAFETY: ManuallyDrop never runs this guard's Drop, so the descriptor moves out once.
-        unsafe { std::ptr::read(&lock.0) }
     }
 }
 /// How often [`Directory::wait_lock`] retries contention and observes cancellation.
@@ -804,7 +797,6 @@ mod tests {
                     shell: Some("zsh".into()),
                 }],
             }],
-            group: None,
         };
         let retained = RetainedInventory {
             revision: 4,
@@ -893,16 +885,12 @@ mod tests {
             }
         };
         let inventory = Inventory {
-            repositories: None,
             revision: 1,
             close: None,
             workspaces: vec![Workspace {
                 id: [1; 32],
                 name: "work".into(),
                 name_version: 0,
-                group: None,
-                group_version: 0,
-                split_from: None,
                 pin_version: 0,
                 pinned_directory: None,
                 root_tab: [2; 32],
@@ -915,7 +903,6 @@ mod tests {
                         side: Side::Right,
                         starting_directory: "/tmp".into(),
                         current_directory: None,
-                        repository_directory: None,
                         presentation: None,
                         activity: None,
                         confirmed_directory: None,
@@ -1120,7 +1107,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Draft".into(),
                     directory: None,
-                    group: None,
                     control: crate::hierarchy::CreateControl::Creator,
                 }
             ),

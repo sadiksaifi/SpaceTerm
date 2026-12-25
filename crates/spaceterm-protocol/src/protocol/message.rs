@@ -55,7 +55,7 @@ pub enum CoreMessage {
     Pong(Pong),
     /// The server closes the connection after this message.
     Goodbye(Fatal),
-    /// A Transfer's progress (ADR 0070). Work 3.2 and later only.
+    /// A Transfer's progress (ADR 0070).
     TransferProgress(Box<crate::transfer::Progress>),
 }
 

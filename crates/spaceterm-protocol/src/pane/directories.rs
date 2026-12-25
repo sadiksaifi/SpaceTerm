@@ -43,7 +43,7 @@ pub enum Operation {
         candidates: Vec<PathBuf>,
     },
     /// Every entry of the directory `path`, at most [`MAX_ENTRY_ROWS`] and
-    /// [`MAX_ENTRIES_BYTES`] of names. Work 3.2 and later only, for the patterns a Transfer
+    /// [`MAX_ENTRIES_BYTES`] of names. For the patterns a Transfer
     /// expands (ADR 0070).
     Entries {
         path: crate::transfer::MachinePath,

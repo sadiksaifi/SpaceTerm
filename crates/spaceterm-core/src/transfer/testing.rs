@@ -22,13 +22,9 @@ impl HostTransfers {
         .map(Self)
     }
 
-    /// Lets `connection` answer Transfer requests when its work version carries them, as a
-    /// host does for a connection whose carrier has no data streams of its own.
+    /// Lets `connection` answer Transfer requests over its account-local carrier.
     pub fn attach(&self, connection: AdmittedConnection) -> AdmittedConnection {
         let outbox = connection.outbox().clone();
-        if !crate::protocol::version::transfers(outbox.work()) {
-            return connection;
-        }
         let peer = *connection.peer();
         connection.with_transfers(super::ConnectionTransfers::new(
             Arc::clone(&self.0),

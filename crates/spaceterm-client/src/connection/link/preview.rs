@@ -2,28 +2,27 @@
 //! when the reply is decoded.
 
 use crate::protocol::preview::{Anchor, Capture, Target, WindowState};
-use crate::protocol::version::{self, ProtocolVersion};
 use crate::protocol::{Operation, ReplyBody};
 
 /// What a request's reply must answer, as far as the link checks it.
 pub(super) enum Expected {
-    /// The targets, and the work version the request was sent at.
-    Windows(Vec<Target>, ProtocolVersion),
+    /// The targets of a preview request.
+    Windows(Vec<Target>),
     /// Any reply but preview windows.
     Other,
 }
 
 impl Expected {
-    pub(super) fn of(operation: &Operation, selected: ProtocolVersion) -> Self {
+    pub(super) fn of(operation: &Operation) -> Self {
         match operation {
-            Operation::PanePreviewWindows(targets) => Self::Windows(targets.clone(), selected),
+            Operation::PanePreviewWindows(targets) => Self::Windows(targets.clone()),
             _ => Self::Other,
         }
     }
 
     pub(super) fn answered_by(&self, body: &ReplyBody) -> bool {
         match self {
-            Self::Windows(targets, selected) => answers(targets, *selected, body),
+            Self::Windows(targets) => answers(targets, body),
             Self::Other => !matches!(body, ReplyBody::PanePreviewWindows(_)),
         }
     }
@@ -31,8 +30,8 @@ impl Expected {
 
 /// Whether `body` answers `targets`: one window per target in request order, none larger than
 /// asked, a top-left window no larger than its grid, `Unchanged` only where the target named
-/// the screen it holds, and an ended session's cause only at work 3.4 and later.
-fn answers(targets: &[Target], selected: ProtocolVersion, body: &ReplyBody) -> bool {
+/// the screen it holds.
+fn answers(targets: &[Target], body: &ReplyBody) -> bool {
     let ReplyBody::PanePreviewWindows(windows) = body else {
         return false;
     };
@@ -54,7 +53,6 @@ fn answers(targets: &[Target], selected: ProtocolVersion, body: &ReplyBody) -> b
                             && screen.columns <= screen.source_columns
                             && screen.row_count <= screen.source_rows
                     }
-                    WindowState::EndedWithCause { .. } => version::ended_causes(selected),
                     _ => true,
                 }
         })

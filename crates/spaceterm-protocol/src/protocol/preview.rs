@@ -1,5 +1,4 @@
-//! Bounded, channel-free windows onto a Pane's visible terminal text. Work 3.3 and later only.
-//! Work 3.4 adds why a Pane's session ended.
+//! Bounded, channel-free windows onto a Pane's visible terminal text.
 //!
 //! The client names the columns and rows it wants for each Pane. SpaceTerm Core sends up to that
 //! much, never more than the session's grid, and within its own operating limits, which are
@@ -11,7 +10,6 @@ use super::screen::{Cells, Colors, Row, StyleRef, flags};
 use super::{Fatal, limits};
 use crate::hierarchy::Id;
 use crate::pane::{MAX_COLUMNS, MAX_ROWS, SessionEnd};
-use crate::version::{self, ProtocolVersion};
 use serde::{Deserialize, Serialize};
 
 /// Most Panes one request reads.
@@ -57,31 +55,13 @@ pub enum WindowState {
         session: Id,
         capture: Capture,
     },
-    /// The session ended. Its output is never sent (ADR 0053). Below work 3.4 only: later
-    /// connections receive [`WindowState::EndedWithCause`] instead.
-    Ended {
-        session: Option<Id>,
-    },
     /// The session ended, and why, as `Restored::session_ended` says it. `cause` is `None` when
     /// this SpaceTerm Core did not see why, such as for a shell whose exit closed its Pane. Its
-    /// output is never sent (ADR 0053). Work 3.4 and later only.
-    EndedWithCause {
+    /// output is never sent (ADR 0053).
+    Ended {
         session: Option<Id>,
         cause: Option<SessionEnd>,
     },
-}
-
-impl WindowState {
-    /// The state as a connection at `selected` has it: below work 3.4 an ended session's cause
-    /// is left out.
-    pub fn at(self, selected: ProtocolVersion) -> Self {
-        match self {
-            Self::EndedWithCause { session, .. } if !version::ended_causes(selected) => {
-                Self::Ended { session }
-            }
-            state => state,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

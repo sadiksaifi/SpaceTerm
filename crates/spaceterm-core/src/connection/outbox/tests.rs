@@ -526,7 +526,7 @@ fn a_queued_preview_is_checked_again_just_before_it_is_written() {
         Ok(ReplyBody::PanePreviewWindows(vec![
             crate::protocol::preview::PaneWindow {
                 pane: [id; 32],
-                state: crate::protocol::preview::WindowState::EndedWithCause {
+                state: crate::protocol::preview::WindowState::Ended {
                     session: Some([2; 32]),
                     cause: None,
                 },
@@ -567,7 +567,7 @@ fn a_queued_preview_is_checked_again_just_before_it_is_written() {
     assert_eq!(bodies.len(), 3);
     assert!(
         matches!(bodies[1], (1, Some(ReplyBody::PanePreviewWindows(ref windows)))
-        if matches!(windows[0].state, crate::protocol::preview::WindowState::EndedWithCause { .. }))
+        if matches!(windows[0].state, crate::protocol::preview::WindowState::Ended { .. }))
     );
     assert!(
         matches!(bodies[2], (2, Some(ReplyBody::PanePreviewWindows(ref windows)))

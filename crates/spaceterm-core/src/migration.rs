@@ -28,6 +28,7 @@ mod directory;
 #[cfg(any(test, feature = "test-support"))]
 pub mod fixtures;
 pub mod generations;
+mod remove_git_and_groups;
 #[cfg(test)]
 mod tests;
 

@@ -434,37 +434,3 @@ pub(crate) fn uploads_of_one_file_take_turns(transfers: &Transfers, scratch: &Pa
         assert_eq!(std::fs::read(local(staged)).unwrap(), bytes, "{name}");
     }
 }
-
-/// A peer whose work version has no Transfers answers `unsupported` to everything.
-pub(crate) fn transfers_are_unsupported(transfers: &Transfers, scratch: &Path) {
-    assert_eq!(
-        transfers.capabilities(Instant::now() + Duration::from_secs(10)),
-        Err(TransferError::Unsupported)
-    );
-    let source = scratch.join("never.bin");
-    std::fs::write(&source, b"never sent").unwrap();
-    let upload = transfers.upload(
-        Box::new(FsUploadSource::new(vec![root(&source)], false)),
-        staging(),
-    );
-    assert_eq!(
-        events(&upload).last(),
-        Some(&TransferEvent::Failed(TransferError::Unsupported))
-    );
-    let into = scratch.join("nothing");
-    std::fs::create_dir(&into).unwrap();
-    let download = transfers.download(
-        vec![machine_path(&source)],
-        false,
-        Box::new(FsDownloadSink::new(
-            into.clone(),
-            vec!["never.bin".into()],
-            IfExists::Replace,
-        )),
-    );
-    assert_eq!(
-        events(&download).last(),
-        Some(&TransferEvent::Failed(TransferError::Unsupported))
-    );
-    assert_eq!(std::fs::read_dir(&into).unwrap().count(), 0);
-}

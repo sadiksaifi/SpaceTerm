@@ -1447,59 +1447,6 @@ mod tests {
         std::fs::remove_dir_all(root).unwrap();
     }
 
-    /// A Core whose work version has no Transfers admits the client and answers nothing more:
-    /// the client refuses every Transfer itself and opens no data connection.
-    #[test]
-    fn a_local_core_at_work_3_1_answers_transfers_as_unsupported() {
-        use std::os::unix::{fs::PermissionsExt, net::UnixListener};
-
-        let root = std::env::temp_dir().canonicalize().unwrap().join(format!(
-            "st-old-{:x}",
-            u64::from_be_bytes(protocol::random().unwrap()[..8].try_into().unwrap())
-        ));
-        let paths = Paths {
-            identity: "spaceterm-development".into(),
-            data: root.join("d"),
-            state: root.join("state"),
-            runtime: root.join("r"),
-        };
-        let core = MachineConnection::with_paths(paths.clone()).unwrap();
-        core.setup().unwrap();
-        Directory::open(&paths.runtime, true).unwrap();
-        let listener = UnixListener::bind(paths.socket()).unwrap();
-        std::fs::set_permissions(paths.socket(), std::fs::Permissions::from_mode(0o600)).unwrap();
-        let pin = core.machine_id().unwrap();
-        let identity = paths.identity.clone();
-        let peer = std::thread::spawn(move || {
-            let mut versions = crate::protocol::versions_for_tests();
-            versions.work = protocol::version::ProtocolVersion { major: 3, minor: 1 };
-            let (mut stream, _) = listener.accept().unwrap();
-            protocol::admit_core(&mut stream, &pin, &identity, &versions)
-                .unwrap()
-                .work();
-            stream.set_nonblocking(false).unwrap();
-            let mut received = Vec::new();
-            std::io::Read::read_to_end(&mut stream, &mut received).unwrap();
-            // No second connection came for file bytes.
-            listener.set_nonblocking(true).unwrap();
-            assert!(listener.accept().is_err());
-            received
-        });
-        let scratch = root.join("scratch");
-        std::fs::create_dir_all(&scratch).unwrap();
-        crate::transfer::scenarios::transfers_are_unsupported(
-            &core.transfers(Default::default()),
-            &scratch,
-        );
-        core.disconnect();
-        drop(core);
-        assert!(
-            peer.join().unwrap().is_empty(),
-            "a Transfer request never reached a Core without Transfers"
-        );
-        std::fs::remove_dir_all(root).unwrap();
-    }
-
     #[test]
     fn clones_share_one_live_link_that_fails_together_and_reconnects_after_it_ends() {
         use crate::connection::link::Health;
@@ -2008,7 +1955,6 @@ mod tests {
         let mutation = crate::hierarchy::Mutation::CreateWorkspace {
             name: "Pending".into(),
             directory: None,
-            group: None,
             control: crate::hierarchy::CreateControl::Unclaimed,
         };
         let far = Instant::now() + Duration::from_secs(5);
@@ -2224,7 +2170,6 @@ mod tests {
         let mutation = Mutation::CreateWorkspace {
             name: "Remote original".into(),
             directory: None,
-            group: None,
             control: crate::hierarchy::CreateControl::Creator,
         };
         first
@@ -2252,7 +2197,6 @@ mod tests {
             revision: 0,
             workspaces: Vec::new(),
             close: None,
-            repositories: None,
         };
         first
             .attachments()
@@ -2313,7 +2257,6 @@ mod tests {
             revision: 0,
             workspaces: Vec::new(),
             close: None,
-            repositories: None,
         };
         // A storage handle reads the route's views while a connection's handle reaches the
         // server, and both write one set of attachments.
@@ -2463,7 +2406,6 @@ mod tests {
         let mutation = crate::hierarchy::Mutation::CreateWorkspace {
             name: "Original".into(),
             directory: None,
-            group: None,
             control: crate::hierarchy::CreateControl::Creator,
         };
         {

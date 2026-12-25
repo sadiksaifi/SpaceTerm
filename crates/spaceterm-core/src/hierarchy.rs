@@ -5,9 +5,6 @@ use std::path::{Path, PathBuf};
 
 pub use spaceterm_protocol::hierarchy::*;
 
-mod adoption;
-mod groups;
-
 const MAX_OUTCOMES: usize = 32;
 /// Editing devices the server keeps records for at once. See [`State::apply`].
 const MAX_DEVICES: usize = 64;
@@ -29,7 +26,6 @@ struct WorkspaceName {
 pub struct State {
     home_directory: Option<PathBuf>,
     names: Vec<WorkspaceName>,
-    pub worktree_settings: crate::worktree::Settings,
     pub inventory: Inventory,
     /// Ordered from the least to the most recently editing device.
     devices: Vec<DeviceOutcomes>,
@@ -40,8 +36,6 @@ pub struct State {
     creator_boot: Option<Id>,
     /// Durable cleanup intent names original Sessions, never future replacements.
     session_ends: Option<CloseInventory>,
-    /// The Worktrees this Core has presented and the repositories it grouped (ADR 0068).
-    adoption: adoption::Adoption,
     /// The Terminal Sessions in which the host verified running work as it admits the next
     /// edit. It is never retained: each admission reads it afresh.
     #[serde(skip)]
@@ -52,9 +46,7 @@ impl State {
         Self {
             home_directory: None,
             names: Vec::new(),
-            worktree_settings: Default::default(),
             inventory: Inventory {
-                repositories: None,
                 revision: 0,
                 workspaces: Vec::new(),
                 close: None,
@@ -63,7 +55,6 @@ impl State {
             sequence_floor: 0,
             creator_boot: None,
             session_ends: None,
-            adoption: Default::default(),
             working: Default::default(),
         }
     }
@@ -75,7 +66,6 @@ impl State {
                     for p in &mut t.panes {
                         p.creator = None;
                         p.current_directory = None;
-                        p.repository_directory = None;
                         p.presentation = None;
                         p.activity = None;
                     }
@@ -94,7 +84,6 @@ impl State {
                 &Mutation::CreateWorkspace {
                     name: "Development".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 directory,
@@ -118,18 +107,13 @@ impl State {
                 custom: None,
                 automatic_base: "Default".into(),
             }],
-            worktree_settings: Default::default(),
             inventory: Inventory {
-                repositories: None,
                 revision: 0,
                 close: None,
                 workspaces: vec![Workspace {
                     id: workspace,
                     name: "Default".into(),
                     name_version: 0,
-                    group: None,
-                    group_version: 0,
-                    split_from: None,
                     pin_version: 0,
                     pinned_directory: None,
                     root_tab: tab,
@@ -142,7 +126,6 @@ impl State {
                             side: Side::Right,
                             starting_directory: directory.to_owned(),
                             current_directory: None,
-                            repository_directory: None,
                             presentation: None,
                             activity: None,
                             confirmed_directory: None,
@@ -155,7 +138,6 @@ impl State {
             sequence_floor: 0,
             creator_boot: None,
             session_ends: None,
-            adoption: Default::default(),
             working: Default::default(),
         };
         state.validate()?;
@@ -164,7 +146,6 @@ impl State {
     /// The record a server retains: this state without its live facts.
     pub fn envelope(&self) -> crate::organization::Organization {
         let mut retained = self.clone();
-        retained.inventory.repositories = None;
         retained.inventory.close = None;
         for pane in retained
             .inventory
@@ -174,7 +155,6 @@ impl State {
             .flat_map(|tab| &mut tab.panes)
         {
             pane.current_directory = None;
-            pane.repository_directory = None;
             pane.presentation = None;
             pane.activity = None;
         }
@@ -205,143 +185,10 @@ impl State {
             .iter()
             .any(|d| d.device == device && !d.pending.is_empty())
     }
-    /// Forgets a revoked device's record and every outcome it retains. A revoked identity never
-    /// connects again, so nothing would acknowledge them. Returns `false`, changing nothing, while
-    /// the device's Worktree write is still in progress.
+    /// Forgets a revoked device's record and every outcome it retains.
     pub fn forget(&mut self, device: Id) -> bool {
-        if self
-            .devices
-            .iter()
-            .any(|d| d.device == device && d.pending.iter().any(|o| o.outcome == Outcome::Pending))
-        {
-            return false;
-        }
         self.devices.retain(|d| d.device != device);
         true
-    }
-    pub fn pending_worktrees(&self) -> Vec<(Id, RetainedOutcome)> {
-        self.devices
-            .iter()
-            .flat_map(|d| {
-                d.pending
-                    .iter()
-                    .filter(|o| o.outcome == Outcome::Pending)
-                    .map(|o| (d.device, o.clone()))
-            })
-            .collect()
-    }
-    pub fn finish_worktree(
-        &mut self,
-        device: Id,
-        sequence: u64,
-        outcome: Outcome,
-    ) -> Result<(), Refusal> {
-        let record = self
-            .devices
-            .iter_mut()
-            .find(|d| d.device == device)
-            .and_then(|d| d.pending.iter_mut().find(|o| o.sequence == sequence))
-            .ok_or(Refusal::Missing)?;
-        if record.outcome != Outcome::Pending
-            || !matches!(record.mutation, Mutation::Worktree(_))
-            || outcome == Outcome::Pending
-        {
-            return Err(Refusal::Stale);
-        }
-        record.outcome = outcome;
-        Ok(())
-    }
-    /// Creates the Workspace of the new Worktree `path`, pinned there, with one Tab whose Root Pane
-    /// starts there. `creator` controls that Pane, or nobody until first selection.
-    ///
-    /// The Workspace joins the Group of the Workspace `source` it was created from. When `source`
-    /// is in no Group, both join a new Group named for the repository whose Main Worktree is
-    /// `root`, with `named_at` as its naming time.
-    pub fn add_worktree_workspace(
-        &mut self,
-        creator: Option<Id>,
-        source: Id,
-        root: &Path,
-        path: PathBuf,
-        named_at: u64,
-    ) -> Result<Id, Refusal> {
-        self.add_pinned_worktree(creator, Some(source), root, path, named_at)
-    }
-    /// [`Self::add_worktree_workspace`], whose Workspace joins no Group without a `source`.
-    fn add_pinned_worktree(
-        &mut self,
-        creator: Option<Id>,
-        source: Option<Id>,
-        root: &Path,
-        path: PathBuf,
-        named_at: u64,
-    ) -> Result<Id, Refusal> {
-        if self.full() {
-            return Err(Refusal::Capacity);
-        }
-        let new_id = || crate::protocol::random().map_err(|_| Refusal::Failed);
-        let (id, tab, pane) = (new_id()?, new_id()?, new_id()?);
-        let group = self.worktree_group(source, root, named_at)?;
-        self.names.push(WorkspaceName {
-            workspace: id,
-            custom: None,
-            automatic_base: String::new(),
-        });
-        self.inventory.workspaces.push(Workspace {
-            id,
-            name: String::new(),
-            name_version: 0,
-            pin_version: 0,
-            pinned_directory: Some(path.clone()),
-            root_tab: tab,
-            group,
-            group_version: 0,
-            split_from: None,
-            tabs: vec![Tab {
-                id: tab,
-                root_pane: pane,
-                panes: vec![Pane {
-                    id: pane,
-                    source: None,
-                    side: Side::Right,
-                    starting_directory: path,
-                    current_directory: None,
-                    repository_directory: None,
-                    presentation: None,
-                    activity: None,
-                    confirmed_directory: None,
-                    creator,
-                }],
-            }],
-        });
-        self.recalculate_names();
-        self.inventory.revision = self.inventory.revision.saturating_add(1);
-        Ok(id)
-    }
-    /// Reuses the source's Group or starts the repository Group with that Workspace.
-    fn worktree_group(
-        &mut self,
-        source: Option<Id>,
-        root: &Path,
-        named_at: u64,
-    ) -> Result<Option<Group>, Refusal> {
-        let Some(source) = self
-            .inventory
-            .workspaces
-            .iter_mut()
-            .find(|w| Some(w.id) == source)
-        else {
-            return Ok(None);
-        };
-        if source.group.is_none() {
-            source.group = Some(Group {
-                id: crate::protocol::random().map_err(|_| Refusal::Failed)?,
-                name: directory_name(name_directory(root)),
-                named_at,
-            });
-            source.group_version += 1;
-        }
-        Ok(source.group.clone())
     }
 
     /// Whether this Core holds as many Workspaces, Tabs or Panes as it can.
@@ -435,12 +282,6 @@ impl State {
             .iter()
             .take_while(|o| o.sequence <= sequence)
             .count();
-        if d.pending[..settled]
-            .iter()
-            .any(|o| o.outcome == Outcome::Pending)
-        {
-            return Err(Refusal::Stale);
-        }
         if let Some(last) = d.pending.drain(..settled).next_back() {
             d.retired = d.retired.max(last.sequence);
         }
@@ -469,10 +310,6 @@ impl State {
                 self.session_ends = Some(confirmation.clone());
                 confirmation.boot
             }
-            Mutation::Worktree(crate::worktree::Operation::Create { .. }) if self.full() => {
-                return Ok(Outcome::Limit);
-            }
-            Mutation::Worktree(_) => return Ok(Outcome::Pending),
             Mutation::Close {
                 target,
                 confirmation,
@@ -539,13 +376,9 @@ impl State {
             Mutation::CreateWorkspace {
                 name,
                 directory: pin,
-                group,
                 control,
             } => {
                 let creator = control.creator(device, &self.inventory);
-                let Ok(group) = group.as_ref().map(groups::usable).transpose() else {
-                    return Ok(Outcome::Invalid);
-                };
                 if (!name.trim().is_empty() && !valid_name(name))
                     || pin.as_deref().is_some_and(|path| !validate_pin(path))
                 {
@@ -566,9 +399,6 @@ impl State {
                     id,
                     name: name.trim().to_owned(),
                     name_version: 0,
-                    group: None,
-                    group_version: 0,
-                    split_from: None,
                     pin_version: 0,
                     pinned_directory: pin.clone(),
                     root_tab: tab,
@@ -581,7 +411,6 @@ impl State {
                             side: Side::Right,
                             starting_directory: pin.clone().unwrap_or_else(|| directory.to_owned()),
                             current_directory: None,
-                            repository_directory: None,
                             presentation: None,
                             activity: None,
                             confirmed_directory: None,
@@ -589,9 +418,6 @@ impl State {
                         }],
                     }],
                 });
-                if let Some(group) = group {
-                    self.join(id, group);
-                }
                 id
             }
             Mutation::CreateTab {
@@ -650,7 +476,6 @@ impl State {
                             side: Side::Right,
                             starting_directory: start,
                             current_directory: None,
-                            repository_directory: None,
                             presentation: None,
                             activity: None,
                             confirmed_directory: None,
@@ -701,7 +526,6 @@ impl State {
                     side: (*axis).into(),
                     starting_directory: start,
                     current_directory: None,
-                    repository_directory: None,
                     presentation: None,
                     activity: None,
                     confirmed_directory: None,
@@ -836,26 +660,6 @@ impl State {
                 w.pin_version += 1;
                 *workspace
             }
-            Mutation::SetWorkspaceGroup {
-                workspace,
-                version,
-                group,
-            } => match self.set_workspace_group(*workspace, *version, group.as_ref()) {
-                Ok(target) => target,
-                Err(outcome) => return Ok(outcome),
-            },
-            Mutation::RenameGroup {
-                group,
-                name,
-                named_at,
-            } => match self.rename_group(*group, name, *named_at) {
-                Ok(target) => target,
-                Err(outcome) => return Ok(outcome),
-            },
-            Mutation::Ungroup { group } => match self.ungroup(*group) {
-                Ok(target) => target,
-                Err(outcome) => return Ok(outcome),
-            },
         };
         self.recalculate_names();
         self.inventory.revision = self
@@ -977,22 +781,6 @@ impl State {
             }
         }
     }
-    /// Publish the Terminal Session's protected Repository Source Directory independently of
-    /// live OSC 7 display and confirmed restoration authority.
-    pub fn present_repository_directory(&mut self, id: Id, path: PathBuf) {
-        if let Some(pane) = self
-            .inventory
-            .workspaces
-            .iter_mut()
-            .flat_map(|workspace| &mut workspace.tabs)
-            .flat_map(|tab| &mut tab.panes)
-            .find(|pane| pane.id == id)
-            && pane.repository_directory() != path
-        {
-            pane.repository_directory = Some(path);
-            self.inventory.revision += 1;
-        }
-    }
     /// The allocation policy from domain/workspace_collection/naming.rs, at the local owner.
     fn recalculate_names(&mut self) {
         let mut occupied: std::collections::HashSet<String> =
@@ -1016,8 +804,7 @@ impl State {
             let directory = workspace
                 .pinned_directory
                 .as_deref()
-                .or_else(|| root.map(Pane::presented_directory))
-                .map(name_directory);
+                .or_else(|| root.map(Pane::presented_directory));
             let base = match directory {
                 Some(directory) if Some(directory) != self.home_directory.as_deref() => {
                     directory_name(directory)
@@ -1092,7 +879,6 @@ impl State {
             || self.devices.len() > MAX_DEVICES
             || self.sequence_floor == u64::MAX
             || self.devices.iter().map(|d| d.pending.len()).sum::<usize>() > MAX_OUTCOMES
-            || !self.valid_adoption()
         {
             return Err(invalid());
         }
@@ -1105,9 +891,6 @@ impl State {
                 || w.name.chars().any(char::is_control)
                 || !w.tabs.iter().any(|t| t.id == w.root_tab)
                 || w.pinned_directory.as_ref().is_some_and(|p| !valid_path(p))
-                || w.group
-                    .as_ref()
-                    .is_some_and(|g| g.id == [0; 32] || !valid_name(&g.name))
             {
                 return Err(invalid());
             }
@@ -1143,7 +926,7 @@ impl State {
                 return Err(invalid());
             }
             for (index, o) in d.pending.iter().enumerate() {
-                if (o.outcome == Outcome::Pending && !matches!(o.mutation, Mutation::Worktree(_)))
+                if o.outcome == Outcome::Pending
                     || !o.mutation.is_bounded()
                     || o.sequence
                         != d.retired
@@ -1158,18 +941,6 @@ impl State {
         Ok(())
     }
 }
-/// The directory whose name an automatic name takes for `directory`: its parent when it is named
-/// `.bare` or `.git`, as a bare Main Worktree is kept by `git clone --bare <url> project/.bare`.
-fn name_directory(directory: &Path) -> &Path {
-    let kept_inside = directory
-        .file_name()
-        .is_some_and(|name| name == ".bare" || name == ".git");
-    directory
-        .parent()
-        .filter(|parent| kept_inside && parent.file_name().is_some())
-        .unwrap_or(directory)
-}
-
 /// The automatic name `directory` gives. It leaves room for the largest collision suffix within
 /// the protocol name bound.
 fn directory_name(directory: &Path) -> String {
@@ -1186,7 +957,7 @@ fn directory_name(directory: &Path) -> String {
     name
 }
 
-/// Whether `name` can name a Workspace or a Workspace Group.
+/// Whether `name` can name a Workspace.
 fn valid_name(name: &str) -> bool {
     !name.trim().is_empty() && name.len() <= 256 && !name.chars().any(char::is_control)
 }
@@ -1560,7 +1331,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -1631,170 +1401,6 @@ mod tests {
         );
     }
 
-    /// One Workspace pinned to `/repo`, the Main Worktree, as device `[1; 32]` created it.
-    fn repository_workspace(state: &mut State) -> Id {
-        let create = Mutation::CreateWorkspace {
-            name: String::new(),
-            directory: Some("/repo".into()),
-            group: None,
-            control: CreateControl::Creator,
-        };
-        let sequence = state.next_sequence([1; 32]);
-        match state.apply([1; 32], sequence, create, "/home/test".as_ref(), |_| true) {
-            Ok(Outcome::Accepted { target }) => target,
-            other => panic!("create a Workspace: {other:?}"),
-        }
-    }
-
-    #[test]
-    fn a_new_worktree_gets_its_own_pinned_workspace_in_a_group_with_its_source() {
-        let mut state = State::empty();
-        let source = repository_workspace(&mut state);
-
-        let created = state
-            .add_worktree_workspace(
-                Some([2; 32]),
-                source,
-                "/repo".as_ref(),
-                "/trees/feature".into(),
-                40,
-            )
-            .unwrap();
-
-        let [source, created] = [source, created].map(|id| {
-            state
-                .inventory
-                .workspaces
-                .iter()
-                .find(|w| w.id == id)
-                .unwrap()
-                .clone()
-        });
-        let group = source
-            .group
-            .clone()
-            .expect("the source joins the new Group");
-        assert_eq!((group.name.as_str(), group.named_at), ("repo", 40));
-        assert_eq!(source.group_version, 1);
-        assert_eq!(created.group, Some(group));
-        assert_eq!(
-            (created.name.as_str(), created.pinned_directory.as_deref()),
-            ("feature", Some(Path::new("/trees/feature")))
-        );
-        let [tab] = created.tabs.as_slice() else {
-            panic!("one Tab")
-        };
-        assert_eq!(created.root_tab, tab.id);
-        assert_eq!(
-            (
-                tab.panes.len(),
-                tab.panes[0].id == tab.root_pane,
-                tab.panes[0].starting_directory.as_path(),
-                tab.panes[0].creator
-            ),
-            (1, true, Path::new("/trees/feature"), Some([2; 32]))
-        );
-        state.validate().unwrap();
-    }
-
-    #[test]
-    fn a_new_worktree_joins_its_sources_group_and_leaves_the_source_as_it_was() {
-        let mut state = State::empty();
-        let source = repository_workspace(&mut state);
-        let group = Group {
-            id: [6; 32],
-            name: "work".into(),
-            named_at: 7,
-        };
-        state
-            .apply(
-                [1; 32],
-                2,
-                Mutation::SetWorkspaceGroup {
-                    workspace: source,
-                    version: 0,
-                    group: Some(group.clone()),
-                },
-                "/home/test".as_ref(),
-                |_| true,
-            )
-            .unwrap();
-
-        state
-            .add_worktree_workspace(None, source, "/proj/.bare".as_ref(), "/proj/b".into(), 40)
-            .unwrap();
-        state
-            .add_worktree_workspace(None, [9; 32], "/proj/.bare".as_ref(), "/proj/c".into(), 40)
-            .unwrap();
-
-        let groups: Vec<_> = state
-            .inventory
-            .workspaces
-            .iter()
-            .map(|w| (w.group.clone(), w.group_version))
-            .collect();
-        assert_eq!(
-            groups,
-            [(Some(group.clone()), 1), (Some(group), 0), (None, 0)],
-            "a source gone since creation started leaves the new Workspace in no Group"
-        );
-    }
-
-    /// `git clone --bare <url> /proj/.bare` names its Group for the project.
-    #[test]
-    fn a_new_group_is_named_for_the_parent_of_a_bare_main_worktree() {
-        let mut state = State::empty();
-        let source = repository_workspace(&mut state);
-        state
-            .add_worktree_workspace(None, source, "/proj/.bare".as_ref(), "/proj/b".into(), 1)
-            .unwrap();
-        assert_eq!(
-            state.inventory.workspaces[0]
-                .group
-                .as_ref()
-                .map(|g| g.name.as_str()),
-            Some("proj")
-        );
-    }
-
-    #[test]
-    fn worktree_creation_is_limited_to_the_workspaces_a_core_holds() {
-        let mut state = State::empty();
-        let source = repository_workspace(&mut state);
-        for index in 1..MAX_WORKSPACES {
-            state
-                .add_worktree_workspace(
-                    None,
-                    source,
-                    "/repo".as_ref(),
-                    format!("/t/{index}").into(),
-                    1,
-                )
-                .unwrap();
-        }
-        assert_eq!(
-            state.add_worktree_workspace(None, source, "/repo".as_ref(), "/t/over".into(), 1),
-            Err(Refusal::Capacity)
-        );
-        let create = Mutation::Worktree(crate::worktree::Operation::Create {
-            workspace: source,
-            root: "/repo".into(),
-            path: "/t/over".into(),
-            branch: crate::worktree::Branch::Existing {
-                name: "main".into(),
-            },
-            control: CreateControl::Creator,
-        });
-        let sequence = state.next_sequence([1; 32]);
-        assert_eq!(
-            state
-                .apply([1; 32], sequence, create, "/home/test".as_ref(), |_| true)
-                .unwrap(),
-            Outcome::Limit
-        );
-        assert_eq!(state.inventory.workspaces.len(), MAX_WORKSPACES);
-    }
-
     #[test]
     fn automatic_names_follow_the_root_directory_and_pin_but_custom_names_do_not() {
         let mut state = State::empty();
@@ -1806,7 +1412,6 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: String::new(),
                         directory: None,
-                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/home/test".as_ref(),
@@ -1880,9 +1485,8 @@ mod tests {
         assert_eq!(state.inventory.workspaces[0].name, "Build");
     }
 
-    /// `git clone --bare <url> /proj/.bare` keeps the bare Main Worktree inside the project.
     #[test]
-    fn an_automatic_name_takes_the_parent_of_a_bare_or_git_directory() {
+    fn an_automatic_name_takes_the_directory_name() {
         let mut state = State::empty();
         for (sequence, pin) in [
             (1, "/proj/.bare"),
@@ -1896,7 +1500,6 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: String::new(),
                         directory: Some(pin.into()),
-                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/home/test".as_ref(),
@@ -1910,11 +1513,9 @@ mod tests {
             .iter()
             .map(|w| w.name.as_str())
             .collect();
-        assert_eq!(names, ["proj", "app", ".dotfiles"]);
+        assert_eq!(names, [".bare", ".git", ".dotfiles"]);
     }
 
-    /// Before ADR 0067 a shell's `cd` could carry its Tab, and its Workspace, into another
-    /// Worktree or repository.
     #[test]
     fn a_shell_changing_directory_moves_no_tab_or_workspace() {
         let mut state = State::empty();
@@ -1926,7 +1527,6 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: String::new(),
                         directory: pin.map(Into::into),
-                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/home/test".as_ref(),
@@ -1965,7 +1565,6 @@ mod tests {
 
         for (pane, directory) in panes.iter().zip(["/repo/feature", "/other", "/repo/main"]) {
             state.confirm_directory(*pane, directory.into());
-            state.present_repository_directory(*pane, directory.into());
         }
 
         let after: Vec<Vec<Id>> = state
@@ -1995,7 +1594,6 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: String::new(),
                         directory: None,
-                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/home/test".as_ref(),
@@ -2012,7 +1610,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: String::new(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -2065,7 +1662,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: Some(pin.into()),
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 home,
@@ -2129,7 +1725,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/home/test".as_ref(),
@@ -2220,7 +1815,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2289,7 +1883,6 @@ mod tests {
         let create = Mutation::CreateWorkspace {
             name: "Build".into(),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         };
         let Outcome::Accepted { target: workspace } = state
@@ -2344,7 +1937,6 @@ mod tests {
         let create = Mutation::CreateWorkspace {
             name: "Build".into(),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         };
         let first = state
@@ -2376,7 +1968,6 @@ mod tests {
         let create = |name: &str| Mutation::CreateWorkspace {
             name: name.into(),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         };
         state
@@ -2398,7 +1989,6 @@ mod tests {
         let create = |sequence: u64| Mutation::CreateWorkspace {
             name: format!("Build {sequence}"),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         };
         state
@@ -2438,7 +2028,6 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: "Build".into(),
                         directory: None,
-                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/tmp".as_ref(),
@@ -2449,7 +2038,6 @@ mod tests {
         let create = Mutation::CreateWorkspace {
             name: "More".into(),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         };
         assert!(matches!(
@@ -2569,9 +2157,9 @@ mod tests {
     }
 
     #[test]
-    fn forgetting_a_device_frees_its_outcomes_once_its_worktree_write_settles() {
+    fn forgetting_a_revoked_device_frees_its_outcomes() {
         let mut state = State::empty();
-        for sequence in 1..MAX_OUTCOMES as u64 {
+        for sequence in 1..=MAX_OUTCOMES as u64 {
             state
                 .apply(
                     [1; 32],
@@ -2579,7 +2167,6 @@ mod tests {
                     Mutation::CreateWorkspace {
                         name: "Build".into(),
                         directory: None,
-                        group: None,
                         control: CreateControl::Creator,
                     },
                     "/tmp".as_ref(),
@@ -2587,31 +2174,15 @@ mod tests {
                 )
                 .unwrap();
         }
-        let location = Mutation::Worktree(crate::worktree::Operation::SetLocation {
-            version: 0,
-            template: "{repository}-{branch}".into(),
-        });
-        let sequence = MAX_OUTCOMES as u64;
-        assert_eq!(
-            state.apply([1; 32], sequence, location, "/tmp".as_ref(), |_| true),
-            Ok(Outcome::Pending)
-        );
         let create = Mutation::CreateWorkspace {
             name: "Other".into(),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         };
         assert!(matches!(
             state.apply([2; 32], 1, create.clone(), "/tmp".as_ref(), |_| true),
             Err(Refusal::Capacity)
         ));
-        let before = state.clone();
-        assert!(!state.forget([1; 32]), "a running write keeps its record");
-        assert!(state == before);
-        state
-            .finish_worktree([1; 32], sequence, Outcome::Accepted { target: [1; 32] })
-            .unwrap();
         assert!(state.forget([1; 32]));
         assert!(state.outcome([1; 32], 1).is_none());
         assert_eq!(state.next_sequence([1; 32]), 1);
@@ -2627,7 +2198,6 @@ mod tests {
         let create = |directory: &str| Mutation::CreateWorkspace {
             name: "Site".into(),
             directory: Some(directory.into()),
-            group: None,
             control: CreateControl::Creator,
         };
         assert_eq!(
@@ -2661,7 +2231,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2713,7 +2282,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2745,7 +2313,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2817,7 +2384,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 "/tmp".as_ref(),
@@ -2950,7 +2516,6 @@ mod tests {
             Mutation::CreateWorkspace {
                 name: "Build".into(),
                 directory: None,
-                group: None,
                 control: CreateControl::Creator,
             },
         ) else {
@@ -3150,11 +2715,7 @@ mod tests {
             let mut journal = root.open();
             let conflict = settle(&mut journal, 1, Outcome::Conflict);
             settle(&mut journal, 2, Outcome::Accepted { target: [4; 32] });
-            let failed = settle(
-                &mut journal,
-                3,
-                Outcome::WorktreeFailed(crate::worktree::Error::Location),
-            );
+            let failed = settle(&mut journal, 3, Outcome::Invalid);
             drop(journal);
 
             let mut relaunched = root.open();
@@ -3213,7 +2774,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "Build".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Unclaimed,
                 },
                 "/tmp".as_ref(),
