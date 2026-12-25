@@ -4884,7 +4884,6 @@ impl WorkspaceManager {
         let key = self.binding.owner(workspace_id)?;
         let binding = self.binding.get(key)?;
         let facts = binding.facts(workspace_id)?;
-        let editability = binding.editability();
         // A Pane's confirmed directory changes without a membership revision, so the row reads
         // the latest inventory.
         let directory = facts
@@ -4899,8 +4898,7 @@ impl WorkspaceManager {
         Some(WorkspaceRowFacts {
             row: super::workspace_sidebar::WorkspaceRow {
                 name_version: facts.name_version,
-                edits: editability.available(),
-                edits_reason: editability.explanation(),
+                edits: binding.editability().available(),
                 batch_kill_blocked: binding.batch_kill_blocker(facts),
                 status: binding.row_status(),
                 detaches: binding.attachments_changeable(),

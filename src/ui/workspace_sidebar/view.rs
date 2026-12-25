@@ -601,10 +601,12 @@ impl WorkspaceSidebar {
                     .child(text::title(
                         name,
                         first_line,
-                        machine.map(|name| text::TitleMachine {
-                            name,
-                            alert: alert_color,
-                        }),
+                        machine
+                            .filter(|_| !renaming)
+                            .map(|name| text::TitleMachine {
+                                name,
+                                alert: alert_color,
+                            }),
                         workspace_id.get(),
                         row_text_appearance.clone(),
                     ))
@@ -1310,14 +1312,7 @@ fn workspace_menu_entries(
 ) -> Vec<MenuEntry<RowMenuCommand>> {
     // A Workspace's New Tab, Rename and pin commands ask the server, so they wait while
     // this client is offline or an earlier edit is unanswered.
-    let edits_reason = binding
-        .filter(|binding| !binding.edits)
-        .map(|binding| binding.edits_reason);
-    let edits = edits_reason.is_none();
-    let shared_edit = |entry: MenuEntry<RowMenuCommand>| match edits_reason {
-        Some(reason) => entry.disabled(true).description(reason),
-        None => entry,
-    };
+    let edits = binding.is_none_or(|binding| binding.edits);
     let mut entries = Vec::new();
     if edits {
         let entry = MenuEntry::action(
@@ -1333,14 +1328,15 @@ fn workspace_menu_entries(
             None => entry,
         });
     }
-    entries.push(shared_edit(
+    entries.push(
         MenuEntry::action("Rename Workspace", RowMenuCommand::Rename)
+            .disabled(!edits)
             .icon(|foreground, size| {
                 Icon::new(IconName::Pencil, size, foreground).into_any_element()
             })
             .debug_selector("workspace-menu-row-rename"),
-    ));
-    entries.push(shared_edit(
+    );
+    entries.push(
         MenuEntry::action(
             if facts.pinned {
                 "Change Pinned Directory\u{2026}"
@@ -1349,20 +1345,22 @@ fn workspace_menu_entries(
             },
             RowMenuCommand::Workspace(WorkspaceMenuCommand::PinDirectory),
         )
+        .disabled(!edits)
         .icon(|foreground, size| Icon::new(IconName::Pin, size, foreground).into_any_element())
         .debug_selector("workspace-menu-row-pin-directory"),
-    ));
+    );
     if facts.pinned && facts.unpins {
-        entries.push(shared_edit(
+        entries.push(
             MenuEntry::action(
                 "Unpin Directory",
                 RowMenuCommand::Workspace(WorkspaceMenuCommand::UnpinDirectory),
             )
+            .disabled(!edits)
             .icon(|foreground, size| {
                 Icon::new(IconName::PinOff, size, foreground).into_any_element()
             })
             .debug_selector("workspace-menu-row-unpin-directory"),
-        ));
+        );
     }
     if matches!(
         facts.remote_connection_phase,
@@ -1411,15 +1409,14 @@ fn workspace_menu_entries(
     entries.push(
         // Kill Workspace ends every Pane in the Workspace after a confirmation. It asks the
         // server, so it waits while this client cannot ask.
-        shared_edit(
-            MenuEntry::action(
-                "Kill Workspace",
-                RowMenuCommand::Workspace(WorkspaceMenuCommand::Close),
-            )
-            .destructive(edits)
-            .icon(|foreground, size| Icon::new(IconName::X, size, foreground).into_any_element())
-            .debug_selector("workspace-menu-row-close"),
-        ),
+        MenuEntry::action(
+            "Kill Workspace",
+            RowMenuCommand::Workspace(WorkspaceMenuCommand::Close),
+        )
+        .disabled(!edits)
+        .destructive(edits)
+        .icon(|foreground, size| Icon::new(IconName::X, size, foreground).into_any_element())
+        .debug_selector("workspace-menu-row-close"),
     );
     entries
 }

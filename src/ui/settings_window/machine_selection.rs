@@ -1,10 +1,9 @@
 //! The Machine Settings presents, retained across launches with its last-known facts.
 //!
-//! One app-owned selection serves both pages. Choosing a server only changes what they present:
-//! it connects to, starts and installs nothing. The retained record lives outside the Settings
-//! Document and is read and written on one background worker, in the order the window asked, so
-//! rendering never waits for storage. A failure to retain the record leaves the choice in effect
-//! for this run.
+//! The app owns the Machines page's selection. Choosing a Machine changes which facts the page
+//! displays. The retained record lives outside the Settings Document and is read and written on
+//! one background worker, in the order the window asked, so rendering never waits for storage.
+//! A failure to retain the record leaves the choice in effect for this run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;

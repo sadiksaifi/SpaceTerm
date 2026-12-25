@@ -159,8 +159,6 @@ pub(super) struct WorkspaceRow {
     pub(super) name_version: u64,
     /// Whether a shared edit can be asked for now.
     pub(super) edits: bool,
-    /// Why shared edits are unavailable, announced with disabled commands.
-    pub(super) edits_reason: &'static str,
     /// Why a batch Kill cannot capture this Workspace's current Terminal Sessions yet.
     pub(super) batch_kill_blocked: Option<&'static str>,
     /// The short status line 2 shows in place of the directory while an edit that changes this

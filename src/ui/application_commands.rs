@@ -100,8 +100,6 @@ fn open(cx: &mut App) {
 /// One Workspace Window's palette.
 pub(crate) struct ApplicationPalette {
     palette: Entity<CommandPalette<PaletteEntry>>,
-    /// The Commands the palette lists disabled now.
-    disabled: HashSet<Command>,
 }
 
 impl ApplicationPalette {
@@ -130,10 +128,7 @@ impl ApplicationPalette {
             },
         )
         .detach();
-        Self {
-            palette,
-            disabled: HashSet::new(),
-        }
+        Self { palette }
     }
 
     /// Lists the entries afresh, so each Shortcut reads as it is assigned now and each Command
@@ -151,34 +146,14 @@ impl ApplicationPalette {
     fn list_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.palette.read(cx).return_focus();
         let availability = Availability::new(focus.as_ref(), window, cx);
-        self.disabled = disabled_commands(&availability, window, cx);
-        let items = entries(&self.disabled, cx);
+        let items = entries(&disabled_commands(&availability, window, cx), cx);
         self.palette
             .update(cx, |palette, cx| palette.set_items(items, cx));
-    }
-
-    /// Lists the entries again when a Command's availability changed while the palette is open.
-    fn follow_availability(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(focus) = self.palette.read(cx).return_focus() else {
-            return;
-        };
-        let availability = Availability::new(Some(&focus), window, cx);
-        if disabled_commands(&availability, window, cx) != self.disabled {
-            self.list_entries(window, cx);
-        }
     }
 }
 
 impl Render for ApplicationPalette {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The frame being drawn may register or drop a Command's handler, and availability reads
-        // the drawn frame, so it is read again once this frame is drawn.
-        if self.palette.read(cx).is_open() {
-            let palette = cx.entity().downgrade();
-            window.on_next_frame(move |window, cx| {
-                let _ = palette.update(cx, |palette, cx| palette.follow_availability(window, cx));
-            });
-        }
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.palette.clone()
     }
 }
