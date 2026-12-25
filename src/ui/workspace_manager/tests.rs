@@ -12161,7 +12161,11 @@ fn the_machine_chooser_without_saved_machines_should_offer_add_machine(cx: &mut 
     cx.run_until_parked();
     let tree = A11yTree::read(cx);
     assert!(tree.find_text("No Machines").is_some());
-    assert!(tree.with_role("ListBoxOption").is_empty());
+    assert_eq!(
+        tree.with_role("ListBoxOption").len(),
+        1,
+        "only the sidebar's Workspace row is an option"
+    );
 
     perform(cx, tree.node("Add Machine"), gpui::accesskit::Action::Click);
 
