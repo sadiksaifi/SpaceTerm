@@ -42,7 +42,7 @@ pub(super) fn title(
                 window,
             );
             let alert_size = appearance.icons.metrics(IconRole::Caption).glyph_size;
-            let machine = machine.and_then(|machine| {
+            let machine = machine.map(|machine| {
                 let alert_width = machine.alert.map_or(px(0.0), |_| {
                     window.pixel_snap(alert_size + appearance.spacing(ALERT_GAP))
                 });
@@ -52,8 +52,10 @@ pub(super) fn title(
                         .measure(TextRole::Secondary, &machine.name, window),
                     window,
                 ) + alert_width;
-                machine_width(bounds.size.width, name_width, full_width)
-                    .map(|width| (machine, width))
+                (
+                    machine,
+                    machine_width(bounds.size.width, name_width, full_width),
+                )
             });
             let mut content = div()
                 .w_full()
@@ -107,9 +109,9 @@ pub(super) fn title(
     .into_any_element()
 }
 
-fn machine_width(available: Pixels, name: Pixels, machine: Pixels) -> Option<Pixels> {
-    let remaining = (available - name - px(GAP)).min(machine);
-    (remaining >= machine.min(px(48.0)) && remaining > px(0.0)).then_some(remaining)
+/// The Machine takes what the name leaves, and up to a third of the line from a longer name.
+fn machine_width(available: Pixels, name: Pixels, machine: Pixels) -> Pixels {
+    machine.min((available - name - px(GAP)).max(available / 3.0))
 }
 
 pub(super) fn detail(
@@ -252,19 +254,12 @@ mod tests {
     }
 
     #[test]
-    fn machine_should_shrink_then_hide_before_name_shrinks() {
-        let widths = [300.0, 220.0, 180.0, 100.0]
-            .map(|width| machine_width(px(width), px(150.0), px(120.0)));
-        assert_eq!(widths, [Some(px(120.0)), Some(px(62.0)), None, None]);
-    }
-
-    #[test]
-    fn short_machine_should_fit_without_an_artificial_minimum() {
-        assert_eq!(
-            machine_width(px(178.0), px(150.0), px(20.0)),
-            Some(px(20.0))
-        );
-        assert_eq!(machine_width(px(177.0), px(150.0), px(20.0)), None);
+    fn machine_should_stay_beside_a_long_name() {
+        let widths =
+            [(120.0, 120.0), (240.0, 80.0), (900.0, 80.0), (900.0, 20.0)].map(|(name, machine)| {
+                machine_width(px(240.0), px(name), px(machine))
+            });
+        assert_eq!(widths, [px(112.0), px(80.0), px(80.0), px(20.0)]);
     }
 
     #[test]
