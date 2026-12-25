@@ -13,6 +13,8 @@ from spaceterm_tasks import ROOT, TaskError, core_package, update_signing
 from spaceterm_tasks.bounded_tar import open_archive
 from spaceterm_tasks.core_builds import _source
 
+NEXT_WORK = {"major": core_package.PROTOCOL_MAJOR + 1, "minor": 0}
+
 
 def _git(root, *arguments):
     subprocess.run(
@@ -49,13 +51,13 @@ def _record(archive, signature, role, target):
         if stream is None:
             raise TaskError("the fixture build document is missing")
         info = core_package.document(stream.read(4097))
+    work = NEXT_WORK if role == "next-major" else core_package.PROTOCOLS["work"]
     if (
         info["identity"] != "spaceterm-preflight"
         or info["target"] != target
-        or info["protocols"]["work"]["major"]
-        != core_package.PROTOCOL_MAJOR + (1 if role == "next-major" else 0)
+        or info["protocols"]["work"] != work
     ):
-        raise TaskError("the fixture has a different identity, target or protocol major")
+        raise TaskError("the fixture has a different identity, target or work protocol version")
     with tempfile.TemporaryDirectory(prefix="spaceterm-resume-fixture-") as temporary:
         core_package.verified_copy(archive, signature, Path(temporary), info, native=False)
     return {
@@ -190,21 +192,19 @@ def prepare(destination, selected, *, resume=False):
         _build(root, destination, "normal", targets, result, resume)
         for target in targets:
             _broken_verification(destination, target, result)
-        major = root / core_package.PROTOCOL_SOURCE
-        current = major.read_text()
-        major.write_text(
-            current.replace(
-                "pub const WORK: ProtocolVersion = ProtocolVersion "
-                f"{{ major: {core_package.PROTOCOL_MAJOR},",
-                "pub const WORK: ProtocolVersion = ProtocolVersion "
-                f"{{ major: {core_package.PROTOCOL_MAJOR + 1},",
-            )
+        version_source = root / core_package.PROTOCOL_SOURCE
+        current = version_source.read_text()
+        modified, count = core_package.protocol_line("WORK").subn(
+            "pub const WORK: ProtocolVersion = ProtocolVersion "
+            f"{{ major: {NEXT_WORK['major']}, minor: {NEXT_WORK['minor']} }};",
+            current,
         )
-        if core_package.protocol_major(root) != core_package.PROTOCOL_MAJOR + 1:
-            raise TaskError("the next-major fixture did not change the protocol major")
+        if count != 1:
+            raise TaskError("the fixture source must declare the work protocol once")
+        version_source.write_text(modified)
         _commit(root, "fixture: next protocol major candidate")
         _build(root, destination, "next-major", targets, result, resume)
-        major.write_text(current)
+        version_source.write_text(current)
         entry = root / "crates/spaceterm-cli/src/main.rs"
         text = entry.read_text()
         start, end = text.index("fn run_server("), text.index("\nfn complete")

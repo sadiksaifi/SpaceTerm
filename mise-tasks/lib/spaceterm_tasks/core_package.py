@@ -143,11 +143,6 @@ def previous_majors(root=ROOT):
     return result
 
 
-def protocol_major(root=ROOT):
-    """Returns the work protocol major of the source tree at `root`."""
-    return protocols(root)["work"]["major"]
-
-
 PROTOCOLS = protocols()
 PREVIOUS_MAJORS = previous_majors()
 PROTOCOL_MAJOR = PROTOCOLS["work"]["major"]

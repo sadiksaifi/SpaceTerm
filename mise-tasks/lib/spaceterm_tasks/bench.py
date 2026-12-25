@@ -769,14 +769,9 @@ def retained_rows(envelope):
 
 
 def layout(envelope):
-    """Each Workspace's Tabs, inside and outside its Worktrees, as their Pane counts, from a
-    `spaceterm --json list` envelope."""
+    """Each Workspace's Tabs as Pane counts from a `spaceterm --json list` envelope."""
     return [
-        [
-            len(tab["panes"])
-            for tabs in [workspace["tabs"], *(tree["tabs"] for tree in workspace["worktrees"])]
-            for tab in tabs
-        ]
+        [len(tab["panes"]) for tab in workspace["tabs"]]
         for workspace in envelope["data"]["workspaces"]
     ]
 

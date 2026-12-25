@@ -506,15 +506,15 @@ class CliFactTests(unittest.TestCase):
         rows["screen"]["size"]["rows"] = 40
         self.assertEqual(bench.retained_rows(envelope), 10_040)
 
-    def test_layout_counts_the_panes_of_every_tab_inside_and_outside_worktrees(self):
+    def test_layout_counts_the_panes_of_every_tab_in_each_workspace(self):
         def tab(panes):
             return {"ref": {}, "panes": [{"ref": {}}] * panes}
 
         envelope = {
             "data": {
                 "workspaces": [
-                    {"tabs": [tab(1)], "worktrees": []},
-                    {"tabs": [tab(2)], "worktrees": [{"worktree": {}, "tabs": [tab(1), tab(3)]}]},
+                    {"tabs": [tab(1)]},
+                    {"tabs": [tab(2), tab(1), tab(3)]},
                 ]
             }
         }

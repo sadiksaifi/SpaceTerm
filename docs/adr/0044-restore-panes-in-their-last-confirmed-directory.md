@@ -4,4 +4,4 @@ For [restored shell startup](0043-start-restored-shells-on-first-use.md), SpaceT
 
 This policy preserves the restored Pane's directory independently of Workspace pinning and the directory selection used when explicitly creating a new Pane. If the target directory is unavailable, the Pane presents "Directory Unavailable" with Choose Directory and Try Again. Try Again revalidates the same target, and Choose Directory validates a replacement on the owning Machine and repairs that Pane without repinning the Workspace.
 
-Recovery preserves the Pane and its Tab and Workspace identities. A Tab belongs to its Workspace only, under [ADR 0067](0067-give-each-worktree-its-own-workspace-and-group-workspaces.md), so a repair moves no Tab. Git remains the authority for Worktree inventory under [ADR 0031](0031-retain-workspace-organization-across-server-restarts.md), and Worktree creation remains an explicit Git operation under [ADR 0019](0019-create-and-remove-worktrees-by-running-git.md).
+Recovery preserves the Pane and its Tab and Workspace identities.

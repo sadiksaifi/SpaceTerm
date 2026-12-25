@@ -1,6 +1,6 @@
 # End All Sessions on the Machine itself
 
-Offer "End All…" in the Terminal Sessions row of This Mac in Settings > Machines, disabled when no Terminal Sessions are running. Paired connections cannot invoke this Machine-wide action. Confirmation names the selected Machine and states that its live Terminal Sessions end for every client and their terminal output and Scrollback are cleared, while SpaceTerm Core and its saved Workspace, Tab, and Pane organization remain. Repository files and Git Worktree directories remain on disk.
+Offer "End All…" in the Terminal Sessions row of This Mac in Settings > Machines, disabled when no Terminal Sessions are running. Paired connections cannot invoke this Machine-wide action. Confirmation names the selected Machine and states that its live Terminal Sessions end for every client and their terminal output and Scrollback are cleared, while SpaceTerm Core and its saved Workspace, Tab, and Pane organization remain. Files and directories remain on disk.
 
 End All Sessions preserves each Pane's Active Client grant, including a disconnected client's grant. A Pane without one keeps none. Invoking the action makes its client Active nowhere; [ADR 0069](0069-let-every-client-use-every-pane-and-size-it-by-its-active-client.md) still decides the Active Client.
 

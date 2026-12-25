@@ -1,6 +1,5 @@
 """The release workflow pairs this commit with every paired published release, both ways."""
 
-import shutil
 import tempfile
 import unittest
 from pathlib import Path
@@ -146,6 +145,13 @@ class RestartIntoTests(unittest.TestCase):
             self.restart(core)
 
 
+def protocols(work, service, *, work_minor=0):
+    return {
+        "work": {"major": work, "minor": work_minor},
+        "service": {"major": service, "minor": 5},
+    }
+
+
 class CompatibilityPlanTests(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -207,125 +213,75 @@ class CompatibilityPlanTests(unittest.TestCase):
         with self.assertRaises(TaskError):
             candidate_tag(lambda: {"0.6.8"})
 
-    def test_this_cli_works_one_major_back_and_that_releases_cli_is_refused_as_older(self):
-        def protocols(work, service):
-            return {"work": {"major": work, "minor": 0}, "service": {"major": service, "minor": 4}}
-
-        current = protocols(3, 2)
-        previous = {"work": 2, "service": 1}
+    def test_this_cli_works_one_major_back_when_it_keeps_that_major(self):
+        current = protocols(5, 2)
+        previous = {"work": 4, "service": 1}
         works = {"list": "ok", "status": "ok"}
-        for release in (protocols(3, 2), protocols(2, 2), protocols(3, 1), protocols(2, 1)):
+        for release in (protocols(5, 2), protocols(4, 2), protocols(5, 1), protocols(4, 1)):
             with self.subTest(release=release):
                 self.assertEqual(expected("client", release, current, previous), works)
-        self.assertEqual(expected("core", protocols(3, 2), current, previous), works)
+        self.assertEqual(expected("core", protocols(5, 2), current, previous), works)
         self.assertEqual(
-            expected("core", protocols(2, 2), current, previous),
+            expected("core", protocols(4, 2), current, previous),
             {"list": "cli_too_old", "status": "ok"},
         )
         self.assertEqual(
-            expected("core", protocols(3, 1), current, previous),
+            expected("core", protocols(5, 1), current, previous),
             {"list": "ok", "status": "cli_too_old"},
         )
-        for release in (protocols(1, 2), protocols(4, 2), protocols(3, 0), protocols(3, 3)):
+        for release in (protocols(3, 2), protocols(6, 2), protocols(5, 0), protocols(5, 3)):
             for candidate in ("client", "core"):
-                with self.subTest(candidate=candidate, release=release):
-                    with self.assertRaises(TaskError):
-                        expected(candidate, release, current, previous)
+                with (
+                    self.subTest(candidate=candidate, release=release),
+                    self.assertRaises(TaskError),
+                ):
+                    expected(candidate, release, current, previous)
 
-    def test_a_client_that_keeps_no_previous_major_names_that_releases_core_as_older(self):
-        def protocols(work, service):
-            return {"work": {"major": work, "minor": 0}, "service": {"major": service, "minor": 4}}
-
-        # Work 2 keeps no work 1 code (ADR 0067), while the service lane keeps its window.
-        current = protocols(2, 2)
-        previous = {"work": None, "service": 1}
+    def test_work_4_and_work_3_name_the_older_side_and_keep_the_service_lane(self):
+        current = protocols(4, 1)
+        release = protocols(3, 1, work_minor=4)
+        previous = {"work": None, "service": None}
         self.assertEqual(
-            expected("client", protocols(1, 1), current, previous),
+            expected("client", release, current, previous),
             {"list": "core_too_old", "status": "ok"},
         )
         self.assertEqual(
-            expected("core", protocols(1, 1), current, previous),
-            {"list": "cli_too_old", "status": "cli_too_old"},
+            expected("core", release, current, previous),
+            {"list": "cli_too_old", "status": "ok"},
         )
         self.assertEqual(
-            expected("client", protocols(2, 2), current, previous),
+            expected("client", current, current, previous),
             {"list": "ok", "status": "ok"},
         )
 
     def test_that_releases_cli_refuses_this_commits_newer_cli_state_before_either_protocol(self):
-        def protocols(work, service):
-            return {"work": {"major": work, "minor": 0}, "service": {"major": service, "minor": 4}}
-
-        current = protocols(2, 2)
-        previous = {"work": None, "service": 1}
+        current = protocols(4, 1)
+        previous = {"work": None, "service": None}
         refused = {"list": "incompatible_state", "status": "incompatible_state"}
-        for release in (protocols(1, 1), protocols(2, 2)):
+        for release in (protocols(3, 1), protocols(4, 1)):
             with self.subTest(release=release):
                 self.assertEqual(
                     expected("core", release, current, previous, older_state=True), refused
                 )
         # This commit's CLI migrates the older state itself, so its pairs keep the protocol rule.
         self.assertEqual(
-            expected("client", protocols(1, 1), current, previous, older_state=True),
+            expected("client", protocols(3, 1), current, previous, older_state=True),
             {"list": "core_too_old", "status": "ok"},
         )
         # The protocol window still applies first.
         with self.assertRaises(TaskError):
-            expected("core", protocols(3, 2), current, previous, older_state=True)
-
-    def test_cp_follows_the_work_version_the_pair_selects_when_its_cli_has_cp(self):
-        def protocols(major, minor):
-            return {"work": {"major": major, "minor": minor}, "service": {"major": 2, "minor": 4}}
-
-        previous = {"work": None, "service": 1}
-        works = {"list": "ok", "status": "ok"}
-        cases = [
-            # This commit's CLI has cp, and only a Core at work 3.2 or later carries Transfers.
-            ("client", (3, 2), (3, 2), {**works, "cp": "ok"}),
-            ("client", (3, 2), (3, 1), {**works, "cp": "unsupported"}),
-            ("client", (3, 2), (3, 0), {**works, "cp": "unsupported"}),
-            ("client", (3, 3), (3, 2), {**works, "cp": "ok"}),
-            # That release's CLI has cp only from work 3.2.
-            ("core", (3, 2), (3, 2), {**works, "cp": "ok"}),
-            ("core", (3, 3), (3, 2), {**works, "cp": "ok"}),
-            ("core", (3, 2), (3, 1), works),
-            # A build before Transfers has no cp to run.
-            ("client", (3, 1), (3, 1), works),
-            ("client", (3, 1), (3, 0), works),
-        ]
-        for candidate, mine, theirs, outcome in cases:
-            with self.subTest(candidate=candidate, mine=mine, theirs=theirs):
-                self.assertEqual(
-                    expected(candidate, protocols(*theirs), protocols(*mine), previous), outcome
-                )
-        # A work 4 CLI that keeps work 3 selects the release's work 3 minor.
-        for theirs, copy in (((3, 2), "ok"), ((3, 1), "unsupported")):
-            with self.subTest(theirs=theirs):
-                self.assertEqual(
-                    expected(
-                        "client", protocols(*theirs), protocols(4, 0), {**previous, "work": 3}
-                    ),
-                    {**works, "cp": copy},
-                )
-        # Without a working work admission, or with refused CLI state, cp never runs.
-        self.assertEqual(
-            expected("client", protocols(2, 9), protocols(3, 2), previous),
-            {"list": "core_too_old", "status": "ok"},
-        )
-        self.assertEqual(
-            expected("core", protocols(3, 2), protocols(3, 2), previous, older_state=True),
-            {"list": "incompatible_state", "status": "incompatible_state"},
-        )
+            expected("core", protocols(2, 1), current, previous, older_state=True)
 
     def test_a_release_writes_older_cli_state_only_below_this_commits_generation(self):
         def source(cli_state):
             return "".join(
-                f"pub const {name}: Generations = Generations {{ oldest: 1, current: {value} }};\n"
-                for name, value in (
-                    ("CORE_DATA", 3),
-                    ("CLI_STATE", cli_state),
-                    ("DESKTOP_CONFIG", 3),
-                    ("DESKTOP_STATE", 3),
+                f"pub const {name}: Generations = Generations "
+                f"{{ oldest: {oldest}, current: {current} }};\n"
+                for name, oldest, current in (
+                    ("CORE_DATA", 5, 6),
+                    ("CLI_STATE", 3, cli_state),
+                    ("DESKTOP_CONFIG", 3, 4),
+                    ("DESKTOP_STATE", 4, 5),
                 )
             )
 
@@ -333,8 +289,8 @@ class CompatibilityPlanTests(unittest.TestCase):
             root = Path(temporary)
             declared = root / release_floor.SOURCE
             declared.parent.mkdir(parents=True)
-            declared.write_text(source(2))
-            for released, older in ((1, True), (2, False)):
+            declared.write_text(source(4))
+            for released, older in ((3, True), (4, False)):
                 generations = release_floor.generations(source(released))
                 with self.subTest(released=released):
                     with patch.object(release_floor, "released", return_value=generations):
@@ -402,6 +358,7 @@ class PaneCompatibilityTests(unittest.TestCase):
                 self.subTest(output=output),
                 patch("spaceterm_tasks.compatibility._outcome", return_value="ok"),
                 patch("spaceterm_tasks.compatibility._envelope", side_effect=cli),
+                patch("spaceterm_tasks.compatibility.exercise_copy"),
             ):
                 exercise("client", {}, {"list": "ok", "status": "ok"})
                 self.assertEqual(
@@ -467,7 +424,7 @@ class PaneCompatibilityTests(unittest.TestCase):
             with self.assertRaises(TaskError):
                 still_serving("client", {}, Core())
 
-    def test_an_incompatible_work_peer_is_not_sent_pane_commands(self):
+    def test_an_incompatible_work_peer_is_not_sent_pane_or_copy_commands(self):
         with (
             patch("spaceterm_tasks.compatibility._outcome", side_effect=["cli_too_old", "ok"]),
             patch("spaceterm_tasks.compatibility._envelope") as envelope,
@@ -498,13 +455,13 @@ class CopyCompatibilityTests(unittest.TestCase):
 
         return cli, copies
 
-    def test_a_pair_with_transfers_copies_a_file_to_the_core_and_back_unchanged(self):
+    def test_a_compatible_pair_copies_a_file_to_the_core_and_back_unchanged(self):
         cli, copies = self.copying()
         with (
             patch("spaceterm_tasks.compatibility._outcome", return_value="ok"),
             patch("spaceterm_tasks.compatibility._envelope", side_effect=cli),
         ):
-            exercise("client", {}, {"list": "ok", "status": "ok", "cp": "ok"})
+            exercise("client", {}, {"list": "ok", "status": "ok"})
         (upload_source, upload_destination), (download_source, download_destination) = copies
         self.assertFalse(upload_source.startswith(":"))
         self.assertTrue(upload_destination.startswith(":/"))
@@ -523,43 +480,4 @@ class CopyCompatibilityTests(unittest.TestCase):
                 patch("spaceterm_tasks.compatibility._envelope", side_effect=cli),
                 self.assertRaises(TaskError),
             ):
-                exercise_copy("client", {}, "ok")
-
-    def test_a_pair_without_transfers_must_refuse_cp_as_unsupported_with_exit_5(self):
-        with (
-            patch("spaceterm_tasks.compatibility._result", return_value=("unsupported", 5)) as run,
-            patch("spaceterm_tasks.compatibility._envelope") as envelope,
-        ):
-            exercise_copy("client", {}, "unsupported")
-        self.assertEqual(run.call_args.args[1][0], "cp")
-        envelope.assert_not_called()
-        for result in (("unsupported", 1), ("ok", 0), ("not_found", 4), ("timed out", None)):
-            with (
-                self.subTest(result=result),
-                patch("spaceterm_tasks.compatibility._result", return_value=result),
-                self.assertRaises(TaskError),
-            ):
-                exercise_copy("client", {}, "unsupported")
-
-    def test_a_refusing_cli_must_copy_nothing(self):
-        def refuse_after_copying(client, arguments, environment):
-            source, destination = (Path(path.removeprefix(":")) for path in arguments[1:])
-            shutil.copyfile(source, destination)
-            return ("unsupported", 5)
-
-        with (
-            patch("spaceterm_tasks.compatibility._result", side_effect=refuse_after_copying),
-            self.assertRaises(TaskError),
-        ):
-            exercise_copy("client", {}, "unsupported")
-
-    def test_a_pair_that_expects_no_cp_runs_none(self):
-        cli, copies = self.copying()
-        with (
-            patch("spaceterm_tasks.compatibility._outcome", return_value="ok"),
-            patch("spaceterm_tasks.compatibility._envelope", side_effect=cli),
-            patch("spaceterm_tasks.compatibility._result") as run,
-        ):
-            exercise("client", {}, {"list": "ok", "status": "ok"})
-        self.assertEqual(copies, [])
-        run.assert_not_called()
+                exercise_copy("client", {})

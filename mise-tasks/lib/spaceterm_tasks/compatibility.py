@@ -1,9 +1,8 @@
 """Pair this commit with published SpaceTerm releases across the protocol and the update path.
 
-The plan pairs this commit with every published release that ADR 0035 says it must still
-talk to, read from GitHub at planning time. For each one, the release workflow runs two pairs
-on x86_64 Linux: this commit's CLI against that release's Core, and that release's CLI
-against this commit's Core.
+The plan reads published releases from GitHub and pairs this commit with releases on the
+work majors ADR 0035 covers. The workflow runs each pair both ways on x86_64 Linux, swapping
+which build runs the CLI and which runs the Core.
 
 The release workflow also runs the update-from-floor pair: the Core of the release's Update
 Floor, with Workspace organization and a pairing, updates to the release's own signed Core
@@ -155,8 +154,6 @@ def candidate_tag(published=release_floor.published_releases):
 
 # Each command admits on one protocol: `list` on the work protocol, `status` on the service lane.
 LANES = {"list": "work", "status": "service"}
-# The work version that added Transfers, which `cp` uses, under ADR 0070.
-TRANSFERS = (3, 2)
 # A small file with every byte value, so a copy that alters any byte fails.
 COPY_PAYLOAD = bytes(range(256)) * 64
 
@@ -165,19 +162,14 @@ def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS, *,
     """The outcome ADR 0035 allows each command of a pair, from both builds' `protocols` and
     the previous majors this commit's client speaks.
 
-    A client speaks its major and usually the previous one, and a Core speaks one, so this
-    commit's CLI works with a Core one major behind, while that release's CLI is refused as too
-    old. Work 2 keeps no work 1 code (ADR 0067), so a work 1 Core refuses this commit's CLI as
-    the older side. An outcome is `ok`, or `cli_too_old` or `core_too_old` for an
-    `incompatible_protocol` refusal that names that side as the older one.
+    A caller works with a listener on the previous major only when the caller still offers it.
+    Work 4 keeps no Work 3 code under ADR 0072, so work admission across those majors must
+    report an `incompatible_protocol` refusal that names the older side. A refusal maps to
+    `cli_too_old` or `core_too_old`. Admission maps to `ok`.
 
     `older_state` says the release writes an older CLI state generation than this commit. This
     commit's Core migrates the CLI state of the pair's one account at startup, so that
     release's CLI refuses it as `incompatible_state` before either protocol.
-
-    A pair whose work admission works also expects `cp` when the pair's CLI speaks work 3.2 or
-    later, since an older CLI has no `cp`. It is `ok` when the work version the two select
-    carries Transfers, and `unsupported` when it does not.
     """
     allowed = {}
     for command, lane in LANES.items():
@@ -192,15 +184,7 @@ def expected(candidate, release, current=PROTOCOLS, previous=PREVIOUS_MAJORS, *,
             allowed[command] = "cli_too_old"
     if candidate == "core" and older_state:
         return dict.fromkeys(LANES, "incompatible_state")
-    cli = current if candidate == "client" else release
-    if allowed["list"] == "ok" and _work(cli) >= TRANSFERS:
-        selected = min(_work(current), _work(release))
-        allowed["cp"] = "ok" if selected >= TRANSFERS else "unsupported"
     return allowed
-
-
-def _work(protocols):
-    return (protocols["work"]["major"], protocols["work"]["minor"])
 
 
 def older_cli_state(tag, root=ROOT):
@@ -357,7 +341,7 @@ def exercise(client, environment, allowed, core=None):
 
     `list` admits on the work protocol and `status` on the service lane, so each negotiates its
     own version. `list` is retried while the Core starts; `core` is its process when this pair
-    started it. `cp` runs when `allowed` expects it.
+    started it. Successful work admission also exercises Pane commands and `cp`.
     """
     deadline = time.monotonic() + STARTUP
     while (outcome := _outcome(client, ["list"], environment)) != allowed["list"]:
@@ -368,14 +352,11 @@ def exercise(client, environment, allowed, core=None):
         raise TaskError(f"the client's status ended in {outcome}")
     if allowed["list"] == "ok":
         exercise_terminal(client, environment)
-    if "cp" in allowed:
-        exercise_copy(client, environment, allowed["cp"])
+        exercise_copy(client, environment)
 
 
-def exercise_copy(client, environment, allowed):
-    """Copy a small file to the Core and back with `client`'s `cp` when `allowed` is `ok`, and
-    require both copies to keep its bytes. When it is `unsupported`, require `cp` to refuse as
-    `unsupported` with exit 5 and copy nothing.
+def exercise_copy(client, environment):
+    """Copy a small file to the Core and back with `client`'s `cp` and verify both copies.
 
     Both sides of a pair run on one host as one account, so a Machine path is also a local one.
     """
@@ -385,12 +366,7 @@ def exercise_copy(client, environment, allowed):
             directory / name for name in ("source.bin", "uploaded.bin", "downloaded.bin")
         )
         source.write_bytes(COPY_PAYLOAD)
-        upload = ["cp", str(source), f":{uploaded}"]
-        if allowed == "unsupported":
-            if _result(client, upload, environment) != ("unsupported", 5) or uploaded.exists():
-                raise TaskError("cp did not refuse a Core without Transfers as unsupported")
-            return
-        _envelope(client, upload, environment)
+        _envelope(client, ["cp", str(source), f":{uploaded}"], environment)
         _envelope(client, ["cp", f":{uploaded}", str(downloaded)], environment)
         for copy in (uploaded, downloaded):
             if not copy.is_file() or copy.read_bytes() != COPY_PAYLOAD:
@@ -692,11 +668,6 @@ def _serving(core, environment, log):
 def _outcome(client, arguments, environment):
     """`ok`, `cli_too_old` or `core_too_old` for an `incompatible_protocol` refusal by the side
     it names as older, or another error code."""
-    return _result(client, arguments, environment)[0]
-
-
-def _result(client, arguments, environment):
-    """The command's `_outcome` and exit status, which is None when it did not exit in time."""
     try:
         result = subprocess.run(
             [str(client), "--json", *arguments],
@@ -706,20 +677,20 @@ def _result(client, arguments, environment):
             timeout=COMMAND,
         )
     except subprocess.TimeoutExpired:
-        return "timed out", None
+        return "timed out"
     status = result.returncode
     try:
         envelope = json.loads(result.stdout)
         error = envelope.get("error") or {}
         code = error.get("code")
     except (json.JSONDecodeError, AttributeError):
-        return f"exit {status} without an envelope", status
+        return f"exit {status} without an envelope"
     if envelope.get("status") == "ok" and status == 0:
-        return "ok", status
+        return "ok"
     if code == "incompatible_protocol":
         older = {"core": "cli_too_old", "machine": "core_too_old"}
-        return older.get((error.get("details") or {}).get("update"), "an unnamed refusal"), status
-    return (code if isinstance(code, str) and code.isidentifier() else f"exit {status}"), status
+        return older.get((error.get("details") or {}).get("update"), "an unnamed refusal")
+    return code if isinstance(code, str) and code.isidentifier() else f"exit {status}"
 
 
 def _order(tag):
