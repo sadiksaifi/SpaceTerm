@@ -213,23 +213,6 @@ impl LocalFilesystemAuthority {
         Ok(current)
     }
 
-    /// Whether anything, of any kind, is at `path`. A symbolic link counts without being followed.
-    pub fn has_entry(&self, path: &Path) -> bool {
-        validate_absolute_path(path).is_ok() && fs::symlink_metadata(path).is_ok()
-    }
-
-    /// Whether `path` lies inside `root` on disk, following symbolic links in either, so a
-    /// directory chosen through a link still belongs to the directory it resolves into.
-    pub fn physically_contains(&self, root: &Path, path: &Path) -> bool {
-        if validate_absolute_path(root).is_err() || validate_absolute_path(path).is_err() {
-            return false;
-        }
-        match (fs::canonicalize(root), fs::canonicalize(path)) {
-            (Ok(root), Ok(path)) => path.starts_with(root),
-            _ => false,
-        }
-    }
-
     /// Lists the names of `directory`'s child directories, following symbolic links, and stops
     /// after `limit` names. Names that are not valid UTF-8 are omitted.
     pub fn list_child_directories(

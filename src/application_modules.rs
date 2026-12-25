@@ -62,15 +62,6 @@ mod machine_settings;
 #[cfg(feature = "desktop")]
 mod migration;
 mod platform;
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "shared Git policy is composed by the headless runtime"
-    )
-)]
-mod repository_status;
 #[cfg(feature = "desktop")]
 mod settings;
 #[cfg(feature = "desktop")]
@@ -86,15 +77,6 @@ mod theme_registry;
 mod ui;
 #[cfg(feature = "desktop")]
 mod updates;
-#[cfg_attr(
-    not(feature = "desktop"),
-    allow(
-        dead_code,
-        unused_imports,
-        reason = "shared Git policy is composed by the headless runtime"
-    )
-)]
-mod worktrees;
 
 #[cfg(feature = "desktop")]
 mod desktop_profile;

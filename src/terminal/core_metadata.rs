@@ -63,7 +63,6 @@ pub(crate) fn decode(
             },
         },
         // The desktop's presentation cache carries no restoration or owning-shell authority.
-        repository_directory: wire.directory.into(),
         confirmed_directory: None,
         finished_commands: wire.finished_commands,
         prompt_zone: match wire.prompt_zone {

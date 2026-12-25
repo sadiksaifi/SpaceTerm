@@ -124,10 +124,6 @@ fn compose(
     let core_permissions = Rc::new(super::core_permission_access::CorePermissionAccess::new(
         identity.directory_name(),
     ));
-    let repository_status = super::repository_status_host::repository_status_adapters(
-        &startup.home_directory,
-        Arc::new(super::macos_repository_tools::MacosRepositoryToolDiscovery::new()),
-    );
     HostComposition::new(HostCompositionParts {
         profile: desktop_profile(Rc::new(super::macos_locale::ApplicationLocale))?,
         home_directory: startup.home_directory,
@@ -178,7 +174,6 @@ fn compose(
             )),
             setup_guide: Arc::new(super::macos_setup_guide_host::MacosSetupGuideHost),
             theme_registry: Arc::new(super::https_transport::HttpsTransport::new()),
-            repository_status: Some(repository_status),
             background_images,
             local_core: crate::ui::LocalCoreAdapters::account(),
             ssh_setup,

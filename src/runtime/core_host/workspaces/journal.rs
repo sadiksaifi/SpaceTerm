@@ -10,7 +10,7 @@
 //! not yet written is lost.
 use spaceterm_core::{
     CoreError,
-    organization::{Organization, OrganizationStore, WorktreeLock},
+    organization::{Organization, OrganizationStore},
 };
 use std::collections::BTreeMap;
 use std::sync::{Condvar, Mutex, MutexGuard};
@@ -23,8 +23,6 @@ pub(in crate::runtime::core_host) trait Retention:
     fn write(&self, organization: &Organization) -> Result<(), CoreError>;
     /// Reads the retained organization and confirms that it is durable.
     fn read(&self) -> Result<Option<Organization>, CoreError>;
-    /// Fences Worktree recovery while a Git write runs. `None` means this store has no fence.
-    fn worktree_lock(&self) -> Result<Option<WorktreeLock>, CoreError>;
 }
 
 impl Retention for OrganizationStore {
@@ -33,9 +31,6 @@ impl Retention for OrganizationStore {
     }
     fn read(&self) -> Result<Option<Organization>, CoreError> {
         OrganizationStore::read(self)
-    }
-    fn worktree_lock(&self) -> Result<Option<WorktreeLock>, CoreError> {
-        OrganizationStore::worktree_lock(self).map(Some)
     }
 }
 
@@ -103,12 +98,6 @@ impl Journal {
             progress: Mutex::default(),
             wrote: Condvar::new(),
         }
-    }
-
-    pub(in crate::runtime::core_host) fn worktree_lock(
-        &self,
-    ) -> Result<Option<WorktreeLock>, CoreError> {
-        self.store.worktree_lock()
     }
 
     fn progress(&self) -> MutexGuard<'_, Progress> {
@@ -265,9 +254,6 @@ pub(in crate::runtime::core_host) mod memory {
                 return Err(CoreError::StorageUnavailable);
             }
             Ok(self.0.retained())
-        }
-        fn worktree_lock(&self) -> Result<Option<WorktreeLock>, CoreError> {
-            Ok(None)
         }
     }
 }

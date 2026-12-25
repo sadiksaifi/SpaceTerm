@@ -1122,7 +1122,7 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         vec![all(None), target(neighbor, 20, 3, None)],
     );
     write(&mut served, 5, vec![text("exit 7\r")]);
-    let ended = WindowState::EndedWithCause {
+    let ended = WindowState::Ended {
         session: Some(lease.session),
         cause: Some(spaceterm_core::pane::SessionEnd::Exited { code: 7 }),
     };
@@ -1132,8 +1132,8 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         let windows = read(&mut served, &agent, &link, vec![all(None)]);
         // The session can read as ended before the worker records why.
         match &windows[0].state {
-            WindowState::EndedWithCause { cause: None, .. } => {}
-            WindowState::EndedWithCause { .. } => {
+            WindowState::Ended { cause: None, .. } => {}
+            WindowState::Ended { .. } => {
                 assert_eq!(windows[0].state, ended);
                 break;
             }

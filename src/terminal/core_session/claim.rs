@@ -588,7 +588,6 @@ mod tests {
                 revision: 1,
                 workspaces: Vec::new(),
                 close: None,
-                repositories: None,
             },
             next_sequence: 1,
         })));
@@ -1889,7 +1888,7 @@ mod tests {
     fn disconnect_and_connect_cannot_unlock_a_delayed_start_on_a_paired_route(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ui::core_worktrees::Client;
+        use crate::ui::core_clients::Client;
         {
             // A credential-bound handle with an offline connector keeps this writer fixture
             // entirely in memory while retaining the validated pairing fences.
@@ -1989,7 +1988,7 @@ mod tests {
 
     #[gpui::test]
     fn an_unvalidated_route_cannot_dispatch_pane_requests(cx: &mut gpui::TestAppContext) {
-        use crate::ui::core_worktrees::Client;
+        use crate::ui::core_clients::Client;
         let core = MachineConnection::for_identity("spaceterm-development").unwrap();
         let client = cx.update(|cx| Client::for_direct([31; 32], core, cx));
         let control = client.controls.pane([2; 32]);
@@ -2031,7 +2030,6 @@ mod tests {
         // Organization revisions change without moving this Pane's control.
         let revision = |owner: u8, epoch: u64, revision: u64| {
             let inventory = Inventory {
-                repositories: None,
                 revision,
                 workspaces: Vec::new(),
                 close: Some(CloseInventory {

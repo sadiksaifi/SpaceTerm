@@ -676,7 +676,7 @@ fn a_preview_waiting_to_be_written_when_its_shell_exits_says_why_instead() {
     ));
     assert_eq!(
         reply(&queued),
-        WindowState::EndedWithCause {
+        WindowState::Ended {
             session: Some(lease.session),
             cause: Some(SessionEnd::Exited { code: 3 }),
         }

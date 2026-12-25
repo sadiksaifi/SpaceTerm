@@ -294,10 +294,6 @@ mod pane_host;
 mod pane_host_tests;
 mod preview;
 mod publish;
-mod repositories;
-#[cfg(test)]
-#[path = "core_host/repository_tests.rs"]
-mod repository_tests;
 mod screen;
 pub(crate) mod screen_encoder;
 #[cfg(test)]

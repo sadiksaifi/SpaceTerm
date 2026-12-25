@@ -68,13 +68,6 @@ impl Publication {
         state.subscribers.values().map(|s| s.device).collect()
     }
 
-    pub(super) fn outbox(&self, connection: Id) -> Option<Outbox> {
-        self.state()
-            .subscribers
-            .get(&connection)
-            .map(|subscriber| subscriber.outbox.clone())
-    }
-
     pub(super) fn discard_previews(&self) {
         for subscriber in self.state().subscribers.values() {
             subscriber.outbox.discard_previews();
