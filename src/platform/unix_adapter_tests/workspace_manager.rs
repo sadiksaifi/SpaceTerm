@@ -119,7 +119,7 @@ fn replaced_pinned_directory_is_rejected_between_picker_validation_and_activatio
 fn open_paired_machine_directory_reuses_the_workspace_pinned_through_a_symlink(
     cx: &mut TestAppContext,
 ) {
-    use crate::ui::core_worktrees::testing::{ScriptedReads, present_direct};
+    use crate::ui::core_clients::testing::{ScriptedReads, present_direct};
     use crate::ui::workspaces::testing::{ScriptedEdits, ScriptedPanes};
     use crate::ui::workspaces::{DirectMachine, WorkspaceEditSource, WorkspacePaneSessions};
 
@@ -144,12 +144,7 @@ fn open_paired_machine_directory_reuses_the_workspace_pinned_through_a_symlink(
     inventory.workspaces[1].pinned_directory = Some(root.join("project"));
     let edits = Rc::new(ScriptedEdits::new(Some(inventory)));
     let key = cx.update(|window, cx| {
-        present_direct(
-            route,
-            Rc::clone(&edits),
-            ScriptedReads::new("~/worktrees/{branch}"),
-            cx,
-        );
+        present_direct(route, Rc::clone(&edits), ScriptedReads::new(), cx);
         harness.manager.update(cx, |manager, cx| {
             let key = manager.present_core_workspaces(
                 MachineOrigin::Direct(DirectMachine {

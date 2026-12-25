@@ -38,7 +38,7 @@ impl Session {
     fn new(columns: u16, rows: u16) -> Self {
         Self {
             emulator: TerminalEmulator::new(geometry(columns, rows)).unwrap(),
-            encoder: ScreenEncoder::new(true),
+            encoder: ScreenEncoder::default(),
             decoder: ScreenDecoder::new(Arc::default()),
             presenter: Presenter::default(),
             appearance: crate::terminal::test_terminal_appearance_update(),
@@ -468,7 +468,7 @@ fn random_terminal_output_round_trips_through_every_frame() {
                 }
                 // A new encoder does not know the client's frame, so it sends every row.
                 1 => {
-                    session.encoder = ScreenEncoder::new(true);
+                    session.encoder = ScreenEncoder::default();
                     session.sync();
                 }
                 _ => {
@@ -807,7 +807,7 @@ fn malformed_updates_are_refused_and_reset_the_decoder() {
 }
 
 #[test]
-fn spacer_heads_reach_a_work_3_1_client_and_stay_blanks_for_older_ones() {
+fn a_wrapped_wide_character_keeps_its_spacer_head_in_screen_frames() {
     let mut session = Session::new(8, 3);
     // 界 does not fit after seven narrow characters, so it wraps and leaves a spacer head.
     session.emulator.feed("abcdefg界x".as_bytes());
@@ -818,22 +818,6 @@ fn spacer_heads_reach_a_work_3_1_client_and_stay_blanks_for_older_ones() {
     let decoded = session.sync_against(None).unwrap();
     assert!(decoded.rows[0][7].spacer_head);
     assert!(!decoded.rows[0][6].spacer_head);
-
-    // A work 3.0 connection receives the cell as a trailing blank.
-    let capture = session.capture();
-    let older = ScreenEncoder::new(false).encode(&capture, 1, None).unwrap();
-    let first = older.rows.iter().find(|row| row.index == 0).unwrap();
-    assert!(first.runs.iter().all(|run| run.cells != Cells::SpacerHead));
-    let screen = capture.screen.as_ref();
-    let rows = screen
-        .rows
-        .iter()
-        .zip(screen.row_soft_wrapped.iter())
-        .map(|(row, wrapped)| (row.as_ref(), *wrapped));
-    let page = encode_page(0, 0, rows.clone(), true);
-    assert!(decode_page(&page, 8, None).unwrap()[0].0[7].spacer_head);
-    let page = encode_page(0, 0, rows, false);
-    assert!(!decode_page(&page, 8, None).unwrap()[0].0[7].spacer_head);
 }
 
 #[test]
@@ -852,7 +836,6 @@ fn a_wrapped_wide_character_keeps_its_spacer_head_in_scrollback_pages() {
         page.rows
             .iter()
             .map(|(cells, wrapped)| (cells.as_ref(), *wrapped)),
-        true,
     );
     let decoded = decode_page(&encoded, 8, None).unwrap();
     let (head, wrapped) = &decoded[0];
@@ -880,7 +863,6 @@ fn pages_round_trip_with_their_own_tables() {
             .iter()
             .zip(screen.row_soft_wrapped.iter())
             .map(|(row, wrapped)| (row.as_ref(), *wrapped)),
-        true,
     );
     let decoded = decode_page(&page, 40, None).unwrap();
     assert_eq!(decoded.len(), 5);

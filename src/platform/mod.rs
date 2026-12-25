@@ -29,8 +29,6 @@ pub(crate) mod display_refresh;
 pub(crate) mod https_transport;
 #[cfg(feature = "desktop")]
 pub(crate) mod keyboard_layout;
-#[cfg(target_os = "macos")]
-pub(crate) mod kqueue_watch;
 #[cfg(feature = "desktop")]
 mod macos_appearance;
 #[cfg(feature = "desktop")]
@@ -66,9 +64,6 @@ pub(crate) mod notification_access;
 pub(crate) mod permission_access;
 #[cfg(feature = "desktop")]
 pub(crate) mod quit_policy;
-/// A Linux server's Git facts watch, through `notify`.
-#[cfg(target_os = "linux")]
-pub(crate) mod repository_watch;
 #[cfg(feature = "desktop")]
 pub(crate) mod unix_quit_signal;
 
@@ -78,27 +73,6 @@ pub(crate) fn launched_at_login() -> bool {
     macos_application::launched_at_login()
 }
 
-/// Identifies a directory for watch replacement only. A watch follows the original
-/// directory even after another one takes its path.
-#[derive(PartialEq, Eq)]
-pub(crate) struct WatchedDirectoryId(u64, u64);
-
-pub(crate) fn watched_directory_id(path: &std::path::Path) -> Option<WatchedDirectoryId> {
-    use std::os::unix::fs::MetadataExt;
-    let metadata = path.metadata().ok()?;
-    metadata
-        .is_dir()
-        .then(|| WatchedDirectoryId(metadata.dev(), metadata.ino()))
-}
-
-/// The watch sets a server's Git facts reader uses: kqueue on macOS, which needs no FSEvents, and
-/// inotify through `notify` on Linux.
-pub(crate) fn core_watch_sets() -> std::sync::Arc<dyn crate::repository_status::WatchSets> {
-    #[cfg(target_os = "macos")]
-    return std::sync::Arc::new(kqueue_watch::KqueueWatchSets);
-    #[cfg(target_os = "linux")]
-    std::sync::Arc::new(repository_watch::NotifyRepositoryWatcher::new())
-}
 #[cfg(feature = "desktop")]
 mod account_launcher_files;
 #[cfg(feature = "desktop")]
@@ -246,8 +220,6 @@ pub(crate) mod testing;
 #[allow(dead_code)]
 pub(crate) mod native_main_thread_tests;
 
-#[cfg(target_os = "macos")]
-pub(crate) mod macos_repository_tools;
 #[cfg(feature = "desktop")]
 mod macos_reserved_shortcuts;
 #[cfg(feature = "desktop")]
@@ -265,11 +237,6 @@ pub(crate) mod unix_local_identity;
 mod unix_local_socket;
 
 pub(crate) mod unix_pty;
-
-pub(crate) mod repository_marker_reader;
-#[cfg(feature = "desktop")]
-mod repository_status_host;
-pub(crate) mod unix_repository_program;
 
 #[cfg(feature = "desktop")]
 pub(crate) mod unix_secure_filesystem;
@@ -295,12 +262,6 @@ mod linux_pty_host;
 
 #[cfg(target_os = "linux")]
 mod linux_service_pty;
-
-#[cfg(target_os = "linux")]
-mod bounded_path;
-
-#[cfg(target_os = "linux")]
-pub(crate) mod linux_repository_tools;
 
 #[cfg(feature = "desktop")]
 mod macos_service_watch;

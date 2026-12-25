@@ -263,8 +263,6 @@ pub trait HostCommands: Send {
     fn take_observed_change(&mut self) -> bool {
         false
     }
-    /// The host is stopping; refuse every deferred reply still owed. See `PaneService::stopping`.
-    fn stopping(&mut self) {}
     /// The live Terminal Sessions. See `PaneService::sessions`.
     fn sessions(&self) -> Vec<[u8; 32]> {
         Vec::new()
@@ -468,7 +466,7 @@ pub struct RunRequest {
     pub session: [u8; 32],
 }
 
-/// How soon a host's timed work runs again while it waits on another thread for a journal or Git
+/// How soon a host's timed work runs again while it waits on another thread for a journal
 /// write. A live terminal, and a read that settles, wake the host instead.
 pub(super) const TICK: Duration = Duration::from_millis(10);
 
@@ -557,11 +555,10 @@ impl Bell {
     }
 }
 
-/// A read that runs on the host: a directory read, a directory creation or a Worktree read.
+/// A directory read or creation that runs on the host.
 pub enum HostRead {
     Directory(pane::directories::Operation),
     Creation(pane::directories::Creation),
-    Worktree(spaceterm_core::worktree::Read),
 }
 
 /// The reply to read `id` of `connection`, which settled after [`HostCommands::read`] returned.
@@ -1261,8 +1258,7 @@ fn body(reply: Reply) -> Result<ReplyBody, Refusal> {
         }))),
         Reply::Outcome(outcome) => ReplyBody::Outcome(outcome),
         Reply::GraphicsChunk(chunk) => ReplyBody::Graphics(chunk),
-        Reply::MutationPending | Reply::Inventory { .. } => return Err(Refusal::Failed),
-        Reply::Paste(_) => return Err(Refusal::Failed),
+        _ => return Err(Refusal::Failed),
     })
 }
 
@@ -1407,7 +1403,6 @@ impl<H: HostCommands> ConnectionService for Served<H> {
                 let _ = connection.outbox.reply(read.id, Err(Refusal::Failed));
             }
         }
-        self.host.stopping();
     }
     /// The client abandoned a read. It replies `Stale` at once, and the host stops the read.
     fn cancel(&mut self, peer: &Peer, id: RequestId) {
@@ -1463,12 +1458,7 @@ impl<H: HostCommands> Served<H> {
             rows,
         } = operation
         {
-            let read = ScrollbackRead {
-                epoch,
-                start,
-                rows,
-                spacer_heads: false,
-            };
+            let read = ScrollbackRead { epoch, start, rows };
             return self.scrollback_page(peer, id, channel, read);
         }
         if let Some(channel) = channel_of(&operation)
@@ -1566,21 +1556,20 @@ impl<H: HostCommands> Served<H> {
             Operation::DirectoryCreate(creation) => {
                 return self.read(peer, id, HostRead::Creation(creation));
             }
-            Operation::WorktreeRead(read) => {
-                return self.read(peer, id, HostRead::Worktree(read));
-            }
+            Operation::MachineFacts => Ok(ReplyBody::MachineFacts(
+                crate::machine_settings::machine_facts(),
+            )),
             Operation::PanePreviewWindows(targets) => {
                 return self.pane_previews(peer, id, targets);
             }
             Operation::Shutdown => body(self.command(peer, Request::Shutdown)),
             // Scrollback pages reply from the terminal worker. Direct-network administration never
             // reaches the service.
-            // The connection answers Transfers itself, on work 3.2 and later.
+            // The connection answers Transfers itself.
             Operation::ScrollbackPage { .. }
             | Operation::Direct(_)
             | Operation::Sessions { .. }
-            | Operation::Transfer(_)
-            | Operation::RetiredPanePreviews => Err(Refusal::Unsupported),
+            | Operation::Transfer(_) => Err(Refusal::Unsupported),
             Operation::Observe {
                 channel,
                 pane,
@@ -1671,13 +1660,12 @@ impl<H: HostCommands> Served<H> {
         peer: &Peer,
         id: RequestId,
         channel: Channel,
-        mut read: ScrollbackRead,
+        read: ScrollbackRead,
     ) -> Dispatch {
         let Some(connection) = self.connections.get(&peer.connection) else {
             return Dispatch::reply(Err(Refusal::Stale));
         };
         let outbox = connection.outbox.clone();
-        read.spacer_heads = spaceterm_core::protocol::version::spacer_heads(outbox.work());
         let watched = connection
             .observers
             .get(&channel)

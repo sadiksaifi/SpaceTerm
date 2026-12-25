@@ -198,7 +198,7 @@ fn an_input_serial_is_written_only_once_its_bytes_reach_the_session() {
     assert_eq!(sessions.lock().unwrap().written, [2, 4]);
 }
 
-/// A host's own wake, such as an edit waiting on a Worktree, runs its timed work at once, even
+/// A host's own wake runs its timed work at once, even
 /// before the deadline it reported. Only the session bell publishes.
 #[test]
 fn every_tick_runs_the_hosts_timed_work_and_only_the_bell_publishes() {

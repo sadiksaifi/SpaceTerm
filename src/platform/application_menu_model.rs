@@ -13,9 +13,9 @@ use crate::ui::{
     ChooseWorkspace, ClosePane, CloseTab, DecreaseTerminalFontSize, ExportTerminalDiagnostics,
     FindNext, FindPrevious, FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp,
     IncreaseTerminalFontSize, KillWorkspace, MoveTabLeft, MoveTabRight, NewScratchWorkspace,
-    NewTab, NextTab, NextWorkspaceInGroup, OpenTerminalFind, PreviousTab, PreviousWorkspaceInGroup,
-    ResetTerminalFontSize, ScrollPageDown, ScrollPageUp, ScrollToBottom, ScrollToTop, SplitDown,
-    SplitRight, TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
+    NewTab, NextTab, OpenTerminalFind, PreviousTab, ResetTerminalFontSize, ScrollPageDown,
+    ScrollPageUp, ScrollToBottom, ScrollToTop, SplitDown, SplitRight, TogglePaneZoom,
+    ToggleSidebar, ToggleSidebarFocus,
 };
 
 pub(crate) const TOGGLE_PANE_ZOOM_TITLE: &str = "Toggle Pane Zoom";
@@ -85,16 +85,10 @@ pub(crate) fn file_menu() -> Menu {
             MenuItem::action("New Scratch Workspace", NewScratchWorkspace),
             MenuItem::action("New Workspace…", crate::ui::NewWorkspace),
             MenuItem::action("New Remote Workspace…", crate::ui::NewRemoteWorkspace),
-            MenuItem::action("New Workspace in Group…", crate::ui::NewWorkspaceInGroup),
-            MenuItem::action(
-                "New Scratch Workspace in Group",
-                crate::ui::NewScratchWorkspaceInGroup,
-            ),
             MenuItem::action("Add Machine…", crate::ui::settings_window::AddMachine),
             MenuItem::action("Choose Workspace…", ChooseWorkspace),
             MenuItem::separator(),
             MenuItem::action("New Tab", NewTab),
-            MenuItem::action("New Worktree…", crate::ui::NewWorktree),
             MenuItem::separator(),
             MenuItem::action("Close Pane", ClosePane),
             MenuItem::action("Close Tab", CloseTab),
@@ -201,9 +195,6 @@ pub(crate) fn window_menu() -> Menu {
             MenuItem::action("Move Tab Left", MoveTabLeft),
             MenuItem::action("Move Tab Right", MoveTabRight),
             MenuItem::separator(),
-            MenuItem::action("Previous Workspace in Group", PreviousWorkspaceInGroup),
-            MenuItem::action("Next Workspace in Group", NextWorkspaceInGroup),
-            MenuItem::separator(),
             MenuItem::action("Bring All to Front", BringAllWindowsToFront),
         ],
     }
@@ -236,7 +227,7 @@ mod tests {
     use super::*;
     use crate::keybindings::{Command, KeybindingPreferences, Shortcut};
 
-    const MENU_COMMANDS: [(&str, &str, Command); 11] = [
+    const MENU_COMMANDS: [(&str, &str, Command); 9] = [
         (
             "SpaceTerm",
             "Keyboard Shortcuts…",
@@ -250,16 +241,6 @@ mod tests {
         ("Window", "Next Tab", Command::NextTab),
         ("Window", "Move Tab Left", Command::MoveTabLeft),
         ("Window", "Move Tab Right", Command::MoveTabRight),
-        (
-            "Window",
-            "Previous Workspace in Group",
-            Command::PreviousWorkspaceInGroup,
-        ),
-        (
-            "Window",
-            "Next Workspace in Group",
-            Command::NextWorkspaceInGroup,
-        ),
     ];
 
     fn menu_action<'a>(menus: &'a [Menu], menu: &str, title: &str) -> &'a dyn Action {
@@ -348,9 +329,6 @@ mod tests {
                 "Next Tab",
                 "Move Tab Left",
                 "Move Tab Right",
-                "|",
-                "Previous Workspace in Group",
-                "Next Workspace in Group",
                 "|",
                 "Bring All to Front"
             ]

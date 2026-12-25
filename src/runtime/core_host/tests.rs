@@ -191,7 +191,6 @@ pub(super) fn create_workspace(host: &mut WorkspaceHost, sequence: u64) -> [u8; 
             mutation: Mutation::CreateWorkspace {
                 name: "Build".into(),
                 directory: None,
-                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         },
@@ -526,7 +525,6 @@ fn membership_preserves_independent_pane_grants_and_lazy_startup() {
             mutation: Mutation::CreateWorkspace {
                 name: "Build".into(),
                 directory: None,
-                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         },
@@ -953,7 +951,6 @@ pub(super) fn history_text(
                 epoch: history.epoch,
                 start,
                 rows: spaceterm_core::protocol::limits::MAX_PAGE_ROWS,
-                spacer_heads: true,
             },
             Box::new(move |page| {
                 let _ = sent.send(page);
