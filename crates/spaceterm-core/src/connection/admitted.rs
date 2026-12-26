@@ -265,7 +265,7 @@ impl AdmittedConnection {
     }
 
     /// Calls the service while the caller holds its lock. A message received before a revocation
-    /// and dispatched after it is dropped: revocation queues the goodbye before it calls
+    /// and dispatched after it is dropped: revocation closes the outbox before it calls
     /// [`PaneService::revoked`], and this check runs under the same lock.
     pub fn dispatch(
         &mut self,

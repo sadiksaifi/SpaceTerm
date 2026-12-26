@@ -3920,11 +3920,12 @@ mod quic_connections {
     }
 
     /// A client that already holds another goodbye, which waits for the frames before it, still
-    /// reports a revocation it reads.
+    /// reports a revocation it reads. So does one that reads the goodbye, the end of those frames
+    /// and the revocation at once.
     #[test]
     fn a_revocation_wins_over_a_goodbye_the_client_still_holds() {
         use crate::connection::carrier::{Carrier, CarrierError, Priority};
-        for cut in [false, true] {
+        for (cut, at_once) in [(false, false), (true, false), (false, true), (true, true)] {
             let fixture = Fixture::new();
             let (_listener, mut carrier, mut client) = carriers(&fixture);
             let goodbye = crate::protocol::frame::encode_core(
@@ -3934,9 +3935,13 @@ mod quic_connections {
             .frames
             .remove(0);
             carrier.offer(&goodbye, Priority::L0).unwrap();
+            if at_once {
+                // The ordinary drain, which ends L1 and L2.
+                carrier.close();
+            }
             carrier.flush().unwrap();
             let settle = Instant::now() + Duration::from_millis(100);
-            while Instant::now() < settle {
+            while !at_once && Instant::now() < settle {
                 assert!(
                     matches!(client.receive(), Ok(None)),
                     "the goodbye waits for L1 and L2"
@@ -3948,6 +3953,10 @@ mod quic_connections {
                 carrier.sever().cut_off();
             }
             drop(carrier);
+            if at_once {
+                // All of it has arrived before the client reads.
+                std::thread::sleep(Duration::from_millis(50));
+            }
             let deadline = Instant::now() + Duration::from_secs(5);
             let end = loop {
                 match client.receive() {
@@ -3960,7 +3969,7 @@ mod quic_connections {
                 crate::connection::io::wait_fd(client.readiness().read, false, until);
             };
             if cut {
-                assert_eq!(end.err(), Some(CarrierError::Revoked));
+                assert_eq!(end.err(), Some(CarrierError::Revoked), "at once: {at_once}");
             } else {
                 let goodbye = end.unwrap().unwrap();
                 assert_eq!(goodbye.kind, crate::protocol::Kind::Goodbye as u8);

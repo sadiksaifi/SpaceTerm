@@ -649,6 +649,12 @@ impl Driver {
             self.connection.handle_timeout(now);
         }
         self.endpoint_events();
+        self.events();
+        self.transmit(now);
+    }
+
+    /// Records what the connection's events report, such as why it ended.
+    fn events(&mut self) {
         while let Some(event) = self.connection.poll() {
             match event {
                 Event::Connected => self.state.connected = true,
@@ -682,7 +688,6 @@ impl Driver {
                 _ => {}
             }
         }
-        self.transmit(now);
     }
 
     /// Takes arrived datagrams. Returns whether any arrived.
@@ -2034,6 +2039,8 @@ impl Carrier for QuicCarrier {
             // Datagrams only: acknowledgements, timers and flow-control updates wait for the
             // `flush` that follows every turn, so a frame reaches the caller before any send.
             let _ = self.driver.ingest(Instant::now());
+            // A close in the same batch as the last frames counts before a goodbye is released.
+            self.driver.events();
             if let Err(error) = self.read_streams() {
                 self.violation = Some(error);
             }
