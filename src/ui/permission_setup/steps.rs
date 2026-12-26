@@ -17,7 +17,10 @@ use crate::ui::chrome_icons::IconRole;
 use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
 
 /// The guide's height until it has measured its steps once.
-pub(super) const OPENING_HEIGHT: Pixels = px(400.0);
+pub(super) const OPENING_HEIGHT: Pixels = px(336.0);
+
+/// A small link's own inset, which the guide takes back so the link lines up with the steps.
+const LINK_INSET: f32 = 8.0;
 
 /// What the running guide leads the person to do.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -112,7 +115,7 @@ fn page<'a>(
                     ("+", true),
                     (", choose the app, then click ", false),
                     ("Add", true),
-                    (". \u{2318}-click selects several.", false),
+                    (". \u{2318}\u{2011}click selects several.", false),
                 ],
                 vec![("Click ", false), ("Done", true), (".", false)],
             ],
@@ -242,7 +245,7 @@ fn allow_page(access: AppAccess, holder: &str) -> Page<'_> {
                     ("+", true),
                     (", choose the apps your task uses, then click ", false),
                     ("Add", true),
-                    (". \u{2318}-click selects several.", false),
+                    (". \u{2318}\u{2011}click selects several.", false),
                 ],
                 vec![("Click ", false), ("Done", true), (".", false)],
             ],
@@ -450,7 +453,7 @@ impl SetupGuide {
     }
 
     /// The way out when System Settings does not offer the holder, and back to the steps.
-    fn render_links(&self, guide: &StepGuide, _: &ChromeAppearance) -> Option<AnyElement> {
+    fn render_links(&self, guide: &StepGuide, appearance: &ChromeAppearance) -> Option<AnyElement> {
         if self.presentation.granted || guide.task != SetupTask::Allow {
             return None;
         }
@@ -471,6 +474,7 @@ impl SetupGuide {
         Some(
             div()
                 .flex()
+                .ml(-appearance.spacing(LINK_INSET))
                 .child(
                     Button::new(selector, title)
                         .variant(ButtonVariant::Link)
