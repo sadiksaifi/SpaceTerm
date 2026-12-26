@@ -237,6 +237,7 @@ pub(crate) mod testing {
         pub(crate) scope: RefCell<Option<AccessibilityScope>>,
         /// How often the allowed applications were listed.
         pub(crate) app_reads: Cell<usize>,
+        pub(crate) app_read_fails: Cell<bool>,
         pub(crate) holder: RefCell<PermissionHolder>,
         pub(crate) accepts_added_path: Cell<bool>,
         pub(crate) reported: Cell<bool>,
@@ -279,6 +280,7 @@ pub(crate) mod testing {
                 naming: Cell::new(AccessibilityNaming::default()),
                 scope: RefCell::default(),
                 app_reads: Cell::new(0),
+                app_read_fails: Cell::new(false),
                 holder: RefCell::new(PermissionHolder::Core {
                     name: "SpaceTerm Development".into(),
                     bundle: Some(TEST_BUNDLE.into()),
@@ -428,7 +430,7 @@ pub(crate) mod testing {
         ) -> Result<(), PermissionAccessError> {
             self.app_reads.set(self.app_reads.get() + 1);
             completion(match &*self.scope.borrow() {
-                Some(AccessibilityScope::ChosenApps { always }) => {
+                Some(AccessibilityScope::ChosenApps { always }) if !self.app_read_fails.get() => {
                     Ok(always.clone().unwrap_or_default())
                 }
                 _ => Err(PermissionAccessError::PlatformUnavailable),

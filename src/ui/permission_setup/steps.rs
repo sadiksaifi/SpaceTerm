@@ -151,7 +151,11 @@ fn page<'a>(
                         (" to remove it.", false),
                     ],
                 },
-                vec![("Click ", false), ("Done", true), (".", false)],
+                vec![
+                    ("Enter your password or use Touch ID, then click ", false),
+                    ("Done", true),
+                    (".", false),
+                ],
             ],
             after: Some(
                 "Ask First asks you again each day a program uses the app. Always doesn\u{2019}t ask."

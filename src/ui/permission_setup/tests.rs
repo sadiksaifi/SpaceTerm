@@ -1113,6 +1113,17 @@ fn the_screen_recording_message_is_answered_before_system_settings_opens(cx: &mu
     );
     assert!(denied.access.opened.borrow().is_empty());
 
+    // System Settings can already show another list, so SpaceTerm opens the right one.
+    let elsewhere = install_stepped(cx);
+    shows_message(&elsewhere, true);
+    elsewhere.show_beside(cx);
+    elsewhere.start(&[ScreenRecording], cx);
+    wait(MESSAGE_TIMEOUT, cx);
+    assert!(elsewhere.access.opened.borrow().is_empty());
+    shows_message(&elsewhere, false);
+    wait(MESSAGE_INTERVAL, cx);
+    assert_eq!(*elsewhere.access.opened.borrow(), [ScreenRecording]);
+
     let silent = install_stepped(cx);
     silent.start(&[ScreenRecording], cx);
     assert!(silent.access.opened.borrow().is_empty());
@@ -1158,6 +1169,30 @@ fn a_switch_left_early_resumes_the_chosen_level(cx: &mut TestAppContext) {
         assert_eq!(level(cx), Some(AppAccess::All));
         fixture.setup.update(cx, |setup, cx| setup.cancel(cx));
     }
+}
+
+/// One of the two resets can fail after the other turned App control off.
+#[gpui::test]
+fn a_removal_that_failed_in_part_keeps_the_chosen_level(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.access.protect(Some(chosen()));
+    fixture.setup.update(cx, |setup, cx| {
+        setup.switch_access(AppAccess::All, None, cx);
+        setup.cancel(cx);
+    });
+    fixture.access.protect(None);
+    fixture.access.take_reset()(Err(PermissionAccessError::PlatformRejected));
+    cx.run_until_parked();
+
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Unfinished
+    );
+    fixture.start(&[Accessibility], cx);
+    let access = fixture
+        .setup
+        .read_with(cx, |setup, _| setup.run.as_ref().map(|run| run.app_access));
+    assert_eq!(access, Some(AppAccess::All));
 }
 
 /// The permission is granted already, so a change to its apps waits for no grant.

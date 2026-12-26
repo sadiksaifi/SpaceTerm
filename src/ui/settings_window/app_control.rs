@@ -33,6 +33,7 @@ use crate::ui::sidebar_window::form::action_button;
 pub(super) const ADD_SELECTOR: &str = "settings-app-control-add";
 pub(super) const VIEW_SELECTOR: &str = "settings-app-control-view";
 pub(super) const OPEN_SETTINGS_SELECTOR: &str = "settings-app-control-open-settings";
+pub(super) const TRY_AGAIN_SELECTOR: &str = "settings-app-control-try-again";
 pub(super) const CHOOSE_SELECTOR: &str = "settings-app-control-choose-apps";
 pub(super) const DONE_SELECTOR: &str = "settings-app-control-done";
 pub(super) const REMOVE_SELECTOR: &str = "settings-app-control-remove";
@@ -67,8 +68,10 @@ pub(super) struct AppControl {
     owner: WeakEntity<SettingsWindow>,
     /// The scope the list shows. `None` while the permission is off or its scope is unknown.
     scope: Option<AccessibilityScope>,
-    /// The apps macOS reports as usable at any time.
+    /// The apps macOS reported as usable at any time when they were last read.
     always: Vec<AllowedApp>,
+    /// Whether the last read failed.
+    unread: bool,
     /// The running read of those apps, which only this dialog needs.
     listing: Option<Task<()>>,
     icons: BTreeMap<PathBuf, Option<Arc<gpui::Image>>>,
@@ -110,6 +113,7 @@ impl AppControl {
             owner,
             scope: None,
             always: Vec::new(),
+            unread: false,
             listing: None,
             icons: BTreeMap::new(),
             search,
@@ -406,6 +410,22 @@ impl Render for AppControl {
                 vec![change.into_any_element()],
                 &appearance,
             )
+        } else if self.always.is_empty() && self.unread {
+            let try_again = action_button(
+                TRY_AGAIN_SELECTOR,
+                "Try Again",
+                true,
+                self.on_owner(|settings, _, cx| settings.list_apps(false, cx)),
+            );
+            Self::render_statement(
+                "Couldn\u{2019}t read your allowed apps",
+                "System Settings lists them too.",
+                vec![
+                    self.view_button().into_any_element(),
+                    try_again.into_any_element(),
+                ],
+                &appearance,
+            )
         } else if self.always.is_empty() {
             Self::render_statement(
                 "Your apps are listed in System Settings",
@@ -433,7 +453,9 @@ impl SettingsWindow {
     pub(super) fn open_app_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match self.permission_access.accessibility_scope(cx) {
             Some(AccessibilityScope::ChosenApps { .. }) => self.list_apps(true, cx),
-            Some(AccessibilityScope::AllApps) => self.present_app_control(Vec::new(), window, cx),
+            Some(AccessibilityScope::AllApps) => {
+                self.present_app_control(Some(Vec::new()), window, cx)
+            }
             None => {}
         }
     }
@@ -467,7 +489,7 @@ impl SettingsWindow {
 
     fn present_app_control(
         &mut self,
-        always: Vec<AllowedApp>,
+        always: Option<Vec<AllowedApp>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -566,6 +588,10 @@ impl SettingsWindow {
     /// Follows a change macOS reports while the dialog shows. The dialog closes when the level it
     /// was opened for changed, and the row then says what is true.
     pub(super) fn follow_app_control(&mut self, cx: &mut Context<Self>) {
+        // Apps from access that ended say nothing about a later grant.
+        if self.permission_access.setup().read(cx).app_control_is_off() {
+            self.app_control.update(cx, |body, _| body.always.clear());
+        }
         let Some(presented) = self.app_control.read(cx).presented.clone() else {
             return;
         };
@@ -659,16 +685,20 @@ impl SettingsWindow {
 }
 
 impl AppControl {
-    /// Shows `scope` and the apps in `always`, reading the icons it newly needs.
+    /// Shows `scope` and the apps in `always`, reading the icons it newly needs. Apps that couldn't
+    /// be read keep the last ones shown.
     fn show(
         &mut self,
         scope: AccessibilityScope,
-        always: Vec<AllowedApp>,
+        always: Option<Vec<AllowedApp>>,
         access: &super::permission_access::PermissionAccessRows,
         cx: &mut Context<Self>,
     ) {
         self.scope = Some(scope);
-        self.always = always;
+        self.unread = always.is_none();
+        if let Some(always) = always {
+            self.always = always;
+        }
         let paths = self
             .always
             .iter()

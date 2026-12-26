@@ -351,22 +351,15 @@ impl PermissionSetup {
         self.access.accessibility_scope()
     }
 
-    /// Lists the chosen apps macOS allows at any time, or none when they can't be read.
-    pub(crate) fn allowed_apps(&self, cx: &App) -> Task<Vec<AllowedApp>> {
+    /// Lists the chosen apps macOS allows at any time. `None` when they can't be read.
+    pub(crate) fn allowed_apps(&self, cx: &App) -> Task<Option<Vec<AllowedApp>>> {
         let (sender, receiver) = async_channel::bounded(1);
         let started = self.access.allowed_apps(Box::new(move |apps| {
             let _ = sender.try_send(apps);
         }));
         cx.background_spawn(async move {
-            if started.is_err() {
-                return Vec::new();
-            }
-            receiver
-                .recv()
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .unwrap_or_default()
+            started.ok()?;
+            receiver.recv().await.ok()?.ok()
         })
     }
 
@@ -558,6 +551,8 @@ impl PermissionSetup {
             let removed =
                 started.is_ok() && receiver.recv().await.is_ok_and(|removed| removed.is_ok());
             let _ = setup.update(cx, |setup, cx| {
+                // A removal that failed in part can still have turned App control off.
+                let removed = removed || setup.app_control_is_off();
                 setup.removal = None;
                 let waits = setup.current() == Some((PERMISSION, SetupStep::Preparing));
                 match (removed, replacement) {
@@ -914,6 +909,13 @@ impl PermissionSetup {
                 let host = Arc::clone(&host);
                 executor.spawn(async move { host.shows_permission_message() })
             };
+            let locating = Arc::clone(&host);
+            let settings_open =
+                executor
+                    .spawn(async move {
+                        locating.locate_system_settings() != SystemSettingsWindow::Closed
+                    })
+                    .await;
             let asked = executor.now();
             while !shows().await {
                 if executor.now().saturating_duration_since(asked) >= MESSAGE_TIMEOUT {
@@ -924,6 +926,11 @@ impl PermissionSetup {
             }
             while shows().await {
                 executor.timer(MESSAGE_INTERVAL).await;
+            }
+            // Its window can come forward again on another list, whatever the person answered.
+            if settings_open {
+                let _ = setup.update(cx, |setup, cx| setup.open(cx));
+                return;
             }
             let answered = setup.update(cx, |setup, cx| {
                 if let Some(run) = &mut setup.run {
