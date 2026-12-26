@@ -119,7 +119,11 @@ fn page<'a>(
                     ("Add", true),
                     (". \u{2318}\u{2011}click selects several.", false),
                 ],
-                vec![("Click ", false), ("Done", true), (".", false)],
+                vec![
+                    ("Enter your password or use Touch ID, then click ", false),
+                    ("Done", true),
+                    (".", false),
+                ],
             ],
             after: Some(
                 "A new app starts as Ask First, so macOS asks before a program uses it. Always doesn\u{2019}t ask."
@@ -256,9 +260,9 @@ fn allow_page(access: AppAccess, holder: &str) -> Page<'_> {
                     (". \u{2318}\u{2011}click selects several.", false),
                 ],
                 vec![
-                    ("Click ", false),
+                    ("Enter your password or use Touch ID, then click ", false),
                     ("Done", true),
-                    (". macOS asks for your password or Touch ID.", false),
+                    (".", false),
                 ],
             ],
             after: Some(

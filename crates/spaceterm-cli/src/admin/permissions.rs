@@ -383,7 +383,7 @@ fn steps(permission: SystemPermission, naming: AccessibilityNaming, holder: &str
         (AccessibilityNaming::ProtectionOverride, SystemPermission::Accessibility) => vec![
             format!("Click + under the list and choose {holder}."),
             "Click Choose Apps to allow only some apps, or Override System Protections to allow every app.".to_owned(),
-            "For Choose Apps, click +, select the apps your task uses, click Add, then click Done. macOS asks for your password or Touch ID. Programs can read these apps and press their buttons, but typing and pointer clicks may not get through.".to_owned(),
+            "For Choose Apps, click +, select the apps your task uses, click Add, enter your password or use Touch ID, then click Done. Programs can read these apps and press their buttons, but typing and pointer clicks may not get through.".to_owned(),
             "For Override System Protections, scroll to read each warning and click OK, then click Allow System & App Protection Override and enter your password.".to_owned(),
         ],
         (AccessibilityNaming::ProtectionOverride, SystemPermission::ScreenRecording) => vec![
