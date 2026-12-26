@@ -2,19 +2,21 @@
 //!
 //! The host's direct-network state owns one registry and changes it under its own lock. Every
 //! paired connection registers after admission and unregisters when it ends. Revoking a pairing,
-//! disabling direct access and an uncertain commit each end the affected connections: the registry
-//! queues `Goodbye(Revoked)`, which also makes the connection stop dispatching, and severs its
-//! receiving, so no further request arrives. The I/O thread then writes the goodbye and
-//! closes the carrier. A service-lane connection has no outbox: severing alone ends it.
+//! disabling direct access and an uncertain commit each cut the affected connections off, as
+//! ADR 0038 requires: the registry stops the transport, then empties the outbox, which also makes
+//! the connection stop dispatching. The I/O thread then closes the carrier with the reason. A
+//! service-lane connection has no outbox: stopping its transport alone ends it.
 use super::outbox::Outbox;
 use super::service::Pairing;
 use crate::direct::PairingId;
-use crate::protocol::Fatal;
 
-/// Stops a connection from receiving and wakes its I/O thread. A QUIC carrier marks itself
-/// severed and rings its bell; writing continues, so a queued goodbye still leaves.
+/// Ends a connection from another thread and wakes its I/O thread.
 pub trait Sever: Send + Sync {
+    /// Stops the connection from receiving. What it already holds still leaves.
     fn sever(&self);
+    /// Stops the connection from receiving and sending. Nothing it holds leaves any more but its
+    /// close.
+    fn cut_off(&self);
 }
 
 struct Entry {
@@ -113,10 +115,10 @@ impl PairedConnections {
             if !matches(entry) {
                 return true;
             }
+            entry.sever.cut_off();
             if let Some(outbox) = &entry.outbox {
-                let _ = outbox.goodbye(Fatal::Revoked);
+                outbox.revoke();
             }
-            entry.sever.sever();
             false
         });
     }
@@ -125,6 +127,9 @@ impl PairedConnections {
 impl Sever for spaceterm_client::connection::quic::QuicSever {
     fn sever(&self) {
         self.sever();
+    }
+    fn cut_off(&self) {
+        self.cut_off();
     }
 }
 
@@ -137,6 +142,9 @@ mod tests {
     struct Count(Arc<AtomicUsize>);
     impl Sever for Count {
         fn sever(&self) {
+            panic!("what the connection still holds would leave");
+        }
+        fn cut_off(&self) {
             self.0.fetch_add(1, Ordering::Relaxed);
         }
     }

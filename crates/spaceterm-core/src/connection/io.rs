@@ -40,6 +40,9 @@ pub(crate) fn discard_unread(fd: RawFd) {
 ///
 /// When `stopping` is set and the thread woken, the connection stops reading, writes everything
 /// already queued, including pending replies, and ends with `Goodbye(Stopping)`.
+///
+/// When the peer's access is revoked, the connection ends at once, whatever else was ending it. It
+/// writes nothing more, and its transfers end without waiting for the carrier.
 pub fn serve(
     mut carrier: Box<dyn Carrier>,
     mut connection: AdmittedConnection,
@@ -55,7 +58,7 @@ pub fn serve(
     let mut held = Vec::new();
     let mut receiving = true;
     let mut stopped: Option<Instant> = None;
-    loop {
+    while !ended.outbox.revoked() {
         let now = Instant::now();
         let outbox = connection.outbox().clone();
         if stopping.load(Ordering::Acquire) {
@@ -82,9 +85,7 @@ pub fn serve(
         }
         // File bytes move after the frames, so a request never waits behind them on this
         // thread. A stream that stopped at its bound for one turn continues without waiting.
-        // A revoked peer gets no more file bytes either.
-        if !outbox.revoked()
-            && let Some(transfers) = connection.transfers()
+        if let Some(transfers) = connection.transfers()
             && let Some(table) = transfers.table()
             && let Some(streams) = carrier.data_streams()
         {
@@ -164,6 +165,12 @@ pub fn serve(
             },
             waker,
         );
+    }
+    if ended.outbox.revoked() {
+        // The close leaves and the transfer workers let go now, before `ended` waits for the
+        // service.
+        drop(carrier);
+        drop(connection);
     }
 }
 
@@ -254,7 +261,7 @@ fn receive(
                 result = Err(Some(Fatal::ProtocolViolation));
                 break;
             }
-            Err(CarrierError::Closed | CarrierError::Failed) => {
+            Err(CarrierError::Closed | CarrierError::Failed | CarrierError::Revoked) => {
                 result = Err(None);
                 break;
             }
@@ -695,14 +702,10 @@ mod tests {
         assert!(!outbox.owes_replies());
     }
 
-    /// A pairing revoked while the first offer checks a preview gets its goodbye and never the
-    /// preview.
+    /// A pairing revoked while the first offer checks a preview never gets the preview.
     #[test]
     fn a_connection_revoked_while_a_preview_is_checked_never_sends_it() {
-        use crate::protocol::{CoreMessage, frame::Assembler};
-        let outbox = preview_checked_with(|outbox| {
-            outbox.goodbye(Fatal::Revoked).unwrap();
-        });
+        let outbox = preview_checked_with(Outbox::revoke);
         let (bell, _peer) = UnixStream::pair().unwrap();
         let mut carrier = BulkGate {
             open: true,
@@ -714,26 +717,17 @@ mod tests {
             carrier: &mut carrier,
             outbox: &outbox,
         };
-        write(&mut writer, &mut held, |lowest| {
+        let written = write(&mut writer, &mut held, |lowest| {
             outbox.next_carrier_frame(lowest)
-        })
-        .unwrap();
+        });
 
-        let mut assembler = Assembler::default();
-        let messages: Vec<_> = carrier
-            .accepted
-            .iter()
-            .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
-            .collect();
-        assert!(
-            matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
-            "{messages:?}"
-        );
+        assert!(matches!(written, Err(CarrierError::Closed)));
+        assert!(carrier.accepted.is_empty());
     }
 
     /// A revocation or End All Sessions while the first offer encodes a preview's replacement
-    /// never waits for it, and wins: the revoked connection gets only its goodbye, and a clear
-    /// answers the read `Stale` and leaves the connection open.
+    /// never waits for it, and wins: the revoked connection gets nothing, and a clear answers the
+    /// read `Stale` and leaves the connection open.
     #[test]
     fn a_revocation_or_clear_while_a_replacement_encodes_wins_over_it() {
         use crate::connection::outbox::WHILE_ENCODING;
@@ -741,7 +735,7 @@ mod tests {
         use crate::protocol::preview::{PaneWindow, WindowState};
         use crate::protocol::{CoreMessage, ReplyBody, RequestId, frame::Assembler};
         type Act = fn(&Outbox);
-        let revoke: Act = |outbox| outbox.goodbye(Fatal::Revoked).unwrap();
+        let revoke: Act = Outbox::revoke;
         let clear: Act = Outbox::discard_previews;
         for (revoking, act) in [(true, revoke), (false, clear)] {
             let outbox = Outbox::new(Arc::new(|| {}));
@@ -792,7 +786,7 @@ mod tests {
                 outbox.next_carrier_frame(lowest)
             });
             WHILE_ENCODING.set(None);
-            assert!(written.is_ok());
+            assert_eq!(written.is_err(), revoking);
             assert!(
                 !waited.load(Ordering::SeqCst),
                 "the act waited for the encoding"
@@ -805,10 +799,7 @@ mod tests {
                 .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
                 .collect();
             if revoking {
-                assert!(
-                    matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
-                    "{messages:?}"
-                );
+                assert!(carrier.accepted.is_empty(), "{messages:?}");
             } else {
                 assert!(
                     matches!(&messages[..], [CoreMessage::Reply(reply)]
@@ -821,12 +812,12 @@ mod tests {
     }
 
     /// A revocation between taking and offering the last frame of a bulk reply, a preview being
-    /// written or any other, drops that frame: the revoked peer gets the goodbye and never the
-    /// whole reply. Without the revocation, the same reply arrives whole.
+    /// written or any other, drops that frame, so the revoked peer never gets the whole reply.
+    /// Without the revocation, the same reply arrives whole.
     #[test]
     fn a_revocation_before_the_last_frame_of_a_bulk_reply_drops_it() {
         use crate::connection::outbox::tests::{preview_body, scrollback_page};
-        use crate::protocol::{CoreMessage, ReplyBody, RequestId, frame::Assembler};
+        use crate::protocol::{ReplyBody, RequestId, frame::Assembler};
         let body = |preview| match preview {
             true => preview_body(4),
             false => scrollback_page(4),
@@ -854,14 +845,17 @@ mod tests {
                 };
                 let mut taken = 0;
                 while let Some((frame, level)) = outbox.next_carrier_frame(Priority::L2) {
-                    if revoke_before == Some(taken) {
-                        outbox.goodbye(Fatal::Revoked).unwrap();
+                    let revoked = revoke_before == Some(taken);
+                    if revoked {
+                        outbox.revoke();
                     }
                     taken += 1;
-                    assert_eq!(
-                        outbox.offer(&mut carrier, &frame, level).unwrap(),
-                        Offer::Accepted
-                    );
+                    let offered = outbox.offer(&mut carrier, &frame, level);
+                    if revoked {
+                        assert!(matches!(offered, Err(CarrierError::Closed)));
+                    } else {
+                        assert_eq!(offered.unwrap(), Offer::Accepted);
+                    }
                 }
                 (taken, carrier.accepted)
             };
@@ -880,17 +874,14 @@ mod tests {
             );
 
             let (taken, accepted) = run(Some(frames - 1));
-            assert_eq!(taken, frames + 1, "the goodbye follows the reply's frames");
-            assert_eq!(accepted.len(), frames, "preview: {preview}");
+            assert_eq!(taken, frames, "no frame follows the reply's");
+            assert_eq!(accepted.len(), frames - 1, "preview: {preview}");
             let mut assembler = Assembler::default();
             let messages: Vec<_> = accepted
                 .iter()
                 .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
                 .collect();
-            assert!(
-                matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
-                "preview: {preview}: {messages:?}"
-            );
+            assert!(messages.is_empty(), "preview: {preview}: {messages:?}");
         }
     }
 
@@ -967,9 +958,22 @@ mod tests {
         .unwrap();
     }
 
+    /// As [`write_all`], after a revocation. Returns whether the I/O thread would carry on.
+    fn write_revoked(
+        carrier: &mut LockProbe,
+        outbox: &Outbox,
+        held: &mut Vec<(Vec<u8>, Priority)>,
+    ) -> bool {
+        let mut writer = PreviewWriter { carrier, outbox };
+        write(&mut writer, held, |lowest| {
+            outbox.next_carrier_frame(lowest)
+        })
+        .is_ok()
+    }
+
     /// The carrier takes every frame, of every level, under the outbox lock, so a revocation
-    /// comes either before an offer, which then drops the frame, or after the carrier took it.
-    /// A frame taken before the revocation goes out before the goodbye, and nothing else after.
+    /// comes either before an offer, which then fails, or after the carrier took it. The carrier
+    /// takes nothing after the revocation, not even a goodbye.
     #[test]
     fn the_carrier_takes_every_frame_under_the_outbox_lock() {
         use crate::connection::outbox::tests::{preview_body, scrollback_page};
@@ -997,36 +1001,29 @@ mod tests {
                 outbox.offer(&mut carrier, &frame, level).unwrap(),
                 Offer::Accepted
             );
-            outbox.goodbye(Fatal::Revoked).unwrap();
-            write_all(&mut carrier, &outbox, &mut Vec::new());
+            outbox.revoke();
+            assert!(!write_revoked(&mut carrier, &outbox, &mut Vec::new()));
 
             assert_eq!(
                 carrier.unlocked, 0,
                 "{kind:?}: a frame taken without the lock"
             );
-            assert_eq!(
-                carrier.accepted.len(),
-                2,
-                "{kind:?}: the first frame and the goodbye"
-            );
+            assert_eq!(carrier.accepted.len(), 1, "{kind:?}: the first frame");
             let messages = carrier.messages();
             match kind {
                 Kind::Normal => assert!(
-                    matches!(&messages[..], [CoreMessage::Reply(reply), CoreMessage::Goodbye(Fatal::Revoked)]
+                    matches!(&messages[..], [CoreMessage::Reply(reply)]
                         if reply.id == id && matches!(reply.result, Err(Refusal::Stale))),
                     "{messages:?}"
                 ),
-                _ => assert!(
-                    matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Revoked)]),
-                    "{kind:?}: {messages:?}"
-                ),
+                _ => assert!(messages.is_empty(), "{kind:?}: {messages:?}"),
             }
         }
     }
 
     /// A revocation after another goodbye, such as `Stalled` while the writer holds the last
-    /// frame of a reply the carrier refused, still drops that frame. The connection gets one
-    /// goodbye: `Revoked` replaces the other while it waits, and otherwise the other stays.
+    /// frame of a reply the carrier refused, still drops that frame, and the other goodbye too
+    /// while it waits.
     #[test]
     fn a_revocation_after_another_goodbye_still_drops_a_held_frame() {
         use crate::connection::outbox::tests::scrollback_page;
@@ -1061,44 +1058,39 @@ mod tests {
                 // The writer takes the goodbye, which leaves before the held frame.
                 write_all(&mut carrier, &outbox, &mut held);
             }
-            let revoked = outbox.goodbye(Fatal::Revoked);
+            let left = carrier.accepted.len();
+            outbox.revoke();
             carrier.open = true;
-            write_all(&mut carrier, &outbox, &mut held);
+            assert!(!write_revoked(&mut carrier, &outbox, &mut held));
 
-            assert!(held.is_empty());
+            assert_eq!(carrier.accepted.len(), left, "taken: {taken}");
             let messages = carrier.messages();
-            let goodbye = if taken {
-                Fatal::Stalled
-            } else {
-                Fatal::Revoked
-            };
             assert!(
-                matches!(&messages[..], [CoreMessage::Goodbye(fatal)] if *fatal == goodbye),
+                match taken {
+                    true => matches!(&messages[..], [CoreMessage::Goodbye(Fatal::Stalled)]),
+                    false => messages.is_empty(),
+                },
                 "taken: {taken}: {messages:?}"
             );
-            assert_eq!(revoked.is_ok(), !taken);
         }
     }
 
-    /// End All Sessions after a revocation, while the carrier may still hold bytes of a preview,
-    /// leaves the revocation's close as it is: the goodbye still leaves, and no other frame.
+    /// End All Sessions before or after a revocation, while the carrier may still hold bytes of a
+    /// preview, lets nothing more leave either.
     #[test]
-    fn an_end_all_clear_after_a_revocation_keeps_its_goodbye() {
+    fn an_end_all_clear_with_a_revocation_sends_nothing_more() {
         use crate::connection::outbox::tests::{preview_body, scrollback_page};
-        use crate::protocol::{CoreMessage, RequestId};
-        for whole in [true, false] {
+        use crate::protocol::RequestId;
+        for (whole, clear_first) in [(true, true), (true, false), (false, true), (false, false)] {
             let outbox = Outbox::new(Arc::new(|| {}));
             let id = RequestId(1);
             outbox.begin(id).unwrap();
             // A preview the carrier took whole, or only the first frame of.
-            outbox.preview_reply(id).unwrap().send_rechecked(
-                if whole {
-                    preview_body(1)
-                } else {
-                    preview_body(4)
-                },
-                || None,
-            );
+            let body = preview_body(if whole { 1 } else { 4 });
+            outbox
+                .preview_reply(id)
+                .unwrap()
+                .send_rechecked(body, || None);
             let (mut carrier, _peer) = LockProbe::new(&outbox);
             let (frame, level) = outbox.next_carrier_frame(Priority::L2).unwrap();
             assert_eq!(
@@ -1109,21 +1101,20 @@ mod tests {
             outbox.begin(other).unwrap();
             outbox.reply(other, scrollback_page(1)).unwrap();
 
-            outbox.goodbye(Fatal::Revoked).unwrap();
-            outbox.discard_previews();
+            if clear_first {
+                outbox.discard_previews();
+                outbox.revoke();
+            } else {
+                outbox.revoke();
+                outbox.discard_previews();
+            }
 
-            assert!(!outbox.aborted(), "whole: {whole}");
-            write_all(&mut carrier, &outbox, &mut Vec::new());
-            let messages = carrier.messages();
-            let goodbye = messages.last();
-            assert!(
-                matches!(goodbye, Some(CoreMessage::Goodbye(Fatal::Revoked))),
-                "whole: {whole}: {messages:?}"
-            );
+            assert!(outbox.revoked(), "whole: {whole}, clear: {clear_first}");
+            assert!(!write_revoked(&mut carrier, &outbox, &mut Vec::new()));
             assert_eq!(
                 carrier.accepted.len(),
-                2,
-                "the preview's first frame and the goodbye"
+                1,
+                "whole: {whole}, clear: {clear_first}: only the preview's first frame"
             );
         }
     }
@@ -1481,8 +1472,7 @@ mod tests {
         }
     }
 
-    /// A revoked connection moves no more bytes of a download, which the peer could still read
-    /// before the goodbye. Every other close moves them as before: `Stalled`, `Stopping`, and a
+    /// A revoked connection moves no more bytes of a download and says no goodbye. Every other close moves them as before: `Stalled`, `Stopping`, and a
     /// peer that closed, which ends the connection before any bytes move.
     #[test]
     fn a_revoked_connection_moves_no_more_file_bytes() {
@@ -1530,7 +1520,7 @@ mod tests {
                         Some(table),
                     ));
             match close {
-                Close::Revoked => outbox.goodbye(Fatal::Revoked).unwrap(),
+                Close::Revoked => outbox.revoke(),
                 Close::Stalled => outbox.goodbye(Fatal::Stalled).unwrap(),
                 Close::Stopping | Close::PeerClosed => {}
             }
@@ -1569,10 +1559,9 @@ mod tests {
                 .filter_map(|frame| assembler.core(RawFrame::parse(frame).unwrap()).unwrap())
                 .collect();
             let goodbye = match close {
-                Close::Revoked => Some(Fatal::Revoked),
                 Close::Stalled => Some(Fatal::Stalled),
                 Close::Stopping => Some(Fatal::Stopping),
-                Close::PeerClosed => None,
+                Close::Revoked | Close::PeerClosed => None,
             };
             let goodbyes: Vec<_> = messages
                 .iter()
@@ -1587,6 +1576,199 @@ mod tests {
                 "{close:?}"
             );
             drop(download);
+        }
+        host.stop();
+        let _ = std::fs::remove_dir_all(&uploads);
+    }
+
+    /// A carrier whose peer acknowledges nothing: it takes frames, but a flush always leaves some
+    /// waiting, and its data streams take no bytes. `closed` is set when it is dropped.
+    struct Jammed {
+        peer_closed: bool,
+        data: JammedData,
+        closed: Arc<AtomicBool>,
+        bell: UnixStream,
+        _peer: UnixStream,
+    }
+
+    #[derive(Default)]
+    struct JammedData(u64);
+
+    impl spaceterm_client::connection::data::DataStreams for JammedData {
+        fn enable(&mut self, _: usize) {}
+        fn accept(&mut self) -> Option<spaceterm_client::connection::data::DataStream> {
+            None
+        }
+        fn read(
+            &mut self,
+            _: spaceterm_client::connection::data::DataStream,
+            _: &mut Vec<u8>,
+            _: usize,
+        ) -> spaceterm_client::connection::data::DataRead {
+            spaceterm_client::connection::data::DataRead::Blocked
+        }
+        fn open(&mut self) -> Option<spaceterm_client::connection::data::DataStream> {
+            self.0 += 1;
+            Some(spaceterm_client::connection::data::DataStream(self.0))
+        }
+        fn write(
+            &mut self,
+            _: spaceterm_client::connection::data::DataStream,
+            _: &[u8],
+        ) -> spaceterm_client::connection::data::DataWrite {
+            spaceterm_client::connection::data::DataWrite::Blocked
+        }
+        fn finish(&mut self, _: spaceterm_client::connection::data::DataStream) {}
+        fn abandon(&mut self, _: spaceterm_client::connection::data::DataStream) {}
+    }
+
+    impl Carrier for Jammed {
+        fn offer(&mut self, _: &[u8], _: Priority) -> Result<Offer, CarrierError> {
+            Ok(Offer::Accepted)
+        }
+        fn flush(&mut self) -> Result<Flush, CarrierError> {
+            Ok(Flush {
+                progressed: false,
+                pending: true,
+            })
+        }
+        fn receive(&mut self) -> Result<Option<RawFrame>, CarrierError> {
+            match self.peer_closed {
+                true => Err(CarrierError::Closed),
+                false => Ok(None),
+            }
+        }
+        fn readiness(&self) -> Readiness {
+            Readiness {
+                read: self.bell.as_raw_fd(),
+                write: None,
+                progress: None,
+                deadline: None,
+                signal: None,
+            }
+        }
+        fn close(&mut self) {}
+        fn data_streams(
+            &mut self,
+        ) -> Option<&mut dyn spaceterm_client::connection::data::DataStreams> {
+            Some(&mut self.data)
+        }
+    }
+
+    impl Drop for Jammed {
+        fn drop(&mut self) {
+            self.closed.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Whatever else is ending a connection whose peer acknowledges nothing, a revocation closes
+    /// it at once and lets go of its transfer workers, one with a full pipe and one waiting for
+    /// its last bytes to leave. None of it waits for the carrier or for a busy service.
+    #[test]
+    fn a_revocation_ends_a_jammed_connection_and_its_transfer_workers_at_once() {
+        use std::io::Write;
+        #[derive(Debug, Clone, Copy, PartialEq)]
+        enum Before {
+            Live,
+            Stalled,
+            Stopping,
+            Expired,
+            PeerClosed,
+        }
+        let uploads = crate::migration::fixtures::scratch("revoked-workers");
+        let host = crate::transfer::TransferHost::open(
+            &uploads,
+            Arc::new(crate::transfer::SystemClock),
+            Arc::new(crate::transfer::SystemSpace),
+            crate::transfer::Limits::default(),
+        )
+        .unwrap();
+        for before in [
+            Before::Live,
+            Before::Stalled,
+            Before::Stopping,
+            Before::Expired,
+            Before::PeerClosed,
+        ] {
+            let (waker, wake) = Waker::new().unwrap();
+            let (sync, _) = super::super::sync::SyncWorker::spawn().unwrap();
+            let outbox = Outbox::new(wake);
+            let peer = super::super::service::Peer {
+                client: [1; 32],
+                connection: [2; 32],
+                pairing: None,
+            };
+            let table = spaceterm_client::connection::data::DataTable::new(outbox.waker());
+            let (released, releases) = mpsc::channel();
+            for finishing in [false, true] {
+                let mut download = table.open().unwrap();
+                let released = released.clone();
+                std::thread::spawn(move || {
+                    let ended = if finishing {
+                        download.write_all(b"file bytes").unwrap();
+                        download.finish()
+                    } else {
+                        let block = [7; 64 * 1024];
+                        std::iter::repeat_with(|| download.write_all(&block))
+                            .find(Result::is_err)
+                            .unwrap()
+                    };
+                    let _ = released.send(ended.is_err());
+                });
+            }
+            // Long enough ago that the peer already missed its liveness deadline.
+            let heard = match before {
+                Before::Expired => Instant::now() - Duration::from_secs(3600),
+                _ => Instant::now(),
+            };
+            let connection = AdmittedConnection::new(peer, outbox.clone(), sync, None, heard)
+                .with_transfers(crate::transfer::ConnectionTransfers::new(
+                    Arc::clone(&host),
+                    &peer,
+                    &outbox,
+                    Some(table),
+                ));
+            if before == Before::Stalled {
+                outbox.goodbye(Fatal::Stalled).unwrap();
+            }
+            let (bell, _peer) = UnixStream::pair().unwrap();
+            let closed = Arc::new(AtomicBool::new(false));
+            let carrier = Jammed {
+                peer_closed: before == Before::PeerClosed,
+                data: JammedData::default(),
+                closed: Arc::clone(&closed),
+                bell,
+                _peer,
+            };
+            let service: SharedPaneService =
+                Arc::new(std::sync::Mutex::new(Box::new(Counting(Arc::default()))));
+            let busy = Arc::clone(&service);
+            let serving = std::thread::spawn(move || {
+                serve(
+                    Box::new(carrier),
+                    connection,
+                    &waker,
+                    &service,
+                    &AtomicBool::new(before == Before::Stopping),
+                );
+            });
+            assert!(
+                releases.recv_timeout(Duration::from_millis(100)).is_err(),
+                "{before:?}: the workers wait for the carrier"
+            );
+            // Another connection's request keeps the service busy.
+            let busy = busy.lock().unwrap();
+            outbox.revoke();
+            for _ in 0..2 {
+                assert_eq!(
+                    releases.recv_timeout(limits::STALL_AFTER / 2),
+                    Ok(true),
+                    "{before:?}: a worker is still held"
+                );
+            }
+            assert!(closed.load(Ordering::SeqCst), "{before:?}");
+            drop(busy);
+            serving.join().unwrap();
         }
         host.stop();
         let _ = std::fs::remove_dir_all(&uploads);

@@ -498,6 +498,11 @@ enum Side {
     },
 }
 
+/// The QUIC application close code of a connection that SpaceTerm Core cut off because it revoked
+/// the client's access. Every other close carries 0. A client that knows no codes reads this one
+/// as any other close, reconnects, and is refused as revoked.
+const REVOKED: u32 = 1;
+
 /// What the connection's events reported.
 struct DriverState {
     connected: bool,
@@ -539,9 +544,17 @@ struct Driver {
     peer: Option<SocketAddr>,
     side: Side,
     state: DriverState,
+    /// Set from another thread by [`QuicSever::cut_off`]. No datagram leaves from then on but the
+    /// close, whatever QUIC still holds.
+    cut: Arc<AtomicBool>,
 }
 
 impl Driver {
+    /// Whether the connection was cut off and has not closed yet, so nothing may leave.
+    fn silenced(&self) -> bool {
+        self.cut.load(Ordering::Acquire) && !self.connection.is_closed()
+    }
+
     /// The descriptor that becomes readable when datagrams arrive for this connection.
     fn descriptor(&self) -> RawFd {
         match &self.side {
@@ -626,6 +639,11 @@ impl Driver {
                     };
                     self.state.alert = self.state.alert.or(closed);
                     self.state.lost.get_or_insert(match reason {
+                        ConnectionError::ApplicationClosed(close)
+                            if close.error_code == VarInt::from_u32(REVOKED) =>
+                        {
+                            CarrierError::Revoked
+                        }
                         ConnectionError::ApplicationClosed(_)
                         | ConnectionError::ConnectionClosed(_)
                         | ConnectionError::LocallyClosed => CarrierError::Closed,
@@ -739,8 +757,16 @@ impl Driver {
         }
     }
 
-    /// Sends datagrams until QUIC has none or the socket would block.
+    /// Sends datagrams until QUIC has none or the socket would block. A connection that was cut
+    /// off sends nothing until it closes, and then only its close.
     fn transmit(&mut self, now: Instant) {
+        if self.cut.load(Ordering::Acquire) {
+            // A datagram built before the cut-off can hold stream data.
+            self.state.stashed = None;
+        }
+        if self.silenced() {
+            return;
+        }
         if let Some((destination, source, bytes)) = self.state.stashed.take() {
             match self.send(&bytes, destination, source) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
@@ -763,6 +789,10 @@ impl Driver {
             ) else {
                 return;
             };
+            // Read again before each datagram, so a cut-off never waits for a turn to end.
+            if self.silenced() {
+                return;
+            }
             let bytes = &self.state.transmit[..transmit.size];
             match self.send(bytes, transmit.destination, transmit.src_ip) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
@@ -908,7 +938,7 @@ impl Driver {
             None => {}
         }
         match self.state.lost {
-            Some(CarrierError::Closed) => Err(QuicError::Closed),
+            Some(CarrierError::Closed | CarrierError::Revoked) => Err(QuicError::Closed),
             Some(_) => Err(QuicError::Transport),
             None => Ok(()),
         }
@@ -929,12 +959,17 @@ impl Driver {
 impl Drop for Driver {
     /// Closes the connection and sends the close. A server's connection then drains on the
     /// listener's thread, which sends the close again whenever the peer's packets show it was
-    /// lost.
+    /// lost. A connection that was cut off closes with the reason, and what it never sent is gone.
     fn drop(&mut self) {
         let now = Instant::now();
         if !self.connection.is_closed() {
+            let code = if self.cut.load(Ordering::Acquire) {
+                REVOKED
+            } else {
+                0
+            };
             self.connection
-                .close(now, VarInt::from_u32(0), bytes::Bytes::new());
+                .close(now, VarInt::from_u32(code), bytes::Bytes::new());
         }
         self.transmit(now);
         // A connection that already drained told its endpoint here, so it is told only once.
@@ -980,6 +1015,7 @@ impl QuicStream {
     pub fn sever(&self) -> QuicSever {
         QuicSever {
             severed: Arc::clone(&self.severed),
+            cut: Arc::clone(&self.driver.cut),
             ring: self.driver.ring(),
         }
     }
@@ -1040,6 +1076,7 @@ impl QuicStream {
                     buffer: vec![0; RECEIVE_BYTES],
                 },
                 state: DriverState::new(),
+                cut: Arc::default(),
             };
             let mut stream = Self::new(driver);
             stream.cancel_preamble_with(wait);
@@ -1368,17 +1405,24 @@ struct DataOutgoing {
     labelled: bool,
 }
 
-/// Stops a QUIC carrier from receiving, for revocation. Writing continues, so a queued goodbye
-/// still leaves.
+/// Ends a QUIC connection from another thread.
 #[cfg(any(test, feature = "core-transport"))]
 pub struct QuicSever {
     severed: Arc<std::sync::atomic::AtomicBool>,
+    cut: Arc<AtomicBool>,
     ring: Option<UnixStream>,
 }
 
 #[cfg(any(test, feature = "core-transport"))]
 impl QuicSever {
-    #[cfg(any(test, feature = "core-transport"))]
+    /// Ends the connection at once, for revocation: from this call on nothing more is received,
+    /// and no datagram leaves but the close, which tells the peer why.
+    pub fn cut_off(&self) {
+        self.cut.store(true, Ordering::Release);
+        self.sever();
+    }
+
+    /// Stops the connection from receiving. What it already holds still leaves.
     pub fn sever(&self) {
         self.severed
             .store(true, std::sync::atomic::Ordering::Release);
@@ -1470,6 +1514,7 @@ impl QuicCarrier {
     pub fn sever(&self) -> QuicSever {
         QuicSever {
             severed: Arc::clone(&self.severed),
+            cut: Arc::clone(&self.driver.cut),
             ring: self.driver.ring(),
         }
     }
@@ -1858,7 +1903,7 @@ impl Drop for QuicCarrier {
 
 impl Carrier for QuicCarrier {
     fn offer(&mut self, frame: &[u8], priority: Priority) -> Result<Offer, CarrierError> {
-        if self.closing {
+        if self.closing || self.driver.silenced() {
             return Err(CarrierError::Closed);
         }
         if let Some(error) = self.driver.state.lost {
@@ -1875,6 +1920,10 @@ impl Carrier for QuicCarrier {
     }
 
     fn flush(&mut self) -> Result<Flush, CarrierError> {
+        if self.driver.silenced() {
+            // Nothing leaves any more, so a drain must not wait for it.
+            return Err(CarrierError::Closed);
+        }
         self.rebind_if_needed();
         // Frames first, so acknowledgements of what `receive` took ride on them.
         self.write_streams()?;

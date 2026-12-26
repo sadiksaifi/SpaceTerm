@@ -364,6 +364,7 @@ fn turn(
 fn link_error(error: CarrierError) -> LinkError {
     match error {
         CarrierError::Closed | CarrierError::Failed => LinkError::Closed,
+        CarrierError::Revoked => LinkError::Goodbye(crate::protocol::Fatal::Revoked),
         CarrierError::Decode(_) => LinkError::Violation,
     }
 }

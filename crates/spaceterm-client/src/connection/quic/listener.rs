@@ -774,6 +774,7 @@ impl Demux {
                                     bell,
                                 },
                                 state: DriverState::new(),
+                                cut: Arc::default(),
                             }));
                         return true;
                     }
