@@ -1735,6 +1735,9 @@ pub struct CoreStatus {
 pub struct CorePermissions {
     pub permissions: Vec<spaceterm_core::permissions::PermissionReading>,
     pub accessibility_naming: spaceterm_core::permissions::AccessibilityNaming,
+    /// Which apps a granted `accessibility` reaches, from macOS 27.3.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accessibility_scope: Option<spaceterm_core::permissions::AccessibilityScope>,
     /// Whose entry System Settings lists the permissions under.
     pub holder: spaceterm_core::permissions::PermissionHolder,
 }
@@ -1751,6 +1754,18 @@ pub struct PermissionRequested {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 pub struct PermissionSettings {
     pub permission: spaceterm_core::permissions::SystemPermission,
+}
+
+/// `permissions.setup`, also as the data of its timeout, interruption or refusal.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct PermissionSetUp {
+    pub permission: spaceterm_core::permissions::SystemPermission,
+    /// The authorization the last read found.
+    pub state: spaceterm_core::permissions::PermissionState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accessibility_scope: Option<spaceterm_core::permissions::AccessibilityScope>,
+    /// What the person does to allow the permission, in order. Empty when it already was.
+    pub steps: Vec<String>,
 }
 
 /// `data` of `unreachable` from `status`.

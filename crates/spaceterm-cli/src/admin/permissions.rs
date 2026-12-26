@@ -1,34 +1,43 @@
 //! `permissions`: the System Permissions programs in this machine's Terminal Sessions inherit
-//! from SpaceTerm Core, and the two ways to set one up.
+//! from SpaceTerm Core, and the ways to set one up.
 //!
 //! Only the machine itself sets these up: [route validation](crate::connection::route) refuses
 //! a paired `--machine` before anything is sent, and SpaceTerm Core's lane refuses a paired
 //! caller as well. Status and requests ask the running SpaceTerm Core over its account-local
 //! lane, because it is the responsible process whose grants its Terminal Sessions receive.
 //! `settings` opens System Settings from this command, which runs in the application the person
-//! uses, because macOS brings System Settings forward only for the active application.
+//! uses, because macOS brings System Settings forward only for the active application. `setup`
+//! does both and waits for the person.
 use super::{Context, Pending, Reply};
 use crate::args::{PermissionName, PermissionsCommand};
 use crate::contract::{
-    Code, CorePermissions, Envelope, Failure, MachineRef, PermissionRequested, PermissionSettings,
+    Code, CorePermissions, Details, Envelope, Failure, MachineRef, PermissionRequested,
+    PermissionSetUp, PermissionSettings, TimeoutDetails,
 };
 use crate::state::RouteKey;
 use spaceterm_core::permissions::{
-    AccessibilityNaming, PermissionHolder, PermissionState, RequestOutcome, SystemPermission,
+    AccessibilityNaming, AccessibilityScope, DetailedPermissions, PermissionHolder,
+    PermissionState, PermissionsReport, RequestOutcome, SetupReadiness, SystemPermission,
 };
-use spaceterm_core::service::lane::{LaneReply, LaneRequest};
+use spaceterm_core::service::lane::{LaneReply, LaneRequest, client::Session};
+use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 /// A probe answers within three seconds.
 const LIMIT: Duration = Duration::from_secs(30);
 /// Launch Services answers within a second. A slower `open` is stuck and is stopped.
 const OPEN_LIMIT: Duration = Duration::from_secs(10);
+/// How long `setup` waits for the person without `--timeout`, as long as a capture prompt waits.
+const SETUP_LIMIT: Duration = Duration::from_secs(600);
+/// How often `setup` reads the authorization while it waits.
+const SETUP_POLL: Duration = Duration::from_secs(1);
 
 pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply {
     let path = match command {
         None => "permissions",
         Some(PermissionsCommand::Request { .. }) => "permissions.request",
         Some(PermissionsCommand::Settings { .. }) => "permissions.settings",
+        Some(PermissionsCommand::Setup { .. }) => "permissions.setup",
     };
     if !context.is_local() {
         return Reply::failure(path, None, Failure::new(Code::LocalOnly));
@@ -37,21 +46,15 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
         Ok(core) => core,
         Err(failure) => return Reply::failure(path, None, failure),
     };
-    let request = match command {
-        None => LaneRequest::Permissions,
-        Some(PermissionsCommand::Request { permission }) => LaneRequest::RequestPermission {
-            permission: permission.permission(),
-        },
-        Some(PermissionsCommand::Settings { permission }) => {
-            return match open_settings(permission.permission()) {
-                Ok(()) => {
-                    let (envelope, text) = settings(core, permission.permission());
-                    Reply::new(&envelope, text)
-                }
-                Err(failure) => Reply::failure(path, Some(core), failure),
-            };
-        }
-    };
+    if let Some(PermissionsCommand::Settings { permission }) = command {
+        return match open_settings(permission.permission()) {
+            Ok(()) => {
+                let (envelope, text) = settings(core, permission.permission());
+                Reply::new(&envelope, text)
+            }
+            Err(failure) => Reply::failure(path, Some(core), failure),
+        };
+    }
     let opened = Pending::open(context, &RouteKey::Local)
         .map_err(super::Unopened::from)
         .and_then(|pending| {
@@ -67,55 +70,292 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
         Ok(opened) => opened,
         Err(unopened) => return Reply::unopened(path, Some(core), unopened),
     };
-    let reply = opened
-        .session
-        .call(&request, Instant::now() + context.timeout(LIMIT))
-        .map_err(super::lane_failure);
-    // A request answers with the report it was made against, so its text can name the holder.
-    let report = match command {
-        Some(PermissionsCommand::Request { .. }) => opened
-            .session
-            .call(
-                &LaneRequest::Permissions,
-                Instant::now() + context.timeout(LIMIT),
-            )
-            .ok(),
-        _ => None,
+    let deadline = || Instant::now() + context.timeout(LIMIT);
+    match command {
+        Some(PermissionsCommand::Request { permission }) => {
+            let permission = permission.permission();
+            let reply = opened
+                .session
+                .call(&LaneRequest::RequestPermission { permission }, deadline());
+            // The report it was made against lets the text name the holder.
+            let report = read(&mut opened.session, deadline()).ok();
+            match reply.map_err(super::lane_failure) {
+                Ok(LaneReply::PermissionRequested(outcome)) => {
+                    let report = report.as_ref().map(|detailed| &detailed.report);
+                    let (mut envelope, text) =
+                        requested(context, core, permission, outcome, report);
+                    envelope.data.recovered_operations = opened.recovered;
+                    Reply::new(&envelope, text)
+                }
+                Ok(_) => Reply::failure(path, Some(core), Failure::new(Code::ProtocolError)),
+                Err(failure) => Reply::failure(path, Some(core), failure),
+            }
+        }
+        Some(PermissionsCommand::Setup { permission }) => {
+            let permission = permission.permission();
+            let (mut envelope, text) = set_up(context, core, permission, &mut opened.session);
+            envelope.data.recovered_operations = opened.recovered;
+            Reply::new(&envelope, text)
+        }
+        _ => match read(&mut opened.session, deadline()) {
+            Ok(detailed) => {
+                let (mut envelope, text) = match detailed.accessibility_scope {
+                    None => status(core, &detailed.report),
+                    Some(scope) => scoped_status(core, &detailed.report, scope),
+                };
+                envelope.data.recovered_operations = opened.recovered;
+                Reply::new(&envelope, text)
+            }
+            Err(failure) => Reply::failure(path, Some(core), failure),
+        },
+    }
+}
+
+/// Reads every permission. A Core older than the detailed report answers without a scope.
+fn read(session: &mut Session, deadline: Instant) -> Result<DetailedPermissions, Failure> {
+    let detailed = LaneRequest::DetailedPermissions {};
+    let request = if detailed.supported_at(session.selected()) {
+        detailed
+    } else {
+        LaneRequest::Permissions
     };
-    let recovered = opened.recovered;
-    match (command, reply) {
-        (None, Ok(LaneReply::Permissions(report))) => {
-            let (mut envelope, text) = status(core, &report);
-            envelope.data.recovered_operations = recovered;
-            Reply::new(&envelope, text)
+    match session
+        .call(&request, deadline)
+        .map_err(super::lane_failure)?
+    {
+        LaneReply::DetailedPermissions(detailed) => Ok(*detailed),
+        LaneReply::Permissions(report) => Ok(DetailedPermissions {
+            report,
+            accessibility_scope: None,
+        }),
+        _ => Err(Failure::new(Code::ProtocolError)),
+    }
+}
+
+/// Asks for `permission`, shows the person what to do, and waits until macOS reports the grant.
+fn set_up(
+    context: &Context<'_>,
+    core: MachineRef,
+    permission: SystemPermission,
+    session: &mut Session,
+) -> (Envelope<PermissionSetUp>, String) {
+    let mut data = PermissionSetUp {
+        permission,
+        state: PermissionState::NotGranted,
+        accessibility_scope: None,
+        steps: Vec::new(),
+    };
+    let result = follow(context, permission, session, &mut data);
+    let text = match (&result, data.state) {
+        (Ok(naming), _) => finished(permission, *naming, data.accessibility_scope.as_ref()),
+        (Err(_), PermissionState::Restricted) => format!(
+            "An administrator restricts {} on this Mac.\n",
+            name(permission, here())
+        ),
+        (Err(_), _) => String::new(),
+    };
+    let envelope = match result {
+        Ok(_) => Envelope::ok("permissions.setup", Some(core), data),
+        Err(failure) => Envelope::error("permissions.setup", Some(core), failure, data),
+    };
+    (envelope, text)
+}
+
+/// Runs the setup, keeping what the last read found in `data`, and returns what System Settings
+/// calls the Accessibility permission once `permission` is granted.
+fn follow(
+    context: &Context<'_>,
+    permission: SystemPermission,
+    session: &mut Session,
+    data: &mut PermissionSetUp,
+) -> Result<AccessibilityNaming, Failure> {
+    // Ctrl-C ends the wait. What macOS already lists stays for the person to turn on or remove.
+    let _cooperation = crate::interrupt::cooperate()?;
+    let started = Instant::now();
+    let end = started + context.timeout(SETUP_LIMIT);
+    let bounded = || end.min(Instant::now() + LIMIT);
+    let first = read(session, bounded())?;
+    // Only macOS 27.3 can hold an entry that a request does not offer again, so its setup removes
+    // that entry first. Elsewhere a request lists the holder to turn on or shows the prompt.
+    let prepares = first.report.accessibility_naming == AccessibilityNaming::ProtectionOverride
+        && !permission.prompts();
+    let request = if prepares {
+        LaneRequest::PreparePermissionSetup {
+            permission,
+            setup: spaceterm_core::service::operations::random_operation_id()
+                .map_err(crate::contract::from_core_error)?
+                .to_string(),
         }
-        (
-            Some(PermissionsCommand::Request { permission }),
-            Ok(LaneReply::PermissionRequested(outcome)),
-        ) => {
-            let report = match report {
-                Some(LaneReply::Permissions(report)) => Some(report),
-                _ => None,
-            };
-            let (mut envelope, text) = requested(
-                context,
-                core,
-                permission.permission(),
-                outcome,
-                report.as_ref(),
-            );
-            envelope.data.recovered_operations = recovered;
-            Reply::new(&envelope, text)
+    } else {
+        LaneRequest::RequestPermission { permission }
+    };
+    match session
+        .call(&request, bounded())
+        .map_err(super::lane_failure)?
+    {
+        LaneReply::PermissionRequested(_)
+        | LaneReply::PermissionSetup(
+            SetupReadiness::AlreadyGranted | SetupReadiness::Ready { .. },
+        ) => {}
+        _ => return Err(Failure::new(Code::ProtocolError)),
+    }
+    let mut guided = false;
+    loop {
+        let DetailedPermissions {
+            report,
+            accessibility_scope,
+        } = read(session, bounded())?;
+        let naming = report.accessibility_naming;
+        data.state = report
+            .state(permission)
+            .unwrap_or(PermissionState::NotGranted);
+        match data.state {
+            PermissionState::Granted => {
+                if permission == SystemPermission::Accessibility {
+                    data.accessibility_scope = accessibility_scope;
+                }
+                return Ok(naming);
+            }
+            PermissionState::Restricted => return Err(Failure::new(Code::PermissionFailed)),
+            PermissionState::NotRequested if data.steps.is_empty() => {
+                data.steps = vec!["Answer the system prompt on this Mac.".to_owned()];
+                show(context, &data.steps);
+            }
+            PermissionState::NotGranted if !guided => {
+                guided = true;
+                data.steps = steps(permission, naming, holder_name(&report.holder));
+                open_settings(permission)?;
+                show(context, &data.steps);
+            }
+            PermissionState::NotRequested | PermissionState::NotGranted => {}
         }
-        (_, Ok(_)) => Reply::failure(path, Some(core), Failure::new(Code::ProtocolError)),
-        (_, Err(failure)) => Reply::failure(path, Some(core), failure),
+        let next = Instant::now() + SETUP_POLL;
+        while Instant::now() < next {
+            if crate::interrupt::interrupted() {
+                return Err(Failure::new(Code::Interrupted));
+            }
+            if Instant::now() >= end {
+                return Err(timed_out(started.elapsed()));
+            }
+            std::thread::sleep(crate::interrupt::TICK);
+        }
+    }
+}
+
+fn timed_out(elapsed: Duration) -> Failure {
+    Failure::with(
+        Code::Timeout,
+        Details::Timeout(TimeoutDetails {
+            elapsed_ms: u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX),
+        }),
+    )
+}
+
+/// Shows the steps on stderr while the command waits, because its result follows on stdout.
+fn show(context: &Context<'_>, steps: &[String]) {
+    if context.global.json || context.global.quiet {
+        return;
+    }
+    let mut text = String::new();
+    for (index, step) in steps.iter().enumerate() {
+        text.push_str(&format!("{}. {step}\n", index + 1));
+    }
+    text.push_str("Waiting for macOS to confirm. Press Control-C to stop.\n");
+    let _ = std::io::stderr().lock().write_all(text.as_bytes());
+}
+
+/// What the person does in System Settings to allow `permission` for `holder`, in order.
+fn steps(permission: SystemPermission, naming: AccessibilityNaming, holder: &str) -> Vec<String> {
+    match (naming, permission) {
+        (AccessibilityNaming::ProtectionOverride, SystemPermission::Accessibility) => vec![
+            format!("Click + under the list and choose {holder}."),
+            "Click Choose Apps to allow only some apps, or Override System Protections to allow every app.".to_owned(),
+            "For Choose Apps, click +, select the apps your task uses, click Add, then click Done. Programs can read these apps and press their buttons, but typing and pointer clicks may not get through.".to_owned(),
+            "For Override System Protections, confirm each warning, then click Allow System & App Protection Override.".to_owned(),
+        ],
+        (AccessibilityNaming::ProtectionOverride, SystemPermission::ScreenRecording) => vec![
+            "If macOS asks about recording your screen, click Open System Settings, not Deny."
+                .to_owned(),
+            format!(
+                "Turn on {holder} under {}.",
+                pane(permission, naming)
+            ),
+            format!(
+                "If macOS offers to quit {holder}, click Later. Quitting it ends your Terminal Sessions."
+            ),
+        ],
+        _ => vec![format!(
+            "Turn on {holder} in System Settings > Privacy & Security > {}.",
+            pane(permission, naming)
+        )],
+    }
+}
+
+/// What a finished setup says, which claims no more than macOS confirmed.
+fn finished(
+    permission: SystemPermission,
+    naming: AccessibilityNaming,
+    scope: Option<&AccessibilityScope>,
+) -> String {
+    let name = name(permission, naming);
+    let result = match scope {
+        Some(AccessibilityScope::AllApps) => format!("{name} is on for all apps."),
+        Some(AccessibilityScope::ChosenApps { .. }) => {
+            format!("{name} is on for the apps you chose.")
+        }
+        None => format!("{name} is allowed."),
+    };
+    format!("{result} Quit and reopen any program that was already running.\n")
+}
+
+/// What System Settings calls the Accessibility permission on this Mac, when no report says.
+fn here() -> AccessibilityNaming {
+    if spaceterm_core::permissions::has_protection_override() {
+        AccessibilityNaming::ProtectionOverride
+    } else {
+        AccessibilityNaming::default()
     }
 }
 
 /// The `permissions` envelope and its text.
 pub(crate) fn status(
     core: MachineRef,
-    report: &spaceterm_core::permissions::PermissionsReport,
+    report: &PermissionsReport,
+) -> (Envelope<CorePermissions>, String) {
+    status_with(core, report, None)
+}
+
+/// [`status`] with which apps App control reaches, from macOS 27.3.
+fn scoped_status(
+    core: MachineRef,
+    report: &PermissionsReport,
+    scope: AccessibilityScope,
+) -> (Envelope<CorePermissions>, String) {
+    let detail = match &scope {
+        AccessibilityScope::AllApps => String::new(),
+        AccessibilityScope::ChosenApps { always } => {
+            let mut names: Vec<_> = always.iter().map(|app| app.name.as_str()).collect();
+            names.sort_by_key(|name| name.to_lowercase());
+            let mut detail = if names.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    "Programs can use these apps at any time: {}.\n",
+                    names.join(", ")
+                )
+            };
+            detail.push_str("macOS doesn\u{2019}t say which apps are set to Ask First.\n");
+            detail
+        }
+    };
+    let (envelope, text) = status_with(core, report, Some(scope));
+    (envelope, text + &detail)
+}
+
+fn status_with(
+    core: MachineRef,
+    report: &PermissionsReport,
+    scope: Option<AccessibilityScope>,
 ) -> (Envelope<CorePermissions>, String) {
     let naming = report.accessibility_naming;
     let width = report
@@ -129,7 +369,19 @@ pub(crate) fn status(
         text.push_str(&format!(
             "{:width$}  {}\n",
             name(reading.permission, naming),
-            state(reading.state),
+            match &scope {
+                Some(AccessibilityScope::AllApps)
+                    if reading.permission == SystemPermission::Accessibility =>
+                {
+                    "allowed for all apps"
+                }
+                Some(AccessibilityScope::ChosenApps { .. })
+                    if reading.permission == SystemPermission::Accessibility =>
+                {
+                    "allowed for chosen apps"
+                }
+                _ => state(reading.state),
+            },
         ));
     }
     text.push_str(&holder_sentence(&report.holder));
@@ -140,6 +392,7 @@ pub(crate) fn status(
         CorePermissions {
             permissions: report.permissions.clone(),
             accessibility_naming: naming,
+            accessibility_scope: scope,
             holder: report.holder.clone(),
         },
     );
@@ -152,11 +405,9 @@ pub(crate) fn requested(
     core: MachineRef,
     permission: SystemPermission,
     outcome: RequestOutcome,
-    report: Option<&spaceterm_core::permissions::PermissionsReport>,
+    report: Option<&PermissionsReport>,
 ) -> (Envelope<PermissionRequested>, String) {
-    let naming = report.map_or_else(AccessibilityNaming::default, |report| {
-        report.accessibility_naming
-    });
+    let naming = report.map_or_else(here, |report| report.accessibility_naming);
     let product = spaceterm_core::service::bundle_name(context.identity)
         .and_then(|name| name.strip_suffix(".app"))
         .unwrap_or("SpaceTerm");
@@ -175,6 +426,18 @@ pub(crate) fn requested(
     let text = match outcome {
         RequestOutcome::Requested if permission.prompts() => {
             "Answer the system prompt on this Mac.".to_owned()
+        }
+        // From macOS 27.3 the person adds the holder and chooses its apps, which takes more than
+        // one sentence.
+        RequestOutcome::Requested
+            if naming == AccessibilityNaming::ProtectionOverride
+                && permission == SystemPermission::Accessibility =>
+        {
+            format!(
+                "Add {holder} in System Settings > Privacy & Security > {}. Follow the steps with: {}",
+                pane(permission, naming),
+                context.command_line(&core, &["permissions", "setup", "app-control"])
+            )
         }
         RequestOutcome::Requested => format!(
             "Turn on {holder} in System Settings > Privacy & Security > {}. Open it with: {}",
@@ -247,7 +510,7 @@ pub(crate) fn settings(
         envelope,
         format!(
             "Opened System Settings > Privacy & Security > {}.\n",
-            pane(permission, AccessibilityNaming::default())
+            pane(permission, here())
         ),
     )
 }
@@ -260,6 +523,7 @@ fn name(permission: SystemPermission, naming: AccessibilityNaming) -> &'static s
         (SystemPermission::ScreenRecording, _) => "Screen Recording",
         (SystemPermission::Accessibility, AccessibilityNaming::Accessibility) => "Accessibility",
         (SystemPermission::Accessibility, AccessibilityNaming::DeviceControl) => "Device Control",
+        (SystemPermission::Accessibility, AccessibilityNaming::ProtectionOverride) => "App control",
     }
 }
 
@@ -272,6 +536,9 @@ fn pane(permission: SystemPermission, naming: AccessibilityNaming) -> &'static s
         (SystemPermission::Accessibility, AccessibilityNaming::Accessibility) => "Accessibility",
         (SystemPermission::Accessibility, AccessibilityNaming::DeviceControl) => {
             "Device Control and Data Access"
+        }
+        (SystemPermission::Accessibility, AccessibilityNaming::ProtectionOverride) => {
+            "System & App Protection Override"
         }
     }
 }
@@ -377,6 +644,94 @@ mod tests {
         assert!(text.ends_with("The app that started SpaceTerm holds these permissions.\n"));
     }
 
+    /// macOS 27.3 trusts a Core as soon as one app is allowed, so the status says how far that
+    /// reaches and what macOS does not tell.
+    #[test]
+    fn the_status_from_macos_27_3_says_which_apps_are_allowed() {
+        let mut held = report(PermissionHolder::Core {
+            name: "SpaceTerm Core".into(),
+            bundle: None,
+        });
+        held.accessibility_naming = AccessibilityNaming::ProtectionOverride;
+        held.permissions[3].state = PermissionState::Granted;
+        let app = |name: &str| spaceterm_core::permissions::AllowedApp {
+            identifier: format!("com.example.{name}"),
+            name: name.into(),
+            path: format!("/Applications/{name}.app").into(),
+        };
+        let chosen = |always| AccessibilityScope::ChosenApps { always };
+
+        let (envelope, text) =
+            scoped_status(core(), &held, chosen(vec![app("Safari"), app("calendar")]));
+        crate::contract::golden::assert_golden("permissions_chosen_apps", &envelope);
+        assert_eq!(
+            text,
+            "Microphone        not requested\n\
+             Camera            not allowed\n\
+             Screen Recording  allowed\n\
+             App control       allowed for chosen apps\n\
+             System Settings lists these permissions under SpaceTerm Core.\n\
+             Programs can use these apps at any time: calendar, Safari.\n\
+             macOS doesn\u{2019}t say which apps are set to Ask First.\n"
+        );
+        let (_, text) = scoped_status(core(), &held, chosen(Vec::new()));
+        assert!(!text.contains("at any time"));
+        let (_, text) = scoped_status(core(), &held, AccessibilityScope::AllApps);
+        assert!(text.contains("App control       allowed for all apps\n"));
+        assert!(!text.contains("Ask First"));
+    }
+
+    #[test]
+    fn a_setup_names_the_steps_of_this_macos_and_the_scope_it_ends_with() {
+        let steps = |permission, naming| steps(permission, naming, "SpaceTerm Core");
+        assert_eq!(
+            steps(
+                SystemPermission::Accessibility,
+                AccessibilityNaming::DeviceControl
+            ),
+            [
+                "Turn on SpaceTerm Core in System Settings > Privacy & Security > Device Control and Data Access."
+            ]
+        );
+        let accessibility = steps(
+            SystemPermission::Accessibility,
+            AccessibilityNaming::ProtectionOverride,
+        );
+        assert_eq!(
+            accessibility[0],
+            "Click + under the list and choose SpaceTerm Core."
+        );
+        let recording = steps(
+            SystemPermission::ScreenRecording,
+            AccessibilityNaming::ProtectionOverride,
+        );
+        assert!(
+            recording[2].contains("click Later"),
+            "quitting SpaceTerm Core ends Terminal Sessions"
+        );
+        let chosen = AccessibilityScope::ChosenApps { always: Vec::new() };
+        assert!(
+            finished(
+                SystemPermission::Accessibility,
+                AccessibilityNaming::ProtectionOverride,
+                Some(&chosen)
+            )
+            .starts_with("App control is on for the apps you chose.")
+        );
+        let envelope = Envelope::error(
+            "permissions.setup",
+            Some(core()),
+            timed_out(Duration::from_secs(30)),
+            PermissionSetUp {
+                permission: SystemPermission::Accessibility,
+                state: PermissionState::NotGranted,
+                accessibility_scope: None,
+                steps: accessibility,
+            },
+        );
+        crate::contract::golden::assert_golden("permissions_setup_timeout", &envelope);
+    }
+
     #[test]
     fn a_request_says_what_the_person_does_next() {
         let global = global(None);
@@ -459,6 +814,9 @@ mod tests {
             }),
             Some(PermissionsCommand::Settings {
                 permission: PermissionName::ScreenRecording,
+            }),
+            Some(PermissionsCommand::Setup {
+                permission: PermissionName::Accessibility,
             }),
         ] {
             let reply = run(&context, command.as_ref());

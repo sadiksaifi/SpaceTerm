@@ -12,7 +12,7 @@ Targeting selects one Machine first: `--machine`, then `SPACETERM_MACHINE`, then
 
 On a Mac, `show` uses this resolver and asks the desktop to present its target; `open` uses only the Session context. [ADR 0060](0060-open-files-and-show-work-in-the-desktop-over-the-desktop-channel.md) owns both.
 
-Destructive commands require an explicit ID, exact handle or validated current context at the acted-on level. A singleton or substring cannot choose that target. Confirmation binds the exact action and its affected work; changed observations require a new preview. The `machine` commands reject a paired `--machine` selector as a usage error before effects. `stop`, `permissions` and its `request` and `settings` subcommands reject it with `local_only` before any transport, under [ADR 0030](0030-start-servers-at-boot-independently-of-clients.md) and [ADR 0061](0061-own-system-permissions-in-the-server-package.md).
+Destructive commands require an explicit ID, exact handle or validated current context at the acted-on level. A singleton or substring cannot choose that target. Confirmation binds the exact action and its affected work; changed observations require a new preview. The `machine` commands reject a paired `--machine` selector as a usage error before effects. `stop`, `permissions` and its `request`, `settings` and `setup` subcommands reject it with `local_only` before any transport, under [ADR 0030](0030-start-servers-at-boot-independently-of-clients.md) and [ADR 0061](0061-own-system-permissions-in-the-server-package.md).
 
 ## Paths and creation
 
