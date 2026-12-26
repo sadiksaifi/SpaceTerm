@@ -17,8 +17,8 @@ use crate::appearance::Appearance;
 use crate::platform::appearance::testing::RecordingAppearancePlatform;
 use crate::platform::permission_access::testing::{ScriptedPermissionAccess, TEST_BUNDLE};
 use crate::platform::permission_access::{
-    AccessibilityNaming, AccessibilityScope, PermissionAccessError, PermissionAuthorization, PermissionHolder,
-    SystemPermission,
+    AccessibilityNaming, AccessibilityScope, PermissionAccessError, PermissionAuthorization,
+    PermissionHolder, SystemPermission,
 };
 use crate::platform::setup_guide_host::testing::ScriptedSetupGuideHost;
 use crate::platform::setup_guide_host::{
@@ -889,7 +889,10 @@ fn the_stepped_guide_stands_beside_system_settings_at_its_own_height(cx: &mut Te
 fn the_guide_claims_only_the_scope_macos_reports(cx: &mut TestAppContext) {
     for (scope, expected) in [
         (chosen(), "App control is on for the apps you chose"),
-        (AccessibilityScope::AllApps, "App control is on for all apps"),
+        (
+            AccessibilityScope::AllApps,
+            "App control is on for all apps",
+        ),
     ] {
         let fixture = install_stepped(cx);
         fixture.start(&[Accessibility], cx);

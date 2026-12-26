@@ -717,11 +717,9 @@ pub(crate) fn reset_button(
     on_reset: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let icon_selector = SharedString::from(selector.clone());
-    IconButton::new(
-        icon_selector,
-        name,
-        move |foreground| Icon::new(IconName::RotateCcw, icon_size, foreground).into_any_element(),
-    )
+    IconButton::new(icon_selector, name, move |foreground| {
+        Icon::new(IconName::RotateCcw, icon_size, foreground).into_any_element()
+    })
     .variant(ButtonVariant::Ghost)
     .size(RESET_SIZE)
     .disabled(!enabled)

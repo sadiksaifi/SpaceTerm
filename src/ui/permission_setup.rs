@@ -273,7 +273,10 @@ impl PermissionSetup {
         {
             return PermissionSetupStatus::Running;
         }
-        let failure = self.failures.iter().find(|(failed, _)| *failed == permission);
+        let failure = self
+            .failures
+            .iter()
+            .find(|(failed, _)| *failed == permission);
         match failure {
             Some((_, failure)) => PermissionSetupStatus::Failed(*failure),
             None if self.unfinished.contains(&permission) => PermissionSetupStatus::Unfinished,

@@ -4262,10 +4262,7 @@ impl TerminalPane {
         true
     }
 
-    fn current_permission_offer(
-        &mut self,
-        cx: &App,
-    ) -> (PermissionOffer, Vec<SystemPermission>) {
+    fn current_permission_offer(&mut self, cx: &App) -> (PermissionOffer, Vec<SystemPermission>) {
         use super::permission_setup::PermissionSetupStatus as Status;
 
         let nothing = (PermissionOffer::SetUp, Vec::new());
@@ -5419,7 +5416,11 @@ impl Render for TerminalPane {
                     && status.is_none()
             })
             .map(|setup| {
-                permission_notice(self.permission_offer, &self.permission_request, setup.read(cx))
+                permission_notice(
+                    self.permission_offer,
+                    &self.permission_request,
+                    setup.read(cx),
+                )
             });
         // The notice docks on the half of the Pane away from the cursor, so it never hides the
         // line a person types on.
@@ -5989,7 +5990,8 @@ fn permission_notice(
             .map(|copy| copy.purpose)
             .collect::<Vec<_>>()
             .join(" and ");
-        let application = crate::application_identity::ApplicationIdentity::current().display_name();
+        let application =
+            crate::application_identity::ApplicationIdentity::current().display_name();
         return PermissionNotice {
             title: None,
             message: format!(

@@ -101,7 +101,10 @@ fn modal_action(debug_identity: &str) -> &'static str {
     format!("modal-action-{debug_identity}").leak()
 }
 
-pub(in crate::ui::settings_window) fn click_modal_action(debug_identity: &str, cx: &mut VisualTestContext) {
+pub(in crate::ui::settings_window) fn click_modal_action(
+    debug_identity: &str,
+    cx: &mut VisualTestContext,
+) {
     click(modal_action(debug_identity), cx);
 }
 

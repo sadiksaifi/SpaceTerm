@@ -173,10 +173,9 @@ impl AppControl {
         let change = format!("settings-app-control-change-{}", app.identifier);
         let name = SharedString::from(app.name.clone());
         let task = SetupTask::ChangeApp(Some(name.clone()));
-        let on_change =
-            self.on_owner(move |settings, window, cx| {
-                settings.change_apps(task.clone(), window, cx);
-            });
+        let on_change = self.on_owner(move |settings, window, cx| {
+            settings.change_apps(task.clone(), window, cx);
+        });
         let icon = self.icons.get(&app.path).cloned().flatten();
         div()
             .id(SharedString::from(selector.clone()))
@@ -351,11 +350,7 @@ impl AppControl {
     }
 }
 
-fn secondary(
-    id: &'static str,
-    text: SharedString,
-    appearance: &ChromeAppearance,
-) -> gpui::Div {
+fn secondary(id: &'static str, text: SharedString, appearance: &ChromeAppearance) -> gpui::Div {
     let colors = appearance.host_colors(spaceterm_ui::ControlHost::Floating);
     div()
         .debug_selector(move || id.to_owned())
@@ -552,10 +547,7 @@ impl SettingsWindow {
     }
 
     fn close_app_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(presented) = self
-            .app_control
-            .update(cx, |body, _| body.presented.take())
-        {
+        if let Some(presented) = self.app_control.update(cx, |body, _| body.presented.take()) {
             let _ = presented.dismiss(window, cx);
         }
     }
@@ -582,13 +574,9 @@ impl SettingsWindow {
             });
         };
         let presented = match change {
-            AccessChange::Remove => present_over(
-                remove_alert(),
-                RemoveDecision::Remove,
-                window,
-                cx,
-                answer,
-            ),
+            AccessChange::Remove => {
+                present_over(remove_alert(), RemoveDecision::Remove, window, cx, answer)
+            }
             AccessChange::Switch(access) => present_over(
                 switch_alert(access),
                 SwitchDecision::Switch,
@@ -618,11 +606,11 @@ impl AppControl {
             .map(|app| app.path.clone())
             .collect::<Vec<_>>();
         self.icons.retain(|path, _| paths.contains(path));
+        let setup = access.setup().read(cx);
         for path in paths {
-            if !self.icons.contains_key(&path) {
-                let icon = access.setup().read(cx).application_icon(&path);
-                self.icons.insert(path, icon);
-            }
+            self.icons
+                .entry(path)
+                .or_insert_with_key(|path| setup.application_icon(path));
         }
         cx.notify();
     }

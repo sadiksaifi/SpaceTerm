@@ -2,9 +2,9 @@
 //! It is application scoped so it stays reachable when no Workspace window exists.
 
 mod access_row;
-mod app_control;
 mod add_machine;
 mod advanced;
+mod app_control;
 mod background_image;
 mod capture;
 mod catalog;

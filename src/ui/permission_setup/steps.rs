@@ -384,8 +384,7 @@ impl SetupGuide {
             AccessibilityNaming::ProtectionOverride,
         )
         .name;
-        let position =
-            (guide.total > 1).then(|| format!("{} of {}", guide.position, guide.total));
+        let position = (guide.total > 1).then(|| format!("{} of {}", guide.position, guide.total));
         div()
             .flex()
             .flex_row()
@@ -456,20 +455,19 @@ impl SetupGuide {
             return None;
         }
         let app_control = self.presentation.permission == SystemPermission::Accessibility;
-        let (selector, title, operation): (_, String, Operation) =
-            if guide.missing.is_some() {
-                (
-                    "setup-guide-back",
-                    "Back to the steps".to_owned(),
-                    |setup, cx| setup.show_missing(None, cx),
-                )
-            } else {
-                (
-                    "setup-guide-missing",
-                    missing_heading(&self.holder, app_control),
-                    |setup, cx| setup.show_missing(Some(MissingHolder::AskAgain), cx),
-                )
-            };
+        let (selector, title, operation): (_, String, Operation) = if guide.missing.is_some() {
+            (
+                "setup-guide-back",
+                "Back to the steps".to_owned(),
+                |setup, cx| setup.show_missing(None, cx),
+            )
+        } else {
+            (
+                "setup-guide-missing",
+                missing_heading(&self.holder, app_control),
+                |setup, cx| setup.show_missing(Some(MissingHolder::AskAgain), cx),
+            )
+        };
         Some(
             div()
                 .flex()
@@ -502,8 +500,10 @@ impl SetupGuide {
         let has_path = self.bundle.is_some();
         let actions = match (&guide.task, guide.missing, self.presentation.granted) {
             (_, _, true) if self.presentation.next.is_some() => vec![
-                button("setup-guide-not-now", "Not Now", |setup, cx| setup.cancel(cx))
-                    .role(ButtonRole::Cancel),
+                button("setup-guide-not-now", "Not Now", |setup, cx| {
+                    setup.cancel(cx)
+                })
+                .role(ButtonRole::Cancel),
                 primary("setup-guide-continue", "Continue", |setup, cx| {
                     setup.continue_setup(cx)
                 }),
@@ -522,13 +522,17 @@ impl SetupGuide {
             (_, Some(MissingHolder::AskAgain | MissingHolder::Asked), _) => {
                 let mut actions = Vec::new();
                 if has_path {
-                    actions.push(button("setup-guide-still-missing", "Still Missing", |setup, cx| {
-                        setup.show_missing(Some(MissingHolder::AddByPath), cx)
-                    }));
+                    actions.push(button(
+                        "setup-guide-still-missing",
+                        "Still Missing",
+                        |setup, cx| setup.show_missing(Some(MissingHolder::AddByPath), cx),
+                    ));
                 }
-                actions.push(primary("setup-guide-ask-again", "Ask macOS Again", |setup, cx| {
-                    setup.ask_again(cx)
-                }));
+                actions.push(primary(
+                    "setup-guide-ask-again",
+                    "Ask macOS Again",
+                    |setup, cx| setup.ask_again(cx),
+                ));
                 actions
             }
             (_, Some(MissingHolder::AddByPath | MissingHolder::PathCopied), _) => vec![primary(

@@ -11,8 +11,8 @@ use spaceterm_ui::{
 };
 
 use crate::platform::permission_access::{
-    AccessibilityNaming, AccessibilityScope, PermissionAccess, PermissionAccessError, PermissionAccessSubscription,
-    PermissionAuthorization, SystemPermission,
+    AccessibilityNaming, AccessibilityScope, PermissionAccess, PermissionAccessError,
+    PermissionAccessSubscription, PermissionAuthorization, SystemPermission,
 };
 use crate::ui::appearance::ChromeAppearance;
 use crate::ui::permission_setup::{
