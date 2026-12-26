@@ -206,14 +206,9 @@ fn page<'a>(
         (SetupTask::Allow, None) => Page {
             steps: vec![
                 vec![
-                    ("If macOS asks about recording your screen, click ", false),
-                    ("Open System Settings", true),
-                    (", not Deny.", false),
-                ],
-                vec![
                     ("Turn on ", false),
                     (holder, true),
-                    (" in the upper list.", false),
+                    (" in the upper list. macOS may ask for your password or Touch ID.", false),
                 ],
                 vec![
                     ("If macOS offers to quit it, click ", false),

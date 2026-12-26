@@ -9,9 +9,10 @@ use gpui::{
 };
 
 use super::{
-    AUTHORIZATION_INTERVALS, AppAccess, COVERED_TRACKING_INTERVAL, OPENING_SETTLE, OPENING_TIMEOUT,
-    PermissionSetup, PermissionSetupFailure, PermissionSetupStatus, SetupGuide, SetupStep,
-    SetupTask, TRACKING_INTERVAL,
+    AUTHORIZATION_INTERVALS, AppAccess, COVERED_TRACKING_INTERVAL, MESSAGE_ANSWER_TIMEOUT,
+    MESSAGE_INTERVAL, MESSAGE_TIMEOUT, OPENING_SETTLE, OPENING_TIMEOUT, PermissionSetup,
+    PermissionSetupFailure, PermissionSetupStatus, SetupGuide, SetupStep, SetupTask,
+    TRACKING_INTERVAL,
 };
 use crate::appearance::Appearance;
 use crate::platform::appearance::testing::RecordingAppearancePlatform;
@@ -1004,6 +1005,59 @@ fn switching_access_removes_the_grant_before_it_guides(cx: &mut TestAppContext) 
         .setup
         .read_with(cx, |setup, _| setup.run.as_ref().expect("a run").app_access);
     assert_eq!(access, AppAccess::All);
+}
+
+/// The system's own message opens System Settings, so opening it as well would cover the message.
+#[gpui::test]
+fn the_screen_recording_message_is_answered_before_system_settings_opens(cx: &mut TestAppContext) {
+    let shows_message = |fixture: &Fixture, shows| {
+        fixture
+            .host
+            .message
+            .store(shows, std::sync::atomic::Ordering::Relaxed);
+    };
+    let wait = |duration, cx: &mut TestAppContext| {
+        cx.executor().advance_clock(duration);
+        cx.run_until_parked();
+    };
+    let ask = |cx: &mut TestAppContext| {
+        let fixture = install_stepped(cx);
+        shows_message(&fixture, true);
+        fixture.start(&[ScreenRecording], cx);
+        // The person may read the message for as long as they like.
+        wait(OPENING_TIMEOUT * 3, cx);
+        assert_eq!(
+            fixture.current(cx),
+            Some((ScreenRecording, SetupStep::Asking))
+        );
+        shows_message(&fixture, false);
+        wait(MESSAGE_INTERVAL, cx);
+        fixture
+    };
+
+    let opened = ask(cx);
+    opened.show_beside(cx);
+    assert!(guide(cx).is_some());
+    wait(MESSAGE_ANSWER_TIMEOUT, cx);
+    assert_eq!(
+        opened.current(cx),
+        Some((ScreenRecording, SetupStep::Guiding))
+    );
+    assert!(opened.access.opened.borrow().is_empty());
+
+    let denied = ask(cx);
+    wait(MESSAGE_ANSWER_TIMEOUT, cx);
+    assert_eq!(
+        denied.status(ScreenRecording, cx),
+        PermissionSetupStatus::Unfinished
+    );
+    assert!(denied.access.opened.borrow().is_empty());
+
+    let silent = install_stepped(cx);
+    silent.start(&[ScreenRecording], cx);
+    assert!(silent.access.opened.borrow().is_empty());
+    wait(MESSAGE_TIMEOUT + MESSAGE_INTERVAL, cx);
+    assert_eq!(*silent.access.opened.borrow(), [ScreenRecording]);
 }
 
 /// The permission is granted already, so a change to its apps waits for no grant.

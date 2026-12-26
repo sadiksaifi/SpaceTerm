@@ -29,8 +29,8 @@ use super::setup_guide_host::{
 };
 
 const SYSTEM_SETTINGS_BUNDLE_IDENTIFIER: &str = "com.apple.systempreferences";
-/// The system process that asks about recording the screen. Its message can stay open in front of
-/// System Settings, or behind it, while the person follows the guide.
+/// The system process that asks about recording the screen. Its message can stay open behind
+/// System Settings while the person follows the guide.
 const PERMISSION_MESSAGE_BUNDLE_IDENTIFIER: &str =
     "com.apple.accessibility.universalAccessAuthWarn";
 /// The width of System Settings' sidebar. The content column beside it holds the privacy list.
@@ -75,6 +75,18 @@ impl SetupGuideHost for MacosSetupGuideHost {
                 },
                 None => SystemSettingsWindow::Covered,
             }
+        })
+    }
+
+    fn shows_permission_message(&self) -> bool {
+        autoreleasepool(|_| {
+            let messages = running_processes(PERMISSION_MESSAGE_BUNDLE_IDENTIFIER);
+            !messages.is_empty()
+                && shows_message(
+                    &on_screen_windows(),
+                    &messages,
+                    &running_processes(SYSTEM_SETTINGS_BUNDLE_IDENTIFIER),
+                )
         })
     }
 
@@ -148,8 +160,29 @@ fn application_icon(path: &Path) -> Option<Retained<NSImage>> {
     Some(NSWorkspace::sharedWorkspace().iconForFile(&path))
 }
 
+/// Whether a message of `messages` shows with no window of `settings` over it. A person can't
+/// answer one that opened behind System Settings.
+fn shows_message(windows: &[ListedWindow], messages: &[i32], settings: &[i32]) -> bool {
+    windows
+        .iter()
+        .enumerate()
+        .filter(|(_, window)| {
+            messages.contains(&window.owner)
+                && window.alpha > 0.0
+                && window.frame.size.width >= MINIMUM_WINDOW_SIDE
+                && window.frame.size.height >= MINIMUM_WINDOW_SIDE
+        })
+        .any(|(index, message)| {
+            !windows[..index].iter().any(|above| {
+                settings.contains(&above.owner)
+                    && above.alpha > 0.0
+                    && overlap(above.frame, message.frame) > 0.0
+            })
+        })
+}
+
 /// System Settings' frames from macOS 27.3. The system's own permission message never counts as
-/// covering System Settings, because the guide explains it.
+/// covering System Settings, because it can stay open after the person answered it there.
 fn locate_beside(owners: &[i32]) -> SystemSettingsWindow {
     let messages = running_processes(PERMISSION_MESSAGE_BUNDLE_IDENTIFIER);
     let mut windows = on_screen_windows();
@@ -629,6 +662,22 @@ pub(in crate::platform) mod tests {
             panel_frame(&[menu, sheet, settings, other], &[SETTINGS], settings.frame),
             None
         );
+    }
+
+    #[test]
+    fn a_message_behind_system_settings_does_not_show() {
+        const MESSAGE: i32 = 42;
+        let settings = window(SETTINGS, 0, 270.0, 154.0, 740.0, 624.0);
+        let message = window(MESSAGE, 0, 590.0, 200.0, 260.0, 300.0);
+        let aside = window(MESSAGE, 0, 1100.0, 200.0, 260.0, 300.0);
+        for (windows, shows) in [
+            (vec![message, settings], true),
+            (vec![settings, message], false),
+            (vec![settings, aside], true),
+            (vec![settings], false),
+        ] {
+            assert_eq!(shows_message(&windows, &[MESSAGE], &[SETTINGS]), shows);
+        }
     }
 
     #[test]

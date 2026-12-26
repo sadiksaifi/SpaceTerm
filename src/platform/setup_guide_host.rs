@@ -76,6 +76,10 @@ pub(crate) trait SetupGuideHost: Send + Sync {
     /// Locates System Settings' window. It may be called from any thread.
     fn locate_system_settings(&self) -> SystemSettingsWindow;
 
+    /// Whether the system's own message about recording the screen shows, with no System Settings
+    /// window over it. It may be called from any thread.
+    fn shows_permission_message(&self) -> bool;
+
     /// The application bundle at `path` with its icon, or `None` when `path` holds no
     /// application bundle. It is called on the main thread.
     fn application_bundle(&self, path: &Path) -> Option<ApplicationBundle>;
@@ -97,7 +101,7 @@ pub(crate) trait SetupGuideHost: Send + Sync {
 #[cfg(test)]
 pub(crate) mod testing {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use super::*;
 
@@ -105,6 +109,7 @@ pub(crate) mod testing {
     /// application bundle.
     pub(crate) struct ScriptedSetupGuideHost {
         window: Mutex<SystemSettingsWindow>,
+        pub(crate) message: AtomicBool,
         glass: AtomicUsize,
         rows: Mutex<Vec<(PathBuf, ApplicationRowImage)>>,
     }
@@ -113,6 +118,7 @@ pub(crate) mod testing {
         pub(crate) fn new() -> Arc<Self> {
             Arc::new(Self {
                 window: Mutex::new(SystemSettingsWindow::Closed),
+                message: AtomicBool::new(false),
                 glass: AtomicUsize::new(0),
                 rows: Mutex::new(Vec::new()),
             })
@@ -134,6 +140,10 @@ pub(crate) mod testing {
     impl SetupGuideHost for ScriptedSetupGuideHost {
         fn locate_system_settings(&self) -> SystemSettingsWindow {
             *self.window.lock().expect("window lock")
+        }
+
+        fn shows_permission_message(&self) -> bool {
+            self.message.load(Ordering::Relaxed)
         }
 
         fn application_bundle(&self, path: &Path) -> Option<ApplicationBundle> {

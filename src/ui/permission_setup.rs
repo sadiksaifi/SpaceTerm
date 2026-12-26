@@ -41,6 +41,12 @@ const OPENING_SETTLE: Duration = Duration::from_millis(250);
 /// How many tracking intervals in front pass between authorization reads, about once a second.
 /// System Settings reports no Screen Recording change.
 const AUTHORIZATION_INTERVALS: u32 = 30;
+/// How often the setup looks for the system's own message about recording the screen, how long
+/// that message may take to show, and how long System Settings may take to come forward once the
+/// person answered it. Without System Settings by then, the person chose Deny.
+const MESSAGE_INTERVAL: Duration = Duration::from_millis(100);
+const MESSAGE_TIMEOUT: Duration = Duration::from_secs(2);
+const MESSAGE_ANSWER_TIMEOUT: Duration = Duration::from_secs(3);
 /// How long System Settings may take to come forward before the setup reports it did not.
 const OPENING_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -124,6 +130,9 @@ pub(crate) enum PermissionSetupFailure {
 pub(crate) enum SetupStep {
     /// Verifying the authorization and clearing a stale entry.
     Preparing,
+    /// The system may show its own message about recording the screen, whose answer opens System
+    /// Settings, from macOS 27.3.
+    Asking,
     /// System Settings was asked for the permission's list and has not come forward yet.
     Opening,
     /// The guide waits on System Settings for the person to drag in or turn on the entry.
@@ -378,7 +387,7 @@ impl PermissionSetup {
                     self.advance(cx);
                     return;
                 }
-                SetupStep::Preparing | SetupStep::Granted => {}
+                SetupStep::Preparing | SetupStep::Asking | SetupStep::Granted => {}
             }
             self.present(cx);
             cx.notify();
@@ -673,10 +682,55 @@ impl PermissionSetup {
                 if let Some(run) = &mut self.run {
                     run.cleared = cleared;
                 }
-                self.open(cx);
+                if permission == SystemPermission::ScreenRecording && self.guides_with_steps() {
+                    self.await_message(cx);
+                } else {
+                    self.open(cx);
+                }
             }
             None => self.open(cx),
         }
+    }
+
+    /// Lets the person answer the system's own message about recording the screen, which opens
+    /// System Settings itself. SpaceTerm opens System Settings only when no message shows,
+    /// because it would cover the message.
+    fn await_message(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        run.step = SetupStep::Asking;
+        let host = Arc::clone(&self.host);
+        // Ending the setup, and the guide once System Settings comes forward, drop this task.
+        run._step = Some(cx.spawn(async move |setup, cx| {
+            let executor = cx.background_executor().clone();
+            let shows = || {
+                let host = Arc::clone(&host);
+                executor.spawn(async move { host.shows_permission_message() })
+            };
+            let asked = executor.now();
+            while !shows().await {
+                if executor.now().saturating_duration_since(asked) >= MESSAGE_TIMEOUT {
+                    let _ = setup.update(cx, |setup, cx| setup.open(cx));
+                    return;
+                }
+                executor.timer(MESSAGE_INTERVAL).await;
+            }
+            while shows().await {
+                executor.timer(MESSAGE_INTERVAL).await;
+            }
+            let answered = setup.update(cx, |setup, cx| {
+                if let Some(run) = &mut setup.run {
+                    run.step = SetupStep::Opening;
+                    run.opened_at = cx.background_executor().now();
+                }
+            });
+            if answered.is_ok() {
+                executor.timer(MESSAGE_ANSWER_TIMEOUT).await;
+                let _ = setup.update(cx, |setup, cx| setup.finish(cx));
+            }
+        }));
+        cx.notify();
     }
 
     fn open(&mut self, cx: &mut Context<Self>) {
@@ -777,7 +831,7 @@ impl PermissionSetup {
             return next;
         };
         match (run.step, located) {
-            (SetupStep::Preparing, _) => {}
+            (SetupStep::Preparing | SetupStep::Asking, _) => {}
             // System Settings may still be launching or switching lists.
             (SetupStep::Opening, SystemSettingsWindow::Closed | SystemSettingsWindow::Covered) => {}
             (
