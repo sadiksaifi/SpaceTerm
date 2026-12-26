@@ -266,6 +266,9 @@ impl SettingsRowDescriptor {
             (SettingsRowId::AccessibilityAccess, AccessibilityNaming::Accessibility) => {
                 "Accessibility"
             }
+            (SettingsRowId::AccessibilityAccess, AccessibilityNaming::ProtectionOverride) => {
+                "App control"
+            }
             _ => self.label,
         }
     }
@@ -589,6 +592,8 @@ const PREFERENCE_ROWS: &[SettingsRowDescriptor] = &[
         keywords: &[
             "accessibility",
             "computer use",
+            "device control",
+            "protection override",
             "data access",
             "click",
             "type",

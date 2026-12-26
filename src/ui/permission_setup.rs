@@ -4,6 +4,7 @@
 //! Up to macOS 27.2 the guide docks on the list and offers a bundle to drag. From macOS 27.3 the
 //! lists take no drag, so [`steps`] shows numbered steps beside the window instead.
 
+mod confirm;
 mod guide;
 mod placement;
 mod steps;
@@ -25,6 +26,7 @@ use crate::platform::permission_access::{
 };
 use crate::platform::setup_guide_host::{ApplicationBundle, SetupGuideHost, SystemSettingsWindow};
 
+pub(crate) use confirm::{SwitchDecision, switch_alert};
 pub(crate) use guide::SetupGuide;
 pub(crate) use steps::{AppAccess, SetupTask};
 use steps::{MissingHolder, StepGuide};
@@ -375,6 +377,11 @@ impl PermissionSetup {
         self.begin(SystemPermission::Accessibility, VecDeque::new(), task, cx);
         self.open(cx);
         cx.notify();
+    }
+
+    /// Forgets that the person left a setup of `permission`, whose access they removed since.
+    pub(crate) fn forget_unfinished(&mut self, permission: SystemPermission) {
+        self.unfinished.retain(|left| *left != permission);
     }
 
     /// Removes App control, which System Settings cannot switch between chosen apps and all

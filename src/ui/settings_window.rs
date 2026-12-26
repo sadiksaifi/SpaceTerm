@@ -2,6 +2,7 @@
 //! It is application scoped so it stays reachable when no Workspace window exists.
 
 mod access_row;
+mod app_control;
 mod add_machine;
 mod advanced;
 mod background_image;
@@ -468,6 +469,7 @@ pub(crate) struct SettingsWindow {
     theme_gallery: ThemeGallery,
     /// The Get More Themes sheet, kept for the window's life so the registry is listed once.
     theme_store: Entity<ThemeStore>,
+    app_control: Entity<app_control::AppControl>,
     /// One shortcut recorder per Command, kept so a recording survives re-rendering.
     shortcuts: ShortcutRows,
     /// The read-only settings file in the Advanced section.
@@ -749,6 +751,7 @@ impl SettingsWindow {
         .detach();
         let theme_gallery = ThemeGallery::new(window, cx);
         let owner = cx.weak_entity();
+        let app_control = cx.new(|cx| app_control::AppControl::new(owner.clone(), window, cx));
         let theme_store = cx.new(|cx| ThemeStore::new(owner, theme_registry, window, cx));
         let shortcuts = ShortcutRows::new(window, cx);
         let settings_file = advanced::SettingsFileView::new(window, cx);
@@ -758,6 +761,7 @@ impl SettingsWindow {
         // in the background.
         cx.observe(&permissions.permission_setup, |settings, _, cx| {
             settings.permission_access.synchronize_setup(cx);
+            settings.follow_app_control(cx);
             cx.notify();
         })
         .detach();
@@ -837,6 +841,7 @@ impl SettingsWindow {
             _permission_changes: permission_changes,
             theme_gallery,
             theme_store,
+            app_control,
             shortcuts,
             settings_file,
             end_all_sessions: end_sessions::EndAllSessions::new(),
@@ -1149,10 +1154,19 @@ impl SettingsWindow {
             None => self.pending_reset(row, cx)?,
         };
         let owner = cx.weak_entity();
+        let label = row.descriptor().label(self.permission_access.naming());
+        // A permission has no default to return to: its reset removes the access.
+        let (name, tooltip) = match reset {
+            RowReset::Permission(_) | RowReset::Capture(_) => {
+                (format!("Reset {label} access"), "Reset access")
+            }
+            _ => (format!("Reset {label} to default"), "Reset to default"),
+        };
         Some(
             reset_button(
                 format!("{}-reset", row.descriptor().selector),
-                row.descriptor().label(self.permission_access.naming()),
+                name,
+                tooltip,
                 appearance
                     .icons
                     .mark_metrics(crate::ui::chrome_icons::MarkRole::Reset)

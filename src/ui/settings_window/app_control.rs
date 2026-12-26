@@ -1,0 +1,696 @@
+//! App Control: the dialog behind the Privacy row's Manage button, from macOS 27.3.
+//!
+//! It lists the apps macOS reports as usable at any time. macOS reports no app set to Ask First,
+//! which is its default, so the dialog says so and leads to System Settings for the whole list.
+
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use gpui::prelude::*;
+use gpui::{
+    AnyElement, Entity, FocusHandle, SharedString, Text, WeakEntity, Window, accesskit, div, img,
+    px,
+};
+use spaceterm_ui::{
+    Alert, AlertOutcome, Button, ButtonSize, ButtonVariant, Dialog, DialogCloseDecision,
+    DialogCompletion, DialogInitialFocus, DialogSize, FuzzyTarget, ModalAction,
+    ModalActionEmphasis, ModalActionIntent, ModalActionRole, ModalId, ModalPresentationError,
+    SearchField, TextInput, TextInputEscapeBehavior, TextInputEvent, TextInputReturnBehavior,
+    TextInputVariant, fuzzy_filter,
+};
+
+use super::SettingsWindow;
+use crate::platform::permission_access::{AccessibilityScope, AllowedApp, SystemPermission};
+use crate::ui::appearance::{ChromeAppearance, gpui_color, shared_chrome};
+use crate::ui::chrome_geometry::HAIRLINE;
+use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
+use crate::ui::permission_setup::{AppAccess, SetupTask, SwitchDecision, switch_alert};
+use crate::ui::sidebar_window::form::action_button;
+
+pub(super) const ADD_SELECTOR: &str = "settings-app-control-add";
+pub(super) const VIEW_SELECTOR: &str = "settings-app-control-view";
+pub(super) const CHOOSE_SELECTOR: &str = "settings-app-control-choose-apps";
+pub(super) const DONE_SELECTOR: &str = "settings-app-control-done";
+pub(super) const REMOVE_SELECTOR: &str = "settings-app-control-remove";
+pub(super) const ALL_APPS_SELECTOR: &str = "settings-app-control-all-apps";
+pub(super) const REMOVE_CONFIRM_SELECTOR: &str = "settings-app-control-remove-confirm";
+const SEARCH_SELECTOR: &str = "settings-app-control-search";
+const MODAL_ID: &str = "settings-app-control";
+
+/// An app's icon in the list, unscaled.
+const ICON_SIZE: f32 = 28.0;
+/// The widest an explanation with no list runs, unscaled.
+const EXPLANATION_WIDTH: f32 = 340.0;
+const ASK_FIRST: &str = "macOS asks before a program uses an app set to Ask First, and doesn\u{2019}t tell SpaceTerm which apps those are.";
+
+/// A change to the whole grant, which the person confirms first.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum AccessChange {
+    Remove,
+    Switch(AppAccess),
+}
+
+/// The dialog's footer decisions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FooterAction {
+    Change(AccessChange),
+    Done,
+}
+
+/// The dialog's body, and the presentation it shows in.
+pub(super) struct AppControl {
+    owner: WeakEntity<SettingsWindow>,
+    /// The scope the list shows. `None` while the permission is off or its scope is unknown.
+    scope: Option<AccessibilityScope>,
+    icons: BTreeMap<PathBuf, Option<Arc<gpui::Image>>>,
+    search: Entity<TextInput>,
+    query: SharedString,
+    presented: Option<DialogCompletion>,
+}
+
+impl AppControl {
+    pub(super) fn new(
+        owner: WeakEntity<SettingsWindow>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let search = cx.new(|cx| {
+            TextInput::new(
+                SEARCH_SELECTOR,
+                "Search allowed apps",
+                String::new(),
+                window,
+                cx,
+            )
+            .placeholder("Search allowed apps")
+            .variant(TextInputVariant::Bare)
+            .return_behavior(TextInputReturnBehavior::Propagate)
+            .escape_behavior(TextInputEscapeBehavior::Propagate)
+            .input_length_limit(Some(128))
+            .emit_programmatic_changes(true)
+            .debug_selector(SEARCH_SELECTOR)
+        });
+        cx.subscribe(&search, |dialog, search, event: &TextInputEvent, cx| {
+            if matches!(event, TextInputEvent::ValueChanged(_)) {
+                dialog.query = SharedString::from(search.read(cx).value().to_owned());
+                cx.notify();
+            }
+        })
+        .detach();
+        Self {
+            owner,
+            scope: None,
+            icons: BTreeMap::new(),
+            search,
+            query: SharedString::default(),
+            presented: None,
+        }
+    }
+
+    /// The apps macOS reports as usable at any time.
+    fn always(&self) -> &[AllowedApp] {
+        match &self.scope {
+            Some(AccessibilityScope::ChosenApps { always }) => always,
+            Some(AccessibilityScope::AllApps) | None => &[],
+        }
+    }
+
+    /// The apps matching the query, best match first, or every app from A to Z.
+    fn matches(&self) -> Vec<&AllowedApp> {
+        let always = self.always();
+        let mut matched = fuzzy_filter(always, &self.query, |app| FuzzyTarget::new(&app.name))
+            .into_iter()
+            .map(|matched| &always[matched.item_index()])
+            .collect::<Vec<_>>();
+        if self.query.trim().is_empty() {
+            matched.sort_by_cached_key(|app| (app.name.to_lowercase(), app.identifier.clone()));
+        }
+        matched
+    }
+
+    /// Runs `operation` on the Settings Window, which owns every step that leaves the dialog.
+    fn on_owner(
+        &self,
+        operation: impl Fn(&mut SettingsWindow, &mut Window, &mut Context<SettingsWindow>) + 'static,
+    ) -> impl Fn(&mut Window, &mut gpui::App) + 'static {
+        let owner = self.owner.clone();
+        move |window, cx| {
+            let _ = owner.update(cx, |settings, cx| operation(settings, window, cx));
+        }
+    }
+
+    fn add_button(&self) -> impl IntoElement {
+        action_button(
+            ADD_SELECTOR,
+            "Add an App\u{2026}",
+            true,
+            self.on_owner(|settings, window, cx| {
+                settings.change_apps(SetupTask::AddApp, window, cx);
+            }),
+        )
+    }
+
+    fn view_button(&self) -> impl IntoElement {
+        action_button(
+            VIEW_SELECTOR,
+            "View in System Settings\u{2026}",
+            true,
+            self.on_owner(|settings, window, cx| {
+                settings.change_apps(SetupTask::ChangeApp(None), window, cx);
+            }),
+        )
+    }
+
+    fn render_row(
+        &self,
+        app: &AllowedApp,
+        divided: bool,
+        appearance: &ChromeAppearance,
+    ) -> AnyElement {
+        let colors = appearance.host_colors(spaceterm_ui::ControlHost::Floating);
+        let selector = format!("settings-app-control-app-{}", app.identifier);
+        let change = format!("settings-app-control-change-{}", app.identifier);
+        let name = SharedString::from(app.name.clone());
+        let task = SetupTask::ChangeApp(Some(name.clone()));
+        let on_change =
+            self.on_owner(move |settings, window, cx| {
+                settings.change_apps(task.clone(), window, cx);
+            });
+        let icon = self.icons.get(&app.path).cloned().flatten();
+        div()
+            .id(SharedString::from(selector.clone()))
+            .role(accesskit::Role::ListItem)
+            .aria_label(name.clone())
+            .aria_description("Can be used at any time")
+            .debug_selector(move || selector)
+            .flex()
+            .flex_row()
+            .items_center()
+            .w_full()
+            .gap(appearance.spacing(12.0))
+            .py(appearance.spacing(10.0))
+            .when(divided, |row| {
+                row.border_b(px(HAIRLINE))
+                    .border_color(gpui_color(colors.border))
+            })
+            // An app without a readable icon keeps the names aligned.
+            .child(
+                div()
+                    .flex_none()
+                    .size(appearance.spacing(ICON_SIZE))
+                    .children(icon.map(|icon| img(icon).size_full())),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .flex_1()
+                    .gap(appearance.spacing(1.0))
+                    .child(
+                        div()
+                            .truncate()
+                            .chrome_text(appearance.typography.style(TextRole::BodyEmphasis))
+                            .text_color(gpui_color(colors.text))
+                            .child(name),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .chrome_text(appearance.typography.style(TextRole::Secondary))
+                            .text_color(gpui_color(colors.text_secondary))
+                            .child("Can be used at any time"),
+                    ),
+            )
+            .child(
+                Button::new(SharedString::from(change.clone()), "Change\u{2026}")
+                    .variant(ButtonVariant::Outline)
+                    .size(ButtonSize::Small)
+                    .tab_stop(true)
+                    .debug_selector(change)
+                    .on_activate(move |_, window, cx| on_change(window, cx)),
+            )
+            .into_any_element()
+    }
+
+    /// The apps usable at any time, then what SpaceTerm cannot list.
+    fn render_apps(&self, appearance: &ChromeAppearance) -> AnyElement {
+        let shown = self.matches();
+        let count = shown.len();
+        let list = if shown.is_empty() {
+            secondary(
+                "settings-app-control-no-results",
+                format!(
+                    "No allowed apps match \u{201c}{}\u{201d}. To allow another app, use Add an App\u{2026}.",
+                    self.query
+                )
+                .into(),
+                appearance,
+            )
+            .py(appearance.spacing(24.0))
+            .text_center()
+            .into_any_element()
+        } else {
+            div()
+                .id("settings-app-control-apps")
+                .role(accesskit::Role::List)
+                .aria_label("Allowed apps")
+                .flex()
+                .flex_col()
+                .w_full()
+                .children(
+                    shown
+                        .into_iter()
+                        .enumerate()
+                        .map(|(index, app)| self.render_row(app, index + 1 < count, appearance)),
+                )
+                .into_any_element()
+        };
+        div()
+            .flex()
+            .flex_col()
+            .w_full()
+            .gap(appearance.spacing(12.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(appearance.spacing(10.0))
+                    .child(
+                        div().flex_1().min_w_0().child(
+                            SearchField::new(
+                                "settings-app-control-search-frame",
+                                self.search.clone(),
+                            )
+                            .debug_selectors(
+                                "settings-app-control-search-frame",
+                                "settings-app-control-search-clear",
+                            ),
+                        ),
+                    )
+                    .child(div().flex_none().child(self.add_button())),
+            )
+            .child(list)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(appearance.spacing(12.0))
+                    .child(
+                        secondary(
+                            "settings-app-control-ask-first",
+                            ASK_FIRST.into(),
+                            appearance,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    )
+                    .child(div().flex_none().child(self.view_button())),
+            )
+            .into_any_element()
+    }
+
+    /// One centered statement where the list would be, with the steps it leads to.
+    fn render_statement(
+        title: &'static str,
+        text: &'static str,
+        actions: Vec<AnyElement>,
+        appearance: &ChromeAppearance,
+    ) -> AnyElement {
+        let colors = appearance.host_colors(spaceterm_ui::ControlHost::Floating);
+        div()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap(appearance.spacing(10.0))
+            .min_h(appearance.spacing(160.0))
+            .text_center()
+            .child(
+                div()
+                    .chrome_text(appearance.typography.style(TextRole::BodyEmphasis))
+                    .text_color(gpui_color(colors.text))
+                    .child(Text::new("settings-app-control-title".into(), title.into())),
+            )
+            .child(
+                secondary("settings-app-control-statement", text.into(), appearance)
+                    .max_w(appearance.spacing(EXPLANATION_WIDTH)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(appearance.spacing(8.0))
+                    .children(actions),
+            )
+            .into_any_element()
+    }
+}
+
+fn secondary(
+    id: &'static str,
+    text: SharedString,
+    appearance: &ChromeAppearance,
+) -> gpui::Div {
+    let colors = appearance.host_colors(spaceterm_ui::ControlHost::Floating);
+    div()
+        .debug_selector(move || id.to_owned())
+        .chrome_text(appearance.typography.style(TextRole::Secondary))
+        .text_color(gpui_color(colors.text_secondary))
+        .whitespace_normal()
+        .child(Text::new(id.into(), text))
+}
+
+impl Render for AppControl {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let appearance = shared_chrome(cx);
+        let body = if self.scope == Some(AccessibilityScope::AllApps) {
+            let can_switch = self
+                .owner
+                .upgrade()
+                .is_some_and(|settings| settings.read(cx).can_replace_app_control());
+            let choose = can_switch.then(|| {
+                action_button(
+                    CHOOSE_SELECTOR,
+                    "Choose Apps Instead\u{2026}",
+                    true,
+                    self.on_owner(|settings, window, cx| {
+                        settings.confirm_access_change(
+                            AccessChange::Switch(AppAccess::Selected),
+                            window,
+                            cx,
+                        );
+                    }),
+                )
+                .into_any_element()
+            });
+            Self::render_statement(
+                "All apps are allowed",
+                "Programs can also change your data and see what you type. If you only need a few apps, choose them instead.",
+                choose.into_iter().collect(),
+                &appearance,
+            )
+        } else if self.always().is_empty() {
+            Self::render_statement(
+                "Your apps are listed in System Settings",
+                ASK_FIRST,
+                vec![
+                    self.view_button().into_any_element(),
+                    self.add_button().into_any_element(),
+                ],
+                &appearance,
+            )
+        } else {
+            self.render_apps(&appearance)
+        };
+        div()
+            .debug_selector(|| MODAL_ID.to_owned())
+            .chrome_text(appearance.typography.style(TextRole::Body))
+            .w_full()
+            .child(body)
+    }
+}
+
+impl SettingsWindow {
+    /// Whether SpaceTerm can remove the grant itself, which changing its level needs.
+    pub(super) fn can_replace_app_control(&self) -> bool {
+        self.permission_access
+            .row(SystemPermission::Accessibility)
+            .can_reset()
+    }
+
+    /// Shows which apps App control reaches, and every way to change that.
+    pub(super) fn open_app_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(scope) = self.permission_access.accessibility_scope(cx) else {
+            return;
+        };
+        let all_apps = scope == AccessibilityScope::AllApps;
+        let body = self.app_control.clone();
+        let focus = body.update(cx, |body, cx| {
+            body.search
+                .update(cx, |search, cx| search.set_value(String::new(), cx));
+            body.show(scope, &self.permission_access, cx);
+            body.focus(cx)
+        });
+        let mut actions = Vec::new();
+        if self.can_replace_app_control() {
+            actions.push(ModalAction::new(
+                FooterAction::Change(AccessChange::Remove),
+                "Remove Access\u{2026}",
+                ModalActionRole::Auxiliary,
+                REMOVE_SELECTOR,
+            ));
+            if !all_apps {
+                actions.push(ModalAction::new(
+                    FooterAction::Change(AccessChange::Switch(AppAccess::All)),
+                    "Use All Apps\u{2026}",
+                    ModalActionRole::Auxiliary,
+                    ALL_APPS_SELECTOR,
+                ));
+            }
+        }
+        actions.push(
+            ModalAction::new(
+                FooterAction::Done,
+                "Done",
+                ModalActionRole::Cancel,
+                DONE_SELECTOR,
+            )
+            .with_emphasis(ModalActionEmphasis::Prominent),
+        );
+        let description = match (all_apps, focus.is_some()) {
+            (true, _) => "Programs in your terminals can read and control every app on this Mac.",
+            (false, true) => {
+                "Programs in your terminals can use these apps. Changes are made in System Settings."
+            }
+            (false, false) => {
+                "Programs in your terminals can use the apps you chose. Changes are made in System Settings."
+            }
+        };
+        let dialog = Dialog::new(
+            ModalId::new(MODAL_ID),
+            "App control",
+            "App Control",
+            actions,
+            focus.map_or(
+                DialogInitialFocus::Action(FooterAction::Done),
+                DialogInitialFocus::Body,
+            ),
+        )
+        .description(description)
+        .size(DialogSize::Wide)
+        .body(body.clone());
+        let owner = cx.weak_entity();
+        let handle = window.window_handle();
+        let closed = body.downgrade();
+        let presented = dialog.present(
+            window,
+            cx,
+            move |request, _, cx| {
+                let FooterAction::Change(change) = *request.action_id() else {
+                    return DialogCloseDecision::Allow;
+                };
+                // The confirmation takes this dialog's place once this answer unwinds.
+                let owner = owner.clone();
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| {
+                        owner.update(cx, |settings, cx| {
+                            settings.confirm_access_change(change, window, cx);
+                        })
+                    });
+                });
+                DialogCloseDecision::Deny {
+                    first_invalid: None,
+                }
+            },
+            move |_, cx| {
+                let _ = closed.update(cx, |body, _| body.presented = None);
+            },
+        );
+        match presented {
+            Ok(presented) => body.update(cx, |body, _| body.presented = Some(presented)),
+            Err(_) => eprintln!("failed to present the SpaceTerm App Control sheet"),
+        }
+    }
+
+    /// Follows a change macOS reports while the dialog shows. The dialog closes when the level it
+    /// was opened for changed, and the row then says what is true.
+    pub(super) fn follow_app_control(&mut self, cx: &mut Context<Self>) {
+        let Some(presented) = self.app_control.read(cx).presented.clone() else {
+            return;
+        };
+        let scope = self.permission_access.accessibility_scope(cx);
+        let body = self.app_control.clone();
+        let shown = body.read(cx).scope.clone();
+        match (scope, shown) {
+            (scope, shown) if scope == shown => {}
+            (
+                Some(scope @ AccessibilityScope::ChosenApps { .. }),
+                Some(AccessibilityScope::ChosenApps { .. }),
+            ) => body.update(cx, |body, cx| {
+                body.show(scope, &self.permission_access, cx);
+            }),
+            _ => {
+                let handle = self.update_window;
+                cx.defer(move |cx| {
+                    let _ = handle.update(cx, |_, window, cx| presented.dismiss(window, cx));
+                });
+            }
+        }
+    }
+
+    /// Leaves the dialog for the guide that leads through `task` in System Settings.
+    fn change_apps(&mut self, task: SetupTask, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_app_control(window, cx);
+        self.permission_access
+            .setup()
+            .update(cx, |setup, cx| setup.change(task, cx));
+    }
+
+    fn close_app_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(presented) = self
+            .app_control
+            .update(cx, |body, _| body.presented.take())
+        {
+            let _ = presented.dismiss(window, cx);
+        }
+    }
+
+    /// Asks before a change to the whole grant, in the dialog's place. Cancel returns to it.
+    fn confirm_access_change(
+        &mut self,
+        change: AccessChange,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.weak_entity();
+        let handle = window.window_handle();
+        let answer = move |confirmed: bool, cx: &mut gpui::App| {
+            let _ = handle.update(cx, |_, window, cx| {
+                owner.update(cx, |settings, cx| match (confirmed, change) {
+                    (false, _) => settings.open_app_control(window, cx),
+                    (true, AccessChange::Remove) => settings.remove_app_control(cx),
+                    (true, AccessChange::Switch(access)) => settings
+                        .permission_access
+                        .setup()
+                        .update(cx, |setup, cx| setup.switch_access(access, cx)),
+                })
+            });
+        };
+        let presented = match change {
+            AccessChange::Remove => present_over(
+                remove_alert(),
+                RemoveDecision::Remove,
+                window,
+                cx,
+                answer,
+            ),
+            AccessChange::Switch(access) => present_over(
+                switch_alert(access),
+                SwitchDecision::Switch,
+                window,
+                cx,
+                answer,
+            ),
+        };
+        if presented.is_err() {
+            eprintln!("failed to present the SpaceTerm App control confirmation");
+        }
+    }
+}
+
+impl AppControl {
+    /// Lists `scope`, reading the icons it newly needs.
+    fn show(
+        &mut self,
+        scope: AccessibilityScope,
+        access: &super::permission_access::PermissionAccessRows,
+        cx: &mut Context<Self>,
+    ) {
+        self.scope = Some(scope);
+        let paths = self
+            .always()
+            .iter()
+            .map(|app| app.path.clone())
+            .collect::<Vec<_>>();
+        self.icons.retain(|path, _| paths.contains(path));
+        for path in paths {
+            if !self.icons.contains_key(&path) {
+                let icon = access.setup().read(cx).application_icon(&path);
+                self.icons.insert(path, icon);
+            }
+        }
+        cx.notify();
+    }
+
+    /// The search field, while there is a list to search.
+    fn focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
+        (!self.always().is_empty()).then(|| self.search.read(cx).focus_handle())
+    }
+}
+
+/// The removal confirmation's decisions.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum RemoveDecision {
+    Remove,
+    Cancel,
+}
+
+fn remove_alert() -> Alert<RemoveDecision> {
+    let title = "Remove App control access?";
+    Alert::new(
+        ModalId::new("settings-app-control-remove-alert"),
+        title,
+        title,
+        "Programs in your terminals can\u{2019}t use other apps anymore. To turn it on again, you set it up from the start.",
+        vec![
+            ModalAction::new(
+                RemoveDecision::Remove,
+                "Remove Access",
+                ModalActionRole::Affirmative,
+                REMOVE_CONFIRM_SELECTOR,
+            )
+            .with_intent(ModalActionIntent::Destructive)
+            .with_emphasis(ModalActionEmphasis::Prominent),
+            ModalAction::new(
+                RemoveDecision::Cancel,
+                "Cancel",
+                ModalActionRole::Cancel,
+                "settings-app-control-remove-cancel",
+            ),
+        ],
+    )
+}
+
+/// Presents `alert` in the visible dialog's place, and answers whether the person chose
+/// `confirm`.
+fn present_over<A: Clone + Eq + 'static>(
+    alert: Alert<A>,
+    confirm: A,
+    window: &Window,
+    cx: &mut Context<SettingsWindow>,
+    answer: impl FnOnce(bool, &mut gpui::App) + 'static,
+) -> Result<(), ModalPresentationError> {
+    alert
+        .replace_active(
+            window,
+            cx,
+            move |outcome, cx| {
+                let confirmed = matches!(
+                    outcome,
+                    AlertOutcome::Activated { action_id, .. } if action_id == confirm
+                );
+                answer(confirmed, cx);
+            },
+            |_, _| {},
+        )
+        .map(|_| ())
+}
+
+#[cfg(test)]
+#[path = "app_control_tests.rs"]
+mod tests;

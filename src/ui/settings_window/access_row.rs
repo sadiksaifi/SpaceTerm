@@ -15,6 +15,10 @@ use crate::ui::sidebar_window::form::{CaptionTone, FormRow, action_button};
 pub(super) enum AccessAction {
     /// SpaceTerm asks for the permission itself: the system prompt or a Permission Setup.
     Allow,
+    /// Resumes a Permission Setup the person left early, from macOS 27.3.
+    Continue,
+    /// Opens the App Control dialog, from macOS 27.3.
+    Manage,
     /// Only System Settings can change the permission.
     OpenSettings,
     /// Ends the running Permission Setup.
@@ -27,6 +31,8 @@ impl AccessAction {
     pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Allow => "Allow\u{2026}",
+            Self::Continue => "Continue\u{2026}",
+            Self::Manage => "Manage\u{2026}",
             Self::OpenSettings => "Open System Settings",
             Self::Cancel => "Cancel",
             Self::CheckAgain => "Check Again",
@@ -79,7 +85,7 @@ pub(super) struct AccessSelectors {
 impl AccessSelectors {
     pub(super) const fn action(&self, action: AccessAction) -> &'static str {
         match action {
-            AccessAction::Allow => self.allow,
+            AccessAction::Allow | AccessAction::Continue | AccessAction::Manage => self.allow,
             AccessAction::OpenSettings => self.open_settings,
             AccessAction::Cancel => self.cancel,
             AccessAction::CheckAgain => self.check_again,
