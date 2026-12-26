@@ -7,8 +7,11 @@
 //! the confirmed outcome with exit 130, or 7 when it could not be confirmed. Writing that result
 //! may take [`OUTPUT_GRACE`] more, so a command that settles at the last instant still reports.
 //!
+//! The same thread ends a command whose deadline passed when nobody reads its stderr. See
+//! [`bound_stderr`].
+//!
 //! A command that never called [`install`], such as a unit test, is never interrupted.
-use crate::contract::{self, Code, Empty, Envelope, Failure, Mode};
+use crate::contract::{self, Class, Code, Empty, Envelope, Failure, Mode};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
@@ -18,6 +21,7 @@ pub const GRACE: Duration = Duration::from_secs(5);
 
 /// How long the final result may take to write from [`finish`] on, when that is later than
 /// [`GRACE`] after `SIGINT`. A reader that stops draining then cannot hold the process longer.
+/// It is also how long a command whose deadline passed keeps writing to stderr.
 pub const OUTPUT_GRACE: Duration = Duration::from_secs(1);
 
 /// What decides how `SIGINT` ends the command.
@@ -30,6 +34,8 @@ struct Phase {
     cooperating: u32,
     /// The final result's exit status, and when its output started.
     finishing: Option<(u8, Instant)>,
+    /// When a command whose deadline passed started its last stderr output.
+    timed_out: Option<Instant>,
 }
 
 static PHASE: Mutex<Option<Phase>> = Mutex::new(None);
@@ -102,6 +108,7 @@ pub fn install(command: &str, mode: Mode) -> Result<(), Failure> {
         dispatched: false,
         cooperating: 0,
         finishing: None,
+        timed_out: None,
     });
     std::thread::Builder::new()
         .name("spaceterm-interrupt".into())
@@ -111,11 +118,18 @@ pub fn install(command: &str, mode: Mode) -> Result<(), Failure> {
                     interrupted_now();
                 }
                 let guard = phase();
-                if let Some(phase) = guard.as_ref()
-                    && let Some((exit, finished)) = phase.finishing
-                    && output_expired(finished)
-                {
-                    exit_output(exit);
+                if let Some(phase) = guard.as_ref() {
+                    if let Some((exit, finished)) = phase.finishing
+                        && output_expired(finished)
+                    {
+                        exit_output(exit);
+                    }
+                    if phase
+                        .timed_out
+                        .is_some_and(|started| started.elapsed() >= OUTPUT_GRACE)
+                    {
+                        exit_process(Class::Deadline.exit());
+                    }
                 }
                 drop(guard);
                 std::thread::sleep(TICK);
@@ -275,6 +289,29 @@ pub fn finish(exit: u8) -> bool {
         phase.finishing = Some((exit, Instant::now()));
     }
     interrupted()
+}
+
+/// Bounds the stderr output of a command whose deadline passed, while it lives.
+pub struct BoundedStderr(());
+
+impl Drop for BoundedStderr {
+    fn drop(&mut self) {
+        if let Some(phase) = phase().as_mut() {
+            phase.timed_out = None;
+        }
+    }
+}
+
+/// Marks the result's stdout as delivered, with only stderr left to write. A command that exits
+/// `exit` because its deadline passed has [`OUTPUT_GRACE`] for it, so a reader that ignores stderr
+/// cannot hold the command past its `--timeout`. Every other command waits for its reader.
+pub fn bound_stderr(exit: u8) -> BoundedStderr {
+    if exit == Class::Deadline.exit()
+        && let Some(phase) = phase().as_mut()
+    {
+        phase.timed_out = Some(Instant::now());
+    }
+    BoundedStderr(())
 }
 
 #[cfg(test)]

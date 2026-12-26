@@ -272,3 +272,48 @@ fn workspace_pin_rejects_relative_remote_paths_before_route_or_credential_access
         assert!(!String::from_utf8_lossy(&output.stderr).contains("private-relative-directory"));
     }
 }
+
+/// A script can keep a command's stderr open and never read it. Once the pipe is full, the command
+/// still ends on its `--timeout`, with that status.
+#[test]
+fn a_full_stderr_pipe_nobody_reads_does_not_outlast_the_timeout() {
+    use std::io::Write;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    let (_reader, writer) = std::io::pipe().unwrap();
+    let mut filler = writer.try_clone().unwrap();
+    let (filled, full) = std::sync::mpsc::channel();
+    // Blocks once the pipe is full, and stays blocked while the reader lives.
+    std::thread::spawn(move || {
+        while filler.write_all(b"x").is_ok() {
+            let _ = filled.send(());
+        }
+    });
+    while full.recv_timeout(Duration::from_millis(500)).is_ok() {}
+
+    // The open stdin holds an Invitation Link that never comes, so the command reaches no Machine
+    // and no saved credentials.
+    let started = Instant::now();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_spaceterm"))
+        .args(["machine", "add", "--trust", "--timeout", "1s"])
+        .env_clear()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(writer)
+        .spawn()
+        .unwrap();
+    let status = loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            break status;
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the command outlived its timeout");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    assert_eq!(status.code(), Some(6));
+    assert!(started.elapsed() >= Duration::from_secs(1));
+}

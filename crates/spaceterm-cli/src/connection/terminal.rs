@@ -129,12 +129,15 @@ impl InteractionIo for Terminal {
                 .and_then(|()| output.flush())
                 .map_err(super::OutputError::from)
         } else {
-            writeln!(
-                std::io::stderr().lock(),
-                "Comparison Code: {}. Compare it on that machine, then approve this device.",
+            let text = format!(
+                "Comparison Code: {}. Compare it on that machine, then approve this device.\n",
                 event.data.code
-            )
-            .map_err(super::OutputError::from)
+            );
+            match crate::interrupt::write_all(libc::STDERR_FILENO, text.as_bytes()) {
+                // Nobody reads stderr, so the command waits for the approval until its deadline.
+                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
+                written => written.map_err(super::OutputError::from),
+            }
         }
     }
     fn wait(&mut self, duration: Duration) {
