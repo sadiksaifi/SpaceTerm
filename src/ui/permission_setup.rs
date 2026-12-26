@@ -732,8 +732,11 @@ impl PermissionSetup {
             return;
         };
         if self.guides_with_steps() && run.task == SetupTask::Allow {
-            let left = (run.step != SetupStep::Granted).then_some(run.permission);
-            for permission in left.into_iter().chain(run.queued) {
+            // A permission can be granted before its setup reaches the guide.
+            let permissions = std::iter::once(run.permission)
+                .chain(run.queued)
+                .collect::<Vec<_>>();
+            for permission in self.ungranted(&permissions) {
                 if !self.unfinished.contains(&permission) {
                     self.unfinished.push(permission);
                 }

@@ -930,6 +930,15 @@ fn a_stepped_setup_left_early_stays_unfinished_until_it_starts_again(cx: &mut Te
         fixture.status(Accessibility, cx),
         PermissionSetupStatus::Running
     );
+
+    // Someone else granted it meanwhile, so nothing is left to finish.
+    fixture.setup.update(cx, |setup, cx| setup.cancel(cx));
+    fixture.access.set(Accessibility, Ok(Granted));
+    fixture.start(&[Accessibility], cx);
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Idle
+    );
 }
 
 #[gpui::test]
