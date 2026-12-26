@@ -26,7 +26,7 @@ pub(crate) fn prepare_file_insertion(paths: &[PathBuf]) -> Result<FileInsertion,
                 .ok_or("Couldn\u{2019}t drop these files.")
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let text = quote_posix_words(&words).map_err(|refusal| match refusal {
+    let text = quote_shell_words(&words).map_err(|refusal| match refusal {
         QuoteRefusal::ContainsNul => "Couldn\u{2019}t drop these files.",
         QuoteRefusal::TooLong => "Too many files to drop.",
     })?;
@@ -42,38 +42,57 @@ pub(crate) enum QuoteRefusal {
     TooLong,
 }
 
-/// Joins `words` with spaces, each single-quoted for a POSIX shell so it reaches the program as
-/// one argument whatever it holds. It reads no filesystem and grants no local authority, so it
-/// quotes local and Machine paths alike.
-pub(crate) fn quote_posix_words(words: &[&str]) -> Result<String, QuoteRefusal> {
+/// Joins `words` with spaces, each quoted so it reaches the program as one argument whatever it
+/// holds, in every shell SpaceTerm integrates with. It reads no filesystem and grants no local
+/// authority, so it quotes local and Machine paths alike.
+pub(crate) fn quote_shell_words(words: &[&str]) -> Result<String, QuoteRefusal> {
     let mut text = String::new();
     for word in words {
         if word.as_bytes().contains(&0) {
             return Err(QuoteRefusal::ContainsNul);
         }
-        let quotes = word.bytes().filter(|byte| *byte == b'\'').count();
-        let length = word
-            .len()
-            .checked_add(quotes.saturating_mul(4))
-            .and_then(|length| length.checked_add(2 + usize::from(!text.is_empty())))
-            .ok_or(QuoteRefusal::TooLong)?;
-        if length > MAX_FILE_INSERTION_BYTES.saturating_sub(text.len()) {
+        // Quoting only adds bytes, so an oversized word is refused before it is copied.
+        if word.len() > MAX_FILE_INSERTION_BYTES.saturating_sub(text.len()) {
             return Err(QuoteRefusal::TooLong);
         }
         if !text.is_empty() {
             text.push(' ');
         }
-        text.push('\'');
-        for ch in word.chars() {
-            if ch == '\'' {
-                text.push_str("'\"'\"'");
-            } else {
-                text.push(ch);
-            }
+        push_quoted(&mut text, word);
+        if text.len() > MAX_FILE_INSERTION_BYTES {
+            return Err(QuoteRefusal::TooLong);
         }
-        text.push('\'');
     }
     Ok(text)
+}
+
+/// Appends `word` in single quotes, which keep every character literal but two. An apostrophe ends
+/// them in every shell. In fish, a backslash escapes a backslash or a quote that follows it. Those
+/// go between double quotes, where every shell reads `\\` as one backslash. Any other backslash
+/// stays as it is.
+fn push_quoted(text: &mut String, word: &str) {
+    text.push('\'');
+    let mut rest = word;
+    while let Some(at) = rest.find(['\'', '\\']) {
+        let (plain, special) = rest.split_at(at);
+        text.push_str(plain);
+        let backslashes = special.bytes().take_while(|byte| *byte == b'\\').count();
+        let after = &special[backslashes..];
+        if backslashes == 0 {
+            text.push_str("'\"'\"'");
+            rest = &special[1..];
+        } else if backslashes == 1 && !after.is_empty() && !after.starts_with('\'') {
+            text.push('\\');
+            rest = after;
+        } else {
+            text.push_str("'\"");
+            text.extend(std::iter::repeat_n(r"\\", backslashes));
+            text.push_str("\"'");
+            rest = after;
+        }
+    }
+    text.push_str(rest);
+    text.push('\'');
 }
 
 impl std::fmt::Debug for FileInsertion {
@@ -191,6 +210,21 @@ mod tests {
     fn hostile_filenames_are_single_quoted_without_losing_unicode_or_newlines() {
         let insertion = prepare_file_insertion(&[PathBuf::from("/tmp/a b'c\n😀")]).unwrap();
         assert_eq!(insertion.text, "'/tmp/a b'\"'\"'c\n😀'");
+    }
+
+    #[test]
+    fn backslashes_that_fish_would_read_as_escapes_leave_the_single_quotes() {
+        for (path, quoted) in [
+            (r"/a\b", r"'/a\b'"),
+            (r"/a\\b", r#"'/a'"\\\\"'b'"#),
+            (r"/a\", r#"'/a'"\\"''"#),
+            (r"/a\'b c", r#"'/a'"\\"''"'"'b c'"#),
+        ] {
+            let insertion = prepare_file_insertion(&[PathBuf::from(path)]).unwrap();
+            assert_eq!(insertion.text, quoted, "{path}");
+        }
+        let path = PathBuf::from(format!("/{}", r"\".repeat(MAX_FILE_INSERTION_BYTES / 2)));
+        assert!(prepare_file_insertion(&[path]).is_err());
     }
 
     #[test]
