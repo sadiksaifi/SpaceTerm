@@ -9199,6 +9199,80 @@ mod permission_requests {
         assert!(cx.debug_bounds("permission-request").is_some());
     }
 
+    #[track_caller]
+    fn answer(selector: &'static str, cx: &mut VisualTestContext) {
+        cx.executor()
+            .advance_clock(super::PERMISSION_REQUEST_ARMING_DELAY);
+        cx.run_until_parked();
+        let button = cx.debug_bounds(selector).expect("the notice offers it");
+        cx.simulate_click(button.center(), Modifiers::none());
+        cx.run_until_parked();
+    }
+
+    /// From macOS 27.3 leaving System Settings early keeps the offer, until the person declines it.
+    #[gpui::test]
+    fn a_setup_left_early_stays_offered(cx: &mut TestAppContext) {
+        let (pane, cx, _) = connected_terminal_pane(cx);
+        let denied = PermissionAuthorization::NotGranted;
+        let access = install_setup(&pane, denied, denied, cx);
+        access.protect(None);
+        request(&pane, &[ScreenRecording, Accessibility], cx);
+        answer("permission-request-set-up", cx);
+        assert!(offered(&pane, cx).is_empty());
+
+        let setup = permission_setup(&pane, cx);
+        setup.update(cx, |setup, cx| setup.cancel(cx));
+        cx.run_until_parked();
+        assert_eq!(offered(&pane, cx), [ScreenRecording, Accessibility]);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.permission_offer),
+            PermissionOffer::Continue
+        );
+
+        access.set(ScreenRecording, Ok(PermissionAuthorization::Granted));
+        access.report_change();
+        cx.run_until_parked();
+        assert_eq!(offered(&pane, cx), [Accessibility]);
+        answer("permission-request-not-now", cx);
+        request(&pane, &[Accessibility], cx);
+        assert!(cx.debug_bounds("permission-request").is_none());
+    }
+
+    /// App control for chosen apps is granted, yet a program can need more of it.
+    #[gpui::test]
+    fn a_request_beyond_the_chosen_apps_offers_an_app_or_all_apps(cx: &mut TestAppContext) {
+        use crate::platform::permission_access::AccessibilityScope;
+
+        let (pane, cx, _) = terminal_pane_with_session_options(cx, |sessions| sessions);
+        let granted = PermissionAuthorization::Granted;
+        let access = install_setup(&pane, granted, granted, cx);
+        access.protect(Some(AccessibilityScope::ChosenApps { always: Vec::new() }));
+
+        request(&pane, &[Accessibility], cx);
+        answer("permission-request-all-apps", cx);
+        assert!(access.resets.borrow().is_empty(), "all apps are confirmed");
+        answer("modal-action-app-control-switch-cancel", cx);
+        assert_eq!(offered(&pane, cx), [Accessibility]);
+
+        answer("permission-request-set-up", cx);
+        assert_eq!(*access.opened.borrow(), [Accessibility]);
+        assert!(access.prepared.borrow().is_empty());
+        assert!(offered(&pane, cx).is_empty());
+
+        let setup = permission_setup(&pane, cx);
+        setup.update(cx, |setup, cx| setup.cancel(cx));
+        request(&pane, &[Accessibility], cx);
+        answer("permission-request-all-apps", cx);
+        answer("modal-action-app-control-switch-confirm", cx);
+        assert_eq!(*access.resets.borrow(), [Accessibility]);
+
+        // All apps leave nothing more to ask for.
+        access.protect(Some(AccessibilityScope::AllApps));
+        setup.update(cx, |setup, cx| setup.cancel(cx));
+        request(&pane, &[Accessibility], cx);
+        assert!(offered(&pane, cx).is_empty());
+    }
+
     /// A setup started anywhere else holds the permission, so this Pane stops offering it.
     #[gpui::test]
     fn a_setup_started_elsewhere_withdraws_the_offer(cx: &mut TestAppContext) {

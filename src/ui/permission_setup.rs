@@ -291,6 +291,24 @@ impl PermissionSetup {
         self.access.accessibility_scope()
     }
 
+    /// Whether App control is on for chosen apps only.
+    pub(crate) fn reaches_chosen_apps(&self) -> bool {
+        matches!(
+            self.accessibility_scope(),
+            Some(AccessibilityScope::ChosenApps { .. })
+        )
+    }
+
+    /// Whether SpaceTerm can remove the grant itself, which changing its level needs.
+    pub(crate) fn can_replace_access(&self) -> bool {
+        self.access.can_reset()
+    }
+
+    /// What System Settings lists the grants under.
+    pub(crate) fn holder_name(&self) -> String {
+        holder_name(self.access.holder())
+    }
+
     /// The icon of the application at `path`, which the server reported as allowed.
     pub(crate) fn application_icon(&self, path: &std::path::Path) -> Option<Arc<gpui::Image>> {
         self.host.application_bundle(path).map(|bundle| bundle.icon)
