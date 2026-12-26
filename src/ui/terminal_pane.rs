@@ -35,7 +35,7 @@ use super::{DeclinePermissionRequest, SetUpPermissionRequest};
 use crate::appearance::Color;
 use crate::close_confirmation::PaneCloseFacts;
 use crate::domain::{PaneId, TabId, WorkspaceId};
-use crate::platform::permission_access::SystemPermission;
+use crate::platform::permission_access::{AccessibilityScope, SystemPermission};
 use crate::platform::terminal_accessibility::{
     AccessibilityFocusSender, TerminalAccessibilityAdapter, TerminalAccessibilityAdapterFactory,
     TerminalAccessibilityUpdate,
@@ -590,6 +590,9 @@ pub(crate) struct TerminalPane {
     /// Whether App control was off while a program's request for it waited, from macOS 27.3. A grant
     /// then answers that request, and otherwise the program needs more than the chosen apps.
     app_control_was_off: bool,
+    /// Whether a program asked for more App control together with a permission the person set up
+    /// first, whose guide takes the Pane's focus and so ends the request.
+    more_apps_wait: bool,
     /// The requested permissions the notice offers now: those a tool started now would not receive
     /// and no running Permission Setup holds.
     permission_request: Vec<SystemPermission>,
@@ -901,6 +904,7 @@ impl TerminalPane {
             paste_confirmation_owner: None,
             requested_permissions: Vec::new(),
             app_control_was_off: false,
+            more_apps_wait: false,
             permission_request: Vec::new(),
             permission_offer: PermissionOffer::default(),
             continued_permissions: Vec::new(),
@@ -2717,6 +2721,7 @@ impl TerminalPane {
                 self.cancel_pending_paste();
                 self.file_preview.dismiss();
                 self.requested_permissions.clear();
+                self.more_apps_wait = false;
                 self.permission_request.clear();
                 if matches!(self.pane_state, PaneTerminalState::Exited(_))
                     || self
@@ -4259,7 +4264,10 @@ impl TerminalPane {
         };
 
         let nothing = (PermissionOffer::SetUp, Vec::new());
-        if self.requested_permissions.is_empty() && self.continued_permissions.is_empty() {
+        if self.requested_permissions.is_empty()
+            && self.continued_permissions.is_empty()
+            && !self.more_apps_wait
+        {
             return nothing;
         }
         let Some(setup) = &self.lifecycle_dependencies.permission_setup else {
@@ -4275,6 +4283,8 @@ impl TerminalPane {
                     .retain(|permission| *permission != APP_CONTROL);
             }
         }
+        self.more_apps_wait &= !setup.app_control_is_off()
+            && setup.accessibility_scope() != Some(AccessibilityScope::AllApps);
         let busy =
             |permission| matches!(setup.status(permission), Status::Running | Status::Removing);
         let mut left = setup.ungranted(&self.continued_permissions);
@@ -4303,9 +4313,14 @@ impl TerminalPane {
         }
         if offered.is_empty() {
             // App control for chosen apps is granted, yet a program can need more of it.
-            let asked = self.requested_permissions.contains(&APP_CONTROL)
+            let asked = self.more_apps_wait
+                || self.requested_permissions.contains(&APP_CONTROL)
                 || self.continued_permissions.contains(&APP_CONTROL);
-            if asked && setup.reaches_chosen_apps() && !busy(APP_CONTROL) {
+            if asked
+                && setup.reaches_chosen_apps()
+                && !busy(APP_CONTROL)
+                && !busy(SystemPermission::ScreenRecording)
+            {
                 return (PermissionOffer::MoreApps, vec![APP_CONTROL]);
             }
             return nothing;
@@ -4389,6 +4404,7 @@ impl TerminalPane {
         }
         if self.permission_offer == PermissionOffer::MoreApps {
             let answered = std::mem::take(&mut self.permission_request);
+            self.more_apps_wait = false;
             self.requested_permissions
                 .retain(|permission| !answered.contains(permission));
             self.continued_permissions
@@ -4407,6 +4423,10 @@ impl TerminalPane {
         if let Some(setup) = self.lifecycle_dependencies.permission_setup.clone() {
             if setup.read(cx).guides_with_steps() {
                 self.continue_later(&permissions);
+                self.more_apps_wait |= self
+                    .requested_permissions
+                    .contains(&SystemPermission::Accessibility)
+                    && setup.read(cx).reaches_chosen_apps();
             }
             setup.update(cx, |setup, cx| setup.start(&permissions, cx));
         }
@@ -4443,6 +4463,7 @@ impl TerminalPane {
                 return;
             }
             let _ = pane.update(cx, |pane, cx| {
+                pane.more_apps_wait = false;
                 pane.continue_later(&[SystemPermission::Accessibility]);
                 if let Some(setup) = pane.lifecycle_dependencies.permission_setup.clone() {
                     setup.update(cx, |setup, cx| {
@@ -4500,6 +4521,7 @@ impl TerminalPane {
             return;
         }
         let declined = std::mem::take(&mut self.permission_request);
+        self.more_apps_wait &= !declined.contains(&SystemPermission::Accessibility);
         self.requested_permissions
             .retain(|permission| !declined.contains(permission));
         self.continued_permissions

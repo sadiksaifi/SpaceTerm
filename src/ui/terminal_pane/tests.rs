@@ -9273,6 +9273,45 @@ mod permission_requests {
         }
     }
 
+    /// The guide for Screen Recording takes the Pane's focus, which ends the program's request.
+    #[gpui::test]
+    fn a_request_for_more_apps_waits_for_screen_recording(cx: &mut TestAppContext) {
+        use crate::platform::permission_access::AccessibilityScope;
+
+        let (pane, cx, _) = connected_terminal_pane(cx);
+        let (denied, granted) = (
+            PermissionAuthorization::NotGranted,
+            PermissionAuthorization::Granted,
+        );
+        let access = install_setup(&pane, denied, granted, cx);
+        access.protect(Some(AccessibilityScope::ChosenApps { always: None }));
+        request(&pane, &[ScreenRecording, Accessibility], cx);
+        assert_eq!(offered(&pane, cx), [ScreenRecording]);
+
+        answer("permission-request-set-up", cx);
+        pane.update(cx, |pane, _| {
+            pane.apply_terminal_input_focus(true);
+            pane.apply_terminal_input_focus(false);
+            assert!(pane.requested_permissions.is_empty());
+        });
+        cx.run_until_parked();
+        assert!(offered(&pane, cx).is_empty());
+
+        access.set(ScreenRecording, Ok(granted));
+        let setup = permission_setup(&pane, cx);
+        setup.update(cx, |setup, cx| setup.cancel(cx));
+        cx.run_until_parked();
+        assert_eq!(offered(&pane, cx), [Accessibility]);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.permission_offer),
+            PermissionOffer::MoreApps
+        );
+        cx.executor().advance_clock(PERMISSION_REQUEST_ARMING_DELAY);
+        cx.run_until_parked();
+        answer("permission-request-set-up", cx);
+        assert!(offered(&pane, cx).is_empty());
+    }
+
     /// App control for chosen apps is granted, yet a program can need more of it.
     #[gpui::test]
     fn a_request_beyond_the_chosen_apps_offers_an_app_or_all_apps(cx: &mut TestAppContext) {
