@@ -1760,8 +1760,9 @@ pub struct PermissionSettings {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct PermissionSetUp {
     pub permission: spaceterm_core::permissions::SystemPermission,
-    /// The authorization the last read found.
-    pub state: spaceterm_core::permissions::PermissionState,
+    /// The authorization the last read found, absent when none succeeded.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<spaceterm_core::permissions::PermissionState>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub accessibility_scope: Option<spaceterm_core::permissions::AccessibilityScope>,
     /// What the person does to allow the permission, in order. Empty when it already was.

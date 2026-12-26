@@ -19,7 +19,10 @@ use spaceterm_core::permissions::{
     AccessibilityNaming, AccessibilityScope, DetailedPermissions, PermissionHolder,
     PermissionState, PermissionsReport, RequestOutcome, SetupReadiness, SystemPermission,
 };
-use spaceterm_core::service::lane::{LaneReply, LaneRequest, client::Session};
+use spaceterm_core::service::lane::{
+    LaneReply, LaneRequest,
+    client::{Lane, Session},
+};
 use std::io::Write as _;
 use std::time::{Duration, Instant};
 
@@ -31,6 +34,9 @@ const OPEN_LIMIT: Duration = Duration::from_secs(10);
 const SETUP_LIMIT: Duration = Duration::from_secs(600);
 /// How often `setup` reads the authorization while it waits.
 const SETUP_POLL: Duration = Duration::from_secs(1);
+/// How long a stopped `setup` tries to cancel its preparation, well within the interruption's own
+/// bound.
+const CANCEL_LIMIT: Duration = Duration::from_secs(2);
 
 pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply {
     let path = match command {
@@ -47,13 +53,20 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
         Err(failure) => return Reply::failure(path, None, failure),
     };
     if let Some(PermissionsCommand::Settings { permission }) = command {
-        return match open_settings(permission.permission()) {
+        let deadline = Instant::now() + OPEN_LIMIT;
+        return match open_settings(permission.permission(), &|| deadline) {
             Ok(()) => {
                 let (envelope, text) = settings(core, permission.permission());
                 Reply::new(&envelope, text)
             }
             Err(failure) => Reply::failure(path, Some(core), failure),
         };
+    }
+    // `setup` bounds everything it does, connecting included.
+    let wait = Wait::new(context.timeout(SETUP_LIMIT));
+    let mut connecting = Instant::now() + spaceterm_core::service::lane::admin::REQUEST_LIMIT;
+    if matches!(command, Some(PermissionsCommand::Setup { .. })) {
+        connecting = connecting.min(wait.end);
     }
     let opened = Pending::open(context, &RouteKey::Local)
         .map_err(super::Unopened::from)
@@ -63,7 +76,7 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
                 &context.local_connection(),
                 &RouteKey::Local,
                 &pending,
-                Instant::now() + spaceterm_core::service::lane::admin::REQUEST_LIMIT,
+                connecting,
             )
         });
     let mut opened = match opened {
@@ -78,7 +91,8 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
                 .session
                 .call(&LaneRequest::RequestPermission { permission }, deadline());
             // The report it was made against lets the text name the holder.
-            let report = read(&mut opened.session, deadline()).ok();
+            let until = deadline();
+            let report = read(&mut opened.session, &|| until).ok();
             match reply.map_err(super::lane_failure) {
                 Ok(LaneReply::PermissionRequested(outcome)) => {
                     let report = report.as_ref().map(|detailed| &detailed.report);
@@ -93,11 +107,21 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
         }
         Some(PermissionsCommand::Setup { permission }) => {
             let permission = permission.permission();
-            let (mut envelope, text) = set_up(context, core, permission, &mut opened.session);
+            let (mut envelope, text) = set_up(
+                context,
+                core,
+                permission,
+                &opened.lane,
+                &mut opened.session,
+                &wait,
+            );
             envelope.data.recovered_operations = opened.recovered;
             Reply::new(&envelope, text)
         }
-        _ => match read(&mut opened.session, deadline()) {
+        _ => match read(&mut opened.session, &{
+            let until = deadline();
+            move || until
+        }) {
             Ok(detailed) => {
                 let (mut envelope, text) = match detailed.accessibility_scope {
                     None => status(core, &detailed.report),
@@ -111,24 +135,81 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
     }
 }
 
-/// Reads every permission. A Core older than the detailed report answers without a scope.
-fn read(session: &mut Session, deadline: Instant) -> Result<DetailedPermissions, Failure> {
-    let detailed = LaneRequest::DetailedPermissions {};
-    let request = if detailed.supported_at(session.selected()) {
-        detailed
+/// How long one lane call may still take. `deadline` is read again while the call waits.
+type Deadline<'a> = &'a dyn Fn() -> Instant;
+
+/// Reads every permission. A Core older than the detailed report answers without a scope, and may
+/// name the Accessibility list as an earlier macOS did, so this Mac's version decides that name.
+fn read(session: &mut Session, deadline: Deadline<'_>) -> Result<DetailedPermissions, Failure> {
+    let request = if reports_apps(session) {
+        LaneRequest::DetailedPermissions {}
     } else {
         LaneRequest::Permissions
     };
-    match session
-        .call(&request, deadline)
+    let mut detailed = match session
+        .call_within(&request, deadline)
         .map_err(super::lane_failure)?
     {
-        LaneReply::DetailedPermissions(detailed) => Ok(*detailed),
-        LaneReply::Permissions(report) => Ok(DetailedPermissions {
+        LaneReply::DetailedPermissions(detailed) => *detailed,
+        LaneReply::Permissions(report) => DetailedPermissions {
             report,
             accessibility_scope: None,
-        }),
-        _ => Err(Failure::new(Code::ProtocolError)),
+        },
+        _ => return Err(Failure::new(Code::ProtocolError)),
+    };
+    if spaceterm_core::permissions::has_protection_override() {
+        detailed.report.accessibility_naming = AccessibilityNaming::ProtectionOverride;
+    }
+    Ok(detailed)
+}
+
+/// Whether the running Core says which apps App control reaches.
+fn reports_apps(session: &Session) -> bool {
+    LaneRequest::DetailedPermissions {}.supported_at(session.selected())
+}
+
+/// How long a setup waits: until its deadline, or until Control-C.
+struct Wait {
+    started: Instant,
+    end: Instant,
+}
+
+impl Wait {
+    fn new(limit: Duration) -> Self {
+        let started = Instant::now();
+        Self {
+            started,
+            end: started + limit,
+        }
+    }
+
+    /// Why the setup must stop now, if it must.
+    fn over(&self) -> Option<Failure> {
+        if crate::interrupt::interrupted() {
+            Some(Failure::new(Code::Interrupted))
+        } else if Instant::now() >= self.end {
+            Some(timed_out(self.started.elapsed()))
+        } else {
+            None
+        }
+    }
+
+    /// Runs one step for at most `limit`. A step the setup's own end cut short failed for that
+    /// reason, whatever it reports.
+    fn step<T>(
+        &self,
+        limit: Duration,
+        step: impl FnOnce(Deadline<'_>) -> Result<T, Failure>,
+    ) -> Result<T, Failure> {
+        let until = self.end.min(Instant::now() + limit);
+        let result = step(&|| {
+            if crate::interrupt::interrupted() {
+                Instant::now()
+            } else {
+                until
+            }
+        });
+        result.map_err(|failure| self.over().unwrap_or(failure))
     }
 }
 
@@ -137,18 +218,20 @@ fn set_up(
     context: &Context<'_>,
     core: MachineRef,
     permission: SystemPermission,
+    lane: &Lane,
     session: &mut Session,
+    wait: &Wait,
 ) -> (Envelope<PermissionSetUp>, String) {
     let mut data = PermissionSetUp {
         permission,
-        state: PermissionState::NotGranted,
+        state: None,
         accessibility_scope: None,
         steps: Vec::new(),
     };
-    let result = follow(context, permission, session, &mut data);
+    let result = follow(context, permission, lane, session, wait, &mut data);
     let text = match (&result, data.state) {
         (Ok(naming), _) => finished(permission, *naming, data.accessibility_scope.as_ref()),
-        (Err(_), PermissionState::Restricted) => format!(
+        (Err(_), Some(PermissionState::Restricted)) => format!(
             "An administrator restricts {} on this Mac.\n",
             name(permission, here())
         ),
@@ -166,57 +249,36 @@ fn set_up(
 fn follow(
     context: &Context<'_>,
     permission: SystemPermission,
+    lane: &Lane,
     session: &mut Session,
+    wait: &Wait,
     data: &mut PermissionSetUp,
 ) -> Result<AccessibilityNaming, Failure> {
     // Ctrl-C ends the wait. What macOS already lists stays for the person to turn on or remove.
     let _cooperation = crate::interrupt::cooperate()?;
-    let started = Instant::now();
-    let end = started + context.timeout(SETUP_LIMIT);
-    let bounded = || end.min(Instant::now() + LIMIT);
-    let first = read(session, bounded())?;
-    // Only macOS 27.3 can hold an entry that a request does not offer again, so its setup removes
-    // that entry first. Elsewhere a request lists the holder to turn on or shows the prompt.
-    let prepares = first.report.accessibility_naming == AccessibilityNaming::ProtectionOverride
-        && !permission.prompts();
-    let request = if prepares {
-        LaneRequest::PreparePermissionSetup {
-            permission,
-            setup: spaceterm_core::service::operations::random_operation_id()
-                .map_err(crate::contract::from_core_error)?
-                .to_string(),
-        }
-    } else {
-        LaneRequest::RequestPermission { permission }
-    };
-    match session
-        .call(&request, bounded())
-        .map_err(super::lane_failure)?
-    {
-        LaneReply::PermissionRequested(_)
-        | LaneReply::PermissionSetup(
-            SetupReadiness::AlreadyGranted | SetupReadiness::Ready { .. },
-        ) => {}
-        _ => return Err(Failure::new(Code::ProtocolError)),
-    }
+    let mut asked = false;
     let mut guided = false;
     loop {
         let DetailedPermissions {
             report,
             accessibility_scope,
-        } = read(session, bounded())?;
+        } = wait.step(LIMIT, |deadline| read(session, deadline))?;
         let naming = report.accessibility_naming;
-        data.state = report
+        let state = report
             .state(permission)
             .unwrap_or(PermissionState::NotGranted);
-        match data.state {
-            PermissionState::Granted => {
-                if permission == SystemPermission::Accessibility {
-                    data.accessibility_scope = accessibility_scope;
-                }
-                return Ok(naming);
-            }
+        data.state = Some(state);
+        if permission == SystemPermission::Accessibility {
+            data.accessibility_scope = accessibility_scope;
+        }
+        match state {
+            PermissionState::Granted => return Ok(naming),
             PermissionState::Restricted => return Err(Failure::new(Code::PermissionFailed)),
+            PermissionState::NotRequested | PermissionState::NotGranted if !asked => {
+                asked = true;
+                ask(permission, naming, lane, session, wait)?;
+                continue;
+            }
             PermissionState::NotRequested if data.steps.is_empty() => {
                 data.steps = vec!["Answer the system prompt on this Mac.".to_owned()];
                 show(context, &data.steps);
@@ -224,21 +286,72 @@ fn follow(
             PermissionState::NotGranted if !guided => {
                 guided = true;
                 data.steps = steps(permission, naming, holder_name(&report.holder));
-                open_settings(permission)?;
+                wait.step(OPEN_LIMIT, |deadline| open_settings(permission, deadline))?;
                 show(context, &data.steps);
             }
             PermissionState::NotRequested | PermissionState::NotGranted => {}
         }
         let next = Instant::now() + SETUP_POLL;
         while Instant::now() < next {
-            if crate::interrupt::interrupted() {
-                return Err(Failure::new(Code::Interrupted));
-            }
-            if Instant::now() >= end {
-                return Err(timed_out(started.elapsed()));
+            if let Some(failure) = wait.over() {
+                return Err(failure);
             }
             std::thread::sleep(crate::interrupt::TICK);
         }
+    }
+}
+
+/// Has the Core offer its entry in System Settings or show the system's prompt.
+fn ask(
+    permission: SystemPermission,
+    naming: AccessibilityNaming,
+    lane: &Lane,
+    session: &mut Session,
+    wait: &Wait,
+) -> Result<(), Failure> {
+    // Only macOS 27.3 can hold an entry that a request does not offer again, so its setup removes
+    // that entry first. Elsewhere a request lists the holder to turn on or shows the prompt.
+    let prepares = naming == AccessibilityNaming::ProtectionOverride && !permission.prompts();
+    if prepares {
+        let setup = spaceterm_core::service::operations::random_operation_id()
+            .map_err(crate::contract::from_core_error)?
+            .to_string();
+        let request = LaneRequest::PreparePermissionSetup {
+            permission,
+            setup: setup.clone(),
+        };
+        let prepared = wait.step(LIMIT, |deadline| {
+            session
+                .call_within(&request, deadline)
+                .map_err(super::lane_failure)
+        });
+        match prepared {
+            Ok(LaneReply::PermissionSetup(
+                SetupReadiness::AlreadyGranted | SetupReadiness::Ready { .. },
+            )) => {}
+            Ok(_) => return Err(Failure::new(Code::ProtocolError)),
+            Err(failure) => {
+                // The Core may still be preparing, and must take no effect the person stopped.
+                let by = Instant::now() + CANCEL_LIMIT;
+                let _ = lane.session_by(by).map(|mut session| {
+                    session.call_within(&LaneRequest::CancelPermissionSetup { setup }, &|| by)
+                });
+                return Err(failure);
+            }
+        }
+    }
+    // An older Core only removes its entry while it prepares.
+    if prepares && reports_apps(session) {
+        return Ok(());
+    }
+    let request = LaneRequest::RequestPermission { permission };
+    match wait.step(LIMIT, |deadline| {
+        session
+            .call_within(&request, deadline)
+            .map_err(super::lane_failure)
+    })? {
+        LaneReply::PermissionRequested(_) => Ok(()),
+        _ => Err(Failure::new(Code::ProtocolError)),
     }
 }
 
@@ -270,14 +383,14 @@ fn steps(permission: SystemPermission, naming: AccessibilityNaming, holder: &str
         (AccessibilityNaming::ProtectionOverride, SystemPermission::Accessibility) => vec![
             format!("Click + under the list and choose {holder}."),
             "Click Choose Apps to allow only some apps, or Override System Protections to allow every app.".to_owned(),
-            "For Choose Apps, click +, select the apps your task uses, click Add, then click Done. Programs can read these apps and press their buttons, but typing and pointer clicks may not get through.".to_owned(),
-            "For Override System Protections, confirm each warning, then click Allow System & App Protection Override.".to_owned(),
+            "For Choose Apps, click +, select the apps your task uses, click Add, then click Done. macOS asks for your password or Touch ID. Programs can read these apps and press their buttons, but typing and pointer clicks may not get through.".to_owned(),
+            "For Override System Protections, scroll to read each warning and click OK, then click Allow System & App Protection Override and enter your password.".to_owned(),
         ],
         (AccessibilityNaming::ProtectionOverride, SystemPermission::ScreenRecording) => vec![
             "If macOS asks about recording your screen, click Open System Settings, not Deny."
                 .to_owned(),
             format!(
-                "Turn on {holder} under {}.",
+                "Turn on {holder} under {}. macOS may ask for your password or Touch ID.",
                 pane(permission, naming)
             ),
             format!(
@@ -344,7 +457,9 @@ fn scoped_status(
                     names.join(", ")
                 )
             };
-            detail.push_str("macOS doesn\u{2019}t say which apps are set to Ask First.\n");
+            detail.push_str(
+                "Apps set to Ask First, or kept outside your Applications folders, aren\u{2019}t listed here.\n",
+            );
             detail
         }
     };
@@ -386,6 +501,12 @@ fn status_with(
     }
     text.push_str(&holder_sentence(&report.holder));
     text.push('\n');
+    if naming == AccessibilityNaming::ProtectionOverride
+        && scope.is_none()
+        && report.state(SystemPermission::Accessibility) == Some(PermissionState::Granted)
+    {
+        text.push_str("Update SpaceTerm Core to see which apps App control reaches.\n");
+    }
     let envelope = Envelope::ok(
         "permissions",
         Some(core),
@@ -468,7 +589,7 @@ pub(crate) fn requested(
 }
 
 /// Opens System Settings at the list that holds `permission`, through Launch Services.
-fn open_settings(permission: SystemPermission) -> Result<(), Failure> {
+fn open_settings(permission: SystemPermission, deadline: Deadline<'_>) -> Result<(), Failure> {
     if !cfg!(target_os = "macos") {
         return Err(Failure::new(Code::Unsupported));
     }
@@ -479,12 +600,11 @@ fn open_settings(permission: SystemPermission) -> Result<(), Failure> {
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|_| Failure::new(Code::PermissionFailed))?;
-    let deadline = Instant::now() + OPEN_LIMIT;
     loop {
         match child.try_wait() {
             Ok(Some(status)) if status.success() => return Ok(()),
             Ok(Some(_)) => return Err(Failure::new(Code::PermissionFailed)),
-            Ok(None) if Instant::now() < deadline => {
+            Ok(None) if Instant::now() < deadline() => {
                 std::thread::sleep(Duration::from_millis(10));
             }
             Ok(None) | Err(_) => {
@@ -672,7 +792,7 @@ mod tests {
              App control       allowed for chosen apps\n\
              System Settings lists these permissions under SpaceTerm Core.\n\
              Programs can use these apps at any time: calendar, Safari.\n\
-             macOS doesn\u{2019}t say which apps are set to Ask First.\n"
+             Apps set to Ask First, or kept outside your Applications folders, aren\u{2019}t listed here.\n"
         );
         let (_, text) = scoped_status(core(), &held, chosen(Vec::new()));
         assert!(!text.contains("at any time"));
@@ -724,12 +844,129 @@ mod tests {
             timed_out(Duration::from_secs(30)),
             PermissionSetUp {
                 permission: SystemPermission::Accessibility,
-                state: PermissionState::NotGranted,
+                state: Some(PermissionState::NotGranted),
                 accessibility_scope: None,
                 steps: accessibility,
             },
         );
         crate::contract::golden::assert_golden("permissions_setup_timeout", &envelope);
+    }
+
+    /// A Core that answers reads with one state and never finishes a preparation.
+    struct Stalled {
+        state: PermissionState,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<LaneRequest>>>,
+    }
+
+    impl spaceterm_core::service::lane::client::Connector for Stalled {
+        fn connect(
+            &self,
+            _: Instant,
+        ) -> Result<spaceterm_core::service::lane::client::Connected, spaceterm_core::CoreError>
+        {
+            let version = spaceterm_core::protocol::version::SERVICE;
+            let connection = StalledConnection {
+                state: self.state,
+                requests: std::sync::Arc::clone(&self.requests),
+            };
+            Ok((Box::new(connection), version, version))
+        }
+    }
+
+    struct StalledConnection {
+        state: PermissionState,
+        requests: std::sync::Arc<std::sync::Mutex<Vec<LaneRequest>>>,
+    }
+
+    impl spaceterm_client::admission::Preamble for StalledConnection {
+        fn send(&mut self, frame: &[u8], _: Instant) -> Result<(), spaceterm_core::CoreError> {
+            let request = serde_json::from_slice(frame).unwrap();
+            self.requests.lock().unwrap().push(request);
+            Ok(())
+        }
+        fn receive(
+            &mut self,
+            _: usize,
+            deadline: Instant,
+        ) -> Result<Vec<u8>, spaceterm_core::CoreError> {
+            let request = self.requests.lock().unwrap().last().cloned();
+            let reply = match request {
+                Some(LaneRequest::DetailedPermissions {}) => {
+                    let mut report = report(PermissionHolder::Launcher);
+                    report.accessibility_naming = AccessibilityNaming::ProtectionOverride;
+                    report.permissions[3].state = self.state;
+                    LaneReply::DetailedPermissions(Box::new(DetailedPermissions {
+                        report,
+                        accessibility_scope: None,
+                    }))
+                }
+                _ => {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                    return Err(spaceterm_core::CoreError::Protocol);
+                }
+            };
+            Ok(serde_json::to_vec(&reply).unwrap())
+        }
+    }
+
+    /// Runs a setup of App control against a [`Stalled`] Core for at most `limit`.
+    fn stalled(
+        state: PermissionState,
+        limit: Duration,
+    ) -> (Envelope<PermissionSetUp>, Vec<LaneRequest>) {
+        let requests = std::sync::Arc::default();
+        let lane = Lane::over(std::sync::Arc::new(Stalled {
+            state,
+            requests: std::sync::Arc::clone(&requests),
+        }));
+        let mut session = lane.session().unwrap();
+        let global = global(None);
+        let context = Context {
+            credentials: crate::connection::CliCredentials::new("spaceterm"),
+            facts: Default::default(),
+            state: Default::default(),
+            identity: "spaceterm",
+            global: &global,
+        };
+        let (envelope, _) = set_up(
+            &context,
+            core(),
+            SystemPermission::Accessibility,
+            &lane,
+            &mut session,
+            &Wait::new(limit),
+        );
+        let requests = requests.lock().unwrap().clone();
+        (envelope, requests)
+    }
+
+    #[test]
+    fn a_setup_that_times_out_while_the_core_prepares_cancels_the_preparation() {
+        let started = Instant::now();
+        let (envelope, requests) = stalled(PermissionState::NotGranted, Duration::from_millis(300));
+
+        assert!(started.elapsed() < Duration::from_secs(5));
+        assert_eq!(envelope.error.as_ref().unwrap().code, Code::Timeout);
+        assert_eq!(envelope.data.body.state, Some(PermissionState::NotGranted));
+        let named = |request: &LaneRequest| match request {
+            LaneRequest::PreparePermissionSetup { setup, .. } => Some((true, setup.clone())),
+            LaneRequest::CancelPermissionSetup { setup } => Some((false, setup.clone())),
+            _ => None,
+        };
+        let setups = requests.iter().filter_map(named).collect::<Vec<_>>();
+        let [(true, prepared), (false, cancelled)] = setups.as_slice() else {
+            panic!("a preparation and its cancellation: {requests:?}");
+        };
+        assert_eq!(prepared, cancelled);
+    }
+
+    #[test]
+    fn a_setup_already_allowed_changes_nothing() {
+        let (envelope, requests) = stalled(PermissionState::Granted, Duration::from_secs(5));
+
+        assert!(envelope.error.is_none());
+        assert_eq!(envelope.data.body.state, Some(PermissionState::Granted));
+        assert_eq!(requests, [LaneRequest::DetailedPermissions {}]);
     }
 
     #[test]
