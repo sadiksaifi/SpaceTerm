@@ -449,7 +449,7 @@ impl SettingsWindow {
                     AccessAction::Allow => settings.request_capture_access(device, cx),
                     AccessAction::OpenSettings => settings.open_capture_settings(device, cx),
                     AccessAction::CheckAgain => settings.refresh_capture_row(device, cx),
-                    AccessAction::Cancel => {}
+                    AccessAction::Cancel | AccessAction::Continue | AccessAction::Manage => {}
                 });
             },
         )

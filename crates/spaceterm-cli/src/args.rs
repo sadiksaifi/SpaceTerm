@@ -257,6 +257,12 @@ pub enum PermissionsCommand {
     Request { permission: PermissionName },
     /// Open System Settings at the list that holds a permission.
     Settings { permission: PermissionName },
+    /// Set up a permission from start to finish.
+    ///
+    /// Asks the system for it, opens System Settings at its list when a person must turn it on
+    /// there, prints the steps for this macOS version, and waits until the permission is
+    /// allowed. --timeout bounds the wait, which otherwise lasts up to 10 minutes.
+    Setup { permission: PermissionName },
 }
 
 /// A System Permission as the command line names it.
@@ -265,7 +271,8 @@ pub enum PermissionName {
     Microphone,
     Camera,
     ScreenRecording,
-    /// Device Control on macOS 27 and later.
+    /// App control on macOS 27.3 and later, and Device Control on macOS 27.0 to 27.2.
+    #[value(alias = "app-control")]
     Accessibility,
 }
 
@@ -351,7 +358,11 @@ pub enum InternalCommand {
     BuildInfo,
     Check,
     /// Report this process's own System Permissions, as SpaceTerm Core's probe child.
-    PermissionReport,
+    PermissionReport {
+        /// Also ask which applications the person allowed.
+        #[arg(long)]
+        apps: bool,
+    },
     /// Ask the system for one System Permission, as SpaceTerm Core's request child.
     PermissionRequest {
         permission: PermissionName,
@@ -374,7 +385,7 @@ impl InternalCommand {
             Self::SshInstall { .. } => "internal.ssh-install",
             Self::BuildInfo => "internal.build-info",
             Self::Check => "internal.check",
-            Self::PermissionReport => "internal.permission-report",
+            Self::PermissionReport { .. } => "internal.permission-report",
             Self::PermissionRequest { .. } => "internal.permission-request",
         }
     }
@@ -730,6 +741,7 @@ impl CoreCommand {
                 None => "permissions",
                 Some(PermissionsCommand::Request { .. }) => "permissions.request",
                 Some(PermissionsCommand::Settings { .. }) => "permissions.settings",
+                Some(PermissionsCommand::Setup { .. }) => "permissions.setup",
             },
             Self::EndAllSessions(_) => "end-all-sessions",
             Self::Uninstall { .. } => "uninstall",
@@ -909,6 +921,7 @@ mod tests {
             &["network", "off", "--confirm", "c1-00"],
             &["unpair", "id:9c1d44e0"],
             &["permissions", "request", "microphone"],
+            &["permissions", "setup", "app-control", "--timeout", "30s"],
             &["end-all-sessions"],
             &["uninstall", "--confirm", "c1-00"],
             &["uninstall", "--delete-data", "--confirm", "c1-00"],
@@ -977,6 +990,10 @@ mod tests {
             (&["internal", "check"], "internal.check"),
             (
                 &["internal", "permission-report"],
+                "internal.permission-report",
+            ),
+            (
+                &["internal", "permission-report", "--apps"],
                 "internal.permission-report",
             ),
             (

@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(crate) use spaceterm_core::permissions::PermissionHolder;
+pub(crate) use spaceterm_core::permissions::{
+    AccessibilityNaming, AccessibilityScope, AllowedApp, PermissionHolder,
+};
 
 /// One permission that programs in a Terminal Session inherit from their server and that only
 /// System Settings grants.
@@ -15,16 +17,6 @@ pub enum SystemPermission {
     /// Controlling other applications, which a program needs to click and type. System Settings names
     /// it as [`AccessibilityNaming`] describes.
     Accessibility,
-}
-
-/// What System Settings calls the Accessibility permission on the running system.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum AccessibilityNaming {
-    /// The Accessibility list, before macOS 27.
-    Accessibility,
-    /// The Device Control and Data Access list, from macOS 27.
-    #[default]
-    DeviceControl,
 }
 
 /// The authorization a program started now in a Terminal Session receives for one permission.
@@ -55,11 +47,14 @@ pub(crate) type PermissionResetCompletion =
 pub(crate) enum PermissionSetupReadiness {
     /// Tools started now already receive the permission, so there is nothing to set up.
     AlreadyGranted,
-    /// System Settings is ready for the person to drag in the holder's bundle or turn on its
-    /// entry. `cleared` says whether the setup removed the holder's earlier entry. The system does
+    /// System Settings is ready for the person to drag in the holder's bundle, turn on its entry
+    /// or, from macOS 27.3, add it. `cleared` says whether the setup removed the holder's earlier entry. The system does
     /// not say whether an entry existed, so the removal may have found none.
     Ready { cleared: bool },
 }
+
+pub(crate) type AllowedAppsCompletion =
+    Box<dyn FnOnce(Result<Vec<AllowedApp>, PermissionAccessError>) + Send>;
 
 pub(crate) type PermissionListingCompletion =
     Box<dyn FnOnce(Result<(), PermissionAccessError>) + Send>;
@@ -130,6 +125,9 @@ pub(crate) trait PermissionAccess {
         permission: SystemPermission,
     ) -> Result<PermissionAuthorization, PermissionAccessError>;
 
+    /// Whether an authorization was read yet. Until then every permission reads as not granted.
+    fn has_report(&self) -> bool;
+
     /// Observes authorization changes the Operating System reports or a verification finds.
     ///
     /// A read can return a value the system cached before the change until the system delivers its
@@ -142,8 +140,8 @@ pub(crate) trait PermissionAccess {
     /// It verifies the authorization first and reports [`PermissionSetupReadiness::AlreadyGranted`]
     /// without changing anything when tools already receive the permission. Otherwise the server
     /// removes its own bundle's entry, which an earlier build may have left, and the person drags
-    /// the bundle into the list. For an application that holds its grants, the server requests
-    /// the permission instead, so System Settings lists that application. The
+    /// the bundle into the list. From macOS 27.3, and for an application that holds its grants,
+    /// the server requests the permission, so System Settings lists or offers the holder. The
     /// completion may run on any thread. The caller keeps the returned preparation for as long as
     /// it wants the result.
     fn prepare_setup(
@@ -167,9 +165,23 @@ pub(crate) trait PermissionAccess {
     /// list they can find.
     fn accessibility_naming(&self) -> AccessibilityNaming;
 
+    /// Which applications the Accessibility permission reaches, while it is granted under
+    /// [`AccessibilityNaming::ProtectionOverride`]. It never lists the chosen ones.
+    fn accessibility_scope(&self) -> Option<AccessibilityScope>;
+
+    /// Lists the chosen applications macOS allows at any time. The server asks about each
+    /// installed application, so only a view that shows them reads this. The completion may run
+    /// on any thread.
+    fn allowed_apps(&self, completion: AllowedAppsCompletion) -> Result<(), PermissionAccessError>;
+
     /// Whose System Settings entry holds the grants, so SpaceTerm names the entry a person turns
     /// on.
     fn holder(&self) -> PermissionHolder;
+
+    /// Whether the running server still verifies after a person adds its bundle by its path. The
+    /// file panel they use leaves Finder metadata beside the bundle, which a server from before
+    /// macOS 27.3 refuses, so it could not restart.
+    fn accepts_added_path(&self) -> bool;
 
     /// Whether [`Self::reset`] can act on exactly the server's own entry.
     fn can_reset(&self) -> bool;
@@ -222,7 +234,13 @@ pub(crate) mod testing {
         observers: Rc<Cell<usize>>,
         reads: Cell<usize>,
         pub(crate) naming: Cell<AccessibilityNaming>,
+        pub(crate) scope: RefCell<Option<AccessibilityScope>>,
+        /// How often the allowed applications were listed.
+        pub(crate) app_reads: Cell<usize>,
+        pub(crate) app_read_fails: Cell<bool>,
         pub(crate) holder: RefCell<PermissionHolder>,
+        pub(crate) accepts_added_path: Cell<bool>,
+        pub(crate) reported: Cell<bool>,
     }
 
     /// Counts an observation until its owner drops it.
@@ -260,11 +278,28 @@ pub(crate) mod testing {
                 observers: Rc::default(),
                 reads: Cell::new(0),
                 naming: Cell::new(AccessibilityNaming::default()),
+                scope: RefCell::default(),
+                app_reads: Cell::new(0),
+                app_read_fails: Cell::new(false),
                 holder: RefCell::new(PermissionHolder::Core {
                     name: "SpaceTerm Development".into(),
                     bundle: Some(TEST_BUNDLE.into()),
                 }),
+                accepts_added_path: Cell::new(true),
+                reported: Cell::new(true),
             })
+        }
+
+        /// Makes the scripted system macOS 27.3, where the Accessibility permission reaches
+        /// `scope`, or nothing when it is `None`.
+        pub(crate) fn protect(&self, scope: Option<AccessibilityScope>) {
+            self.naming.set(AccessibilityNaming::ProtectionOverride);
+            self.accessibility.set(Ok(if scope.is_some() {
+                PermissionAuthorization::Granted
+            } else {
+                PermissionAuthorization::NotGranted
+            }));
+            *self.scope.borrow_mut() = scope;
         }
 
         pub(crate) fn reads(&self) -> usize {
@@ -313,6 +348,10 @@ pub(crate) mod testing {
                 SystemPermission::ScreenRecording => self.screen_recording.get(),
                 SystemPermission::Accessibility => self.accessibility.get(),
             }
+        }
+
+        fn has_report(&self) -> bool {
+            self.reported.get()
         }
 
         fn observe(&self) -> Option<PermissionAccessObservation> {
@@ -376,8 +415,35 @@ pub(crate) mod testing {
             self.naming.get()
         }
 
+        fn accessibility_scope(&self) -> Option<AccessibilityScope> {
+            self.scope.borrow().as_ref().map(|scope| match scope {
+                AccessibilityScope::AllApps => AccessibilityScope::AllApps,
+                AccessibilityScope::ChosenApps { .. } => {
+                    AccessibilityScope::ChosenApps { always: None }
+                }
+            })
+        }
+
+        fn allowed_apps(
+            &self,
+            completion: AllowedAppsCompletion,
+        ) -> Result<(), PermissionAccessError> {
+            self.app_reads.set(self.app_reads.get() + 1);
+            completion(match &*self.scope.borrow() {
+                Some(AccessibilityScope::ChosenApps { always }) if !self.app_read_fails.get() => {
+                    Ok(always.clone().unwrap_or_default())
+                }
+                _ => Err(PermissionAccessError::PlatformUnavailable),
+            });
+            Ok(())
+        }
+
         fn holder(&self) -> PermissionHolder {
             self.holder.borrow().clone()
+        }
+
+        fn accepts_added_path(&self) -> bool {
+            self.accepts_added_path.get()
         }
 
         fn can_reset(&self) -> bool {

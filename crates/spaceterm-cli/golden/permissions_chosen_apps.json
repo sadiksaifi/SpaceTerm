@@ -1,0 +1,52 @@
+{
+  "command": "permissions",
+  "data": {
+    "accessibility_naming": "protection_override",
+    "accessibility_scope": {
+      "always": [
+        {
+          "identifier": "com.example.Safari",
+          "name": "Safari",
+          "path": "/Applications/Safari.app"
+        },
+        {
+          "identifier": "com.example.calendar",
+          "name": "calendar",
+          "path": "/Applications/calendar.app"
+        }
+      ],
+      "scope": "chosen_apps"
+    },
+    "holder": {
+      "holder": "core",
+      "name": "SpaceTerm Core"
+    },
+    "permissions": [
+      {
+        "permission": "microphone",
+        "state": "not_requested"
+      },
+      {
+        "permission": "camera",
+        "state": "not_granted"
+      },
+      {
+        "permission": "screen_recording",
+        "state": "granted"
+      },
+      {
+        "permission": "accessibility",
+        "state": "granted"
+      }
+    ]
+  },
+  "error": null,
+  "machine": {
+    "id": "abababababababababababababababababababababababababababababababab",
+    "name": "local",
+    "route": "local"
+  },
+  "schema": "spaceterm.cli.v4",
+  "status": "ok",
+  "warnings": []
+}

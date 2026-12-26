@@ -168,8 +168,10 @@ fn interrupted_now() {
     exit_process(exit);
 }
 
-fn write_all(fd: libc::c_int, mut bytes: &[u8]) -> std::io::Result<()> {
-    // The emergency writer cannot wait for a reader. Restore the inherited flags afterward:
+/// Writes what `fd` accepts within about one [`TICK`] and leaves out the rest, so a reader that
+/// stopped draining holds nothing up.
+pub(crate) fn write_all(fd: libc::c_int, mut bytes: &[u8]) -> std::io::Result<()> {
+    // This writer cannot wait for a reader. Restore the inherited flags afterward:
     // the parent can still share this open file description after the CLI exits.
     // SAFETY: fcntl acts only on the supplied standard descriptor.
     let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
@@ -273,4 +275,22 @@ pub fn finish(exit: u8) -> bool {
         phase.finishing = Some((exit, Instant::now()));
     }
     interrupted()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::os::fd::AsRawFd as _;
+
+    /// The setup's live steps go to stderr, which can be a pipe nobody reads.
+    #[test]
+    fn a_blocked_reader_does_not_hold_a_bounded_write() {
+        let (_reader, writer) = std::io::pipe().unwrap();
+        let (sender, written) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = write_all(writer.as_raw_fd(), &vec![b'x'; 1024 * 1024]);
+            let _ = sender.send(result.is_err());
+        });
+        assert_eq!(written.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
 }

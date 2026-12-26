@@ -80,14 +80,14 @@ fn open_privacy_with<'a>(
     (window, cx)
 }
 
-fn open_privacy<'a>(
+pub(in crate::ui::settings_window) fn open_privacy<'a>(
     access: &Rc<ScriptedPermissionAccess>,
     cx: &'a mut TestAppContext,
 ) -> (Entity<SettingsWindow>, &'a mut VisualTestContext) {
     open_privacy_with(access, ScriptedSetupGuideHost::new(), cx)
 }
 
-fn click(selector: &'static str, cx: &mut VisualTestContext) {
+pub(in crate::ui::settings_window) fn click(selector: &'static str, cx: &mut VisualTestContext) {
     let position = cx
         .debug_bounds(selector)
         .unwrap_or_else(|| panic!("{selector} was not rendered"))
@@ -101,7 +101,10 @@ fn modal_action(debug_identity: &str) -> &'static str {
     format!("modal-action-{debug_identity}").leak()
 }
 
-fn click_modal_action(debug_identity: &str, cx: &mut VisualTestContext) {
+pub(in crate::ui::settings_window) fn click_modal_action(
+    debug_identity: &str,
+    cx: &mut VisualTestContext,
+) {
     click(modal_action(debug_identity), cx);
 }
 

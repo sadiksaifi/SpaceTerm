@@ -1,0 +1,30 @@
+{
+  "command": "permissions.setup",
+  "data": {
+    "permission": "accessibility",
+    "state": "not_granted",
+    "steps": [
+      "Click + under the list and choose SpaceTerm Core.",
+      "Click Choose Apps to allow only some apps, or Override System Protections to allow every app.",
+      "For Choose Apps, click +, select the apps your task uses, click Add, enter your password or use Touch ID, then click Done. Programs can read these apps and press their buttons, but typing and pointer clicks may not get through.",
+      "For Override System Protections, scroll to read each warning and click OK, then click Allow System & App Protection Override and enter your password."
+    ]
+  },
+  "error": {
+    "class": "deadline",
+    "code": "timeout",
+    "details": {
+      "elapsed_ms": 30000
+    },
+    "message": "The deadline passed.",
+    "retryable": true
+  },
+  "machine": {
+    "id": "abababababababababababababababababababababababababababababababab",
+    "name": "local",
+    "route": "local"
+  },
+  "schema": "spaceterm.cli.v4",
+  "status": "error",
+  "warnings": []
+}

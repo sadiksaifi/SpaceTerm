@@ -11,8 +11,9 @@ use std::time::Duration;
 
 use super::probe::{self, Probe};
 use super::{
-    AccessibilityNaming, PermissionError, PermissionHolder, PermissionReading, PermissionState,
-    PermissionsReport, RequestOutcome, SetupReadiness, SystemPermission, SystemPermissions,
+    AccessibilityNaming, DetailedPermissions, PermissionError, PermissionHolder, PermissionReading,
+    PermissionState, PermissionsReport, RequestOutcome, SetupReadiness, SystemPermission,
+    SystemPermissions,
 };
 use crate::service::{Layout, bundle_identifier, bundle_name};
 
@@ -38,9 +39,16 @@ const fn tcc_service(permission: SystemPermission) -> &'static str {
     }
 }
 
+/// The privacy service that keeps the applications a person chose for the Accessibility
+/// permission, from macOS 27.3. Resetting `Accessibility` alone leaves them allowed, and earlier
+/// systems do not know this service.
+const CHOSEN_APPS_SERVICE: &str = "AccessibilityPerTarget";
+
 /// The native effects, so the policy around them runs without the system in tests.
 pub(super) trait Native: Send + Sync {
-    fn probe(&self) -> Result<Probe, PermissionError>;
+    /// Reads every permission and how far the Accessibility permission reaches. Only `apps` also
+    /// lists the applications a person allowed, which takes a check of each installed one.
+    fn probe(&self, apps: bool) -> Result<Probe, PermissionError>;
     /// Asks the system for `permission` from this process. It returns before anyone answers.
     fn request(&self, permission: SystemPermission) -> Result<(), PermissionError>;
     /// Registers the bundle at `bundle` with Launch Services, so System Settings can name the
@@ -48,6 +56,8 @@ pub(super) trait Native: Send + Sync {
     fn register(&self, bundle: &std::path::Path) -> Result<(), PermissionError>;
     fn reset(&self, service: &'static str, bundle: &str) -> Result<(), PermissionError>;
     fn os_major(&self) -> Option<u32>;
+    /// Whether System & App Protection Override replaced the Accessibility list, from macOS 27.3.
+    fn protection_override(&self) -> bool;
 }
 
 pub(crate) struct MacosSystemPermissions {
@@ -125,6 +135,36 @@ impl MacosSystemPermissions {
         Ok(true)
     }
 
+    /// Removes the server's own entry for `permission` from every service that may hold it. A
+    /// failure leaves the others to be removed still, and `cancelled` is read again before each
+    /// one after the first.
+    fn remove_entry(
+        &self,
+        permission: SystemPermission,
+        own: &OwnBundle,
+        cancelled: &dyn Fn() -> bool,
+    ) -> Result<(), PermissionError> {
+        let removed = self.native.reset(tcc_service(permission), &own.identifier);
+        if permission == SystemPermission::Accessibility
+            && self.native.protection_override()
+            && !cancelled()
+        {
+            return self
+                .native
+                .reset(CHOSEN_APPS_SERVICE, &own.identifier)
+                .and(removed);
+        }
+        removed
+    }
+
+    fn naming(&self) -> AccessibilityNaming {
+        if self.native.protection_override() {
+            AccessibilityNaming::ProtectionOverride
+        } else {
+            accessibility_naming(self.native.os_major())
+        }
+    }
+
     fn probing(&self) -> std::sync::MutexGuard<'_, ()> {
         self.probing.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -136,7 +176,7 @@ impl MacosSystemPermissions {
                 .iter()
                 .map(|&(permission, state)| PermissionReading { permission, state })
                 .collect(),
-            accessibility_naming: accessibility_naming(self.native.os_major()),
+            accessibility_naming: self.naming(),
             holder: self.holder.clone(),
             resettable: self.own.is_some(),
         }
@@ -146,13 +186,21 @@ impl MacosSystemPermissions {
 impl SystemPermissions for MacosSystemPermissions {
     fn read(&self) -> Result<PermissionsReport, PermissionError> {
         let _probing = self.probing();
-        self.native.probe().map(|probe| self.report(&probe))
+        self.native.probe(false).map(|probe| self.report(&probe))
+    }
+
+    fn read_detailed(&self, apps: bool) -> Result<DetailedPermissions, PermissionError> {
+        let _probing = self.probing();
+        self.native.probe(apps).map(|probe| DetailedPermissions {
+            report: self.report(&probe),
+            accessibility_scope: probe.scope().cloned(),
+        })
     }
 
     fn request(&self, permission: SystemPermission) -> Result<RequestOutcome, PermissionError> {
         let state = {
             let _probing = self.probing();
-            self.native.probe()?.state(permission)
+            self.native.probe(false)?.state(permission)
         };
         // A prompt appears only before anyone decided. A permission without one is requested
         // again until it is granted, because each request lists the holder in System Settings.
@@ -175,7 +223,7 @@ impl SystemPermissions for MacosSystemPermissions {
     ) -> Result<SetupReadiness, PermissionError> {
         let _probing = self.probing();
         // A failed read resets nothing, so a grant it could not see is never removed.
-        let state = self.native.probe()?.state(permission);
+        let state = self.native.probe(false)?.state(permission);
         if state == PermissionState::Granted {
             return Ok(SetupReadiness::AlreadyGranted);
         }
@@ -183,6 +231,15 @@ impl SystemPermissions for MacosSystemPermissions {
         // right before each effect.
         if cancelled() {
             return Ok(SetupReadiness::Cancelled { cleared: false });
+        }
+        // A prompt appears only before anyone decided, and a setup never forgets that decision.
+        if permission.prompts() {
+            let asks = state == PermissionState::NotRequested;
+            return Ok(if asks && !self.ask(permission, cancelled)? {
+                SetupReadiness::Cancelled { cleared: false }
+            } else {
+                SetupReadiness::Ready { cleared: false }
+            });
         }
         let Some(own) = &self.own else {
             // An application that holds the grants for its server is listed by a request.
@@ -192,21 +249,25 @@ impl SystemPermissions for MacosSystemPermissions {
                 Ok(SetupReadiness::Cancelled { cleared: false })
             };
         };
-        // The person drags the server's bundle into the list, where it arrives turned on. The
-        // setup removes the earlier entry and requests nothing, as the desktop's own setup did
-        // before the server held the grants: a request lists the bundle turned off and raises the
-        // system's own alert. A failed reset leaves an entry the person turns on instead.
-        let cleared = self
-            .native
-            .reset(tcc_service(permission), &own.identifier)
-            .is_ok();
+        // Before macOS 27.3 the person drags the server's bundle into the list, where it arrives
+        // turned on. The setup removes the earlier entry and requests nothing, as the desktop's
+        // own setup did before the server held the grants: a request lists the bundle turned off
+        // and raises the system's own alert. A failed reset leaves an entry the person turns on
+        // instead.
+        let cleared = self.remove_entry(permission, own, cancelled).is_ok();
+        // From macOS 27.3 the lists take no drag and a request raises no alert. It lists the
+        // bundle turned off for Screen Recording, and offers it in the + menu of System & App
+        // Protection Override.
+        if self.native.protection_override() && !self.ask(permission, cancelled)? {
+            return Ok(SetupReadiness::Cancelled { cleared });
+        }
         Ok(SetupReadiness::Ready { cleared })
     }
 
     fn reset(&self, permission: SystemPermission) -> Result<(), PermissionError> {
         let own = self.own.as_ref().ok_or(PermissionError::Unavailable)?;
         let _probing = self.probing();
-        self.native.reset(tcc_service(permission), &own.identifier)
+        self.remove_entry(permission, own, &|| false)
     }
 }
 
@@ -227,6 +288,11 @@ fn own_bundle(executable: &Path, layout: Layout) -> Option<PathBuf> {
         .then(|| installation.join(layout.signed()))
 }
 
+/// Whether this macOS is 27.3 or later.
+pub(super) fn has_protection_override() -> bool {
+    os_version().is_some_and(|version| version >= (27, 3))
+}
+
 /// macOS 27 renamed System Settings' Accessibility list to Device Control and Data Access.
 fn accessibility_naming(major: Option<u32>) -> AccessibilityNaming {
     match major {
@@ -241,7 +307,7 @@ unsafe extern "C" {
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
-type CFTypeRef = *const std::ffi::c_void;
+pub(super) type CFTypeRef = *const std::ffi::c_void;
 
 #[link(name = "ApplicationServices", kind = "framework")]
 unsafe extern "C" {
@@ -325,8 +391,8 @@ struct System {
 }
 
 impl Native for System {
-    fn probe(&self) -> Result<Probe, PermissionError> {
-        probe::run()
+    fn probe(&self, apps: bool) -> Result<Probe, PermissionError> {
+        probe::run(apps)
     }
 
     /// Each request runs in a fresh child, which inherits the server's responsibility as a
@@ -358,30 +424,40 @@ impl Native for System {
     }
 
     fn os_major(&self) -> Option<u32> {
-        let mut buffer = [0u8; 32];
-        let mut length = buffer.len();
-        // SAFETY: The name is NUL-terminated, and the buffer and its length describe writable
-        // memory the call fills with at most `length` bytes.
-        let result = unsafe {
-            libc::sysctlbyname(
-                c"kern.osproductversion".as_ptr(),
-                buffer.as_mut_ptr().cast(),
-                &mut length,
-                std::ptr::null_mut(),
-                0,
-            )
-        };
-        if result != 0 {
-            return None;
-        }
-        std::str::from_utf8(&buffer[..length])
-            .ok()?
-            .trim_end_matches('\0')
-            .split('.')
-            .next()?
-            .parse()
-            .ok()
+        os_version().map(|(major, _)| major)
     }
+
+    fn protection_override(&self) -> bool {
+        has_protection_override()
+    }
+}
+
+/// This macOS's major and minor version.
+fn os_version() -> Option<(u32, u32)> {
+    let mut buffer = [0u8; 32];
+    let mut length = buffer.len();
+    // SAFETY: The name is NUL-terminated, and the buffer and its length describe writable memory
+    // the call fills with at most `length` bytes.
+    let result = unsafe {
+        libc::sysctlbyname(
+            c"kern.osproductversion".as_ptr(),
+            buffer.as_mut_ptr().cast(),
+            &mut length,
+            std::ptr::null_mut(),
+            0,
+        )
+    };
+    if result != 0 {
+        return None;
+    }
+    let version = std::str::from_utf8(&buffer[..length]).ok()?;
+    let mut parts = version.trim_end_matches('\0').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts
+        .next()
+        .and_then(|minor| minor.parse().ok())
+        .unwrap_or(0);
+    Some((major, minor))
 }
 
 /// The hidden command that runs one request in a child of the server.
@@ -459,11 +535,25 @@ fn wait_for_answer(
 }
 
 fn request_accessibility() -> Result<(), PermissionError> {
-    // SAFETY: The key and value are immortal Core Foundation constants. The dictionary retains
-    // them with the standard callbacks and is released after the call that reads it.
+    // SAFETY: The key and value are immortal Core Foundation constants. Prompting happens
+    // asynchronously and does not change the result.
+    unsafe { accessibility_check(kAXTrustedCheckOptionPrompt, kCFBooleanTrue) }
+        .map(|_| ())
+        .ok_or(PermissionError::Unavailable)
+}
+
+/// Whether macOS trusts this process for Accessibility under one option, or `None` when the check
+/// could not be made.
+///
+/// # Safety
+///
+/// `option` and `value` are live Core Foundation objects for the call.
+pub(super) unsafe fn accessibility_check(option: CFTypeRef, value: CFTypeRef) -> Option<bool> {
+    // SAFETY: The caller keeps the key and value alive. The dictionary retains them with the
+    // standard callbacks and is released after the call that reads it.
     unsafe {
-        let keys = [kAXTrustedCheckOptionPrompt];
-        let values = [kCFBooleanTrue];
+        let keys = [option];
+        let values = [value];
         let options = CFDictionaryCreate(
             std::ptr::null(),
             keys.as_ptr(),
@@ -473,13 +563,12 @@ fn request_accessibility() -> Result<(), PermissionError> {
             &raw const kCFTypeDictionaryValueCallBacks,
         );
         if options.is_null() {
-            return Err(PermissionError::Unavailable);
+            return None;
         }
-        // Prompting happens asynchronously and does not change the result.
-        let _ = AXIsProcessTrustedWithOptions(options);
+        let trusted = AXIsProcessTrustedWithOptions(options) != 0;
         CFRelease(options);
+        Some(trusted)
     }
-    Ok(())
 }
 
 /// The capture request children still waiting for an answer, at most one for each permission.
@@ -556,12 +645,15 @@ mod tests {
         states: Mutex<Vec<(SystemPermission, PermissionState)>>,
         probe_fails: std::sync::atomic::AtomicBool,
         reset_fails: std::sync::atomic::AtomicBool,
+        /// Whether the scripted system is macOS 27.3 or later.
+        protection_override: std::sync::atomic::AtomicBool,
         effects: Arc<Mutex<Vec<String>>>,
     }
 
     impl Native for Arc<Scripted> {
-        fn probe(&self) -> Result<Probe, PermissionError> {
-            self.effects.lock().unwrap().push("probe".into());
+        fn probe(&self, apps: bool) -> Result<Probe, PermissionError> {
+            let probe = if apps { "probe apps" } else { "probe" };
+            self.effects.lock().unwrap().push(probe.into());
             if self.probe_fails.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(PermissionError::Unavailable);
             }
@@ -599,6 +691,10 @@ mod tests {
         }
         fn os_major(&self) -> Option<u32> {
             Some(27)
+        }
+        fn protection_override(&self) -> bool {
+            self.protection_override
+                .load(std::sync::atomic::Ordering::Relaxed)
         }
     }
 
@@ -794,6 +890,98 @@ mod tests {
             Ok(SetupReadiness::Cancelled { cleared: false })
         );
         assert_eq!(effects(&scripted), ["probe"]);
+    }
+
+    #[test]
+    fn a_capture_setup_asks_once_and_forgets_no_decision() {
+        const MICROPHONE: SystemPermission = SystemPermission::Microphone;
+        let ready = Ok(SetupReadiness::Ready { cleared: false });
+        let (undecided, scripted) =
+            permissions(true, &[(MICROPHONE, PermissionState::NotRequested)]);
+        assert_eq!(undecided.prepare_setup(MICROPHONE, &|| false), ready);
+        assert_eq!(
+            effects(&scripted),
+            ["probe", REGISTER, "request microphone"]
+        );
+
+        // A cancellation that arrives while the bundle registers raises no prompt.
+        let reads = std::cell::Cell::new(0);
+        let cancelled = || reads.replace(reads.get() + 1) > 0;
+        assert_eq!(
+            undecided.prepare_setup(MICROPHONE, &cancelled),
+            Ok(SetupReadiness::Cancelled { cleared: false })
+        );
+        assert_eq!(effects(&scripted), ["probe", REGISTER]);
+
+        let (denied, scripted) = permissions(true, &[(MICROPHONE, PermissionState::NotGranted)]);
+        assert_eq!(denied.prepare_setup(MICROPHONE, &|| false), ready);
+        assert_eq!(effects(&scripted), ["probe"]);
+    }
+
+    /// From macOS 27.3 the list takes no drag, so a setup removes both kinds of access an earlier
+    /// entry may hold, then asks, which offers the server's bundle in System Settings.
+    #[test]
+    fn a_setup_from_macos_27_3_removes_both_entries_then_asks() {
+        let (permissions, scripted) = permissions(true, &[]);
+        scripted
+            .protection_override
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(
+            permissions.prepare_setup(SystemPermission::Accessibility, &|| false),
+            Ok(SetupReadiness::Ready { cleared: true })
+        );
+        let resets = [
+            format!("reset Accessibility {BUNDLE}"),
+            format!("reset AccessibilityPerTarget {BUNDLE}"),
+        ];
+        let mut expected = vec!["probe".to_owned()];
+        expected.extend(resets.clone());
+        expected.extend([REGISTER.to_owned(), "request accessibility".into()]);
+        assert_eq!(effects(&scripted), expected);
+
+        permissions
+            .prepare_setup(SystemPermission::ScreenRecording, &|| false)
+            .unwrap();
+        assert_eq!(
+            effects(&scripted),
+            [
+                "probe".to_owned(),
+                format!("reset ScreenCapture {BUNDLE}"),
+                REGISTER.to_owned(),
+                "request screen_recording".into(),
+            ]
+        );
+
+        // A cancellation that arrives after the entry was removed stops the request.
+        let reads = std::cell::Cell::new(0);
+        let cancelled = || reads.replace(reads.get() + 1) > 0;
+        assert_eq!(
+            permissions.prepare_setup(SystemPermission::ScreenRecording, &cancelled),
+            Ok(SetupReadiness::Cancelled { cleared: true })
+        );
+        assert!(
+            !effects(&scripted)
+                .iter()
+                .any(|effect| effect.starts_with("request"))
+        );
+
+        // One that arrives during the first removal stops the second.
+        reads.set(0);
+        permissions
+            .prepare_setup(SystemPermission::Accessibility, &cancelled)
+            .unwrap();
+        assert_eq!(
+            effects(&scripted),
+            ["probe", &resets[0], REGISTER],
+            "a cancelled setup takes no further effect"
+        );
+
+        permissions.reset(SystemPermission::Accessibility).unwrap();
+        assert_eq!(effects(&scripted), resets);
+        assert_eq!(
+            permissions.read().unwrap().accessibility_naming,
+            AccessibilityNaming::ProtectionOverride
+        );
     }
 
     /// Each repeated setup clears the entry an earlier one may have left.

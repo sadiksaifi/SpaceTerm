@@ -504,6 +504,38 @@ fn a_platform_without_system_permissions_answers_unsupported() {
     }
 }
 
+/// A released client knows two names for the Accessibility list, so it reads the third as the
+/// nearest of them and is never sent what only macOS 27.3 has.
+#[test]
+fn a_service_1_5_client_reads_the_accessibility_list_under_its_earlier_name() {
+    use crate::permissions::{AccessibilityNaming, PermissionState, testing::ScriptedPermissions};
+    use crate::protocol::version::{ProtocolVersion, SERVICE};
+    let fixture = super::super::tests::Fixture::new();
+    let permissions = ScriptedPermissions::granting(PermissionState::Granted);
+    if let Ok(report) = &mut *permissions.report.lock().unwrap() {
+        report.accessibility_naming = AccessibilityNaming::ProtectionOverride;
+    }
+    let lane = serving_permissions(&fixture.paths, permissions);
+    let released = ProtocolVersion { major: 1, minor: 5 };
+    let naming = |selected| {
+        let reply = lane.answer(LaneRequest::Permissions, &LOCAL_ACTOR);
+        match reply.for_selected(selected) {
+            LaneReply::Permissions(report) => report.accessibility_naming,
+            reply => panic!("expected a report, not {reply:?}"),
+        }
+    };
+    assert_eq!(naming(released), AccessibilityNaming::DeviceControl);
+    assert_eq!(naming(SERVICE), AccessibilityNaming::ProtectionOverride);
+    assert!(!LaneRequest::DetailedPermissions { apps: false }.supported_at(released));
+    assert!(LaneRequest::DetailedPermissions { apps: false }.supported_at(SERVICE));
+    assert_eq!(
+        lane.answer(LaneRequest::DetailedPermissions { apps: false }, &ACTOR),
+        LaneReply::Error {
+            code: "local_only".into()
+        }
+    );
+}
+
 /// A preparation that waits for its test to release it before it reads the cancellation, as one
 /// waiting for another setup's probe does.
 struct HeldPreparation {

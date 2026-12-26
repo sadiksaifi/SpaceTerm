@@ -706,21 +706,20 @@ pub(crate) fn section_heading(
         })
 }
 
-/// The affordance restoring one row's default value. Its accessible name says which setting it
-/// restores, because focus can reach it apart from the label.
+/// The affordance restoring one row's default value or removing its access. Its accessible `name`
+/// says which row it resets, because focus can reach it apart from the label.
 pub(crate) fn reset_button(
     selector: String,
-    setting: &'static str,
+    name: impl Into<SharedString>,
+    tooltip: &'static str,
     icon_size: gpui::Pixels,
     enabled: bool,
     on_reset: impl Fn(&mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
     let icon_selector = SharedString::from(selector.clone());
-    IconButton::new(
-        icon_selector,
-        SharedString::from(format!("Reset {setting} to default")),
-        move |foreground| Icon::new(IconName::RotateCcw, icon_size, foreground).into_any_element(),
-    )
+    IconButton::new(icon_selector, name, move |foreground| {
+        Icon::new(IconName::RotateCcw, icon_size, foreground).into_any_element()
+    })
     .variant(ButtonVariant::Ghost)
     .size(RESET_SIZE)
     .disabled(!enabled)
@@ -728,7 +727,7 @@ pub(crate) fn reset_button(
     .debug_selector(selector.clone())
     .tooltip(Tooltip::new(
         SharedString::from(format!("{selector}-tooltip")),
-        "Reset to default",
+        tooltip,
     ))
     .on_activate(move |_, window, cx| on_reset(window, cx))
 }

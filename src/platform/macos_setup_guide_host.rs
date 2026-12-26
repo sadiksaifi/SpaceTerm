@@ -24,10 +24,15 @@ use objc2_foundation::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::setup_guide_host::{
-    ApplicationBundle, ApplicationRowImage, SetupGuideHost, SystemSettingsWindow,
+    ApplicationBundle, ApplicationRowImage, SetupGuideHost, SystemSettingsFrames,
+    SystemSettingsWindow,
 };
 
 const SYSTEM_SETTINGS_BUNDLE_IDENTIFIER: &str = "com.apple.systempreferences";
+/// The system process that asks about recording the screen. Its message can stay open behind
+/// System Settings while the person follows the guide.
+const PERMISSION_MESSAGE_BUNDLE_IDENTIFIER: &str =
+    "com.apple.accessibility.universalAccessAuthWarn";
 /// The width of System Settings' sidebar. The content column beside it holds the privacy list.
 const SIDEBAR_WIDTH: f32 = 232.0;
 /// The icon's pixel size, enough for the guide's largest presentation on a Retina display.
@@ -53,9 +58,12 @@ pub(crate) struct MacosSetupGuideHost;
 impl SetupGuideHost for MacosSetupGuideHost {
     fn locate_system_settings(&self) -> SystemSettingsWindow {
         autoreleasepool(|_| {
-            let owners = system_settings_processes();
+            let owners = running_processes(SYSTEM_SETTINGS_BUNDLE_IDENTIFIER);
             if owners.is_empty() {
                 return SystemSettingsWindow::Closed;
+            }
+            if spaceterm_core::permissions::has_protection_override() {
+                return locate_beside(&owners);
             }
             let Some(frame) = frontmost_window(&on_screen_windows(), &owners) else {
                 return SystemSettingsWindow::Covered;
@@ -67,6 +75,18 @@ impl SetupGuideHost for MacosSetupGuideHost {
                 },
                 None => SystemSettingsWindow::Covered,
             }
+        })
+    }
+
+    fn shows_permission_message(&self) -> bool {
+        autoreleasepool(|_| {
+            let messages = running_processes(PERMISSION_MESSAGE_BUNDLE_IDENTIFIER);
+            !messages.is_empty()
+                && shows_message(
+                    &on_screen_windows(),
+                    &messages,
+                    &running_processes(SYSTEM_SETTINGS_BUNDLE_IDENTIFIER),
+                )
         })
     }
 
@@ -140,8 +160,76 @@ fn application_icon(path: &Path) -> Option<Retained<NSImage>> {
     Some(NSWorkspace::sharedWorkspace().iconForFile(&path))
 }
 
-fn system_settings_processes() -> Vec<i32> {
-    let identifier = NSString::from_str(SYSTEM_SETTINGS_BUNDLE_IDENTIFIER);
+/// Whether a message of `messages` shows with no window of `settings` over it. A person can't
+/// answer one that opened behind System Settings.
+fn shows_message(windows: &[ListedWindow], messages: &[i32], settings: &[i32]) -> bool {
+    windows
+        .iter()
+        .enumerate()
+        .filter(|(_, window)| {
+            messages.contains(&window.owner)
+                && window.alpha > 0.0
+                && window.frame.size.width >= MINIMUM_WINDOW_SIDE
+                && window.frame.size.height >= MINIMUM_WINDOW_SIDE
+        })
+        .any(|(index, message)| {
+            !windows[..index].iter().any(|above| {
+                settings.contains(&above.owner)
+                    && above.alpha > 0.0
+                    && overlap(above.frame, message.frame) > 0.0
+            })
+        })
+}
+
+/// System Settings' frames from macOS 27.3. The system's own permission message never counts as
+/// covering System Settings, because it can stay open after the person answered it there.
+fn locate_beside(owners: &[i32]) -> SystemSettingsWindow {
+    let messages = running_processes(PERMISSION_MESSAGE_BUNDLE_IDENTIFIER);
+    let mut windows = on_screen_windows();
+    windows.retain(|window| !messages.contains(&window.owner));
+    let displays = active_displays();
+    let located = frontmost_window(&windows, owners)
+        .and_then(|frame| Some((frame, display_relative(frame, &displays)?)));
+    let Some((frame, (display, window))) = located else {
+        return SystemSettingsWindow::Covered;
+    };
+    let panel = panel_frame(&windows, owners, frame);
+    let offset = window.origin - point(px(frame.origin.x as f32), px(frame.origin.y as f32));
+    SystemSettingsWindow::FrontmostBeside {
+        display,
+        frames: SystemSettingsFrames {
+            window,
+            content: content_column(window),
+            panel: panel.map(|panel| panel + offset),
+        },
+    }
+}
+
+/// The frame of the panels of `owners` that touch `frame` and reach past it. A file panel lies on
+/// layer 8, and menus, which come and go, on layer 101.
+fn panel_frame(windows: &[ListedWindow], owners: &[i32], frame: NSRect) -> Option<Bounds<Pixels>> {
+    windows
+        .iter()
+        .filter(|window| {
+            let touching = overlap(window.frame, frame);
+            (0..20).contains(&window.layer)
+                && window.alpha > 0.0
+                && owners.contains(&window.owner)
+                && touching > 0.0
+                && touching < area(window.frame)
+        })
+        .map(|window| {
+            let frame = window.frame;
+            Bounds::new(
+                point(px(frame.origin.x as f32), px(frame.origin.y as f32)),
+                size(px(frame.size.width as f32), px(frame.size.height as f32)),
+            )
+        })
+        .reduce(|panel, window| panel.union(&window))
+}
+
+fn running_processes(bundle_identifier: &str) -> Vec<i32> {
+    let identifier = NSString::from_str(bundle_identifier);
     NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier)
         .iter()
         .map(|application| application.processIdentifier())
@@ -547,6 +635,49 @@ pub(in crate::platform) mod tests {
             frontmost_window(&[alert, settings], &[SETTINGS]),
             Some(settings.frame)
         );
+    }
+
+    /// The file panel that adds apps is wider than the window, so the guide must know its frame.
+    #[test]
+    fn a_file_panel_is_found_among_menus_and_sheets() {
+        let settings = window(SETTINGS, 0, 270.0, 154.0, 740.0, 624.0);
+        let panel = window(SETTINGS, 8, 316.0, 142.0, 880.0, 448.0);
+        let sheet = window(SETTINGS, 0, 400.0, 200.0, 480.0, 500.0);
+        let menu = window(SETTINGS, 101, 900.0, 500.0, 300.0, 400.0);
+        let other = window(OTHER, 0, 0.0, 0.0, 1500.0, 900.0);
+
+        let found = panel_frame(
+            &[menu, panel, sheet, settings, other],
+            &[SETTINGS],
+            settings.frame,
+        );
+        assert_eq!(
+            found,
+            Some(Bounds::new(
+                point(px(316.0), px(142.0)),
+                size(px(880.0), px(448.0))
+            ))
+        );
+        assert_eq!(
+            panel_frame(&[menu, sheet, settings, other], &[SETTINGS], settings.frame),
+            None
+        );
+    }
+
+    #[test]
+    fn a_message_behind_system_settings_does_not_show() {
+        const MESSAGE: i32 = 42;
+        let settings = window(SETTINGS, 0, 270.0, 154.0, 740.0, 624.0);
+        let message = window(MESSAGE, 0, 590.0, 200.0, 260.0, 300.0);
+        let aside = window(MESSAGE, 0, 1100.0, 200.0, 260.0, 300.0);
+        for (windows, shows) in [
+            (vec![message, settings], true),
+            (vec![settings, message], false),
+            (vec![settings, aside], true),
+            (vec![settings], false),
+        ] {
+            assert_eq!(shows_message(&windows, &[MESSAGE], &[SETTINGS]), shows);
+        }
     }
 
     #[test]

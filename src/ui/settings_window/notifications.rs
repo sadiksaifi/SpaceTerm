@@ -242,7 +242,7 @@ impl SettingsWindow {
                 AccessAction::Allow => settings.request_notification_access(cx),
                 AccessAction::OpenSettings => settings.open_notification_settings(cx),
                 AccessAction::CheckAgain => settings.refresh_notification_access(cx),
-                AccessAction::Cancel => {}
+                AccessAction::Cancel | AccessAction::Continue | AccessAction::Manage => {}
             });
         })
     }

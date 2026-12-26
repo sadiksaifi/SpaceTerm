@@ -308,13 +308,15 @@ _Avoid_: local echo, speculative echo
 
 **System Permission**: An operating-system privacy grant that programs in a Terminal Session inherit from SpaceTerm Core, set up only on that Machine.
 
+**App control**: The Accessibility System Permission on macOS 27.3 and later, where it reaches either the apps a person chose or every app. Earlier versions use the name System Settings gives it.
+
 **Permission Holder**: The System Settings entry whose System Permissions a Machine's Terminal Sessions receive: the SpaceTerm Core bundle, listed under its name, such as SpaceTerm Core Preflight, or the application that started SpaceTerm Core.
 
-**Permission Request**: A terminal-output request offering Permission Setup for missing System Permissions.
+**Permission Request**: A terminal-output request offering Permission Setup for missing System Permissions, or for more apps than App control reaches.
 
 **Permission Setup**: A user-initiated guided pass through System Settings to turn on a System Permission for its Permission Holder.
 
-**Setup Guide**: The panel accompanying Permission Setup.
+**Setup Guide**: The panel accompanying Permission Setup, or a change to the apps App control reaches.
 
 **Terminal Local File Capabilities**: Terminal Session-scoped authority for local path actions in a Local Pane.
 

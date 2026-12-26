@@ -20,8 +20,9 @@ pub const MAJOR: u16 = WORK.major;
 /// the `DetailedFacts` and `WaitDetailedFacts` requests of
 /// [`crate::update::facts::MINOR_DETAILED_FACTS`]. Service 1.3 adds the final Stop grant.
 /// Service 1.4 adds the Command Line Tool requests of [`MINOR_COMMAND_LINE_TOOL`]. Service 1.5
-/// adds the `escaped_processes` code of [`MINOR_ESCAPED_PROCESSES`].
-pub const SERVICE: ProtocolVersion = ProtocolVersion { major: 1, minor: 5 };
+/// adds the `escaped_processes` code of [`MINOR_ESCAPED_PROCESSES`]. Service 1.6 adds the
+/// `DetailedPermissions` request of [`MINOR_DETAILED_PERMISSIONS`].
+pub const SERVICE: ProtocolVersion = ProtocolVersion { major: 1, minor: 6 };
 /// This build's Desktop Channel version.
 pub const DESKTOP_CHANNEL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
 
@@ -75,6 +76,11 @@ pub const MINOR_COMMAND_LINE_TOOL: u16 = 4;
 /// Service minor that reports `escaped_processes` when processes that left their Terminal
 /// Sessions keep SpaceTerm Core from stopping. An older connection reads `operation_failed`.
 pub const MINOR_ESCAPED_PROCESSES: u16 = 5;
+
+/// Service minor that names the System & App Protection Override list of macOS 27.3 and reads
+/// which applications the Accessibility permission reaches. An older connection reads the list
+/// under its macOS 27.0 name.
+pub const MINOR_DETAILED_PERMISSIONS: u16 = 6;
 
 #[cfg(test)]
 mod tests {

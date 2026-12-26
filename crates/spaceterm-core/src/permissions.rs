@@ -15,6 +15,8 @@ use std::sync::Arc;
 mod macos;
 #[cfg(target_os = "macos")]
 mod probe;
+#[cfg(target_os = "macos")]
+mod scope;
 
 pub use spaceterm_protocol::permissions::*;
 
@@ -60,6 +62,20 @@ pub const fn settings_uri(permission: SystemPermission) -> &'static str {
     }
 }
 
+/// Whether this computer runs macOS 27.3 or later, which replaced the Accessibility list with
+/// System & App Protection Override. A client on the server's own machine reads it before the
+/// server reports its [`AccessibilityNaming`].
+pub fn has_protection_override() -> bool {
+    #[cfg(target_os = "macos")]
+    {
+        macos::has_protection_override()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        false
+    }
+}
+
 /// The contract code of a System Permission operation the system did not complete.
 pub const PERMISSION_FAILED: &str = "permission_failed";
 
@@ -68,15 +84,26 @@ pub trait SystemPermissions: Send + Sync {
     /// Reads every permission as a program started now receives it.
     fn read(&self) -> Result<PermissionsReport, PermissionError>;
 
+    /// Reads every permission with how far the Accessibility permission reaches. `apps` also lists
+    /// the applications macOS allows at any time, which asks about each installed one.
+    fn read_detailed(&self, _apps: bool) -> Result<DetailedPermissions, PermissionError> {
+        self.read().map(|report| DetailedPermissions {
+            report,
+            accessibility_scope: None,
+        })
+    }
+
     /// Asks the system for `permission`: a prompt for one that [`SystemPermission::prompts`],
     /// otherwise an entry in System Settings that the person turns on.
     fn request(&self, permission: SystemPermission) -> Result<RequestOutcome, PermissionError>;
 
     /// Prepares System Settings for a Permission Setup when programs do not receive the
-    /// permission. The server's own bundle has its earlier entry removed, so the bundle the person
-    /// drags into the list arrives turned on. An application that holds the grants is asked for the
-    /// permission instead, so System Settings lists it. `cancelled` is read again immediately
-    /// before the reset or the request, and a cancelled setup takes neither.
+    /// permission. The server's own bundle has its earlier entry removed. Before macOS 27.3 the
+    /// person then drags the bundle into the list, where it arrives turned on. From macOS 27.3 the
+    /// list takes no drag, so the server requests the permission and System Settings offers it. An
+    /// application that holds the grants is asked for the permission too. A permission that
+    /// [`SystemPermission::prompts`] is only asked for, before anyone decided. `cancelled` is read again
+    /// immediately before each reset and the request, and a cancelled setup takes no further one.
     fn prepare_setup(
         &self,
         permission: SystemPermission,
@@ -122,16 +149,18 @@ pub fn native(identity: &str) -> Arc<dyn SystemPermissions> {
     }
 }
 
-/// The probe role: one line reporting this process's own authorization, which a child of the
-/// server reads the way a program started now in a Terminal Session does. `None` on a platform
-/// without System Permissions.
-pub fn probe_report() -> Option<String> {
+/// The probe role: this process's own authorization, which a child of the server reads the way a
+/// program started now in a Terminal Session does. `apps` also lists the applications macOS allows
+/// at any time, which asks about each installed one. `None` on a platform without System
+/// Permissions.
+pub fn probe_report(apps: bool) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        Some(probe::Probe::read_in_process().encode())
+        Some(probe::Probe::read_in_process(apps).encode())
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = apps;
         None
     }
 }

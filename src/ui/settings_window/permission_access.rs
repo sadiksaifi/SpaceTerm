@@ -1,4 +1,4 @@
-//! The Privacy section's Screen Recording and Device Control rows.
+//! The Privacy section's Screen Recording and Accessibility rows.
 //! Nothing here captures the screen or sends input to test access.
 
 use std::rc::Rc;
@@ -11,8 +11,8 @@ use spaceterm_ui::{
 };
 
 use crate::platform::permission_access::{
-    AccessibilityNaming, PermissionAccess, PermissionAccessError, PermissionAccessSubscription,
-    PermissionAuthorization, SystemPermission,
+    AccessibilityNaming, AccessibilityScope, PermissionAccess, PermissionAccessError,
+    PermissionAccessSubscription, PermissionAuthorization, SystemPermission,
 };
 use crate::ui::appearance::ChromeAppearance;
 use crate::ui::permission_setup::{
@@ -92,6 +92,8 @@ pub(super) enum PermissionAccessStatus {
 pub(super) enum RecoveryNotice {
     Resetting,
     ResetFailed,
+    /// System Settings could not be opened for an allowed permission.
+    SettingsNotOpened,
 }
 
 /// The reset confirmation's decisions.
@@ -194,6 +196,10 @@ impl PermissionAccessRow {
             CaptionKind::Guidance,
             format!("Lets terminal programs {}.", copy.purpose),
         );
+        // From macOS 27.3 App control has two levels, so its row leads to a dialog instead of
+        // showing one state with a reset.
+        let managed = self.permission == SystemPermission::Accessibility
+            && self.naming() == AccessibilityNaming::ProtectionOverride;
         let allowed = AccessControl::Status {
             label: "Allowed",
             allowed: true,
@@ -210,12 +216,51 @@ impl PermissionAccessRow {
                 CaptionKind::Error,
                 format!("Couldn\u{2019}t reset {name}. Try again."),
             ),
+            RecoveryNotice::SettingsNotOpened => {
+                (CaptionKind::Error, SETTINGS_NOT_OPENED.to_owned())
+            }
         });
 
         let (control, (caption_kind, caption)) = match self.status {
             // A running reset owns the row until it reports, whatever the reads in between say,
             // failed reads included.
             _ if self.resetting() => (waiting, notice.unwrap_or(purpose)),
+            _ if self.setup == PermissionSetupStatus::Removing => (
+                waiting,
+                (CaptionKind::Waiting, "Removing access\u{2026}".to_owned()),
+            ),
+            PermissionAccessStatus::Authorization(Authorization::Granted) if managed => {
+                let failure = match self.setup {
+                    PermissionSetupStatus::Failed(PermissionSetupFailure::AccessNotRemoved) => {
+                        Some((CaptionKind::Error, access_not_changed(name)))
+                    }
+                    PermissionSetupStatus::Failed(PermissionSetupFailure::ChangeNotShown) => {
+                        Some((CaptionKind::Error, SETTINGS_NOT_OPENED.to_owned()))
+                    }
+                    _ => None,
+                };
+                let (action, reach) = match self.access.accessibility_scope() {
+                    Some(AccessibilityScope::AllApps) => (
+                        AccessAction::Manage,
+                        "Terminal programs can control every app.",
+                    ),
+                    Some(AccessibilityScope::ChosenApps { .. }) => (
+                        AccessAction::Manage,
+                        "Terminal programs can use the apps you chose.",
+                    ),
+                    // A Core from before macOS 27.3 doesn't report it.
+                    None => (
+                        AccessAction::OpenSettings,
+                        "Update SpaceTerm Core to manage App control here.",
+                    ),
+                };
+                (
+                    AccessControl::Action(action),
+                    notice
+                        .or(failure)
+                        .unwrap_or((CaptionKind::Guidance, reach.to_owned())),
+                )
+            }
             PermissionAccessStatus::Authorization(Authorization::Granted) => {
                 (allowed, notice.unwrap_or(purpose))
             }
@@ -226,6 +271,13 @@ impl PermissionAccessRow {
                         CaptionKind::Waiting,
                         "Continue in System Settings.".to_owned(),
                     ),
+                ),
+                PermissionSetupStatus::Unfinished => (
+                    AccessControl::Action(AccessAction::Continue),
+                    notice.unwrap_or((
+                        CaptionKind::Guidance,
+                        "Setup isn\u{2019}t finished. Pick up where you left off.".to_owned(),
+                    )),
                 ),
                 status => {
                     let failure = match status {
@@ -239,7 +291,13 @@ impl PermissionAccessRow {
                                     .to_owned(),
                             ))
                         }
-                        PermissionSetupStatus::Idle | PermissionSetupStatus::Running => None,
+                        PermissionSetupStatus::Failed(PermissionSetupFailure::AccessNotRemoved) => {
+                            Some((
+                                CaptionKind::Error,
+                                access_not_changed(name),
+                            ))
+                        }
+                        _ => None,
                     };
                     (
                         AccessControl::Action(AccessAction::Allow),
@@ -268,6 +326,7 @@ impl PermissionAccessRow {
             caption_kind,
             resettable: self.status
                 == PermissionAccessStatus::Authorization(Authorization::Granted)
+                && !managed
                 && self.can_reset(),
         }
     }
@@ -278,6 +337,12 @@ fn read(access: &dyn PermissionAccess, permission: SystemPermission) -> Permissi
         Ok(authorization) => PermissionAccessStatus::Authorization(authorization),
         Err(error) => PermissionAccessStatus::Failed(error),
     }
+}
+
+const SETTINGS_NOT_OPENED: &str = "Couldn\u{2019}t open System Settings. Try again.";
+
+fn access_not_changed(name: &str) -> String {
+    format!("Couldn\u{2019}t change {name}. Try again.")
 }
 
 fn open_failed(application: &str, pane: &str) -> String {
@@ -353,6 +418,15 @@ impl PermissionAccessRows {
         self.accessibility.naming()
     }
 
+    pub(super) fn setup(&self) -> &Entity<PermissionSetup> {
+        &self.setup
+    }
+
+    /// Which apps App control reaches, while it is on from macOS 27.3.
+    pub(super) fn accessibility_scope(&self, cx: &App) -> Option<AccessibilityScope> {
+        self.setup.read(cx).accessibility_scope()
+    }
+
     /// Reads each permission's setup and authorization after the Permission Setup changed.
     pub(super) fn synchronize_setup(&mut self, cx: &App) {
         let setup = self.setup.clone();
@@ -408,6 +482,21 @@ impl SettingsWindow {
         cx.notify();
     }
 
+    /// Opens the list that holds an allowed permission SpaceTerm can't manage.
+    pub(super) fn open_permission_settings(
+        &mut self,
+        permission: SystemPermission,
+        cx: &mut Context<Self>,
+    ) {
+        let row = self.permission_access.row_mut(permission);
+        row.notice = row
+            .access
+            .open_settings(permission)
+            .is_err()
+            .then_some(RecoveryNotice::SettingsNotOpened);
+        cx.notify();
+    }
+
     pub(super) fn cancel_permission_setup(&mut self, cx: &mut Context<Self>) {
         self.permission_access
             .setup
@@ -417,6 +506,7 @@ impl SettingsWindow {
 
     pub(super) fn refresh_permission_access(&mut self, cx: &mut Context<Self>) {
         self.permission_access.refresh();
+        self.follow_app_control(cx);
         cx.notify();
     }
 
@@ -534,12 +624,15 @@ impl SettingsWindow {
             &permission_text(permission).row,
             control,
             appearance,
-            move |action, _, cx| {
+            move |action, window, cx| {
                 let _ = owner.update(cx, |settings, cx| match action {
-                    AccessAction::Allow => settings.set_up_permission(permission, cx),
+                    AccessAction::Allow | AccessAction::Continue => {
+                        settings.set_up_permission(permission, cx);
+                    }
+                    AccessAction::Manage => settings.open_app_control(window, cx),
                     AccessAction::Cancel => settings.cancel_permission_setup(cx),
                     AccessAction::CheckAgain => settings.refresh_permission_access(cx),
-                    AccessAction::OpenSettings => {}
+                    AccessAction::OpenSettings => settings.open_permission_settings(permission, cx),
                 });
             },
         )
@@ -548,4 +641,4 @@ impl SettingsWindow {
 
 #[cfg(test)]
 #[path = "permission_access_tests.rs"]
-mod tests;
+pub(super) mod tests;

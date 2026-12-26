@@ -68,6 +68,44 @@ pub enum AccessibilityNaming {
     /// The Device Control and Data Access list, from macOS 27.
     #[default]
     DeviceControl,
+    /// The System & App Protection Override list, from macOS 27.3. Since service
+    /// [`crate::version::MINOR_DETAILED_PERMISSIONS`].
+    ProtectionOverride,
+}
+
+/// One application a person allowed programs in a Terminal Session to control.
+#[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AllowedApp {
+    /// Its bundle identifier.
+    pub identifier: String,
+    /// The name Finder shows for it.
+    pub name: String,
+    /// Where its bundle lies, from which a client shows its icon.
+    pub path: PathBuf,
+}
+
+/// Names nothing the person allowed, so no log or panic carries it.
+impl std::fmt::Debug for AllowedApp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AllowedApp { .. }")
+    }
+}
+
+/// Which applications a granted Accessibility permission reaches, from macOS 27.3.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "scope", rename_all = "snake_case", deny_unknown_fields)]
+pub enum AccessibilityScope {
+    /// Every application on the machine.
+    AllApps,
+    /// Only the applications the person chose. `always` holds the ones macOS allows at any time.
+    /// macOS reports an application it asks about first the same way as one the person never
+    /// chose, so none of those is listed, and `always` is often empty. It is absent when the
+    /// reader did not ask for it.
+    ChosenApps {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        always: Option<Vec<AllowedApp>>,
+    },
 }
 
 /// Whose entry in System Settings holds the grants.
@@ -113,6 +151,18 @@ impl PermissionsReport {
     }
 }
 
+/// A [`PermissionsReport`] with what macOS 27.3 adds to it. Since service
+/// [`crate::version::MINOR_DETAILED_PERMISSIONS`].
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DetailedPermissions {
+    pub report: PermissionsReport,
+    /// Present while the Accessibility permission is granted under
+    /// [`AccessibilityNaming::ProtectionOverride`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accessibility_scope: Option<AccessibilityScope>,
+}
+
 /// What a request did.
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
@@ -129,9 +179,9 @@ pub enum RequestOutcome {
 pub enum SetupReadiness {
     /// Programs started now already receive the permission, so nothing changed.
     AlreadyGranted,
-    /// System Settings is ready for the person to grant the permission: the server's own bundle
-    /// is dragged into the list, and an application that holds the grants for its server is listed
-    /// to turn on. `cleared` says whether the setup removed the holder's earlier entry, which an
+    /// System Settings is ready for the person to grant the permission: before macOS 27.3 the
+    /// server's own bundle is dragged into the list. From macOS 27.3, and for an application that
+    /// holds the grants for its server, the holder was requested instead. `cleared` says whether the setup removed the holder's earlier entry, which an
     /// earlier build may have left.
     Ready { cleared: bool },
     /// The person cancelled the setup before its next effect, so it made no request. `cleared`

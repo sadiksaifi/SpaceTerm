@@ -9,19 +9,22 @@ use gpui::{
 };
 
 use super::{
-    AUTHORIZATION_INTERVALS, COVERED_TRACKING_INTERVAL, OPENING_SETTLE, OPENING_TIMEOUT,
-    PermissionSetup, PermissionSetupFailure, PermissionSetupStatus, SetupGuide, SetupStep,
+    AUTHORIZATION_INTERVALS, AppAccess, COVERED_TRACKING_INTERVAL, MESSAGE_ANSWER_TIMEOUT,
+    MESSAGE_INTERVAL, MESSAGE_TIMEOUT, OPENING_SETTLE, OPENING_TIMEOUT, PermissionSetup,
+    PermissionSetupFailure, PermissionSetupStatus, SetupGuide, SetupStep, SetupTask,
     TRACKING_INTERVAL,
 };
 use crate::appearance::Appearance;
 use crate::platform::appearance::testing::RecordingAppearancePlatform;
 use crate::platform::permission_access::testing::{ScriptedPermissionAccess, TEST_BUNDLE};
 use crate::platform::permission_access::{
-    AccessibilityNaming, PermissionAccessError, PermissionAuthorization, PermissionHolder,
-    SystemPermission,
+    AccessibilityNaming, AccessibilityScope, PermissionAccessError, PermissionAuthorization,
+    PermissionHolder, SystemPermission,
 };
 use crate::platform::setup_guide_host::testing::ScriptedSetupGuideHost;
-use crate::platform::setup_guide_host::{SetupGuideHost as _, SystemSettingsWindow};
+use crate::platform::setup_guide_host::{
+    SetupGuideHost as _, SystemSettingsFrames, SystemSettingsWindow,
+};
 use crate::settings::SettingsDocument;
 use crate::settings::storage::testing::MemoryStorage;
 use crate::ui::appearance_runtime;
@@ -803,5 +806,428 @@ fn a_granted_guide_publishes_its_result_and_advice(cx: &mut TestAppContext) {
     assert_eq!(
         tree.node("Allow Screen Recording")["aria"]["role"],
         "Button"
+    );
+}
+
+/// A setup on macOS 27.3, where the guide shows steps beside System Settings.
+fn install_stepped(cx: &mut TestAppContext) -> Fixture {
+    let fixture = install(NotGranted, NotGranted, cx);
+    fixture.access.protect(None);
+    fixture
+}
+
+impl Fixture {
+    fn show_beside(&self, cx: &mut TestAppContext) {
+        let window = bounds(point(px(20.0), px(100.0)), size(px(740.0), px(560.0)));
+        let content = bounds(point(px(252.0), px(100.0)), size(px(508.0), px(560.0)));
+        self.set_window(
+            SystemSettingsWindow::FrontmostBeside {
+                display: self.display,
+                frames: SystemSettingsFrames {
+                    window,
+                    content,
+                    panel: None,
+                },
+            },
+            cx,
+        );
+    }
+
+    fn grant(&self, scope: AccessibilityScope, cx: &mut TestAppContext) {
+        self.access.protect(Some(scope));
+        self.access.report_change();
+        cx.run_until_parked();
+    }
+}
+
+fn chosen() -> AccessibilityScope {
+    AccessibilityScope::ChosenApps { always: None }
+}
+
+/// Reads what the guide publishes to assistive technology.
+fn published(cx: &mut TestAppContext) -> spaceterm_ui::a11y_testing::A11yTree {
+    spaceterm_ui::a11y_testing::A11yTree::read(guide_context(cx))
+}
+
+#[gpui::test]
+fn the_stepped_guide_stands_beside_system_settings_at_its_own_height(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.start(&[Accessibility], cx);
+    fixture.show_beside(cx);
+    let handle: AnyWindowHandle = guide(cx).expect("the guide is open").into();
+    guide_context(cx);
+
+    fixture.show_beside(cx);
+
+    let (placed, _) = *cx
+        .window_bounds_requests(handle)
+        .last()
+        .expect("the guide took its measured height");
+    assert_eq!(placed.left(), px(772.0));
+    assert_eq!(placed.top(), px(100.0));
+    assert_eq!(placed.size.width, px(300.0));
+    let selected_apps = placed.size.height;
+
+    // The other level has other steps, and the choice survives a covered System Settings.
+    click("setup-guide-all-apps", guide_context(cx));
+    fixture.set_window(SystemSettingsWindow::Covered, cx);
+    fixture.show_beside(cx);
+    let access = fixture
+        .setup
+        .read_with(cx, |setup, _| setup.run.as_ref().expect("a run").app_access);
+    assert_eq!(access, AppAccess::All);
+    guide_context(cx);
+    fixture.show_beside(cx);
+    let handle: AnyWindowHandle = guide(cx).expect("the guide is open").into();
+    let height = cx
+        .window_bounds_requests(handle)
+        .last()
+        .map(|(bounds, _)| bounds.size.height);
+    assert_ne!(height, Some(selected_apps));
+}
+
+#[gpui::test]
+fn the_guide_claims_only_the_reported_scope(cx: &mut TestAppContext) {
+    for (scope, expected) in [
+        (chosen(), "App control is on for the apps you chose"),
+        (
+            AccessibilityScope::AllApps,
+            "App control is on for all apps",
+        ),
+    ] {
+        let fixture = install_stepped(cx);
+        fixture.start(&[Accessibility], cx);
+        fixture.show_beside(cx);
+        // The steps led to chosen apps, and either answer in System Settings is accepted.
+        fixture.grant(scope, cx);
+
+        published(cx).text(expected);
+        click("setup-guide-done", guide_context(cx));
+        assert_eq!(fixture.current(cx), None);
+        assert_eq!(
+            fixture.status(Accessibility, cx),
+            PermissionSetupStatus::Idle
+        );
+    }
+}
+
+#[gpui::test]
+fn a_stepped_setup_left_early_stays_unfinished_until_it_starts_again(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.start(&[Accessibility, ScreenRecording], cx);
+    fixture.show_beside(cx);
+    published(cx).text("1 of 2");
+
+    fixture.set_window(SystemSettingsWindow::Closed, cx);
+
+    for permission in [Accessibility, ScreenRecording] {
+        assert_eq!(
+            fixture.status(permission, cx),
+            PermissionSetupStatus::Unfinished
+        );
+    }
+    fixture.start(&[Accessibility], cx);
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Running
+    );
+
+    // Someone else granted it meanwhile, so nothing is left to finish.
+    fixture.setup.update(cx, |setup, cx| setup.cancel(cx));
+    fixture.access.set(Accessibility, Ok(Granted));
+    fixture.start(&[Accessibility], cx);
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Idle
+    );
+}
+
+#[gpui::test]
+fn a_holder_missing_from_the_menu_is_asked_for_again_then_added_by_path(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.start(&[Accessibility], cx);
+    fixture.show_beside(cx);
+
+    // The guide grows to its new steps the next time it follows System Settings.
+    let press = |selector, cx: &mut TestAppContext| {
+        guide_context(cx);
+        fixture.show_beside(cx);
+        let handle: AnyWindowHandle = guide(cx).expect("the guide is open").into();
+        let requested = cx.window_bounds_requests(handle);
+        let (bounds, _) = requested.last().expect("the guide took its height");
+        guide_context(cx).simulate_resize(bounds.size);
+        click(selector, guide_context(cx));
+    };
+    press("setup-guide-missing", cx);
+    press("setup-guide-ask-again", cx);
+
+    tick(cx);
+    assert_eq!(*fixture.access.listings.borrow(), [Accessibility]);
+    assert_eq!(
+        *fixture.access.opened.borrow(),
+        [Accessibility, ScreenRecording, Accessibility],
+        "the list opens again, because an open page keeps its menu"
+    );
+    press("setup-guide-still-missing", cx);
+    press("setup-guide-copy-path", cx);
+    let copied = cx.read_from_clipboard().and_then(|item| item.text());
+    assert_eq!(copied.as_deref(), Some(TEST_BUNDLE));
+
+    // The file panel leaves metadata beside the bundle, which an earlier Core refuses.
+    fixture.access.accepts_added_path.set(false);
+    fixture.show_beside(cx);
+    guide_context(cx);
+    fixture.show_beside(cx);
+    published(cx).text("Update SpaceTerm Core, then set this up again.");
+    let cx = guide_context(cx);
+    assert!(cx.debug_bounds("setup-guide-copy-path").is_none());
+    assert!(cx.debug_bounds("setup-guide-update-settings").is_some());
+}
+
+/// The result shows beside System Settings, where the person can take the access back.
+#[gpui::test]
+fn a_grant_taken_back_returns_the_guide_to_its_steps(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.start(&[Accessibility], cx);
+    fixture.show_beside(cx);
+    fixture.grant(chosen(), cx);
+    assert_eq!(
+        fixture.current(cx),
+        Some((Accessibility, SetupStep::Granted))
+    );
+
+    fixture.access.protect(None);
+    cx.executor()
+        .advance_clock(TRACKING_INTERVAL * (AUTHORIZATION_INTERVALS + 1));
+    cx.run_until_parked();
+
+    assert_eq!(
+        fixture.current(cx),
+        Some((Accessibility, SetupStep::Guiding))
+    );
+    assert!(guide(cx).is_some());
+}
+
+/// The person finished in System Settings what they left in the guide, so a later removal starts
+/// from nothing.
+#[gpui::test]
+fn a_grant_made_elsewhere_ends_an_unfinished_setup(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.start(&[Accessibility], cx);
+    fixture
+        .setup
+        .update(cx, |setup, cx| setup.choose_access(AppAccess::All, cx));
+    fixture.setup.update(cx, |setup, cx| setup.cancel(cx));
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Unfinished
+    );
+
+    fixture.grant(chosen(), cx);
+    fixture.access.protect(None);
+
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Idle
+    );
+}
+
+/// System Settings cannot switch a grant between levels, so the setup removes it first, and leaves
+/// it alone when the removal fails.
+#[gpui::test]
+fn switching_access_removes_the_grant_before_it_guides(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.access.protect(Some(chosen()));
+    let switch = |cx: &mut TestAppContext| {
+        fixture.setup.update(cx, |setup, cx| {
+            setup.switch_access(AppAccess::All, None, cx)
+        });
+        cx.run_until_parked();
+        assert!(fixture.access.prepared.borrow().is_empty());
+    };
+
+    switch(cx);
+    fixture.access.take_reset()(Err(PermissionAccessError::PlatformRejected));
+    cx.run_until_parked();
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Failed(PermissionSetupFailure::AccessNotRemoved)
+    );
+    assert!(fixture.access.opened.borrow().is_empty());
+
+    switch(cx);
+    fixture.access.protect(None);
+    fixture.access.take_reset()(Ok(()));
+    cx.run_until_parked();
+    assert_eq!(*fixture.access.prepared.borrow(), [Accessibility]);
+    fixture.show_beside(cx);
+    let access = fixture
+        .setup
+        .read_with(cx, |setup, _| setup.run.as_ref().expect("a run").app_access);
+    assert_eq!(access, AppAccess::All);
+}
+
+/// The system's own message opens System Settings, so opening it as well would cover the message.
+#[gpui::test]
+fn the_screen_recording_message_is_answered_before_system_settings_opens(cx: &mut TestAppContext) {
+    let shows_message = |fixture: &Fixture, shows| {
+        fixture
+            .host
+            .message
+            .store(shows, std::sync::atomic::Ordering::Relaxed);
+    };
+    let wait = |duration, cx: &mut TestAppContext| {
+        cx.executor().advance_clock(duration);
+        cx.run_until_parked();
+    };
+    let ask = |cx: &mut TestAppContext| {
+        let fixture = install_stepped(cx);
+        shows_message(&fixture, true);
+        fixture.start(&[ScreenRecording], cx);
+        // The person may read the message for as long as they like.
+        wait(OPENING_TIMEOUT * 3, cx);
+        assert_eq!(
+            fixture.current(cx),
+            Some((ScreenRecording, SetupStep::Asking))
+        );
+        shows_message(&fixture, false);
+        wait(MESSAGE_INTERVAL, cx);
+        fixture
+    };
+
+    let opened = ask(cx);
+    opened.show_beside(cx);
+    assert!(guide(cx).is_some());
+    wait(MESSAGE_ANSWER_TIMEOUT, cx);
+    assert_eq!(
+        opened.current(cx),
+        Some((ScreenRecording, SetupStep::Guiding))
+    );
+    assert!(opened.access.opened.borrow().is_empty());
+
+    let denied = ask(cx);
+    wait(MESSAGE_ANSWER_TIMEOUT, cx);
+    assert_eq!(
+        denied.status(ScreenRecording, cx),
+        PermissionSetupStatus::Unfinished
+    );
+    assert!(denied.access.opened.borrow().is_empty());
+
+    // System Settings can already show another list, so SpaceTerm opens the right one.
+    let elsewhere = install_stepped(cx);
+    shows_message(&elsewhere, true);
+    elsewhere.show_beside(cx);
+    elsewhere.start(&[ScreenRecording], cx);
+    wait(MESSAGE_TIMEOUT, cx);
+    assert!(elsewhere.access.opened.borrow().is_empty());
+    shows_message(&elsewhere, false);
+    wait(MESSAGE_INTERVAL + TRACKING_INTERVAL, cx);
+    assert_eq!(*elsewhere.access.opened.borrow(), [ScreenRecording]);
+
+    let behind = install_stepped(cx);
+    shows_message(&behind, true);
+    behind.set_window(SystemSettingsWindow::Covered, cx);
+    behind.start(&[ScreenRecording], cx);
+    wait(MESSAGE_TIMEOUT, cx);
+    shows_message(&behind, false);
+    wait(MESSAGE_INTERVAL + MESSAGE_ANSWER_TIMEOUT, cx);
+    assert_eq!(
+        behind.status(ScreenRecording, cx),
+        PermissionSetupStatus::Unfinished
+    );
+    assert!(behind.access.opened.borrow().is_empty());
+
+    let silent = install_stepped(cx);
+    silent.start(&[ScreenRecording], cx);
+    assert!(silent.access.opened.borrow().is_empty());
+    wait(MESSAGE_TIMEOUT + MESSAGE_INTERVAL, cx);
+    assert_eq!(*silent.access.opened.borrow(), [ScreenRecording]);
+}
+
+/// The chosen level outlives a setup the person leaves, even one left before macOS removed the old
+/// access, and nothing else changes that access meanwhile.
+#[gpui::test]
+fn a_switch_left_early_resumes_the_chosen_level(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.access.protect(Some(chosen()));
+    let level = |cx: &mut TestAppContext| {
+        fixture
+            .setup
+            .read_with(cx, |setup, _| setup.run.as_ref().map(|run| run.app_access))
+    };
+    fixture.setup.update(cx, |setup, cx| {
+        setup.switch_access(AppAccess::All, None, cx);
+        setup.cancel(cx);
+        setup.change(SetupTask::AddApp, None, cx);
+        setup.remove_access(cx);
+        setup.start(&[Accessibility], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(*fixture.access.resets.borrow(), [Accessibility]);
+    assert_eq!(level(cx), None);
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Removing
+    );
+
+    fixture.access.protect(None);
+    fixture.access.take_reset()(Ok(()));
+    cx.run_until_parked();
+    for _ in 0..2 {
+        assert_eq!(
+            fixture.status(Accessibility, cx),
+            PermissionSetupStatus::Unfinished
+        );
+        fixture.start(&[Accessibility], cx);
+        assert_eq!(level(cx), Some(AppAccess::All));
+        fixture.setup.update(cx, |setup, cx| setup.cancel(cx));
+    }
+}
+
+/// One of the two resets can fail after the other turned App control off.
+#[gpui::test]
+fn a_removal_that_failed_in_part_keeps_the_chosen_level(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.access.protect(Some(chosen()));
+    fixture.setup.update(cx, |setup, cx| {
+        setup.switch_access(AppAccess::All, None, cx);
+        setup.cancel(cx);
+    });
+    fixture.access.protect(None);
+    fixture.access.take_reset()(Err(PermissionAccessError::PlatformRejected));
+    cx.run_until_parked();
+
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Unfinished
+    );
+    fixture.start(&[Accessibility], cx);
+    let access = fixture
+        .setup
+        .read_with(cx, |setup, _| setup.run.as_ref().map(|run| run.app_access));
+    assert_eq!(access, Some(AppAccess::All));
+}
+
+/// The permission is granted already, so a change to its apps waits for no grant.
+#[gpui::test]
+fn changing_apps_guides_a_granted_permission(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.access.protect(Some(chosen()));
+
+    fixture
+        .setup
+        .update(cx, |setup, cx| setup.change(SetupTask::AddApp, None, cx));
+    cx.run_until_parked();
+    fixture.show_beside(cx);
+
+    assert!(fixture.access.prepared.borrow().is_empty());
+    assert_eq!(
+        fixture.current(cx),
+        Some((Accessibility, SetupStep::Guiding))
+    );
+    click("setup-guide-done", guide_context(cx));
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Idle
     );
 }

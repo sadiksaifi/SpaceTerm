@@ -35,7 +35,7 @@ use super::{DeclinePermissionRequest, SetUpPermissionRequest};
 use crate::appearance::Color;
 use crate::close_confirmation::PaneCloseFacts;
 use crate::domain::{PaneId, TabId, WorkspaceId};
-use crate::platform::permission_access::SystemPermission;
+use crate::platform::permission_access::{AccessibilityScope, SystemPermission};
 use crate::platform::terminal_accessibility::{
     AccessibilityFocusSender, TerminalAccessibilityAdapter, TerminalAccessibilityAdapterFactory,
     TerminalAccessibilityUpdate,
@@ -587,9 +587,20 @@ pub(crate) struct TerminalPane {
     /// Permissions a Permission Request asked for that the person has not answered. The Pane
     /// keeps them while granted, so it offers a setup again if a grant is later withdrawn.
     requested_permissions: Vec<SystemPermission>,
+    /// Whether App control was off while a program's request for it waited, from macOS 27.3. A grant
+    /// then answers that request, and otherwise the program needs more than the chosen apps.
+    app_control_was_off: bool,
+    /// Whether a program asked for more App control together with a permission the person set up
+    /// first, whose guide takes the Pane's focus and so ends the request.
+    more_apps_wait: bool,
     /// The requested permissions the notice offers now: those a tool started now would not receive
     /// and no running Permission Setup holds.
     permission_request: Vec<SystemPermission>,
+    /// What the notice asks about `permission_request`.
+    permission_offer: PermissionOffer,
+    /// Permissions the person began to set up from this Pane, from macOS 27.3. The Pane offers to
+    /// continue a setup they left early.
+    continued_permissions: Vec<SystemPermission>,
     /// Permissions the person chose Not Now for; later requests for them stay silent.
     declined_permissions: Vec<SystemPermission>,
     /// The offer the notice shows now and when it began, while the notice shows.
@@ -892,7 +903,11 @@ impl TerminalPane {
             pending_paste: None,
             paste_confirmation_owner: None,
             requested_permissions: Vec::new(),
+            app_control_was_off: false,
+            more_apps_wait: false,
             permission_request: Vec::new(),
+            permission_offer: PermissionOffer::default(),
+            continued_permissions: Vec::new(),
             declined_permissions: Vec::new(),
             permission_request_showing: None,
             core_permission_grant: None,
@@ -2706,6 +2721,7 @@ impl TerminalPane {
                 self.cancel_pending_paste();
                 self.file_preview.dismiss();
                 self.requested_permissions.clear();
+                self.more_apps_wait = false;
                 self.permission_request.clear();
                 if matches!(self.pane_state, PaneTerminalState::Exited(_))
                     || self
@@ -4205,6 +4221,7 @@ impl TerminalPane {
                 && !self.requested_permissions.contains(permission)
             {
                 self.requested_permissions.push(*permission);
+                self.app_control_was_off &= *permission != SystemPermission::Accessibility;
                 added = true;
             }
         }
@@ -4232,25 +4249,88 @@ impl TerminalPane {
             self.requested_permissions.clear();
             self.core_permission_grant = None;
         }
-        let offered = match &self.lifecycle_dependencies.permission_setup {
-            Some(setup) if !self.requested_permissions.is_empty() => {
-                let setup = setup.read(cx);
-                setup
-                    .ungranted(&self.requested_permissions)
-                    .into_iter()
-                    .filter(|permission| {
-                        setup.status(*permission)
-                            != super::permission_setup::PermissionSetupStatus::Running
-                    })
-                    .collect()
-            }
-            _ => Vec::new(),
-        };
-        if offered == self.permission_request {
+        let (offer, offered) = self.current_permission_offer(cx);
+        if offered == self.permission_request && offer == self.permission_offer {
             return false;
         }
+        self.permission_offer = offer;
         self.permission_request = offered;
         true
+    }
+
+    fn current_permission_offer(&mut self, cx: &App) -> (PermissionOffer, Vec<SystemPermission>) {
+        use super::permission_setup::{
+            PermissionSetupFailure as Failure, PermissionSetupStatus as Status,
+        };
+
+        let nothing = (PermissionOffer::SetUp, Vec::new());
+        if self.requested_permissions.is_empty()
+            && self.continued_permissions.is_empty()
+            && !self.more_apps_wait
+        {
+            return nothing;
+        }
+        let Some(setup) = &self.lifecycle_dependencies.permission_setup else {
+            return nothing;
+        };
+        let setup = setup.read(cx);
+        const APP_CONTROL: SystemPermission = SystemPermission::Accessibility;
+        if self.requested_permissions.contains(&APP_CONTROL) && setup.guides_with_steps() {
+            if setup.app_control_is_off() {
+                self.app_control_was_off = true;
+            } else if self.app_control_was_off && setup.ungranted(&[APP_CONTROL]).is_empty() {
+                self.requested_permissions
+                    .retain(|permission| *permission != APP_CONTROL);
+            }
+        }
+        self.more_apps_wait &= !setup.app_control_is_off()
+            && setup.accessibility_scope() != Some(AccessibilityScope::AllApps);
+        let busy =
+            |permission| matches!(setup.status(permission), Status::Running | Status::Removing);
+        let mut left = setup.ungranted(&self.continued_permissions);
+        // A grant ends an ordinary setup. A switch the person began stays theirs until the old
+        // access is really removed.
+        self.continued_permissions.retain(|permission| {
+            left.contains(permission)
+                || matches!(
+                    setup.status(*permission),
+                    Status::Removing | Status::Failed(Failure::AccessNotRemoved)
+                )
+        });
+        left.retain(|permission| {
+            matches!(
+                setup.status(*permission),
+                Status::Unfinished | Status::Failed(_)
+            )
+        });
+        let mut offered = setup.ungranted(&self.requested_permissions);
+        offered.retain(|permission| !busy(*permission));
+        let continues = offered.iter().all(|permission| left.contains(permission));
+        for permission in left {
+            if !offered.contains(&permission) {
+                offered.push(permission);
+            }
+        }
+        if offered.is_empty() {
+            // App control for chosen apps is granted, yet a program can need more of it.
+            let asked = self.more_apps_wait
+                || self.requested_permissions.contains(&APP_CONTROL)
+                || self.continued_permissions.contains(&APP_CONTROL);
+            if asked
+                && setup.reaches_chosen_apps()
+                && !busy(APP_CONTROL)
+                && !busy(SystemPermission::ScreenRecording)
+            {
+                return (PermissionOffer::MoreApps, vec![APP_CONTROL]);
+            }
+            return nothing;
+        }
+        let offer = if continues {
+            PermissionOffer::Continue
+        } else {
+            PermissionOffer::SetUp
+        };
+        (offer, offered)
     }
 
     /// Records when the notice began showing its offer at `edge`, and reports whether it accepts
@@ -4268,6 +4348,7 @@ impl TerminalPane {
         match &mut self.permission_request_showing {
             Some(showing)
                 if showing.edge == edge
+                    && showing.kind == self.permission_offer
                     && self
                         .permission_request
                         .iter()
@@ -4284,6 +4365,7 @@ impl TerminalPane {
                 });
                 self.permission_request_showing = Some(PermissionRequestShowing {
                     offer: self.permission_request.clone(),
+                    kind: self.permission_offer,
                     edge,
                     since: cx.background_executor().now(),
                     _arming: arming,
@@ -4299,27 +4381,103 @@ impl TerminalPane {
             .as_ref()
             .is_some_and(|showing| {
                 showing.offer == self.permission_request
+                    && showing.kind == self.permission_offer
                     && cx.background_executor().now().duration_since(showing.since)
                         >= PERMISSION_REQUEST_ARMING_DELAY
             })
     }
 
+    /// Whether the notice may act on the person's answer now. Continuing resumes what the person
+    /// chose, so it needs no authority from the program.
+    fn accepts_permission_answer(&self, cx: &App) -> bool {
+        self.permission_request_armed(cx)
+            && (self.permission_offer == PermissionOffer::Continue
+                || self
+                    .core_permission_grant
+                    .as_ref()
+                    .is_none_or(|grant| grant.owned()))
+    }
+
     fn set_up_requested_permissions(&mut self, cx: &mut Context<Self>) {
-        if !self.permission_request_armed(cx)
-            || self
-                .core_permission_grant
-                .as_ref()
-                .is_some_and(|grant| !grant.owned())
-        {
+        if !self.accepts_permission_answer(cx) {
+            return;
+        }
+        if self.permission_offer == PermissionOffer::MoreApps {
+            let answered = std::mem::take(&mut self.permission_request);
+            self.more_apps_wait = false;
+            self.requested_permissions
+                .retain(|permission| !answered.contains(permission));
+            self.continued_permissions
+                .retain(|permission| !answered.contains(permission));
+            if let Some(setup) = self.lifecycle_dependencies.permission_setup.clone() {
+                setup.update(cx, |setup, cx| {
+                    setup.change(super::permission_setup::SetupTask::AddApp, None, cx);
+                });
+            }
+            cx.notify();
             return;
         }
         let permissions = std::mem::take(&mut self.permission_request);
         self.requested_permissions
             .retain(|permission| !permissions.contains(permission));
         if let Some(setup) = self.lifecycle_dependencies.permission_setup.clone() {
+            if setup.read(cx).guides_with_steps() {
+                self.continue_later(&permissions);
+                self.more_apps_wait |= self
+                    .requested_permissions
+                    .contains(&SystemPermission::Accessibility)
+                    && setup.read(cx).reaches_chosen_apps();
+            }
             setup.update(cx, |setup, cx| setup.start(&permissions, cx));
         }
         cx.notify();
+    }
+
+    /// Remembers what the person began, so the notice offers it again if they leave it early.
+    fn continue_later(&mut self, permissions: &[SystemPermission]) {
+        for permission in permissions {
+            if !self.continued_permissions.contains(permission) {
+                self.continued_permissions.push(*permission);
+            }
+        }
+    }
+
+    /// Asks before App control changes to all apps. The confirmation takes the Pane's focus, which
+    /// ends the program's request, so Cancel leaves no notice.
+    fn confirm_all_apps(&mut self, window: &Window, cx: &mut Context<Self>) {
+        use super::permission_setup::{AppAccess, SwitchDecision, switch_alert};
+
+        if !self.accepts_permission_answer(cx) || self.permission_offer != PermissionOffer::MoreApps
+        {
+            return;
+        }
+        self.more_apps_wait = false;
+        self.refresh_permission_offer(cx);
+        let pane = cx.weak_entity();
+        let presented = switch_alert(AppAccess::All).present(window, cx, move |outcome, cx| {
+            if !matches!(
+                outcome,
+                AlertOutcome::Activated {
+                    action_id: SwitchDecision::Switch,
+                    ..
+                }
+            ) {
+                return;
+            }
+            let _ = pane.update(cx, |pane, cx| {
+                pane.continue_later(&[SystemPermission::Accessibility]);
+                if let Some(setup) = pane.lifecycle_dependencies.permission_setup.clone() {
+                    setup.update(cx, |setup, cx| {
+                        setup.switch_access(AppAccess::All, None, cx)
+                    });
+                }
+                pane.refresh_permission_offer(cx);
+                cx.notify();
+            });
+        });
+        if presented.is_err() {
+            eprintln!("failed to present the SpaceTerm App control confirmation");
+        }
     }
 
     #[cfg(test)]
@@ -4364,7 +4522,10 @@ impl TerminalPane {
             return;
         }
         let declined = std::mem::take(&mut self.permission_request);
+        self.more_apps_wait &= !declined.contains(&SystemPermission::Accessibility);
         self.requested_permissions
+            .retain(|permission| !declined.contains(permission));
+        self.continued_permissions
             .retain(|permission| !declined.contains(permission));
         self.declined_permissions.extend(declined);
         cx.notify();
@@ -5288,11 +5449,11 @@ impl Render for TerminalPane {
                     && status.is_none()
             })
             .map(|setup| {
-                let setup = setup.read(cx);
-                self.permission_request
-                    .iter()
-                    .map(|permission| setup.copy(*permission))
-                    .collect::<Vec<_>>()
+                permission_notice(
+                    self.permission_offer,
+                    &self.permission_request,
+                    setup.read(cx),
+                )
             });
         // The notice docks on the half of the Pane away from the cursor, so it never hides the
         // line a person types on.
@@ -5610,9 +5771,9 @@ impl Render for TerminalPane {
                     )
                 },
             )
-            .when_some(permission_request, |root, copies| {
+            .when_some(permission_request, |root, notice| {
                 root.child(render_permission_request(
-                    copies,
+                    notice,
                     permission_request_edge,
                     permission_request_armed,
                     cx.entity().downgrade(),
@@ -5813,10 +5974,119 @@ fn unsent_status(notice: &crate::terminal::core_session::unsent::UnsentNotice) -
 /// The offer a Permission Request notice shows, where, and since when.
 struct PermissionRequestShowing {
     offer: Vec<SystemPermission>,
+    kind: PermissionOffer,
     edge: NoticeEdge,
     since: Instant,
     /// Renders the notice again once it accepts answers.
     _arming: Task<()>,
+}
+
+/// What a Permission Request notice offers.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum PermissionOffer {
+    /// Setting up permissions a program asked for.
+    #[default]
+    SetUp,
+    /// Resuming a setup the person left early, from macOS 27.3.
+    Continue,
+    /// Reaching more than the apps the person chose, from macOS 27.3.
+    MoreApps,
+}
+
+/// A Permission Request notice's words.
+struct PermissionNotice {
+    title: Option<SharedString>,
+    message: String,
+    /// The answer that opens the Permission Setup.
+    answer: &'static str,
+    /// Whether the notice also offers all apps.
+    offers_all_apps: bool,
+}
+
+fn permission_notice(
+    offer: PermissionOffer,
+    permissions: &[SystemPermission],
+    setup: &super::permission_setup::PermissionSetup,
+) -> PermissionNotice {
+    let copies = permissions
+        .iter()
+        .map(|permission| setup.copy(*permission))
+        .collect::<Vec<_>>();
+    let names = copies
+        .iter()
+        .map(|copy| copy.name)
+        .collect::<Vec<_>>()
+        .join(" and ");
+    if !setup.guides_with_steps() {
+        let purposes = copies
+            .iter()
+            .map(|copy| copy.purpose)
+            .collect::<Vec<_>>()
+            .join(" and ");
+        let application =
+            crate::application_identity::ApplicationIdentity::current().display_name();
+        return PermissionNotice {
+            title: None,
+            message: format!(
+                "A program requested {names} access. Allowing it lets programs in \
+                 {application} {purposes}."
+            ),
+            answer: "Set Up\u{2026}",
+            offers_all_apps: false,
+        };
+    }
+    let several = permissions.len() > 1;
+    let (title, message, answer) = match offer {
+        PermissionOffer::SetUp => {
+            let wants = permissions
+                .iter()
+                .map(|permission| match permission {
+                    SystemPermission::ScreenRecording => "record your screen",
+                    SystemPermission::Accessibility => "control other apps",
+                })
+                .collect::<Vec<_>>()
+                .join(" and ");
+            let holder = setup.holder_name();
+            let steps = if several {
+                " There are two permissions, and you can stop after either one."
+            } else {
+                ""
+            };
+            (
+                format!("A program wants to {wants}"),
+                format!(
+                    "This access goes to {holder}, so every program in your terminals shares \
+                     it.{steps}"
+                ),
+                "Set Up\u{2026}",
+            )
+        }
+        // Switching App control turned off the apps the person had allowed.
+        PermissionOffer::Continue if permissions.contains(&SystemPermission::Accessibility) => (
+            "Setup isn\u{2019}t finished".to_owned(),
+            format!("{names} {} off.", if several { "are" } else { "is" }),
+            "Continue Setup\u{2026}",
+        ),
+        PermissionOffer::Continue => (
+            "Setup isn\u{2019}t finished".to_owned(),
+            format!("{names} is still off. Anything you already allowed stays on."),
+            "Continue Setup\u{2026}",
+        ),
+        PermissionOffer::MoreApps => (
+            "App control is on for the apps you chose".to_owned(),
+            "A program asked for more, but didn\u{2019}t say what. If it couldn\u{2019}t reach \
+             another app, add that app. If its typing or clicks didn\u{2019}t arrive, it needs \
+             all apps."
+                .to_owned(),
+            "Add an App\u{2026}",
+        ),
+    };
+    PermissionNotice {
+        title: Some(title.into()),
+        message,
+        answer,
+        offers_all_apps: offer == PermissionOffer::MoreApps && setup.can_replace_access(),
+    }
 }
 
 /// The Pane edge a notice docks on.
@@ -5830,7 +6100,7 @@ enum NoticeEdge {
 /// its answers stay off until `armed`, so a program cannot redirect a click or keystroke by timing
 /// a request.
 fn render_permission_request(
-    copies: Vec<&'static super::permission_setup::PermissionCopy>,
+    notice: PermissionNotice,
     edge: NoticeEdge,
     armed: bool,
     pane: gpui::WeakEntity<TerminalPane>,
@@ -5839,28 +6109,24 @@ fn render_permission_request(
 ) -> impl IntoElement {
     let floating_colors = &appearance.floating_colors;
     let decline_pane = pane.clone();
-    let names = copies
-        .iter()
-        .map(|copy| copy.name)
-        .collect::<Vec<_>>()
-        .join(" and ");
-    let purposes = copies
-        .iter()
-        .map(|copy| copy.purpose)
-        .collect::<Vec<_>>()
-        .join(" and ");
-    let application = crate::application_identity::ApplicationIdentity::current().display_name();
-    let message = format!(
-        "A program requested {names} access. Allowing it lets programs in \
-         {application} {purposes}."
-    );
+    let all_apps_pane = pane.clone();
+    let PermissionNotice {
+        title,
+        message,
+        answer,
+        offers_all_apps,
+    } = notice;
+    let description = match &title {
+        Some(title) => format!("{title}. {message}"),
+        None => message.clone(),
+    };
 
     shell.mount(
         div()
             .id("permission-request")
             .role(gpui::accesskit::Role::Group)
             .aria_label("Permission Request")
-            .aria_description(SharedString::from(message.clone()))
+            .aria_description(SharedString::from(description))
             .debug_selector(|| "permission-request".to_owned())
             .chrome_text(appearance.typography.style(TextRole::Body))
             .absolute()
@@ -5883,12 +6149,18 @@ fn render_permission_request(
                     .debug_selector(|| "permission-request-message".to_owned())
                     .w_full()
                     .whitespace_normal()
+                    .children(title.map(|title| {
+                        div()
+                            .chrome_text(appearance.typography.style(TextRole::BodyEmphasis))
+                            .child(title)
+                    }))
                     .child(message),
             )
             .child(
                 div()
                     .w_full()
                     .flex()
+                    .flex_wrap()
                     .justify_end()
                     .gap(appearance.spacing(8.0))
                     .child(
@@ -5903,8 +6175,19 @@ fn render_permission_request(
                                     .update(cx, |pane, cx| pane.decline_permission_request(cx));
                             }),
                     )
+                    .children(offers_all_apps.then(|| {
+                        Button::new("permission-request-all-apps", "Use All Apps\u{2026}")
+                            .variant(ButtonVariant::Secondary)
+                            .size(ButtonSize::Small)
+                            .disabled(!armed)
+                            .debug_selector("permission-request-all-apps")
+                            .on_activate(move |_, window, cx| {
+                                let _ = all_apps_pane
+                                    .update(cx, |pane, cx| pane.confirm_all_apps(window, cx));
+                            })
+                    }))
                     .child(
-                        Button::new("permission-request-set-up", "Set Up…")
+                        Button::new("permission-request-set-up", answer)
                             .variant(ButtonVariant::Primary)
                             .size(ButtonSize::Small)
                             .disabled(!armed)

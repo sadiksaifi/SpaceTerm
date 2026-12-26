@@ -1413,6 +1413,36 @@ fn verification_refuses_an_installed_file_with_another_mode() {
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// A file panel that shows the installation's folder leaves `.DS_Store` beside the bundle.
+#[cfg(target_os = "macos")]
+#[test]
+fn verification_accepts_finder_metadata_only_as_a_file_beside_the_bundle() {
+    let root = temporary();
+    let installation = installation_with_executable(&root, b"signed".to_vec());
+    let check =
+        || test_support::with_fixture_trust(|| verify(&installation, "spaceterm-development"));
+    let beside = installation.join(".DS_Store");
+    std::fs::write(&beside, b"view settings").unwrap();
+    assert_eq!(check(), Ok(()));
+
+    std::fs::remove_file(&beside).unwrap();
+    std::os::unix::fs::symlink("artifact.sig", &beside).unwrap();
+    assert!(check().is_err());
+
+    std::fs::remove_file(&beside).unwrap();
+    std::fs::create_dir(&beside).unwrap();
+    assert_eq!(check(), Err(CoreError::RuntimeUnavailable));
+
+    std::fs::remove_dir(&beside).unwrap();
+    std::fs::write(
+        zshenv(&installation).parent().unwrap().join(".DS_Store"),
+        b"view settings",
+    )
+    .unwrap();
+    assert_eq!(check(), Err(CoreError::RuntimeUnavailable));
+    std::fs::remove_dir_all(root).unwrap();
+}
+
 #[test]
 fn verification_refuses_an_installation_named_for_another_digest() {
     let root = temporary();
