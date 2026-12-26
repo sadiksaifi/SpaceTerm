@@ -279,12 +279,41 @@ impl PermissionSetup {
             let task = cx.spawn(async move |setup, cx| {
                 while changed.recv().await.is_ok() {
                     while changed.try_recv().is_ok() {}
-                    if setup.update(cx, |_, cx| cx.notify()).is_err() {
+                    let settled = setup.update(cx, |setup, cx| {
+                        setup.retire_settled();
+                        cx.notify();
+                    });
+                    if settled.is_err() {
                         break;
                     }
                 }
             });
             (observation.subscription, task)
+        });
+    }
+
+    /// Forgets how earlier setups ended once macOS granted their permission, or once the access a
+    /// failed change was about is gone. Neither says anything about a later setup.
+    fn retire_settled(&mut self) {
+        if !self.guides_with_steps() {
+            return;
+        }
+        let access = Rc::clone(&self.access);
+        let stands = |permission: &SystemPermission, granted| {
+            access
+                .authorization(*permission)
+                .is_ok_and(|authorization| {
+                    (authorization == PermissionAuthorization::Granted) == granted
+                })
+        };
+        self.unfinished
+            .retain(|(permission, _)| !stands(permission, true));
+        self.failures.retain(|(permission, failure)| {
+            let needs_access = matches!(
+                failure,
+                PermissionSetupFailure::AccessNotRemoved | PermissionSetupFailure::ChangeNotShown
+            );
+            !stands(permission, !needs_access)
         });
     }
 
@@ -727,10 +756,25 @@ impl PermissionSetup {
         else {
             return;
         };
+        if !self.access.accepts_added_path() {
+            return;
+        }
         cx.write_to_clipboard(gpui::ClipboardItem::new_string(
             path.to_string_lossy().into_owned(),
         ));
         self.show_missing(Some(MissingHolder::PathCopied), cx);
+    }
+
+    /// Leaves the setup for the updates that a holder's path waits on.
+    pub(crate) fn show_updates(&mut self, cx: &mut Context<Self>) {
+        self.finish(cx);
+        cx.activate(true);
+        cx.defer(|cx| {
+            super::settings_window::open_or_activate(
+                Some(super::settings_window::SettingsSectionId::Updates),
+                cx,
+            );
+        });
     }
 
     /// Ends a setup whose grant arrived and returns the person to SpaceTerm.
@@ -956,6 +1000,9 @@ impl PermissionSetup {
                 self.unfinished.push((permission, run.app_access));
             }
         }
+        if self.guides_with_steps() {
+            self.watch_authorization(cx);
+        }
         cx.notify();
     }
 
@@ -1017,16 +1064,29 @@ impl PermissionSetup {
         next
     }
 
-    /// Reads whether a tool started now receives the permission, and reports a grant.
+    /// Reads whether a tool started now receives the permission, and reports a grant. The numbered
+    /// steps stay beside System Settings, where the person can also take the grant back, so they
+    /// return when it is gone.
     fn read_authorization(&mut self, cx: &mut Context<Self>) {
         let Some(run) = &mut self.run else {
             return;
         };
-        if run.step != SetupStep::Guiding || run.task != SetupTask::Allow {
+        if run.task != SetupTask::Allow {
             return;
         }
-        if self.access.authorization(run.permission) == Ok(PermissionAuthorization::Granted) {
-            run.step = SetupStep::Granted;
+        let stepped = self.access.accessibility_naming() == AccessibilityNaming::ProtectionOverride;
+        let step = match run.step {
+            SetupStep::Guiding => SetupStep::Granted,
+            SetupStep::Granted if stepped => SetupStep::Guiding,
+            _ => return,
+        };
+        let sought = if step == SetupStep::Granted {
+            PermissionAuthorization::Granted
+        } else {
+            PermissionAuthorization::NotGranted
+        };
+        if self.access.authorization(run.permission) == Ok(sought) {
+            run.step = step;
             self.present(cx);
             cx.notify();
         }
@@ -1047,6 +1107,7 @@ impl PermissionSetup {
                 task: run.task.clone(),
                 app_access: run.app_access,
                 missing: run.missing,
+                adds_by_path: self.access.accepts_added_path(),
                 reached: self.accessibility_scope().map(|scope| match scope {
                     AccessibilityScope::ChosenApps { .. } => AppAccess::Selected,
                     AccessibilityScope::AllApps => AppAccess::All,

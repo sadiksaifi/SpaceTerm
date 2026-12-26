@@ -15,6 +15,7 @@ use crate::platform::permission_access::{AccessibilityNaming, SystemPermission};
 use crate::ui::appearance::{ChromeAppearance, gpui_color};
 use crate::ui::chrome_icons::IconRole;
 use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
+use crate::updates::copy::rows::UPDATE_SETTINGS;
 
 /// The guide's height until it has measured its steps once.
 pub(super) const OPENING_HEIGHT: Pixels = px(336.0);
@@ -67,6 +68,8 @@ pub(crate) struct StepGuide {
     /// Which apps the steps lead to allow.
     pub(super) app_access: AppAccess,
     pub(super) missing: Option<MissingHolder>,
+    /// Whether the holder can be added by its path, which needs a current SpaceTerm Core.
+    pub(super) adds_by_path: bool,
     /// Which apps a granted App control reaches, which can differ from the steps shown. `None`
     /// while macOS did not say.
     pub(super) reached: Option<AppAccess>,
@@ -188,6 +191,15 @@ fn page<'a>(
             },
             ..Page::default()
         },
+        (SetupTask::Allow, Some(MissingHolder::AddByPath | MissingHolder::PathCopied))
+            if !guide.adds_by_path =>
+        {
+            Page {
+                heading: Some(missing_heading(holder, app_control)),
+                note: Some("Update SpaceTerm Core, then set this up again.".to_owned()),
+                ..Page::default()
+            }
+        }
         (SetupTask::Allow, Some(MissingHolder::AddByPath | MissingHolder::PathCopied)) => Page {
             heading: Some(missing_heading(holder, app_control)),
             note: Some(
@@ -558,6 +570,15 @@ impl SetupGuide {
                     |setup, cx| setup.ask_again(cx),
                 ));
                 actions
+            }
+            (_, Some(MissingHolder::AddByPath | MissingHolder::PathCopied), _)
+                if !guide.adds_by_path =>
+            {
+                vec![primary(
+                    "setup-guide-update-settings",
+                    UPDATE_SETTINGS,
+                    |setup, cx| setup.show_updates(cx),
+                )]
             }
             (_, Some(MissingHolder::AddByPath | MissingHolder::PathCopied), _) => vec![primary(
                 "setup-guide-copy-path",

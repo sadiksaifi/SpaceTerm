@@ -22,7 +22,8 @@ use spaceterm_ui::{
 };
 
 use super::SettingsWindow;
-use crate::platform::permission_access::{AccessibilityScope, AllowedApp};
+use super::access_row::AccessAction;
+use crate::platform::permission_access::{AccessibilityScope, AllowedApp, SystemPermission};
 use crate::ui::appearance::{ChromeAppearance, gpui_color, shared_chrome};
 use crate::ui::chrome_geometry::HAIRLINE;
 use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
@@ -31,6 +32,7 @@ use crate::ui::sidebar_window::form::action_button;
 
 pub(super) const ADD_SELECTOR: &str = "settings-app-control-add";
 pub(super) const VIEW_SELECTOR: &str = "settings-app-control-view";
+pub(super) const OPEN_SETTINGS_SELECTOR: &str = "settings-app-control-open-settings";
 pub(super) const CHOOSE_SELECTOR: &str = "settings-app-control-choose-apps";
 pub(super) const DONE_SELECTOR: &str = "settings-app-control-done";
 pub(super) const REMOVE_SELECTOR: &str = "settings-app-control-remove";
@@ -372,7 +374,9 @@ impl Render for AppControl {
                     .read(cx)
                     .can_replace_access()
             });
-            let choose = can_switch.then(|| {
+            // An application that started SpaceTerm Core holds the grant, so only the person can
+            // change it.
+            let change = if can_switch {
                 action_button(
                     CHOOSE_SELECTOR,
                     "Choose Apps Instead\u{2026}",
@@ -385,12 +389,21 @@ impl Render for AppControl {
                         );
                     }),
                 )
-                .into_any_element()
-            });
+            } else {
+                action_button(
+                    OPEN_SETTINGS_SELECTOR,
+                    AccessAction::OpenSettings.label(),
+                    true,
+                    self.on_owner(|settings, window, cx| {
+                        settings.close_app_control(window, cx);
+                        settings.open_permission_settings(SystemPermission::Accessibility, cx);
+                    }),
+                )
+            };
             Self::render_statement(
                 "All apps are allowed",
                 "Programs can also change your data and see what you type. If you only need a few apps, choose them instead.",
-                choose.into_iter().collect(),
+                vec![change.into_any_element()],
                 &appearance,
             )
         } else if self.always.is_empty() {

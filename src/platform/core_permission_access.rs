@@ -141,7 +141,7 @@ struct State {
     /// The latest read, or `None` before the first one finished.
     latest: Option<Result<DetailedPermissions, Failure>>,
     /// Whether the last read came from a Core without the detailed report, which prepares a setup
-    /// without asking macOS for the permission.
+    /// without asking macOS for the permission and refuses Finder metadata beside its bundle.
     earlier_core: bool,
     reading: bool,
     read_again: bool,
@@ -521,6 +521,10 @@ impl PermissionAccess for CorePermissionAccess {
 
     fn holder(&self) -> PermissionHolder {
         self.current_holder()
+    }
+
+    fn accepts_added_path(&self) -> bool {
+        !self.shared.lock().earlier_core
     }
 
     fn can_reset(&self) -> bool {
@@ -936,6 +940,7 @@ mod tests {
             access.accessibility_naming(),
             AccessibilityNaming::ProtectionOverride
         );
+        assert!(!access.accepts_added_path());
 
         let (sender, ready) = std::sync::mpsc::channel();
         let _preparation = access

@@ -174,6 +174,21 @@ fn an_earlier_core_leads_to_system_settings(cx: &mut TestAppContext) {
     );
 }
 
+/// The application that started SpaceTerm Core holds the grant, which SpaceTerm can't remove.
+#[gpui::test]
+fn all_apps_held_by_another_application_lead_to_system_settings(cx: &mut TestAppContext) {
+    let access = scripted(Some(AccessibilityScope::AllApps));
+    access.resettable.set(false);
+    let (_, cx) = open_privacy(&access, cx);
+
+    click(MANAGE, cx);
+    assert!(cx.debug_bounds(CHOOSE_SELECTOR).is_none());
+    click(OPEN_SETTINGS_SELECTOR, cx);
+
+    assert!(!shows_dialog(cx));
+    assert_eq!(*access.opened.borrow(), [Accessibility]);
+}
+
 #[gpui::test]
 fn the_dialog_closes_when_its_access_ends_elsewhere(cx: &mut TestAppContext) {
     let access = scripted(chosen(&["Mail"]));

@@ -483,7 +483,11 @@ impl SettingsWindow {
     }
 
     /// Opens the list that holds an allowed permission SpaceTerm can't manage.
-    fn open_permission_settings(&mut self, permission: SystemPermission, cx: &mut Context<Self>) {
+    pub(super) fn open_permission_settings(
+        &mut self,
+        permission: SystemPermission,
+        cx: &mut Context<Self>,
+    ) {
         let row = self.permission_access.row_mut(permission);
         row.notice = row
             .access

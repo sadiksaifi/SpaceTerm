@@ -9238,6 +9238,28 @@ mod permission_requests {
         assert!(cx.debug_bounds("permission-request").is_none());
     }
 
+    /// A grant answers what the program asked for, so an unfinished setup asks for nothing more.
+    #[gpui::test]
+    fn a_grant_made_elsewhere_ends_the_offer_to_continue(cx: &mut TestAppContext) {
+        use crate::platform::permission_access::AccessibilityScope;
+
+        let (pane, cx, _) = connected_terminal_pane(cx);
+        let denied = PermissionAuthorization::NotGranted;
+        let access = install_setup(&pane, denied, denied, cx);
+        access.protect(None);
+        request(&pane, &[Accessibility], cx);
+        answer("permission-request-set-up", cx);
+        let setup = permission_setup(&pane, cx);
+        setup.update(cx, |setup, cx| setup.cancel(cx));
+        cx.run_until_parked();
+        assert_eq!(offered(&pane, cx), [Accessibility]);
+
+        access.protect(Some(AccessibilityScope::ChosenApps { always: None }));
+        access.report_change();
+        cx.run_until_parked();
+        assert!(offered(&pane, cx).is_empty());
+    }
+
     /// App control for chosen apps is granted, yet a program can need more of it.
     #[gpui::test]
     fn a_request_beyond_the_chosen_apps_offers_an_app_or_all_apps(cx: &mut TestAppContext) {

@@ -4249,7 +4249,9 @@ impl TerminalPane {
     }
 
     fn current_permission_offer(&mut self, cx: &App) -> (PermissionOffer, Vec<SystemPermission>) {
-        use super::permission_setup::PermissionSetupStatus as Status;
+        use super::permission_setup::{
+            PermissionSetupFailure as Failure, PermissionSetupStatus as Status,
+        };
 
         let nothing = (PermissionOffer::SetUp, Vec::new());
         if self.requested_permissions.is_empty() && self.continued_permissions.is_empty() {
@@ -4262,9 +4264,14 @@ impl TerminalPane {
         let busy =
             |permission| matches!(setup.status(permission), Status::Running | Status::Removing);
         let mut left = setup.ungranted(&self.continued_permissions);
-        // A switch the person began stays theirs until the old access is really removed.
+        // A grant ends an ordinary setup. A switch the person began stays theirs until the old
+        // access is really removed.
         self.continued_permissions.retain(|permission| {
-            left.contains(permission) || setup.status(*permission) != Status::Idle
+            left.contains(permission)
+                || matches!(
+                    setup.status(*permission),
+                    Status::Removing | Status::Failed(Failure::AccessNotRemoved)
+                )
         });
         left.retain(|permission| {
             matches!(

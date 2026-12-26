@@ -175,6 +175,11 @@ pub(crate) trait PermissionAccess {
     /// on.
     fn holder(&self) -> PermissionHolder;
 
+    /// Whether the running server still verifies after a person adds its bundle by its path. The
+    /// file panel they use leaves Finder metadata beside the bundle, which a server from before
+    /// macOS 27.3 refuses, so it could not restart.
+    fn accepts_added_path(&self) -> bool;
+
     /// Whether [`Self::reset`] can act on exactly the server's own entry.
     fn can_reset(&self) -> bool;
 
@@ -230,6 +235,7 @@ pub(crate) mod testing {
         /// How often the allowed applications were listed.
         pub(crate) app_reads: Cell<usize>,
         pub(crate) holder: RefCell<PermissionHolder>,
+        pub(crate) accepts_added_path: Cell<bool>,
     }
 
     /// Counts an observation until its owner drops it.
@@ -273,6 +279,7 @@ pub(crate) mod testing {
                     name: "SpaceTerm Development".into(),
                     bundle: Some(TEST_BUNDLE.into()),
                 }),
+                accepts_added_path: Cell::new(true),
             })
         }
 
@@ -422,6 +429,10 @@ pub(crate) mod testing {
 
         fn holder(&self) -> PermissionHolder {
             self.holder.borrow().clone()
+        }
+
+        fn accepts_added_path(&self) -> bool {
+            self.accepts_added_path.get()
         }
 
         fn can_reset(&self) -> bool {

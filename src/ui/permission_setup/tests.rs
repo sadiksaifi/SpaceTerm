@@ -972,6 +972,64 @@ fn a_holder_missing_from_the_menu_is_asked_for_again_then_added_by_path(cx: &mut
     press("setup-guide-copy-path", cx);
     let copied = cx.read_from_clipboard().and_then(|item| item.text());
     assert_eq!(copied.as_deref(), Some(TEST_BUNDLE));
+
+    // The file panel leaves metadata beside the bundle, which an earlier Core refuses.
+    fixture.access.accepts_added_path.set(false);
+    fixture.show_beside(cx);
+    guide_context(cx);
+    fixture.show_beside(cx);
+    published(cx).text("Update SpaceTerm Core, then set this up again.");
+    let cx = guide_context(cx);
+    assert!(cx.debug_bounds("setup-guide-copy-path").is_none());
+    assert!(cx.debug_bounds("setup-guide-update-settings").is_some());
+}
+
+/// The result shows beside System Settings, where the person can take the access back.
+#[gpui::test]
+fn a_grant_taken_back_returns_the_guide_to_its_steps(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.start(&[Accessibility], cx);
+    fixture.show_beside(cx);
+    fixture.grant(chosen(), cx);
+    assert_eq!(
+        fixture.current(cx),
+        Some((Accessibility, SetupStep::Granted))
+    );
+
+    fixture.access.protect(None);
+    cx.executor()
+        .advance_clock(TRACKING_INTERVAL * (AUTHORIZATION_INTERVALS + 1));
+    cx.run_until_parked();
+
+    assert_eq!(
+        fixture.current(cx),
+        Some((Accessibility, SetupStep::Guiding))
+    );
+    assert!(guide(cx).is_some());
+}
+
+/// The person finished in System Settings what they left in the guide, so a later removal starts
+/// from nothing.
+#[gpui::test]
+fn a_grant_made_elsewhere_ends_an_unfinished_setup(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.start(&[Accessibility], cx);
+    fixture
+        .setup
+        .update(cx, |setup, cx| setup.choose_access(AppAccess::All, cx));
+    fixture.setup.update(cx, |setup, cx| setup.cancel(cx));
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Unfinished
+    );
+
+    fixture.grant(chosen(), cx);
+    fixture.access.protect(None);
+
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Idle
+    );
 }
 
 /// System Settings cannot switch a grant between levels, so the setup removes it first, and leaves
