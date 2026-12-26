@@ -587,6 +587,9 @@ pub(crate) struct TerminalPane {
     /// Permissions a Permission Request asked for that the person has not answered. The Pane
     /// keeps them while granted, so it offers a setup again if a grant is later withdrawn.
     requested_permissions: Vec<SystemPermission>,
+    /// Whether App control was off while a program's request for it waited, from macOS 27.3. A grant
+    /// then answers that request, and otherwise the program needs more than the chosen apps.
+    app_control_was_off: bool,
     /// The requested permissions the notice offers now: those a tool started now would not receive
     /// and no running Permission Setup holds.
     permission_request: Vec<SystemPermission>,
@@ -897,6 +900,7 @@ impl TerminalPane {
             pending_paste: None,
             paste_confirmation_owner: None,
             requested_permissions: Vec::new(),
+            app_control_was_off: false,
             permission_request: Vec::new(),
             permission_offer: PermissionOffer::default(),
             continued_permissions: Vec::new(),
@@ -4212,6 +4216,7 @@ impl TerminalPane {
                 && !self.requested_permissions.contains(permission)
             {
                 self.requested_permissions.push(*permission);
+                self.app_control_was_off &= *permission != SystemPermission::Accessibility;
                 added = true;
             }
         }
@@ -4261,6 +4266,15 @@ impl TerminalPane {
             return nothing;
         };
         let setup = setup.read(cx);
+        const APP_CONTROL: SystemPermission = SystemPermission::Accessibility;
+        if self.requested_permissions.contains(&APP_CONTROL) && setup.guides_with_steps() {
+            if setup.app_control_is_off() {
+                self.app_control_was_off = true;
+            } else if self.app_control_was_off && setup.ungranted(&[APP_CONTROL]).is_empty() {
+                self.requested_permissions
+                    .retain(|permission| *permission != APP_CONTROL);
+            }
+        }
         let busy =
             |permission| matches!(setup.status(permission), Status::Running | Status::Removing);
         let mut left = setup.ungranted(&self.continued_permissions);
@@ -4289,7 +4303,6 @@ impl TerminalPane {
         }
         if offered.is_empty() {
             // App control for chosen apps is granted, yet a program can need more of it.
-            const APP_CONTROL: SystemPermission = SystemPermission::Accessibility;
             let asked = self.requested_permissions.contains(&APP_CONTROL)
                 || self.continued_permissions.contains(&APP_CONTROL);
             if asked && setup.reaches_chosen_apps() && !busy(APP_CONTROL) {

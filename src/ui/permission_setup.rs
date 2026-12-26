@@ -378,6 +378,13 @@ impl PermissionSetup {
         )
     }
 
+    /// Whether macOS reported App control as off.
+    pub(crate) fn app_control_is_off(&self) -> bool {
+        self.access.has_report()
+            && self.access.authorization(SystemPermission::Accessibility)
+                == Ok(PermissionAuthorization::NotGranted)
+    }
+
     /// Whether SpaceTerm can remove the grant itself, which changing its level needs.
     pub(crate) fn can_replace_access(&self) -> bool {
         self.removal.is_none() && self.access.can_reset()
@@ -1068,13 +1075,13 @@ impl PermissionSetup {
     /// steps stay beside System Settings, where the person can also take the grant back, so they
     /// return when it is gone.
     fn read_authorization(&mut self, cx: &mut Context<Self>) {
+        let stepped = self.guides_with_steps();
         let Some(run) = &mut self.run else {
             return;
         };
         if run.task != SetupTask::Allow {
             return;
         }
-        let stepped = self.access.accessibility_naming() == AccessibilityNaming::ProtectionOverride;
         let step = match run.step {
             SetupStep::Guiding => SetupStep::Granted,
             SetupStep::Granted if stepped => SetupStep::Guiding,
@@ -1087,6 +1094,7 @@ impl PermissionSetup {
         };
         if self.access.authorization(run.permission) == Ok(sought) {
             run.step = step;
+            run.missing = None;
             self.present(cx);
             cx.notify();
         }

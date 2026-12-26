@@ -125,6 +125,9 @@ pub(crate) trait PermissionAccess {
         permission: SystemPermission,
     ) -> Result<PermissionAuthorization, PermissionAccessError>;
 
+    /// Whether an authorization was read yet. Until then every permission reads as not granted.
+    fn has_report(&self) -> bool;
+
     /// Observes authorization changes the Operating System reports or a verification finds.
     ///
     /// A read can return a value the system cached before the change until the system delivers its
@@ -236,6 +239,7 @@ pub(crate) mod testing {
         pub(crate) app_reads: Cell<usize>,
         pub(crate) holder: RefCell<PermissionHolder>,
         pub(crate) accepts_added_path: Cell<bool>,
+        pub(crate) reported: Cell<bool>,
     }
 
     /// Counts an observation until its owner drops it.
@@ -280,6 +284,7 @@ pub(crate) mod testing {
                     bundle: Some(TEST_BUNDLE.into()),
                 }),
                 accepts_added_path: Cell::new(true),
+                reported: Cell::new(true),
             })
         }
 
@@ -341,6 +346,10 @@ pub(crate) mod testing {
                 SystemPermission::ScreenRecording => self.screen_recording.get(),
                 SystemPermission::Accessibility => self.accessibility.get(),
             }
+        }
+
+        fn has_report(&self) -> bool {
+            self.reported.get()
         }
 
         fn observe(&self) -> Option<PermissionAccessObservation> {

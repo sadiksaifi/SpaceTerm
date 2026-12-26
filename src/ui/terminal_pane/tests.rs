@@ -9258,6 +9258,19 @@ mod permission_requests {
         access.report_change();
         cx.run_until_parked();
         assert!(offered(&pane, cx).is_empty());
+
+        // The same holds for a request nobody answered, but not for one that met the first report.
+        for (reported, expected) in [(true, vec![]), (false, vec![Accessibility])] {
+            access.protect(None);
+            access.reported.set(reported);
+            request(&pane, &[Accessibility], cx);
+            assert_eq!(offered(&pane, cx), [Accessibility]);
+            access.reported.set(true);
+            access.protect(Some(AccessibilityScope::ChosenApps { always: None }));
+            access.report_change();
+            cx.run_until_parked();
+            assert_eq!(offered(&pane, cx), expected);
+        }
     }
 
     /// App control for chosen apps is granted, yet a program can need more of it.

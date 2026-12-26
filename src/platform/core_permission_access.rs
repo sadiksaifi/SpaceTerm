@@ -366,6 +366,10 @@ impl PermissionAccess for CorePermissionAccess {
         }
     }
 
+    fn has_report(&self) -> bool {
+        matches!(self.shared.latest(), Some(Ok(_)))
+    }
+
     fn observe(&self) -> Option<PermissionAccessObservation> {
         let (sender, changed) = async_channel::bounded(1);
         let mut state = self.shared.lock();
