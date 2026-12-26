@@ -908,6 +908,10 @@ fn contents_for_target(
     }
     Ok(manifest)
 }
+/// The file macOS leaves in a folder that a Finder window or file panel shows. A person who adds
+/// SpaceTerm Core to a permission by its path opens the installation's folder that way. Nothing
+/// reads the file, so verification accepts it there, and only there.
+const FINDER_METADATA: &str = ".DS_Store";
 fn verify_contents(directory: &File, bytes: &[u8], identity: &str) -> Result<Build, CoreError> {
     let mut expected = BTreeSet::from([
         PathBuf::from("artifact.tar.gz"),
@@ -965,6 +969,13 @@ fn verify_contents(directory: &File, bytes: &[u8], identity: &str) -> Result<Bui
     }
     let mut actual = BTreeSet::new();
     scan(directory, Path::new(""), &mut actual)?;
+    if cfg!(target_os = "macos") && actual.remove(Path::new(FINDER_METADATA)) {
+        files::regular(&open_relative(
+            directory,
+            Path::new(FINDER_METADATA),
+            false,
+        )?)?;
+    }
     if actual != expected {
         return Err(CoreError::RuntimeUnavailable);
     }
