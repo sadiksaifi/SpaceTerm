@@ -172,10 +172,17 @@ pub(super) mod testing {
         after(0.1, modal_panel_mode(), move || {
             let application = NSApplication::sharedApplication(mtm);
             let window = inside.window();
+            // AppKit draws an alert's glass in a child window of the alert since macOS 27.3.
+            let belongs = |other: &NSWindow| {
+                std::ptr::eq(other, &*window)
+                    || other
+                        .parentWindow()
+                        .is_some_and(|parent| std::ptr::eq(&*parent, &*window))
+            };
             let alone = application
                 .windows()
                 .iter()
-                .all(|other| !other.isVisible() || std::ptr::eq(&*other, &*window));
+                .all(|other| !other.isVisible() || belongs(&other));
             *seen.borrow_mut() = Some(Asking {
                 modal: is_modal(&inside),
                 active: application.isActive(),

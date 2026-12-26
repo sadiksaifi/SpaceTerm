@@ -232,6 +232,7 @@ pub fn render<D: Serialize>(
         let _ = writeln!(stderr, "{}", Failure::new(Code::OutputFailed).text());
         return Code::OutputFailed.exit();
     }
+    let _bounded = crate::interrupt::bound_stderr(exit);
     if !mode.json {
         if let Some(error) = &envelope.error {
             let _ = writeln!(stderr, "error: {} ({})", error.message, error.code.as_str());

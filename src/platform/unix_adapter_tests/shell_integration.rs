@@ -693,11 +693,21 @@ fn session_path(mut command: Command, integration: bool) -> String {
 }
 
 /// `name`'s absolute path on the test's own PATH, since a fixture Session replaces PATH. `None`
-/// skips the shell when it is not installed.
+/// skips the shell when it is not installed. A version manager's launcher, such as a mise shim, is
+/// a link to the manager. It reads its own configuration and changes PATH before it starts the
+/// shell, so the shell itself is looked for further along.
 fn installed_shell_path(name: &str) -> Option<std::path::PathBuf> {
+    let is_shell = |candidate: &std::path::PathBuf| {
+        candidate.is_file()
+            && candidate.canonicalize().is_ok_and(|program| {
+                program
+                    .file_name()
+                    .is_some_and(|file| file.to_string_lossy().starts_with(name))
+            })
+    };
     let found = std::env::split_paths(&std::env::var_os("PATH")?)
         .map(|directory| directory.join(name))
-        .find(|candidate| candidate.is_file());
+        .find(is_shell);
     if found.is_none() {
         eprintln!("{name} is not installed; skipping its PATH check");
     }

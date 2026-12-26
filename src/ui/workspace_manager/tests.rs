@@ -12087,6 +12087,9 @@ fn the_create_workspace_menu_should_offer_the_three_creation_commands(cx: &mut T
 fn the_switcher_should_create_on_a_chosen_machine_with_its_query_as_the_name(
     cx: &mut TestAppContext,
 ) {
+    // The picker reads the Machine's directories over a channel whose worker answers from its own
+    // thread.
+    cx.executor().allow_parking();
     let (harness, cx) = MultiMachineHarness::new(cx);
     let (direct, routes) = crate::direct_connections::tests::disconnected_routes_at(&[
         ("penguin", "quic://192.168.1.2:9231"),
@@ -12130,6 +12133,9 @@ fn the_switcher_should_create_on_a_chosen_machine_with_its_query_as_the_name(
 fn same_named_saved_machines_should_read_apart_in_the_machine_chooser(cx: &mut TestAppContext) {
     use spaceterm_ui::a11y_testing::A11yTree;
 
+    // The picker reads the Machine's directories over a channel whose worker answers from its own
+    // thread.
+    cx.executor().allow_parking();
     let (harness, cx) = MultiMachineHarness::new(cx);
     let (direct, routes) = crate::direct_connections::tests::disconnected_routes_at(&[
         ("studio", "quic://192.168.1.3:9231"),
@@ -12200,7 +12206,13 @@ fn choosing_a_machine_should_browse_its_directories(cx: &mut TestAppContext) {
     // The picker reads penguin's directories over a channel whose worker answers from its own
     // thread.
     cx.executor().allow_parking();
-    let (harness, cx) = MultiMachineHarness::new(cx);
+    let adapters = WorkspaceManagerAdapters {
+        core_directories: crate::ui::directory_picker::core_directory_testing::listing(
+            "only-on-this-machine",
+        ),
+        ..workspace_adapters()
+    };
+    let (harness, cx) = MultiMachineHarness::using(adapters, cx);
     saved_machines(&harness, cx);
 
     cx.update(|window, cx| {
@@ -12222,6 +12234,23 @@ fn choosing_a_machine_should_browse_its_directories(cx: &mut TestAppContext) {
         "Label",
         "the search line names the Machine the picker browses"
     );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !spaceterm_ui::a11y_testing::A11yTree::read(cx)
+        .with_role("ListBoxOption")
+        .iter()
+        .any(|option| {
+            option["aria"]["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("only-on-this-machine"))
+        })
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the picker lists what the chosen Machine answers"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
     assert_eq!(harness.local.submitted(), Vec::new());
 }
 

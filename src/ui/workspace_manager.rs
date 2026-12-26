@@ -3628,10 +3628,10 @@ impl WorkspaceManager {
         if !client.availability().0 {
             return None;
         }
-        let core = client.core.clone();
+        let directories = (self.core_directories)(&client.core);
         let available: Rc<dyn Fn() -> bool> = Rc::new(move || client.availability().0);
-        Some(CoreDirectorySource::browsing(
-            core,
+        Some(CoreDirectorySource::browsing_through(
+            directories,
             Some(machine),
             available,
         ))

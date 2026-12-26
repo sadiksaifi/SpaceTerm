@@ -272,3 +272,89 @@ fn workspace_pin_rejects_relative_remote_paths_before_route_or_credential_access
         assert!(!String::from_utf8_lossy(&output.stderr).contains("private-relative-directory"));
     }
 }
+
+/// A pipe that is already full, whose reader stays open and never reads.
+fn full_pipe() -> (std::io::PipeReader, std::io::PipeWriter) {
+    use std::io::Write;
+    use std::time::Duration;
+
+    let (reader, writer) = std::io::pipe().unwrap();
+    let mut filler = writer.try_clone().unwrap();
+    let (filled, full) = std::sync::mpsc::channel();
+    // Blocks once the pipe is full, and stays blocked while the reader lives.
+    std::thread::spawn(move || {
+        while filler.write_all(b"x").is_ok() {
+            let _ = filled.send(());
+        }
+    });
+    while full.recv_timeout(Duration::from_millis(500)).is_ok() {}
+    (reader, writer)
+}
+
+/// Waits for `child`, and sends it `SIGINT` once `interrupt` passed. Returns its exit status.
+fn ends_with(mut child: std::process::Child, interrupt: Option<std::time::Duration>) -> i32 {
+    use std::time::{Duration, Instant};
+
+    let started = Instant::now();
+    let mut interrupt = interrupt;
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            return status.code().expect("the command exits by itself");
+        }
+        if interrupt.is_some_and(|after| started.elapsed() >= after) {
+            interrupt = None;
+            // SAFETY: signals only the child this test started and has not reaped.
+            assert_eq!(
+                unsafe { libc::kill(child.id() as libc::pid_t, libc::SIGINT) },
+                0
+            );
+        }
+        if started.elapsed() > Duration::from_secs(10) {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("the command never ended");
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// A script can keep a command's stderr open and never read it. Once the pipe is full, the command
+/// still ends on its `--timeout` with that status, or with 130 when Ctrl-C reaches it meanwhile.
+#[test]
+fn a_full_stderr_pipe_nobody_reads_does_not_outlast_the_timeout() {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    for (interrupt, expected) in [(None, 6), (Some(Duration::from_millis(1500)), 130)] {
+        let (_reader, writer) = full_pipe();
+        // The open stdin holds an Invitation Link that never comes, so the command reaches no
+        // Machine and no saved credentials.
+        let child = Command::new(env!("CARGO_BIN_EXE_spaceterm"))
+            .args(["machine", "add", "--trust", "--timeout", "1s"])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(writer)
+            .spawn()
+            .unwrap();
+        assert_eq!(ends_with(child, interrupt), expected);
+    }
+}
+
+/// Ctrl-C ends a command that dispatched nothing, even while it waits for its stdout's reader.
+#[test]
+fn ctrl_c_ends_a_command_whose_stdout_nobody_reads() {
+    use std::process::Stdio;
+    use std::time::Duration;
+
+    let (_reader, writer) = full_pipe();
+    let child = Command::new(env!("CARGO_BIN_EXE_spaceterm"))
+        .args(["completion", "bash"])
+        .env_clear()
+        .stdin(Stdio::null())
+        .stdout(writer)
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    assert_eq!(ends_with(child, Some(Duration::from_secs(1))), 130);
+}

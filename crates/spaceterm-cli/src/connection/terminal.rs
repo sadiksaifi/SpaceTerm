@@ -120,6 +120,7 @@ impl InteractionIo for Terminal {
         &mut self,
         event: &contract::ComparisonEvent,
         json: bool,
+        deadline: Instant,
     ) -> Result<(), super::OutputError> {
         if json {
             let mut output = std::io::stdout().lock();
@@ -129,12 +130,12 @@ impl InteractionIo for Terminal {
                 .and_then(|()| output.flush())
                 .map_err(super::OutputError::from)
         } else {
-            writeln!(
-                std::io::stderr().lock(),
-                "Comparison Code: {}. Compare it on that machine, then approve this device.",
+            let text = format!(
+                "Comparison Code: {}. Compare it on that machine, then approve this device.\n",
                 event.data.code
-            )
-            .map_err(super::OutputError::from)
+            );
+            crate::interrupt::write_until(libc::STDERR_FILENO, text.as_bytes(), deadline)
+                .map_err(super::OutputError::from)
         }
     }
     fn wait(&mut self, duration: Duration) {
