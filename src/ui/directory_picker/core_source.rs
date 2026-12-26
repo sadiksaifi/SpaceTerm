@@ -625,15 +625,35 @@ pub(crate) mod testing {
     /// The [`matching`] server over a channel that opens only once `open` is set, so a test holds
     /// its answers back.
     pub(crate) fn gated(open: Arc<std::sync::atomic::AtomicBool>) -> CoreDirectories {
-        struct Matching(Arc<std::sync::atomic::AtomicBool>);
-        #[derive(Default)]
-        struct MatchingConnection(std::collections::HashMap<u64, Result<Value, Error>>);
+        stand_in(open, None)
+    }
+
+    /// The [`matching`] server, whose every directory also lists the one directory `name`.
+    pub(crate) fn listing(name: &'static str) -> CoreDirectories {
+        stand_in(
+            Arc::new(std::sync::atomic::AtomicBool::new(true)),
+            Some(name),
+        )
+    }
+
+    fn stand_in(
+        open: Arc<std::sync::atomic::AtomicBool>,
+        listed: Option<&'static str>,
+    ) -> CoreDirectories {
+        struct Matching(Arc<std::sync::atomic::AtomicBool>, Option<&'static str>);
+        struct MatchingConnection(
+            std::collections::HashMap<u64, Result<Value, Error>>,
+            Option<&'static str>,
+        );
         impl DirectoryConnector for Matching {
             fn connect(&self) -> Result<Box<dyn DirectoryConnection>, ()> {
                 while !self.0.load(std::sync::atomic::Ordering::Acquire) {
                     std::thread::sleep(std::time::Duration::from_millis(1));
                 }
-                Ok(Box::<MatchingConnection>::default())
+                Ok(Box::new(MatchingConnection(
+                    std::collections::HashMap::new(),
+                    self.1,
+                )))
             }
         }
         impl DirectoryConnection for MatchingConnection {
@@ -646,6 +666,15 @@ pub(crate) mod testing {
                                 .iter()
                                 .position(|candidate| *candidate == path)
                                 .and_then(|index| u16::try_from(index).ok()),
+                        })
+                    }
+                    Operation::DirectoryRead(Read::Home) if self.1.is_some() => {
+                        Ok(Value::Directory("/home/fixture".into()))
+                    }
+                    Operation::DirectoryRead(Read::List { .. }) if self.1.is_some() => {
+                        Ok(Value::Listing {
+                            names: self.1.iter().map(|name| (*name).into()).collect(),
+                            truncated: false,
                         })
                     }
                     _ => Err(Error::Unavailable),
@@ -665,7 +694,7 @@ pub(crate) mod testing {
                 Ok(())
             }
         }
-        let core = Arc::new(Matching(open));
+        let core = Arc::new(Matching(open, listed));
         Rc::new(move |_| Arc::clone(&core) as Arc<dyn DirectoryConnector>)
     }
 }

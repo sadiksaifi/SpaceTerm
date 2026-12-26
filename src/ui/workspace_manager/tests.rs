@@ -12206,7 +12206,13 @@ fn choosing_a_machine_should_browse_its_directories(cx: &mut TestAppContext) {
     // The picker reads penguin's directories over a channel whose worker answers from its own
     // thread.
     cx.executor().allow_parking();
-    let (harness, cx) = MultiMachineHarness::new(cx);
+    let adapters = WorkspaceManagerAdapters {
+        core_directories: crate::ui::directory_picker::core_directory_testing::listing(
+            "only-on-this-machine",
+        ),
+        ..workspace_adapters()
+    };
+    let (harness, cx) = MultiMachineHarness::using(adapters, cx);
     saved_machines(&harness, cx);
 
     cx.update(|window, cx| {
@@ -12228,6 +12234,23 @@ fn choosing_a_machine_should_browse_its_directories(cx: &mut TestAppContext) {
         "Label",
         "the search line names the Machine the picker browses"
     );
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while !spaceterm_ui::a11y_testing::A11yTree::read(cx)
+        .with_role("ListBoxOption")
+        .iter()
+        .any(|option| {
+            option["aria"]["label"]
+                .as_str()
+                .is_some_and(|label| label.contains("only-on-this-machine"))
+        })
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the picker lists what the chosen Machine answers"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        cx.run_until_parked();
+    }
     assert_eq!(harness.local.submitted(), Vec::new());
 }
 
