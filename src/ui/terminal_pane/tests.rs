@@ -9278,7 +9278,7 @@ mod permission_requests {
     fn a_request_for_more_apps_waits_for_screen_recording(cx: &mut TestAppContext) {
         use crate::platform::permission_access::AccessibilityScope;
 
-        let (pane, cx, _) = connected_terminal_pane(cx);
+        let (pane, cx, _) = terminal_pane_with_session_options(cx, |sessions| sessions);
         let (denied, granted) = (
             PermissionAuthorization::NotGranted,
             PermissionAuthorization::Granted,
@@ -9308,7 +9308,8 @@ mod permission_requests {
         );
         cx.executor().advance_clock(PERMISSION_REQUEST_ARMING_DELAY);
         cx.run_until_parked();
-        answer("permission-request-set-up", cx);
+        answer("permission-request-all-apps", cx);
+        answer("modal-action-app-control-switch-cancel", cx);
         assert!(offered(&pane, cx).is_empty());
     }
 

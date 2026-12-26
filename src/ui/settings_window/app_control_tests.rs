@@ -174,7 +174,7 @@ fn an_earlier_core_leads_to_system_settings(cx: &mut TestAppContext) {
     );
 }
 
-/// Nothing read is not nothing allowed, and names read before stay until a read replaces them.
+/// Nothing read is not nothing allowed, and names read before may have changed.
 #[gpui::test]
 fn apps_that_cannot_be_read_are_read_again(cx: &mut TestAppContext) {
     let access = scripted(chosen(&["Mail"]));
@@ -191,7 +191,8 @@ fn apps_that_cannot_be_read_are_read_again(cx: &mut TestAppContext) {
     access.app_read_fails.set(true);
     access.report_change();
     cx.run_until_parked();
-    assert_eq!(listed(cx), ["Mail"]);
+    assert!(listed(cx).is_empty());
+    A11yTree::read(cx).text("Couldn\u{2019}t read your allowed apps");
 }
 
 /// The application that started SpaceTerm Core holds the grant, which SpaceTerm can't remove.

@@ -1121,8 +1121,21 @@ fn the_screen_recording_message_is_answered_before_system_settings_opens(cx: &mu
     wait(MESSAGE_TIMEOUT, cx);
     assert!(elsewhere.access.opened.borrow().is_empty());
     shows_message(&elsewhere, false);
-    wait(MESSAGE_INTERVAL, cx);
+    wait(MESSAGE_INTERVAL + TRACKING_INTERVAL, cx);
     assert_eq!(*elsewhere.access.opened.borrow(), [ScreenRecording]);
+
+    let behind = install_stepped(cx);
+    shows_message(&behind, true);
+    behind.set_window(SystemSettingsWindow::Covered, cx);
+    behind.start(&[ScreenRecording], cx);
+    wait(MESSAGE_TIMEOUT, cx);
+    shows_message(&behind, false);
+    wait(MESSAGE_INTERVAL + MESSAGE_ANSWER_TIMEOUT, cx);
+    assert_eq!(
+        behind.status(ScreenRecording, cx),
+        PermissionSetupStatus::Unfinished
+    );
+    assert!(behind.access.opened.borrow().is_empty());
 
     let silent = install_stepped(cx);
     silent.start(&[ScreenRecording], cx);

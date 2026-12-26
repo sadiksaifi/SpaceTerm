@@ -4451,6 +4451,8 @@ impl TerminalPane {
         {
             return;
         }
+        self.more_apps_wait = false;
+        self.refresh_permission_offer(cx);
         let pane = cx.weak_entity();
         let presented = switch_alert(AppAccess::All).present(window, cx, move |outcome, cx| {
             if !matches!(
@@ -4463,7 +4465,6 @@ impl TerminalPane {
                 return;
             }
             let _ = pane.update(cx, |pane, cx| {
-                pane.more_apps_wait = false;
                 pane.continue_later(&[SystemPermission::Accessibility]);
                 if let Some(setup) = pane.lifecycle_dependencies.permission_setup.clone() {
                     setup.update(cx, |setup, cx| {

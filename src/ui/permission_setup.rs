@@ -212,6 +212,9 @@ struct SetupRun {
     intervals: u32,
     /// When System Settings was last asked for a list.
     opened_at: Instant,
+    /// Whether System Settings was open before the system's message, so it can come forward on
+    /// another list and SpaceTerm then opens the right one.
+    reopens: bool,
     /// The current permission's preparation. Ending the setup drops it, which cancels a reset it
     /// has not begun.
     _preparation: Option<PermissionSetupPreparation>,
@@ -640,6 +643,7 @@ impl PermissionSetup {
             returning: None,
             intervals: 0,
             opened_at: cx.background_executor().now(),
+            reopens: false,
             _preparation: None,
             _step: None,
             _tracking: tracking,
@@ -927,13 +931,9 @@ impl PermissionSetup {
             while shows().await {
                 executor.timer(MESSAGE_INTERVAL).await;
             }
-            // Its window can come forward again on another list, whatever the person answered.
-            if settings_open {
-                let _ = setup.update(cx, |setup, cx| setup.open(cx));
-                return;
-            }
             let answered = setup.update(cx, |setup, cx| {
                 if let Some(run) = &mut setup.run {
+                    run.reopens = settings_open;
                     run.step = SetupStep::Opening;
                     run.opened_at = cx.background_executor().now();
                 }
@@ -1060,7 +1060,9 @@ impl PermissionSetup {
                 SystemSettingsWindow::Frontmost { .. }
                 | SystemSettingsWindow::FrontmostBeside { .. },
             ) => {
-                if now.saturating_duration_since(run.opened_at) >= OPENING_SETTLE {
+                if std::mem::take(&mut run.reopens) {
+                    self.open(cx);
+                } else if now.saturating_duration_since(run.opened_at) >= OPENING_SETTLE {
                     run.step = SetupStep::Guiding;
                     run._step = None;
                     cx.notify();

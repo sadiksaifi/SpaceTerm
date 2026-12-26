@@ -68,7 +68,7 @@ pub(super) struct AppControl {
     owner: WeakEntity<SettingsWindow>,
     /// The scope the list shows. `None` while the permission is off or its scope is unknown.
     scope: Option<AccessibilityScope>,
-    /// The apps macOS reported as usable at any time when they were last read.
+    /// The apps macOS reports as usable at any time.
     always: Vec<AllowedApp>,
     /// Whether the last read failed.
     unread: bool,
@@ -410,7 +410,7 @@ impl Render for AppControl {
                 vec![change.into_any_element()],
                 &appearance,
             )
-        } else if self.always.is_empty() && self.unread {
+        } else if self.unread {
             let try_again = action_button(
                 TRY_AGAIN_SELECTOR,
                 "Try Again",
@@ -588,10 +588,6 @@ impl SettingsWindow {
     /// Follows a change macOS reports while the dialog shows. The dialog closes when the level it
     /// was opened for changed, and the row then says what is true.
     pub(super) fn follow_app_control(&mut self, cx: &mut Context<Self>) {
-        // Apps from access that ended say nothing about a later grant.
-        if self.permission_access.setup().read(cx).app_control_is_off() {
-            self.app_control.update(cx, |body, _| body.always.clear());
-        }
         let Some(presented) = self.app_control.read(cx).presented.clone() else {
             return;
         };
@@ -685,8 +681,8 @@ impl SettingsWindow {
 }
 
 impl AppControl {
-    /// Shows `scope` and the apps in `always`, reading the icons it newly needs. Apps that couldn't
-    /// be read keep the last ones shown.
+    /// Shows `scope` and the apps in `always`, reading the icons it newly needs. `None`
+    /// says they couldn't be read, because the last ones shown may have changed.
     fn show(
         &mut self,
         scope: AccessibilityScope,
@@ -696,9 +692,7 @@ impl AppControl {
     ) {
         self.scope = Some(scope);
         self.unread = always.is_none();
-        if let Some(always) = always {
-            self.always = always;
-        }
+        self.always = always.unwrap_or_default();
         let paths = self
             .always
             .iter()
