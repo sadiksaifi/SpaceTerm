@@ -256,6 +256,8 @@ pub enum Fatal {
     Capacity,
     #[error("The connection stopped making progress.")]
     Stalled,
+    /// A client also reports this for the QUIC close code that replaced this message. SpaceTerm
+    /// Core no longer sends it, but released ones do.
     #[error("This device's access was revoked.")]
     Revoked,
     #[error("SpaceTerm Core is stopping.")]

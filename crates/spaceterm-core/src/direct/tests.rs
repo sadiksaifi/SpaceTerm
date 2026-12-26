@@ -39,6 +39,7 @@ pub(crate) fn service(service: impl PaneService + 'static) -> SharedPaneService 
 pub(crate) struct Quiet;
 impl crate::connection::registry::Sever for Quiet {
     fn sever(&self) {}
+    fn cut_off(&self) {}
 }
 
 /// Accepts the next QUIC connection of `state`'s listener and completes its handshake, for tests
@@ -3734,6 +3735,330 @@ mod quic_connections {
         let _ = core.join().unwrap();
     }
 
+    /// Frames of every level and the bytes of a file that QUIC took and never sent leave with a
+    /// connection that only stops receiving. A connection that is cut off sends none of them, only
+    /// its close, which tells the client why, also when the first close is lost.
+    #[test]
+    fn a_connection_cut_off_sends_nothing_it_still_holds_but_its_reason() {
+        use crate::connection::carrier::{Carrier, CarrierError, Offer, Priority};
+        use crate::protocol::Kind;
+        use spaceterm_client::connection::data::{DataRead, DataStreams, DataWrite};
+        use std::sync::atomic::Ordering;
+        // More than the first flight of packets, and all of it within the client's first credit.
+        const SIZE: usize = 18 * 1024;
+        for (cut, lost) in [(false, false), (true, false), (true, true)] {
+            let fixture = Fixture::new();
+            let (listener, endpoint) = listener(&fixture.state);
+            let core = Endpoint::from_url(&endpoint)
+                .unwrap()
+                .resolve(Instant::now() + Duration::from_secs(5))
+                .unwrap()[0];
+            let relay = Relay::new(core);
+            let pin = fixture.state.lock().unwrap().pin.clone();
+            let credential = DeviceCredential::generate().unwrap();
+            let relayed = format!("quic://{}", relay.address);
+            let dialing = std::thread::spawn(move || {
+                let mut stream = quic::dial_until(&relayed, &pin, &credential, None).unwrap();
+                assert_eq!(stream.receive::<String>().unwrap(), "open");
+                stream.into_carrier()
+            });
+            let mut stream = accept_from(&listener);
+            stream.send(&"open").unwrap();
+            let mut carrier = stream.into_carrier();
+            let mut client = dialing.join().unwrap();
+            // The client lets the server open data streams.
+            client.enable(4);
+            client.flush().unwrap();
+            carrier.enable(4);
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let file = loop {
+                let _ = carrier.receive().unwrap();
+                if let Some(file) = carrier.open() {
+                    break file;
+                }
+                assert!(Instant::now() < deadline, "no credit for a data stream");
+                crate::connection::io::wait_fd(
+                    carrier.readiness().read,
+                    false,
+                    Instant::now() + Duration::from_millis(20),
+                );
+            };
+
+            // QUIC takes all of it. The first flush puts at most a few packets on the way.
+            for (kind, priority) in [
+                (Kind::Frame, Priority::L0),
+                (Kind::Frame, Priority::L1),
+                (Kind::BulkReply, Priority::L2),
+            ] {
+                let frame = raw(kind, SIZE, 7);
+                assert_eq!(carrier.offer(&frame, priority).unwrap(), Offer::Accepted);
+            }
+            let bytes = vec![9; 8 * 1024];
+            // The stream's first write only names the stream.
+            assert_eq!(carrier.write(file, &bytes), DataWrite::Wrote(0));
+            assert_eq!(carrier.write(file, &bytes), DataWrite::Wrote(bytes.len()));
+            carrier.finish(file);
+            // The carrier accepted everything, which says nothing about its delivery.
+            carrier.flush().unwrap();
+
+            // Those packets pass the relay, so the next one it sees is the close.
+            std::thread::sleep(Duration::from_millis(50));
+            relay.lose_next.store(lost, Ordering::Release);
+            if cut {
+                carrier.sever().cut_off();
+                assert_eq!(
+                    carrier.offer(&raw(Kind::Frame, 64, 1), Priority::L0),
+                    Err(CarrierError::Closed)
+                );
+                assert_eq!(carrier.flush().err(), Some(CarrierError::Closed));
+                drop(carrier);
+            } else {
+                carrier.sever().sever();
+                std::thread::spawn(move || {
+                    spaceterm_client::connection::io::drain(
+                        &mut carrier,
+                        &crate::connection::io::Waker::new().unwrap().0,
+                    );
+                });
+            }
+
+            let mut frames = 0;
+            let (mut received, mut whole) = (Vec::new(), false);
+            let mut incoming = None;
+            let ended = loop {
+                let next = client.receive();
+                if let Some(stream) = incoming.or_else(|| client.accept()) {
+                    incoming = Some(stream);
+                    while !whole {
+                        match client.read(stream, &mut received, SIZE) {
+                            DataRead::Bytes => {}
+                            DataRead::Ended => whole = true,
+                            DataRead::Blocked | DataRead::Abandoned => break,
+                        }
+                    }
+                }
+                match next {
+                    Ok(Some(_)) => {
+                        frames += 1;
+                        continue;
+                    }
+                    Ok(None) => {}
+                    Err(error) => break error,
+                }
+                let _ = client.flush();
+                assert!(Instant::now() < deadline, "the connection never closed");
+                let readiness = client.readiness();
+                let until = readiness.deadline.map_or(deadline, |at| at.min(deadline));
+                crate::connection::io::wait_fd(readiness.read, false, until);
+            };
+            if cut {
+                assert_eq!(ended, CarrierError::Revoked, "lost: {lost}");
+                assert_eq!(frames, 0, "lost: {lost}");
+                assert!(!whole && received.len() < bytes.len(), "lost: {lost}");
+            } else {
+                assert_eq!(ended, CarrierError::Closed);
+                assert_eq!(frames, 3);
+                assert!(whole && received == bytes);
+            }
+            assert!(!relay.lose_next.load(Ordering::Acquire), "nothing was lost");
+        }
+    }
+
+    /// A server and a client connection on loopback, both admitted to nothing. The listener must
+    /// outlive the server's connection.
+    fn carriers(
+        fixture: &Fixture,
+    ) -> (
+        QuicListener,
+        crate::connection::quic::QuicCarrier,
+        crate::connection::quic::QuicCarrier,
+    ) {
+        let (listener, endpoint) = listener(&fixture.state);
+        let pin = fixture.state.lock().unwrap().pin.clone();
+        let credential = DeviceCredential::generate().unwrap();
+        let dialing = std::thread::spawn(move || {
+            let mut stream = quic::dial_until(&endpoint, &pin, &credential, None).unwrap();
+            assert_eq!(stream.receive::<String>().unwrap(), "open");
+            stream.into_carrier()
+        });
+        let mut stream = accept_from(&listener);
+        stream.send(&"open").unwrap();
+        (listener, stream.into_carrier(), dialing.join().unwrap())
+    }
+
+    /// A cut-off waits for a datagram that passed the check and has not reached the socket yet, so
+    /// none leaves once it returned.
+    #[test]
+    fn a_cut_off_waits_for_the_datagram_being_sent() {
+        use crate::connection::carrier::{Carrier, Priority};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let fixture = Fixture::new();
+        let (_listener, mut carrier, _client) = carriers(&fixture);
+        let sever = carrier.sever();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let (sending, reached) = std::sync::mpsc::channel();
+        let counted = Arc::clone(&sent);
+        let writer = std::thread::spawn(move || {
+            let frame = raw(crate::protocol::Kind::Frame, 64 * 1024, 7);
+            carrier.offer(&frame, Priority::L1).unwrap();
+            spaceterm_client::connection::quic::BEFORE_SEND.set(Some(Box::new(move || {
+                let _ = sending.send(());
+                // Long enough for the cut-off below to overtake this send if nothing stops it.
+                std::thread::sleep(Duration::from_millis(100));
+                counted.fetch_add(1, Ordering::SeqCst);
+            })));
+            let _ = carrier.flush();
+            carrier
+        });
+        reached.recv_timeout(Duration::from_secs(5)).unwrap();
+        sever.cut_off();
+        let before = sent.load(Ordering::SeqCst);
+        assert!(before >= 1, "the cut-off overtook a send under way");
+        let carrier = writer.join().unwrap();
+        assert_eq!(sent.load(Ordering::SeqCst), before, "a datagram followed");
+        drop(carrier);
+    }
+
+    /// A client that already holds another goodbye, which waits for the frames before it, still
+    /// reports a revocation it reads. So does one that reads the goodbye, the end of those frames
+    /// and the revocation at once.
+    #[test]
+    fn a_revocation_wins_over_a_goodbye_the_client_still_holds() {
+        use crate::connection::carrier::{Carrier, CarrierError, Priority};
+        for (cut, at_once) in [(false, false), (true, false), (false, true), (true, true)] {
+            let fixture = Fixture::new();
+            let (_listener, mut carrier, mut client) = carriers(&fixture);
+            let goodbye = crate::protocol::frame::encode_core(
+                &crate::protocol::CoreMessage::Goodbye(crate::protocol::Fatal::Stalled),
+            )
+            .unwrap()
+            .frames
+            .remove(0);
+            carrier.offer(&goodbye, Priority::L0).unwrap();
+            if at_once {
+                // The ordinary drain, which ends L1 and L2.
+                carrier.close();
+            }
+            carrier.flush().unwrap();
+            let settle = Instant::now() + Duration::from_millis(100);
+            while !at_once && Instant::now() < settle {
+                assert!(
+                    matches!(client.receive(), Ok(None)),
+                    "the goodbye waits for L1 and L2"
+                );
+                client.flush().unwrap();
+                crate::connection::io::wait_fd(client.readiness().read, false, settle);
+            }
+            if cut {
+                carrier.sever().cut_off();
+            }
+            drop(carrier);
+            if at_once {
+                // All of it has arrived before the client reads.
+                std::thread::sleep(Duration::from_millis(50));
+            }
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let end = loop {
+                match client.receive() {
+                    Ok(None) => {}
+                    end => break end,
+                }
+                let _ = client.flush();
+                assert!(Instant::now() < deadline, "the connection never closed");
+                let until = Instant::now() + Duration::from_millis(50);
+                crate::connection::io::wait_fd(client.readiness().read, false, until);
+            };
+            if cut {
+                assert_eq!(end.err(), Some(CarrierError::Revoked), "at once: {at_once}");
+            } else {
+                let goodbye = end.unwrap().unwrap();
+                assert_eq!(goodbye.kind, crate::protocol::Kind::Goodbye as u8);
+            }
+        }
+    }
+
+    /// Revoking a pairing whose client reads nothing ends its connection at once, though the
+    /// carrier still holds a reply the client never acknowledged. The client then reads the reason
+    /// and nothing of the reply.
+    #[test]
+    fn revoking_a_client_that_reads_nothing_ends_its_connection_at_once() {
+        use crate::connection::carrier::{Carrier, CarrierError};
+        /// Answers every request with more than one flight of packets.
+        struct Large(std::sync::mpsc::Sender<()>);
+        impl PaneService for Large {
+            fn admitted(&mut self, _: &Peer, _: ClientName, _: Outbox) {}
+            fn request(&mut self, _: &Peer, _: RequestId, _: Operation) -> Dispatch {
+                let _ = self.0.send(());
+                Dispatch::reply(Ok(ReplyBody::Sessions(vec![[3; 32]; 48 * 1024])))
+            }
+            fn input(&mut self, _: &Peer, _: Input) {}
+            fn view(&mut self, _: &Peer, _: View) {}
+            fn effect_done(&mut self, _: &Peer, _: EffectDone) {}
+            fn acknowledge(&mut self, _: &Peer, _: u64) {}
+            fn disconnected(&mut self, _: &Peer) {}
+            fn shutdown(&mut self) -> Result<(), CoreError> {
+                Ok(())
+            }
+        }
+        let fixture = Fixture::new();
+        fixture.enable();
+        let credential = DeviceCredential::generate().unwrap();
+        let paired = fixture.enroll(&credential);
+        let (asked, requests) = std::sync::mpsc::channel();
+        let core = fixture.serve_next_with(service(Large(asked)));
+        let mut carrier = admitted_carrier(&fixture.endpoint(), &paired, &credential);
+        let request = crate::protocol::frame::encode_client(
+            &crate::protocol::ClientMessage::Request(Box::new(crate::protocol::Request {
+                id: RequestId(1),
+                operation: nothing(),
+            })),
+        )
+        .unwrap()
+        .frames
+        .remove(0);
+        carrier
+            .offer(&request, crate::connection::carrier::Priority::L0)
+            .unwrap();
+        carrier.flush().unwrap();
+        requests.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        let revoked = Instant::now();
+        fixture
+            .management(Management::Revoke {
+                operation: crypto::random().unwrap(),
+                target: paired.pairing,
+            })
+            .unwrap();
+        let _ = core.join().unwrap();
+        assert!(
+            revoked.elapsed() < crate::protocol::limits::STALL_AFTER / 2,
+            "the connection waited for its client"
+        );
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let ended = loop {
+            match carrier.receive() {
+                // The start of the reply may have left before the revocation, never all of it.
+                Ok(Some(_)) => continue,
+                Ok(None) => {}
+                Err(error) => break error,
+            }
+            let _ = carrier.flush();
+            assert!(Instant::now() < deadline, "the connection never closed");
+            let readiness = carrier.readiness();
+            let until = readiness.deadline.map_or(deadline, |at| at.min(deadline));
+            crate::connection::io::wait_fd(readiness.read, false, until);
+        };
+        assert_eq!(ended, CarrierError::Revoked);
+        // What a client that missed the reason learns when it comes back.
+        let core = fixture.serve_next();
+        assert!(matches!(
+            DirectConnection::connect(&fixture.endpoint(), &paired, &credential),
+            Err(DirectError::Revoked)
+        ));
+        let _ = core.join().unwrap();
+    }
+
     /// A server that stopped receiving, as while it says goodbye, still takes the
     /// acknowledgements and credit that let its writes finish, and does not spin meanwhile.
     #[test]
@@ -3927,13 +4252,14 @@ mod quic_connections {
     /// traffic both ways, as a network that vanished under a still-valid address. `losses` drops
     /// that many of the first datagrams from clients. `lose_close` drops the server's first
     /// datagram after a client's first Handshake packet: the close that refuses the client's
-    /// certificate.
+    /// certificate. `lose_next` drops the server's next datagram.
     struct Relay {
         address: std::net::SocketAddr,
         sources: Arc<Mutex<Vec<std::net::SocketAddr>>>,
         blackhole: Arc<Mutex<Option<std::net::SocketAddr>>>,
         losses: Arc<std::sync::atomic::AtomicUsize>,
         lose_close: Arc<std::sync::atomic::AtomicBool>,
+        lose_next: Arc<std::sync::atomic::AtomicBool>,
         closes_lost: Arc<std::sync::atomic::AtomicUsize>,
         stop: Arc<std::sync::atomic::AtomicBool>,
         thread: Option<std::thread::JoinHandle<()>>,
@@ -3949,6 +4275,7 @@ mod quic_connections {
                 blackhole: Arc::default(),
                 losses: Arc::default(),
                 lose_close: Arc::default(),
+                lose_next: Arc::default(),
                 closes_lost: Arc::default(),
                 stop: Arc::default(),
                 thread: None,
@@ -3959,6 +4286,7 @@ mod quic_connections {
                 blackhole: Arc::clone(&relay.blackhole),
                 losses: Arc::clone(&relay.losses),
                 lose_close: Arc::clone(&relay.lose_close),
+                lose_next: Arc::clone(&relay.lose_next),
                 closes_lost: Arc::clone(&relay.closes_lost),
                 stop: Arc::clone(&relay.stop),
                 thread: None,
@@ -4015,6 +4343,7 @@ mod quic_connections {
                         if answer_lost {
                             answer_lost = false;
                             self.closes_lost.fetch_add(1, Ordering::AcqRel);
+                        } else if self.lose_next.swap(false, Ordering::AcqRel) {
                         } else if !dead(source) {
                             let _ = front.send_to(&buffer[..count], source);
                         }

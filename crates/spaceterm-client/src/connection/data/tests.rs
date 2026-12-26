@@ -363,3 +363,29 @@ fn an_item_header_must_be_a_whole_frame_of_its_kind() {
         Err(io::ErrorKind::InvalidData)
     );
 }
+
+/// A table closed from another thread, as by a revocation, while a stream the peer opened waits
+/// for its next pump. No worker starts on that stream.
+#[test]
+fn a_closed_table_takes_no_stream_that_already_arrived() {
+    let wire = Arc::new(Mutex::new(Wire::default()));
+    wire.lock().unwrap().streams.push(WireStream {
+        bytes: VecDeque::from(vec![7; 16]),
+        ..WireStream::default()
+    });
+    let mut end = End {
+        written: Arc::default(),
+        read: Arc::clone(&wire),
+        capacity: 1024,
+        credit: Arc::new(Mutex::new(4)),
+    };
+    for closed in [true, false] {
+        let table = DataTable::new(Arc::new(|| {}));
+        if closed {
+            table.close();
+        }
+        let mut started = 0;
+        table.pump(&mut end, Some(&mut |_| started += 1));
+        assert_eq!(started, usize::from(!closed), "closed: {closed}");
+    }
+}

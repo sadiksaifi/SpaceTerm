@@ -99,6 +99,9 @@ pub enum CarrierError {
     Closed,
     #[error("the connection failed")]
     Failed,
+    /// SpaceTerm Core ended the connection because it revoked this client's access.
+    #[error("the client's access was revoked")]
+    Revoked,
     #[error("the peer sent a malformed frame")]
     Decode(DecodeError),
 }

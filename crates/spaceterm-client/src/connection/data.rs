@@ -310,13 +310,16 @@ impl DataTable {
     /// opened goes to `incoming`, which must not block; without one it waits for
     /// [`Self::accept`]. Returns the bytes that arrived from the peer, and whether a stream
     /// stopped at its bound for this turn, so the caller should run another turn without
-    /// waiting.
+    /// waiting. A closed table moves nothing and takes no stream.
     pub fn pump(
         &self,
         streams: &mut dyn DataStreams,
         mut incoming: Option<&mut dyn FnMut(DataReader)>,
     ) -> (usize, bool) {
         let mut state = self.state();
+        if state.closed {
+            return (0, false);
+        }
         while let Some(stream) = streams.accept() {
             let pipe = Pipe::new();
             state.incoming.push((stream, Arc::clone(&pipe)));

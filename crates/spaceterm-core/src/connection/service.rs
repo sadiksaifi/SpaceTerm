@@ -139,7 +139,7 @@ pub trait PaneService: Send {
 ///
 /// A revocation ends the affected connections through
 /// [`super::registry::PairedConnections::revoke`] or `retire_generation` before it calls
-/// [`PaneService::revoked`]. The goodbye those queue makes
+/// [`PaneService::revoked`]. The outbox those close makes
 /// [`super::server::AdmittedConnection::dispatch`] drop every later message under the
 /// `PaneService` lock, so no request or input of a revoked device runs after `revoked`.
 pub trait DirectManagement: Send + Sync {

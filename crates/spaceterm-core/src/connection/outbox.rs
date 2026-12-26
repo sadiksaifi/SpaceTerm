@@ -24,9 +24,10 @@ use crate::protocol::{
     AccessibilityMessage, Channel, CoreMessage, Fatal, Frame, InventoryRevision, PaneEvent,
     PaneMessage, Ping, Pong, Refusal, Reply, ReplyBody, RequestId, limits,
 };
+use spaceterm_client::connection::data::DataTable;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 mod semantics;
@@ -106,6 +107,8 @@ struct Shared {
     wake: Arc<dyn Wake>,
     /// Set by [`Outbox::request_publication`] until the I/O thread takes it.
     publication: AtomicBool,
+    /// The data streams of this connection, which a revocation closes without its I/O thread.
+    data: OnceLock<DataTable>,
 }
 
 type Frames = Vec<Vec<u8>>;
@@ -139,12 +142,9 @@ struct State {
     drop_held: bool,
     /// A partially sent preview cannot be replaced by a refusal on the same stream.
     aborted: bool,
-    /// The peer's access was revoked: it receives nothing more but L0 frames and the goodbye,
-    /// not even a frame the writer took before. Set even when another close came first.
+    /// The peer's access was revoked: it receives nothing more, not even a goodbye or a frame the
+    /// writer took before. Set even when another close came first.
     revoked: bool,
-    /// The last frame of `l0` is a goodbye the writer has not taken yet. Nothing joins `l0` once
-    /// the connection is closing, so the goodbye stays last until it is taken.
-    goodbye: bool,
     inventory: Option<Frames>,
     inventory_queued: bool,
     update_facts: Option<Frames>,
@@ -199,6 +199,7 @@ impl Outbox {
                 state: Mutex::new(State::default()),
                 wake,
                 publication: AtomicBool::new(false),
+                data: OnceLock::new(),
             }),
         }
     }
@@ -390,31 +391,43 @@ impl Outbox {
     }
 
     /// Queues the final message. Afterwards only L0 frames already queued and this one are
-    /// written, and producers receive `Closed`. A frame the writer already took still goes out,
-    /// except after `Revoked`.
-    ///
-    /// A connection gets one goodbye. `Revoked` still takes effect when another close came first:
-    /// it replaces that goodbye while the writer has not taken it, and otherwise returns `Closed`
-    /// with only the frames already queued at L0 left to write.
+    /// written, and producers receive `Closed`. A frame the writer already took still goes out.
+    /// A connection gets one goodbye.
     pub fn goodbye(&self, fatal: Fatal) -> Result<(), OutboxError> {
         let frames = encode(&CoreMessage::Goodbye(fatal))?;
         self.with(|state| {
-            let revoked = fatal == Fatal::Revoked;
-            if state.closing && revoked {
-                state.revoked = true;
-                if !state.goodbye || state.aborted || frames.len() != 1 {
-                    return Err(OutboxError::Closed);
-                }
-                state.l0.pop_back();
-            } else {
-                state.open()?;
-            }
+            state.open()?;
             state.l0.extend(frames);
-            state.goodbye = true;
             state.closing = true;
-            state.revoked = revoked;
             Ok(())
         })
+    }
+
+    /// Ends the connection because the peer's access was revoked, also when it was already
+    /// closing. Everything queued is dropped, no goodbye joins it, and the carrier takes no frame
+    /// after this returns. The transport's close carries the reason instead (ADR 0038). Transfer
+    /// workers let go of the connection's data streams at once, even while its I/O thread waits
+    /// for the service.
+    pub fn revoke(&self) {
+        *self.lock() = State {
+            closing: true,
+            revoked: true,
+            ..State::default()
+        };
+        if let Some(data) = self.shared.data.get() {
+            data.close();
+        }
+        self.shared.wake.wake();
+    }
+
+    /// Names the data streams a revocation closes.
+    pub(crate) fn carry(&self, data: DataTable) {
+        let _ = self.shared.data.set(data);
+        if self.revoked()
+            && let Some(data) = self.shared.data.get()
+        {
+            data.close();
+        }
     }
 
     /// Asks the connection's I/O thread to call
@@ -826,7 +839,6 @@ impl State {
         if !self.closing {
             if let Ok(frames) = encode(&CoreMessage::Goodbye(Fatal::Stalled)) {
                 self.l0.extend(frames);
-                self.goodbye = true;
             }
             self.closing = true;
         }
@@ -873,7 +885,6 @@ impl State {
     fn take(&mut self, lowest: Priority) -> Option<Taken> {
         if let Some(frame) = self.l0.pop_front() {
             self.l0_bytes = self.l0_bytes.saturating_sub(frame.len());
-            self.goodbye &= !self.l0.is_empty();
             return Some(Taken::Frame(frame, Priority::L0));
         }
         if self.closing {

@@ -178,8 +178,7 @@ impl State {
     }
 
     /// Drops the preview whose first frame the writer is offering, unwritten, because the
-    /// connection is ending, as when the pairing was revoked: the goodbye goes out, never the
-    /// preview.
+    /// connection is ending: the goodbye goes out, never the preview.
     fn drop_preview(&mut self) -> Offer {
         self.drop_unaccepted();
         self.drop_held = false;
@@ -252,11 +251,9 @@ impl Outbox {
             let previews = std::mem::take(&mut state.previews);
             // A held first frame the carrier has not accepted is dropped, and its read settled.
             let held = state.drop_unaccepted();
-            if (state.writing_preview || state.buffered_preview) && !state.revoked {
+            if state.writing_preview || state.buffered_preview {
                 // A partial bulk message must never be completed after the clear. There is no
                 // frame that can replace its suffix, so the connection ends without draining.
-                // After a revocation nothing but L0 is written anymore, so the preview is never
-                // completed and the connection keeps its goodbye.
                 state.aborted = true;
                 state.closing = true;
                 state.l2_rest.clear();
@@ -282,21 +279,20 @@ impl Outbox {
         self.lock().aborted
     }
 
-    /// Whether the peer's access was revoked, so it gets nothing more but L0 frames.
+    /// Whether the peer's access was revoked, so it gets nothing more.
     pub(crate) fn revoked(&self) -> bool {
         self.lock().revoked
     }
 
-    /// Every offer runs under the queue lock, so a clear or a goodbye comes either before an offer
-    /// or after the carrier took its frame. After a revocation, every frame but L0 is dropped
-    /// unwritten, including the rest of a bulk reply. Only a preview's check and the encoding of
-    /// its replacement run outside the lock.
+    /// Every offer runs under the queue lock, so a clear, a goodbye or a revocation comes either
+    /// before an offer or after the carrier took its frame. After a revocation every offer fails.
+    /// Only a preview's check and the encoding of its replacement run outside the lock.
     ///
     /// Until the carrier accepts a preview's first frame, nothing of it has left, so each offer
     /// checks the reply again first and may offer the first frame of its replacement instead. The
     /// held frame is dropped unwritten when a replacement goes on L1, when End All Sessions
-    /// settled the read, or when the connection is closing, so a goodbye such as `Revoked` goes
-    /// out with no preview before it.
+    /// settled the read, or when the connection is closing, so a goodbye goes out with no preview
+    /// before it.
     pub(crate) fn offer(
         &self,
         carrier: &mut dyn Carrier,
@@ -304,13 +300,8 @@ impl Outbox {
         level: Priority,
     ) -> Result<Offer, CarrierError> {
         let mut state = self.lock();
-        if state.aborted {
+        if state.aborted || state.revoked {
             return Err(CarrierError::Closed);
-        }
-        if state.revoked && level != Priority::L0 {
-            // A frame taken before the revocation, such as the rest of a bulk reply, is dropped.
-            state.drop_held = false;
-            return Ok(Offer::Accepted);
         }
         if level == Priority::L2 && std::mem::take(&mut state.drop_held) {
             return Ok(Offer::Accepted);
@@ -330,7 +321,7 @@ impl Outbox {
             drop(state);
             let replaced = recheck().map(|body| replacement(id, body));
             state = self.lock();
-            if state.aborted {
+            if state.aborted || state.revoked {
                 return Err(CarrierError::Closed);
             }
             if std::mem::take(&mut state.drop_held) {
@@ -377,7 +368,7 @@ impl Outbox {
 
     pub(crate) fn flush(&self, carrier: &mut dyn Carrier) -> Result<Flush, CarrierError> {
         let mut state = self.lock();
-        if state.aborted {
+        if state.aborted || state.revoked {
             return Err(CarrierError::Closed);
         }
         if !state.buffered_preview {

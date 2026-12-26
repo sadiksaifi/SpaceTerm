@@ -315,7 +315,7 @@ fn publication_order_holds_within_l1_and_l0_preempts_l2_chunks() {
 fn goodbye_is_last_and_bounds_stall_the_connection() {
     let (outbox, _) = fresh();
     outbox.ping(1).unwrap();
-    outbox.goodbye(Fatal::Revoked).unwrap();
+    outbox.goodbye(Fatal::Stopping).unwrap();
     assert!(outbox.is_closing());
     assert_eq!(
         outbox.pane(Channel(1), PaneEvent::Ended),
@@ -323,7 +323,7 @@ fn goodbye_is_last_and_bounds_stall_the_connection() {
     );
     assert!(matches!(
         drain(&outbox).as_slice(),
-        [CoreMessage::Ping(_), CoreMessage::Goodbye(Fatal::Revoked)]
+        [CoreMessage::Ping(_), CoreMessage::Goodbye(Fatal::Stopping)]
     ));
 
     let (outbox, _) = fresh();

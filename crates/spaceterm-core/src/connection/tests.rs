@@ -519,10 +519,13 @@ fn transfer_progress_leaves_room_for_replies() {
 }
 
 #[test]
-fn revocation_ends_a_live_paired_connection() {
+fn revocation_cuts_a_live_paired_connection_off() {
     struct Severed(Arc<Mutex<bool>>);
     impl Sever for Severed {
         fn sever(&self) {
+            panic!("what the connection still holds would leave");
+        }
+        fn cut_off(&self) {
             *self.0.lock().unwrap() = true;
         }
     }
@@ -553,17 +556,14 @@ fn revocation_ends_a_live_paired_connection() {
         .unwrap();
     let pending = harness.link.request(edit());
     registry.revoke([4; 32]);
+    let outbox = harness.connection.outbox().clone();
+    outbox.ping(1).unwrap_err();
     harness.pump().unwrap();
     assert!(*severed.lock().unwrap());
+    assert!(outbox.revoked() && outbox.next_frame().is_none());
+    // The request that was on its way reached no service, and nothing answers it.
     assert!(harness.recorded.lock().unwrap().deferred.is_empty());
-    assert_eq!(
-        harness.link.health(),
-        Health::Closed(LinkError::Goodbye(Fatal::Revoked))
-    );
-    assert_eq!(
-        pending.unwrap().wait().unwrap_err(),
-        RequestError::Link(LinkError::Goodbye(Fatal::Revoked))
-    );
+    drop(pending);
 }
 
 #[test]

@@ -82,6 +82,9 @@ impl ConnectionTransfers {
                 .clone()
                 .map(|table| Arc::new(TableOpener(table)) as Arc<dyn StreamOpener>),
         };
+        if let Some(table) = &table {
+            outbox.carry(table.clone());
+        }
         Self {
             host,
             caller,
