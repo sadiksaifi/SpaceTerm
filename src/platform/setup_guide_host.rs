@@ -22,6 +22,23 @@ pub(crate) enum SystemSettingsWindow {
         /// the top-left corner of `display`.
         content: Bounds<Pixels>,
     },
+    /// As [`Self::Frontmost`] from macOS 27.3, where the guide stands beside the window instead of
+    /// inside it.
+    FrontmostBeside {
+        display: DisplayId,
+        frames: SystemSettingsFrames,
+    },
+}
+
+/// System Settings' frames, relative to the top-left corner of their display.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct SystemSettingsFrames {
+    pub(crate) window: Bounds<Pixels>,
+    /// The part of `window` beside its sidebar.
+    pub(crate) content: Bounds<Pixels>,
+    /// Every System Settings window together. A file panel is wider than the window it belongs to,
+    /// and holds the button that adds the chosen apps.
+    pub(crate) covered: Bounds<Pixels>,
 }
 
 /// The bundle that holds the server's grants, as a person drags it into a System Settings list.

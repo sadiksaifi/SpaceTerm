@@ -24,10 +24,15 @@ use objc2_foundation::{
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
 use super::setup_guide_host::{
-    ApplicationBundle, ApplicationRowImage, SetupGuideHost, SystemSettingsWindow,
+    ApplicationBundle, ApplicationRowImage, SetupGuideHost, SystemSettingsFrames,
+    SystemSettingsWindow,
 };
 
 const SYSTEM_SETTINGS_BUNDLE_IDENTIFIER: &str = "com.apple.systempreferences";
+/// The system process that asks about recording the screen. Its message can stay open in front of
+/// System Settings, or behind it, while the person follows the guide.
+const PERMISSION_MESSAGE_BUNDLE_IDENTIFIER: &str =
+    "com.apple.accessibility.universalAccessAuthWarn";
 /// The width of System Settings' sidebar. The content column beside it holds the privacy list.
 const SIDEBAR_WIDTH: f32 = 232.0;
 /// The icon's pixel size, enough for the guide's largest presentation on a Retina display.
@@ -53,9 +58,12 @@ pub(crate) struct MacosSetupGuideHost;
 impl SetupGuideHost for MacosSetupGuideHost {
     fn locate_system_settings(&self) -> SystemSettingsWindow {
         autoreleasepool(|_| {
-            let owners = system_settings_processes();
+            let owners = running_processes(SYSTEM_SETTINGS_BUNDLE_IDENTIFIER);
             if owners.is_empty() {
                 return SystemSettingsWindow::Closed;
+            }
+            if spaceterm_core::permissions::has_protection_override() {
+                return locate_beside(&owners);
             }
             let Some(frame) = frontmost_window(&on_screen_windows(), &owners) else {
                 return SystemSettingsWindow::Covered;
@@ -140,8 +148,53 @@ fn application_icon(path: &Path) -> Option<Retained<NSImage>> {
     Some(NSWorkspace::sharedWorkspace().iconForFile(&path))
 }
 
-fn system_settings_processes() -> Vec<i32> {
-    let identifier = NSString::from_str(SYSTEM_SETTINGS_BUNDLE_IDENTIFIER);
+/// System Settings' frames from macOS 27.3. The system's own permission message never counts as
+/// covering System Settings, because the guide explains it.
+fn locate_beside(owners: &[i32]) -> SystemSettingsWindow {
+    let messages = running_processes(PERMISSION_MESSAGE_BUNDLE_IDENTIFIER);
+    let mut windows = on_screen_windows();
+    windows.retain(|window| !messages.contains(&window.owner));
+    let displays = active_displays();
+    let located = frontmost_window(&windows, owners)
+        .and_then(|frame| Some((frame, display_relative(frame, &displays)?)));
+    let Some((frame, (display, window))) = located else {
+        return SystemSettingsWindow::Covered;
+    };
+    let covered = covered_frame(&windows, owners, frame);
+    let offset = window.origin - point(px(frame.origin.x as f32), px(frame.origin.y as f32));
+    SystemSettingsWindow::FrontmostBeside {
+        display,
+        frames: SystemSettingsFrames {
+            window,
+            content: content_column(window),
+            covered: covered + offset,
+        },
+    }
+}
+
+/// The frame that holds every application-layer window of `owners` that touches `frame`.
+fn covered_frame(windows: &[ListedWindow], owners: &[i32], frame: NSRect) -> Bounds<Pixels> {
+    let bounds = |frame: NSRect| {
+        Bounds::new(
+            point(px(frame.origin.x as f32), px(frame.origin.y as f32)),
+            size(px(frame.size.width as f32), px(frame.size.height as f32)),
+        )
+    };
+    windows
+        .iter()
+        .filter(|window| {
+            window.layer == 0
+                && window.alpha > 0.0
+                && owners.contains(&window.owner)
+                && overlap(window.frame, frame) > 0.0
+        })
+        .fold(bounds(frame), |covered, window| {
+            covered.union(&bounds(window.frame))
+        })
+}
+
+fn running_processes(bundle_identifier: &str) -> Vec<i32> {
+    let identifier = NSString::from_str(bundle_identifier);
     NSRunningApplication::runningApplicationsWithBundleIdentifier(&identifier)
         .iter()
         .map(|application| application.processIdentifier())
@@ -547,6 +600,19 @@ pub(in crate::platform) mod tests {
             frontmost_window(&[alert, settings], &[SETTINGS]),
             Some(settings.frame)
         );
+    }
+
+    /// The file panel that adds apps is wider than the window, so the guide must know its frame.
+    #[test]
+    fn a_file_panel_widens_what_system_settings_covers() {
+        let settings = window(SETTINGS, 0, 270.0, 154.0, 740.0, 624.0);
+        let panel = window(SETTINGS, 0, 317.0, 142.0, 878.0, 448.0);
+        let other = window(OTHER, 0, 0.0, 0.0, 1500.0, 900.0);
+
+        let covered = covered_frame(&[panel, settings, other], &[SETTINGS], settings.frame);
+
+        assert_eq!((covered.left(), covered.right()), (px(270.0), px(1195.0)));
+        assert_eq!((covered.top(), covered.bottom()), (px(142.0), px(778.0)));
     }
 
     #[test]

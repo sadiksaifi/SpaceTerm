@@ -12,7 +12,8 @@ use std::time::{Duration, Instant};
 
 use spaceterm_core::CoreError;
 use spaceterm_core::permissions::{
-    self as core_permissions, PermissionHolder, PermissionState, PermissionsReport, RequestOutcome,
+    self as core_permissions, DetailedPermissions, PermissionHolder, PermissionState,
+    RequestOutcome,
 };
 use spaceterm_core::service::lane::{LaneReply, LaneRequest};
 
@@ -21,10 +22,10 @@ use super::capture_access::{
     CaptureDevice, CaptureResetCompletion,
 };
 use super::permission_access::{
-    AccessibilityNaming, PermissionAccess, PermissionAccessError, PermissionAccessObservation,
-    PermissionAccessSubscription, PermissionAuthorization, PermissionListingCompletion,
-    PermissionResetCompletion, PermissionSetupCompletion, PermissionSetupPreparation,
-    PermissionSetupReadiness, SystemPermission,
+    AccessibilityNaming, AccessibilityScope, PermissionAccess, PermissionAccessError,
+    PermissionAccessObservation, PermissionAccessSubscription, PermissionAuthorization,
+    PermissionListingCompletion, PermissionResetCompletion, PermissionSetupCompletion,
+    PermissionSetupPreparation, PermissionSetupReadiness, SystemPermission,
 };
 
 /// A probe answers within three seconds, and the server's own tools within ten each.
@@ -40,6 +41,11 @@ pub(crate) trait PermissionLane: Send + Sync {
     /// Sends `request` over a fresh lane connection and returns the server's reply, which may be
     /// a lane error.
     fn call(&self, request: &LaneRequest, limit: Duration) -> Result<LaneReply, CoreError>;
+
+    /// Reads every permission as `Permissions` or, when the lane has it, `DetailedPermissions`.
+    fn read(&self, limit: Duration) -> Result<LaneReply, CoreError> {
+        self.call(&LaneRequest::Permissions, limit)
+    }
 }
 
 /// The lane of this identity's account-local server. Opening it never starts a server.
@@ -53,6 +59,20 @@ impl PermissionLane for LocalPermissionLane {
             .service_lane()?
             .session()?
             .request(request, Instant::now() + limit)
+    }
+
+    /// A Core that still runs an earlier version lacks the detailed report until it restarts.
+    fn read(&self, limit: Duration) -> Result<LaneReply, CoreError> {
+        let mut session = spaceterm_core::MachineConnection::for_identity(self.identity)?
+            .service_lane()?
+            .session()?;
+        let detailed = LaneRequest::DetailedPermissions {};
+        let request = if detailed.supported_at(session.selected()) {
+            detailed
+        } else {
+            LaneRequest::Permissions
+        };
+        session.request(&request, Instant::now() + limit)
     }
 }
 
@@ -114,7 +134,7 @@ struct Shared {
 #[derive(Default)]
 struct State {
     /// The latest read, or `None` before the first one finished.
-    latest: Option<Result<PermissionsReport, Failure>>,
+    latest: Option<Result<DetailedPermissions, Failure>>,
     reading: bool,
     read_again: bool,
     subscribers: Vec<async_channel::Sender<()>>,
@@ -129,15 +149,19 @@ impl Shared {
         failure(self.lane.call(request, limit))
     }
 
-    fn read(&self) -> Result<PermissionsReport, Failure> {
-        match self.call(&LaneRequest::Permissions, READ_LIMIT)? {
-            LaneReply::Permissions(report) => Ok(report),
+    fn read(&self) -> Result<DetailedPermissions, Failure> {
+        match failure(self.lane.read(READ_LIMIT))? {
+            LaneReply::DetailedPermissions(detailed) => Ok(*detailed),
+            LaneReply::Permissions(report) => Ok(DetailedPermissions {
+                report,
+                accessibility_scope: None,
+            }),
             _ => Err(Failure::Unavailable),
         }
     }
 
     /// Keeps a read and signals every subscriber when it differs from the last one.
-    fn record(&self, read: Result<PermissionsReport, Failure>) {
+    fn record(&self, read: Result<DetailedPermissions, Failure>) {
         let mut state = self.lock();
         if state.latest.as_ref() != Some(&read) {
             state.latest = Some(read);
@@ -180,7 +204,7 @@ impl Shared {
         }
     }
 
-    fn latest(&self) -> Option<Result<PermissionsReport, Failure>> {
+    fn latest(&self) -> Option<Result<DetailedPermissions, Failure>> {
         self.lock().latest.clone()
     }
 }
@@ -224,8 +248,9 @@ impl CorePermissionAccess {
         let latest = self.shared.latest();
         Shared::refresh(&self.shared);
         latest.map(|read| {
-            read.map(|report| {
-                report
+            read.map(|detailed| {
+                detailed
+                    .report
                     .state(permission)
                     .unwrap_or(PermissionState::NotGranted)
             })
@@ -235,7 +260,7 @@ impl CorePermissionAccess {
     /// The holder of the latest report, or the one System Settings is expected to list.
     fn current_holder(&self) -> PermissionHolder {
         match self.shared.latest() {
-            Some(Ok(report)) => report.holder,
+            Some(Ok(detailed)) => detailed.report.holder,
             _ => self.expected_holder.clone(),
         }
     }
@@ -442,16 +467,16 @@ impl PermissionAccess for CorePermissionAccess {
 
     fn accessibility_naming(&self) -> AccessibilityNaming {
         match self.shared.latest() {
-            Some(Ok(report)) => match report.accessibility_naming {
-                core_permissions::AccessibilityNaming::Accessibility => {
-                    AccessibilityNaming::Accessibility
-                }
-                core_permissions::AccessibilityNaming::DeviceControl => {
-                    AccessibilityNaming::DeviceControl
-                }
-            },
+            Some(Ok(detailed)) => detailed.report.accessibility_naming,
+            _ if core_permissions::has_protection_override() => {
+                AccessibilityNaming::ProtectionOverride
+            }
             _ => AccessibilityNaming::default(),
         }
+    }
+
+    fn accessibility_scope(&self) -> Option<AccessibilityScope> {
+        self.shared.latest()?.ok()?.accessibility_scope
     }
 
     fn holder(&self) -> PermissionHolder {
@@ -459,7 +484,7 @@ impl PermissionAccess for CorePermissionAccess {
     }
 
     fn can_reset(&self) -> bool {
-        matches!(self.shared.latest(), Some(Ok(report)) if report.resettable)
+        matches!(self.shared.latest(), Some(Ok(detailed)) if detailed.report.resettable)
     }
 
     fn reset(
@@ -509,7 +534,7 @@ impl CaptureAccess for CorePermissionAccess {
                         let state = read
                             .as_ref()
                             .ok()
-                            .and_then(|report| report.state(permission));
+                            .and_then(|detailed| detailed.report.state(permission));
                         shared.record(read);
                         match state {
                             Some(PermissionState::NotRequested) | None
@@ -538,7 +563,7 @@ impl CaptureAccess for CorePermissionAccess {
     }
 
     fn can_reset(&self) -> bool {
-        matches!(self.shared.latest(), Some(Ok(report)) if report.resettable)
+        matches!(self.shared.latest(), Some(Ok(detailed)) if detailed.report.resettable)
     }
 
     fn reset(
@@ -558,7 +583,7 @@ impl CaptureAccess for CorePermissionAccess {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use spaceterm_core::permissions::PermissionReading;
+    use spaceterm_core::permissions::{PermissionReading, PermissionsReport};
 
     /// A server whose report and replies the test scripts, recording every request.
     #[derive(Default)]

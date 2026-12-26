@@ -1,8 +1,12 @@
 //! Permission Setup: one guided pass through System Settings that turns on the server's entry in a
 //! privacy list. A setup starts only on request, and closing System Settings ends it.
+//!
+//! Up to macOS 27.2 the guide docks on the list and offers a bundle to drag. From macOS 27.3 the
+//! lists take no drag, so [`steps`] shows numbered steps beside the window instead.
 
 mod guide;
 mod placement;
+mod steps;
 #[cfg(test)]
 mod tests;
 
@@ -15,12 +19,15 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext as _, Bounds, Context, DisplayId, Entity, Pixels, Task};
 
 use crate::platform::permission_access::{
-    AccessibilityNaming, PermissionAccess, PermissionAccessSubscription, PermissionAuthorization,
-    PermissionHolder, PermissionSetupPreparation, PermissionSetupReadiness, SystemPermission,
+    AccessibilityNaming, AccessibilityScope, PermissionAccess, PermissionAccessSubscription,
+    PermissionAuthorization, PermissionHolder, PermissionSetupPreparation,
+    PermissionSetupReadiness, SystemPermission,
 };
 use crate::platform::setup_guide_host::{ApplicationBundle, SetupGuideHost, SystemSettingsWindow};
 
 pub(crate) use guide::SetupGuide;
+pub(crate) use steps::{AppAccess, SetupTask};
+use steps::{MissingHolder, StepGuide};
 
 /// How often the guide follows System Settings' window, which a person can move at any time.
 const TRACKING_INTERVAL: Duration = Duration::from_millis(33);
@@ -66,6 +73,13 @@ pub(crate) const fn permission_copy(
             pane: "Device Control and Data Access",
             purpose: "click and type in other apps",
         },
+        (SystemPermission::Accessibility, AccessibilityNaming::ProtectionOverride) => {
+            &PermissionCopy {
+                name: "App control",
+                pane: "System & App Protection Override",
+                purpose: "read and use other apps",
+            }
+        }
     }
 }
 
@@ -88,6 +102,8 @@ pub(crate) enum PermissionSetupStatus {
     Running,
     /// The latest setup of the permission ended without reaching the guide.
     Failed(PermissionSetupFailure),
+    /// The person left the latest setup before the permission was granted, from macOS 27.3.
+    Unfinished,
 }
 
 /// Why a setup ended before the guide could help.
@@ -97,6 +113,8 @@ pub(crate) enum PermissionSetupFailure {
     SettingsUnavailable,
     /// System Settings did not come forward in time.
     SettingsNotShown,
+    /// The access a person wanted to replace could not be removed, so it stands as it was.
+    AccessNotRemoved,
 }
 
 /// One permission's progress through a running setup.
@@ -113,7 +131,7 @@ pub(crate) enum SetupStep {
 }
 
 /// What the Setup Guide shows.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct GuidePresentation {
     pub(crate) permission: SystemPermission,
     pub(crate) granted: bool,
@@ -126,6 +144,8 @@ pub(crate) struct GuidePresentation {
     /// The permission set up after this one, when the setup holds another.
     pub(crate) next: Option<SystemPermission>,
     pub(crate) naming: AccessibilityNaming,
+    /// The numbered steps shown instead of a bundle to drag, from macOS 27.3.
+    pub(crate) steps: Option<StepGuide>,
 }
 
 /// Owns the one running setup and the Setup Guide window it presents.
@@ -135,6 +155,8 @@ pub(crate) struct PermissionSetup {
     run: Option<SetupRun>,
     /// The latest failure of each permission's setup, cleared when its next setup starts.
     failures: Vec<(SystemPermission, PermissionSetupFailure)>,
+    /// The permissions whose latest setup the person left before the grant, from macOS 27.3.
+    unfinished: Vec<SystemPermission>,
     /// Notifies this setup's observers of authorization changes, from the first
     /// [`PermissionSetup::watch_authorization`] on.
     watch: Option<(Box<dyn PermissionAccessSubscription>, Task<()>)>,
@@ -143,6 +165,13 @@ pub(crate) struct PermissionSetup {
 struct SetupRun {
     permission: SystemPermission,
     queued: VecDeque<SystemPermission>,
+    /// How many permissions this run already set up, so the guide counts them.
+    completed: usize,
+    task: SetupTask,
+    /// Which apps the steps lead to allow, as the person chose in the guide.
+    app_access: AppAccess,
+    /// The help shown while System Settings does not offer the holder.
+    missing: Option<MissingHolder>,
     step: SetupStep,
     /// Whether preparing the current permission removed the holder's earlier entry.
     cleared: bool,
@@ -209,6 +238,7 @@ impl PermissionSetup {
             host,
             run: None,
             failures: Vec::new(),
+            unfinished: Vec::new(),
             watch: None,
         }
     }
@@ -241,12 +271,27 @@ impl PermissionSetup {
         {
             return PermissionSetupStatus::Running;
         }
-        self.failures
-            .iter()
-            .find(|(failed, _)| *failed == permission)
-            .map_or(PermissionSetupStatus::Idle, |(_, failure)| {
-                PermissionSetupStatus::Failed(*failure)
-            })
+        let failure = self.failures.iter().find(|(failed, _)| *failed == permission);
+        match failure {
+            Some((_, failure)) => PermissionSetupStatus::Failed(*failure),
+            None if self.unfinished.contains(&permission) => PermissionSetupStatus::Unfinished,
+            None => PermissionSetupStatus::Idle,
+        }
+    }
+
+    /// Whether this system sets permissions up through numbered steps, from macOS 27.3.
+    pub(crate) fn guides_with_steps(&self) -> bool {
+        self.naming() == AccessibilityNaming::ProtectionOverride
+    }
+
+    /// Which apps the Accessibility permission reaches, while it is granted from macOS 27.3.
+    pub(crate) fn accessibility_scope(&self) -> Option<AccessibilityScope> {
+        self.access.accessibility_scope()
+    }
+
+    /// The icon of the application at `path`, which the server reported as allowed.
+    pub(crate) fn application_icon(&self, path: &std::path::Path) -> Option<Arc<gpui::Image>> {
+        self.host.application_bundle(path).map(|bundle| bundle.icon)
     }
 
     /// The permissions among `permissions` that a tool started now would not receive, in order.
@@ -267,6 +312,14 @@ impl PermissionSetup {
     /// Sets up each permission in order. A running setup takes the permissions it does not hold
     /// yet and brings System Settings forward again.
     pub(crate) fn start(&mut self, permissions: &[SystemPermission], cx: &mut Context<Self>) {
+        // Changing a granted permission has no grant to wait for, so a setup replaces it.
+        if self
+            .run
+            .as_ref()
+            .is_some_and(|run| run.task != SetupTask::Allow)
+        {
+            self.finish(cx);
+        }
         let mut requested = VecDeque::new();
         for permission in permissions {
             if !requested.contains(permission) {
@@ -275,6 +328,8 @@ impl PermissionSetup {
         }
         self.failures
             .retain(|(permission, _)| !requested.contains(permission));
+        self.unfinished
+            .retain(|permission| !requested.contains(permission));
         if let Some(run) = &mut self.run {
             // A permission asked for again after its grant, as a reset asks, starts over. Its
             // guide would otherwise keep reporting the grant the reset removed.
@@ -309,6 +364,60 @@ impl PermissionSetup {
         let Some(permission) = requested.pop_front() else {
             return;
         };
+        self.begin(permission, requested, SetupTask::Allow, cx);
+        self.prepare(cx);
+        cx.notify();
+    }
+
+    /// Guides the person through a change to App control that is already granted, from macOS 27.3.
+    pub(crate) fn change(&mut self, task: SetupTask, cx: &mut Context<Self>) {
+        self.finish(cx);
+        self.begin(SystemPermission::Accessibility, VecDeque::new(), task, cx);
+        self.open(cx);
+        cx.notify();
+    }
+
+    /// Removes App control, which System Settings cannot switch between chosen apps and all
+    /// apps, then sets it up again for `app_access`. The person confirmed the removal.
+    pub(crate) fn switch_access(&mut self, app_access: AppAccess, cx: &mut Context<Self>) {
+        const PERMISSION: SystemPermission = SystemPermission::Accessibility;
+        self.finish(cx);
+        self.failures.retain(|(failed, _)| *failed != PERMISSION);
+        self.unfinished.retain(|left| *left != PERMISSION);
+        self.begin(PERMISSION, VecDeque::new(), SetupTask::Allow, cx);
+        let (sender, receiver) = async_channel::bounded(1);
+        let started = self.access.reset(
+            PERMISSION,
+            Box::new(move |removed| {
+                let _ = sender.try_send(removed);
+            }),
+        );
+        if let Some(run) = &mut self.run {
+            run.app_access = app_access;
+            run._step = Some(cx.spawn(async move |setup, cx| {
+                let removed =
+                    started.is_ok() && receiver.recv().await.is_ok_and(|removed| removed.is_ok());
+                let _ = setup.update(cx, |setup, cx| {
+                    if removed {
+                        setup.prepare(cx);
+                    } else {
+                        setup.fail(PermissionSetupFailure::AccessNotRemoved, cx);
+                    }
+                });
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Makes `permission` the running setup's first, and follows System Settings and
+    /// authorization changes until it ends.
+    fn begin(
+        &mut self,
+        permission: SystemPermission,
+        queued: VecDeque<SystemPermission>,
+        task: SetupTask,
+        cx: &mut Context<Self>,
+    ) {
         let changes = self.access.observe().map(|observation| {
             let changed = observation.changed;
             let task = cx.spawn(async move |setup, cx| {
@@ -341,7 +450,11 @@ impl PermissionSetup {
         });
         self.run = Some(SetupRun {
             permission,
-            queued: requested,
+            queued,
+            completed: 0,
+            task,
+            app_access: AppAccess::default(),
+            missing: None,
             step: SetupStep::Preparing,
             cleared: false,
             listed: false,
@@ -355,13 +468,77 @@ impl PermissionSetup {
             _tracking: tracking,
             _changes: changes,
         });
-        self.prepare(cx);
-        cx.notify();
     }
 
     /// Ends the running setup and closes the guide. System Settings stays as the person left it.
     pub(crate) fn cancel(&mut self, cx: &mut Context<Self>) {
         self.finish(cx);
+    }
+
+    /// Ends the running setup and returns the person to SpaceTerm.
+    pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        self.finish(cx);
+        cx.activate(true);
+    }
+
+    /// Shows the steps that lead to `app_access`.
+    pub(crate) fn choose_access(&mut self, app_access: AppAccess, cx: &mut Context<Self>) {
+        self.update_guide(|run| run.app_access = app_access, cx);
+    }
+
+    /// Shows help for a holder System Settings does not offer, or the steps again.
+    pub(crate) fn show_missing(&mut self, missing: Option<MissingHolder>, cx: &mut Context<Self>) {
+        self.update_guide(|run| run.missing = missing, cx);
+    }
+
+    fn update_guide(&mut self, change: impl FnOnce(&mut SetupRun), cx: &mut Context<Self>) {
+        if let Some(run) = &mut self.run {
+            change(run);
+            self.present(cx);
+            cx.notify();
+        }
+    }
+
+    /// Asks macOS for the permission again, so System Settings offers its holder, then brings the
+    /// list forward.
+    pub(crate) fn ask_again(&mut self, cx: &mut Context<Self>) {
+        let Some(run) = &mut self.run else {
+            return;
+        };
+        let permission = run.permission;
+        let (sender, receiver) = async_channel::bounded(1);
+        let started = self.access.request_listing(
+            permission,
+            Box::new(move |asked| {
+                let _ = sender.try_send(asked);
+            }),
+        );
+        run._listing = started.is_ok().then(|| {
+            cx.spawn(async move |setup, cx| {
+                let _ = receiver.recv().await;
+                let _ = setup.update(cx, |setup, cx| {
+                    if setup.current() != Some((permission, SetupStep::Guiding)) {
+                        return;
+                    }
+                    let _ = setup.access.open_settings(permission);
+                    setup.show_missing(Some(MissingHolder::Asked), cx);
+                });
+            })
+        });
+    }
+
+    /// Copies where the holder's bundle lies, which a hidden folder keeps out of a file panel.
+    pub(crate) fn copy_holder_path(&mut self, cx: &mut Context<Self>) {
+        let PermissionHolder::Core {
+            bundle: Some(path), ..
+        } = self.access.holder()
+        else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(
+            path.to_string_lossy().into_owned(),
+        ));
+        self.show_missing(Some(MissingHolder::PathCopied), cx);
     }
 
     /// Ends a setup whose grant arrived and returns the person to SpaceTerm.
@@ -429,6 +606,7 @@ impl PermissionSetup {
         run.step = SetupStep::Preparing;
         run.cleared = false;
         run.listed = false;
+        run.missing = None;
         run._listing = None;
         let permission = run.permission;
         let (sender, receiver) = async_channel::bounded(1);
@@ -503,6 +681,8 @@ impl PermissionSetup {
             self.finish(cx);
             return;
         };
+        // A permission that was granted before the setup reached it is not counted.
+        run.completed += usize::from(run.step == SetupStep::Granted);
         run.permission = next;
         // System Settings moves to the next list, so the guide waits until it comes forward.
         self.dismiss_guide(cx);
@@ -520,9 +700,18 @@ impl PermissionSetup {
 
     fn finish(&mut self, cx: &mut Context<Self>) {
         self.dismiss_guide(cx);
-        if self.run.take().is_some() {
-            cx.notify();
+        let Some(run) = self.run.take() else {
+            return;
+        };
+        if self.guides_with_steps() && run.task == SetupTask::Allow {
+            let left = (run.step != SetupStep::Granted).then_some(run.permission);
+            for permission in left.into_iter().chain(run.queued) {
+                if !self.unfinished.contains(&permission) {
+                    self.unfinished.push(permission);
+                }
+            }
         }
+        cx.notify();
     }
 
     /// Follows System Settings' window and returns how long to wait before looking again.
@@ -531,7 +720,10 @@ impl PermissionSetup {
         let Some(run) = &mut self.run else {
             return COVERED_TRACKING_INTERVAL;
         };
-        let frontmost = matches!(located, SystemSettingsWindow::Frontmost { .. });
+        let frontmost = matches!(
+            located,
+            SystemSettingsWindow::Frontmost { .. } | SystemSettingsWindow::FrontmostBeside { .. }
+        );
         if frontmost {
             run.intervals = run.intervals.wrapping_add(1);
         }
@@ -557,19 +749,25 @@ impl PermissionSetup {
             (SetupStep::Preparing, _) => {}
             // System Settings may still be launching or switching lists.
             (SetupStep::Opening, SystemSettingsWindow::Closed | SystemSettingsWindow::Covered) => {}
-            (SetupStep::Opening, SystemSettingsWindow::Frontmost { display, content }) => {
+            (
+                SetupStep::Opening,
+                SystemSettingsWindow::Frontmost { .. }
+                | SystemSettingsWindow::FrontmostBeside { .. },
+            ) => {
                 if now.saturating_duration_since(run.opened_at) >= OPENING_SETTLE {
                     run.step = SetupStep::Guiding;
                     run._step = None;
                     cx.notify();
-                    self.present_guide(display, content, cx);
+                    self.present_guide(located, cx);
                 }
             }
             (_, SystemSettingsWindow::Closed) => self.finish(cx),
             (_, SystemSettingsWindow::Covered) => self.dismiss_guide(cx),
-            (_, SystemSettingsWindow::Frontmost { display, content }) => {
-                self.present_guide(display, content, cx);
-            }
+            (
+                _,
+                SystemSettingsWindow::Frontmost { .. }
+                | SystemSettingsWindow::FrontmostBeside { .. },
+            ) => self.present_guide(located, cx),
         }
         next
     }
@@ -579,7 +777,7 @@ impl PermissionSetup {
         let Some(run) = &mut self.run else {
             return;
         };
-        if run.step != SetupStep::Guiding {
+        if run.step != SetupStep::Guiding || run.task != SetupTask::Allow {
             return;
         }
         if self.access.authorization(run.permission) == Ok(PermissionAuthorization::Granted) {
@@ -598,6 +796,17 @@ impl PermissionSetup {
             listed: run.listed,
             next: run.queued.front().copied(),
             naming: self.naming(),
+            steps: self.guides_with_steps().then(|| StepGuide {
+                position: run.completed + 1,
+                total: run.completed + 1 + run.queued.len(),
+                task: run.task.clone(),
+                app_access: run.app_access,
+                missing: run.missing,
+                reached: self.accessibility_scope().map(|scope| match scope {
+                    AccessibilityScope::ChosenApps { .. } => AppAccess::Selected,
+                    AccessibilityScope::AllApps => AppAccess::All,
+                }),
+            }),
         })
     }
 
@@ -625,13 +834,16 @@ impl PermissionSetup {
         }
     }
 
-    /// Docks the guide on System Settings' content column, opening it when it is not open.
-    fn present_guide(
-        &mut self,
-        display: DisplayId,
-        content: Bounds<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Docks the guide on System Settings' content column, or stands it beside the window when it
+    /// shows steps, opening it when it is not open.
+    fn present_guide(&mut self, located: SystemSettingsWindow, cx: &mut Context<Self>) {
+        let (display, content, frames) = match located {
+            SystemSettingsWindow::Frontmost { display, content } => (display, content, None),
+            SystemSettingsWindow::FrontmostBeside { display, frames } => {
+                (display, frames.content, Some(frames))
+            }
+            SystemSettingsWindow::Closed | SystemSettingsWindow::Covered => return,
+        };
         let Some(visible) = cx
             .find_display(display)
             .map(|display| display.visible_bounds())
@@ -662,8 +874,23 @@ impl PermissionSetup {
             _ => None,
         };
         let holder = holder_name(holder);
-        let height = guide::height(presentation, bundle.is_some());
-        let bounds = placement::place_guide(content, visible, height);
+        let bounds = match frames.filter(|_| presentation.steps.is_some()) {
+            Some(frames) => {
+                // The guide measures its steps as it draws them.
+                let height = run
+                    .guide
+                    .as_ref()
+                    .and_then(|guide| guide.handle)
+                    .and_then(|handle| handle.read(cx).ok())
+                    .and_then(SetupGuide::measured_height)
+                    .unwrap_or(steps::OPENING_HEIGHT);
+                placement::place_beside(frames, visible, height)
+            }
+            None => {
+                let height = guide::height(&presentation, bundle.is_some());
+                placement::place_guide(content, visible, height)
+            }
+        };
         if let Some(guide) = &mut run.guide {
             // The guide still opening shows what the next interval presents.
             let Some(handle) = guide.handle else {
@@ -675,7 +902,7 @@ impl PermissionSetup {
                     window.set_bounds(bounds, Some(display));
                 }
                 view.offer(holder.clone(), bundle.clone(), cx);
-                view.present(presentation, cx);
+                view.present(presentation.clone(), cx);
             });
             if presented.is_ok() {
                 guide.display = display;

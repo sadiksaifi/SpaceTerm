@@ -239,7 +239,15 @@ impl PermissionAccessRow {
                                     .to_owned(),
                             ))
                         }
-                        PermissionSetupStatus::Idle | PermissionSetupStatus::Running => None,
+                        PermissionSetupStatus::Failed(PermissionSetupFailure::AccessNotRemoved) => {
+                            Some((
+                                CaptionKind::Error,
+                                format!("Couldn\u{2019}t change {name}. Try again."),
+                            ))
+                        }
+                        PermissionSetupStatus::Idle
+                        | PermissionSetupStatus::Running
+                        | PermissionSetupStatus::Unfinished => None,
                     };
                     (
                         AccessControl::Action(AccessAction::Allow),

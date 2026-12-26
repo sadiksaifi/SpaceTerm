@@ -4,7 +4,9 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-pub(crate) use spaceterm_core::permissions::PermissionHolder;
+pub(crate) use spaceterm_core::permissions::{
+    AccessibilityNaming, AccessibilityScope, AllowedApp, PermissionHolder,
+};
 
 /// One permission that programs in a Terminal Session inherit from their server and that only
 /// System Settings grants.
@@ -15,16 +17,6 @@ pub enum SystemPermission {
     /// Controlling other applications, which a program needs to click and type. System Settings names
     /// it as [`AccessibilityNaming`] describes.
     Accessibility,
-}
-
-/// What System Settings calls the Accessibility permission on the running system.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub(crate) enum AccessibilityNaming {
-    /// The Accessibility list, before macOS 27.
-    Accessibility,
-    /// The Device Control and Data Access list, from macOS 27.
-    #[default]
-    DeviceControl,
 }
 
 /// The authorization a program started now in a Terminal Session receives for one permission.
@@ -55,8 +47,8 @@ pub(crate) type PermissionResetCompletion =
 pub(crate) enum PermissionSetupReadiness {
     /// Tools started now already receive the permission, so there is nothing to set up.
     AlreadyGranted,
-    /// System Settings is ready for the person to drag in the holder's bundle or turn on its
-    /// entry. `cleared` says whether the setup removed the holder's earlier entry. The system does
+    /// System Settings is ready for the person to drag in the holder's bundle, turn on its entry
+    /// or, from macOS 27.3, add it. `cleared` says whether the setup removed the holder's earlier entry. The system does
     /// not say whether an entry existed, so the removal may have found none.
     Ready { cleared: bool },
 }
@@ -142,8 +134,8 @@ pub(crate) trait PermissionAccess {
     /// It verifies the authorization first and reports [`PermissionSetupReadiness::AlreadyGranted`]
     /// without changing anything when tools already receive the permission. Otherwise the server
     /// removes its own bundle's entry, which an earlier build may have left, and the person drags
-    /// the bundle into the list. For an application that holds its grants, the server requests
-    /// the permission instead, so System Settings lists that application. The
+    /// the bundle into the list. From macOS 27.3, and for an application that holds its grants,
+    /// the server requests the permission, so System Settings lists or offers the holder. The
     /// completion may run on any thread. The caller keeps the returned preparation for as long as
     /// it wants the result.
     fn prepare_setup(
@@ -166,6 +158,10 @@ pub(crate) trait PermissionAccess {
     /// What System Settings calls the Accessibility permission, so SpaceTerm sends a person to a
     /// list they can find.
     fn accessibility_naming(&self) -> AccessibilityNaming;
+
+    /// Which applications the Accessibility permission reaches, while it is granted under
+    /// [`AccessibilityNaming::ProtectionOverride`].
+    fn accessibility_scope(&self) -> Option<AccessibilityScope>;
 
     /// Whose System Settings entry holds the grants, so SpaceTerm names the entry a person turns
     /// on.
@@ -222,6 +218,7 @@ pub(crate) mod testing {
         observers: Rc<Cell<usize>>,
         reads: Cell<usize>,
         pub(crate) naming: Cell<AccessibilityNaming>,
+        pub(crate) scope: RefCell<Option<AccessibilityScope>>,
         pub(crate) holder: RefCell<PermissionHolder>,
     }
 
@@ -260,11 +257,24 @@ pub(crate) mod testing {
                 observers: Rc::default(),
                 reads: Cell::new(0),
                 naming: Cell::new(AccessibilityNaming::default()),
+                scope: RefCell::default(),
                 holder: RefCell::new(PermissionHolder::Core {
                     name: "SpaceTerm Development".into(),
                     bundle: Some(TEST_BUNDLE.into()),
                 }),
             })
+        }
+
+        /// Makes the scripted system macOS 27.3, where the Accessibility permission reaches
+        /// `scope`, or nothing when it is `None`.
+        pub(crate) fn protect(&self, scope: Option<AccessibilityScope>) {
+            self.naming.set(AccessibilityNaming::ProtectionOverride);
+            self.accessibility.set(Ok(if scope.is_some() {
+                PermissionAuthorization::Granted
+            } else {
+                PermissionAuthorization::NotGranted
+            }));
+            *self.scope.borrow_mut() = scope;
         }
 
         pub(crate) fn reads(&self) -> usize {
@@ -374,6 +384,10 @@ pub(crate) mod testing {
 
         fn accessibility_naming(&self) -> AccessibilityNaming {
             self.naming.get()
+        }
+
+        fn accessibility_scope(&self) -> Option<AccessibilityScope> {
+            self.scope.borrow().clone()
         }
 
         fn holder(&self) -> PermissionHolder {

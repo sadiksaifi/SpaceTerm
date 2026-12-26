@@ -37,7 +37,7 @@ const DRAGGING_HEIGHT: Pixels = px(122.0);
 /// The guide's height otherwise: the instruction or result line above one detail row.
 const DETAIL_HEIGHT: Pixels = px(92.0);
 
-const PADDING: f32 = 12.0;
+pub(super) const PADDING: f32 = 12.0;
 const LINE_HEIGHT: f32 = 20.0;
 /// The caption line's height, which holds a small button.
 const CAPTION_HEIGHT: f32 = 24.0;
@@ -45,7 +45,7 @@ const CAPTION_HEIGHT: f32 = 24.0;
 const CAPTION_GAP: f32 = 6.0;
 /// The detail and bundle rows' height, close to a row of the System Settings list.
 const ROW_HEIGHT: f32 = 40.0;
-const ROW_ICON_SIZE: f32 = 24.0;
+pub(super) const ROW_ICON_SIZE: f32 = 24.0;
 /// The bundle row's tint of the text color, at rest and under the pointer.
 const ROW_TINT: u8 = 0x14;
 const ROW_HOVER_TINT: u8 = 0x24;
@@ -59,7 +59,7 @@ const NUDGE_DURATION: Duration = Duration::from_millis(450);
 const NUDGE_DISTANCE: f32 = 4.0;
 
 /// The guide's height for what it shows. `dragging` says whether it offers a bundle to drag.
-pub(super) fn height(presentation: GuidePresentation, dragging: bool) -> Pixels {
+pub(super) fn height(presentation: &GuidePresentation, dragging: bool) -> Pixels {
     if dragging && !presentation.granted {
         DRAGGING_HEIGHT
     } else {
@@ -117,6 +117,7 @@ pub(super) fn open(
                     glass,
                     nudges: 0,
                     row_bounds: Rc::default(),
+                    steps_height: Rc::default(),
                 }
             })
         },
@@ -130,12 +131,12 @@ pub(super) fn open(
 }
 
 pub(crate) struct SetupGuide {
-    presentation: GuidePresentation,
+    pub(super) presentation: GuidePresentation,
     /// The entry System Settings lists the grant under.
-    holder: String,
+    pub(super) holder: String,
     /// The entry's bundle to drag into the list, when the guide can offer it.
-    bundle: Option<ApplicationBundle>,
-    setup: WeakEntity<PermissionSetup>,
+    pub(super) bundle: Option<ApplicationBundle>,
+    pub(super) setup: WeakEntity<PermissionSetup>,
     host: Arc<dyn SetupGuideHost>,
     /// Whether the host's glass material lies behind the guide. Without it the guide paints its
     /// own surface.
@@ -145,6 +146,8 @@ pub(crate) struct SetupGuide {
     nudges: usize,
     /// Where the bundle's row was last laid out, so its copy matches it.
     row_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// How tall the numbered steps were last laid out, which the window then takes.
+    pub(super) steps_height: Rc<Cell<Option<Pixels>>>,
 }
 
 /// The bundle while a person drags it out of the guide.
@@ -228,6 +231,10 @@ fn row_copy(
 }
 
 impl SetupGuide {
+    pub(super) fn measured_height(&self) -> Option<Pixels> {
+        self.steps_height.get()
+    }
+
     pub(super) fn present(&mut self, presentation: GuidePresentation, cx: &mut Context<Self>) {
         if self.presentation != presentation {
             self.presentation = presentation;
@@ -251,7 +258,7 @@ impl SetupGuide {
     }
 
     /// Runs a setup operation after the current event, so the setup may close this window.
-    fn deferred(
+    pub(super) fn deferred(
         &self,
         operation: fn(&mut PermissionSetup, &mut Context<PermissionSetup>),
     ) -> impl Fn(&ButtonActivation, &mut Window, &mut App) + 'static {
@@ -266,8 +273,8 @@ impl SetupGuide {
 
     /// The guide's close control. Once every permission is granted it finishes the setup; before
     /// that it cancels the rest.
-    fn render_close(&self) -> AnyElement {
-        let presentation = self.presentation;
+    pub(super) fn render_close(&self) -> AnyElement {
+        let presentation = &self.presentation;
         let operation: fn(&mut PermissionSetup, &mut Context<PermissionSetup>) =
             if presentation.granted && presentation.next.is_none() {
                 |setup, cx| setup.done(cx)
@@ -400,19 +407,22 @@ impl Render for SetupGuide {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The guide accompanies the active System Settings window, so it always presents as active.
         let activity = ControlWindowActivity::Active;
-        let content = activity.with_scope(|| self.render_panel(cx));
+        let content = activity.with_scope(|| match &self.presentation.steps {
+            Some(steps) => self.render_steps(steps, cx),
+            None => self.render_panel(cx),
+        });
         activity.mount(ControlHost::Floating.mount(content))
     }
 }
 
 /// One sentence as assistive technology reads it, without its emphasis.
-fn plain(parts: &[(&str, bool)]) -> String {
+pub(super) fn plain(parts: &[(&str, bool)]) -> String {
     parts.iter().map(|(part, _)| *part).collect()
 }
 
 /// One sentence whose `true` parts are semibold, the way the guide names the entry and what it
 /// allows.
-fn emphasized(parts: &[(&str, bool)]) -> StyledText {
+pub(super) fn emphasized(parts: &[(&str, bool)]) -> StyledText {
     let mut text = String::new();
     let mut highlights: Vec<(Range<usize>, HighlightStyle)> = Vec::new();
     for (part, strong) in parts {
@@ -435,7 +445,7 @@ impl SetupGuide {
     fn render_panel(&self, cx: &Context<Self>) -> AnyElement {
         let appearance = crate::ui::appearance::chrome(cx);
         let colors = &appearance.floating_colors;
-        let presentation = self.presentation;
+        let presentation = &self.presentation;
         let name = permission_copy(presentation.permission, presentation.naming).name;
         let holder = self.holder.as_str();
         let glyph = appearance.icons.metrics(IconRole::Status).glyph_size;
@@ -594,13 +604,22 @@ impl SetupGuide {
                 .into_any_element()
         };
 
-        div()
-            .debug_selector(|| "setup-guide".to_owned())
+        self.surface(appearance)
             .size_full()
             .flex()
             .flex_col()
             .gap(appearance.spacing(8.0))
             .p(px(PADDING))
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    /// The guide's surface and text, which both of its layouts fill.
+    pub(super) fn surface(&self, appearance: &ChromeAppearance) -> gpui::Div {
+        let colors = &appearance.floating_colors;
+        div()
+            .debug_selector(|| "setup-guide".to_owned())
             .rounded(RadiusRole::SurfaceLarge.pixels())
             // Without glass the guide has no blur, so its surface is opaque.
             .when(!self.glass, |panel| {
@@ -615,8 +634,5 @@ impl SetupGuide {
             })
             .text_color(gpui_color(colors.text))
             .chrome_text(appearance.typography.style(TextRole::Body))
-            .child(header)
-            .child(body)
-            .into_any_element()
     }
 }
