@@ -238,10 +238,10 @@ fn write_ready(fd: libc::c_int, bytes: &mut &[u8]) -> std::io::Result<()> {
                 }
                 return Err(error);
             }
+            *bytes = &bytes[count as usize..];
             if count == 0 || Instant::now() >= until {
                 break;
             }
-            *bytes = &bytes[count as usize..];
         }
         Ok(())
     })();

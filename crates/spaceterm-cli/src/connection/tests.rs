@@ -306,6 +306,14 @@ struct Io {
     events: Vec<ComparisonEvent>,
     reads: usize,
     broken: bool,
+    /// Nobody reads the Comparison Code.
+    unread: Option<Unread>,
+}
+/// What ends the wait for a Comparison Code nobody reads.
+#[derive(Clone, Copy)]
+enum Unread {
+    Deadline,
+    Interrupt,
 }
 impl InteractionIo for Io {
     fn interactive(&self) -> bool {
@@ -328,9 +336,18 @@ impl InteractionIo for Io {
         &mut self,
         event: &ComparisonEvent,
         _: bool,
-        _: Instant,
+        deadline: Instant,
     ) -> Result<(), OutputError> {
         self.events.push(event.clone());
+        if let Some(unread) = self.unread {
+            match unread {
+                Unread::Deadline => {
+                    std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
+                }
+                Unread::Interrupt => self.interrupted.store(true, Ordering::Relaxed),
+            }
+            return Err(OutputError::Failed);
+        }
         if self.broken {
             Err(OutputError::BrokenPipe)
         } else {
@@ -652,6 +669,37 @@ fn invalid_usage_and_missing_consent_precede_every_effect_and_never_echo_input()
         assert_eq!(fixture.io.reads, 0);
         assert!(!fixture.store_path().exists());
         assert!(!output.envelope.to_string().contains("private-invalid"));
+    }
+}
+
+/// A Comparison Code nobody reads ends the join with what ended the wait, and withdraws its claim.
+#[test]
+fn an_unread_comparison_code_reports_the_timeout_or_the_interruption() {
+    for (unread, cancellation_fails, exit) in [
+        (Unread::Deadline, false, 6),
+        (Unread::Interrupt, false, 130),
+        (Unread::Deadline, true, 7),
+    ] {
+        let mut fixture = Fixture::new();
+        fixture.io.unread = Some(unread);
+        fixture
+            .network
+            .fail_cancel
+            .store(cancellation_fails, Ordering::Relaxed);
+        let output = fixture.run_with(
+            &add("penguin"),
+            Global {
+                timeout: Some(Duration::from_secs(2)),
+                ..global()
+            },
+        );
+        assert_eq!(output.exit, exit, "{}", output.envelope);
+        assert_eq!(fixture.io.events.len(), 1);
+        assert!(fixture.store.load().unwrap().is_empty());
+        assert_eq!(
+            *fixture.network.cancels.lock().unwrap(),
+            *fixture.network.submits.lock().unwrap()
+        );
     }
 }
 
