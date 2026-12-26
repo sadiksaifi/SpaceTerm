@@ -961,10 +961,12 @@ fn a_holder_missing_from_the_menu_is_asked_for_again_then_added_by_path(cx: &mut
     press("setup-guide-missing", cx);
     press("setup-guide-ask-again", cx);
 
+    tick(cx);
     assert_eq!(*fixture.access.listings.borrow(), [Accessibility]);
     assert_eq!(
         *fixture.access.opened.borrow(),
-        [Accessibility, Accessibility]
+        [Accessibility, ScreenRecording, Accessibility],
+        "the list opens again, because an open page keeps its menu"
     );
     press("setup-guide-still-missing", cx);
     press("setup-guide-copy-path", cx);
@@ -979,9 +981,9 @@ fn switching_access_removes_the_grant_before_it_guides(cx: &mut TestAppContext) 
     let fixture = install_stepped(cx);
     fixture.access.protect(Some(chosen()));
     let switch = |cx: &mut TestAppContext| {
-        fixture
-            .setup
-            .update(cx, |setup, cx| setup.switch_access(AppAccess::All, cx));
+        fixture.setup.update(cx, |setup, cx| {
+            setup.switch_access(AppAccess::All, None, cx)
+        });
         cx.run_until_parked();
         assert!(fixture.access.prepared.borrow().is_empty());
     };
@@ -1060,6 +1062,46 @@ fn the_screen_recording_message_is_answered_before_system_settings_opens(cx: &mu
     assert_eq!(*silent.access.opened.borrow(), [ScreenRecording]);
 }
 
+/// The chosen level outlives a setup the person leaves, even one left before macOS removed the old
+/// access, and nothing else changes that access meanwhile.
+#[gpui::test]
+fn a_switch_left_early_resumes_the_chosen_level(cx: &mut TestAppContext) {
+    let fixture = install_stepped(cx);
+    fixture.access.protect(Some(chosen()));
+    let level = |cx: &mut TestAppContext| {
+        fixture
+            .setup
+            .read_with(cx, |setup, _| setup.run.as_ref().map(|run| run.app_access))
+    };
+    fixture.setup.update(cx, |setup, cx| {
+        setup.switch_access(AppAccess::All, None, cx);
+        setup.cancel(cx);
+        setup.change(SetupTask::AddApp, None, cx);
+        setup.remove_access(cx);
+        setup.start(&[Accessibility], cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(*fixture.access.resets.borrow(), [Accessibility]);
+    assert_eq!(level(cx), None);
+    assert_eq!(
+        fixture.status(Accessibility, cx),
+        PermissionSetupStatus::Removing
+    );
+
+    fixture.access.protect(None);
+    fixture.access.take_reset()(Ok(()));
+    cx.run_until_parked();
+    for _ in 0..2 {
+        assert_eq!(
+            fixture.status(Accessibility, cx),
+            PermissionSetupStatus::Unfinished
+        );
+        fixture.start(&[Accessibility], cx);
+        assert_eq!(level(cx), Some(AppAccess::All));
+        fixture.setup.update(cx, |setup, cx| setup.cancel(cx));
+    }
+}
+
 /// The permission is granted already, so a change to its apps waits for no grant.
 #[gpui::test]
 fn changing_apps_guides_a_granted_permission(cx: &mut TestAppContext) {
@@ -1068,7 +1110,7 @@ fn changing_apps_guides_a_granted_permission(cx: &mut TestAppContext) {
 
     fixture
         .setup
-        .update(cx, |setup, cx| setup.change(SetupTask::AddApp, cx));
+        .update(cx, |setup, cx| setup.change(SetupTask::AddApp, None, cx));
     cx.run_until_parked();
     fixture.show_beside(cx);
 

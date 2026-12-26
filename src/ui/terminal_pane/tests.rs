@@ -9252,7 +9252,9 @@ mod permission_requests {
         answer("permission-request-all-apps", cx);
         assert!(access.resets.borrow().is_empty(), "all apps are confirmed");
         answer("modal-action-app-control-switch-cancel", cx);
-        assert_eq!(offered(&pane, cx), [Accessibility]);
+        // The Pane lost focus to the confirmation, which ends the program's request.
+        assert!(offered(&pane, cx).is_empty());
+        request(&pane, &[Accessibility], cx);
 
         answer("permission-request-set-up", cx);
         assert_eq!(*access.opened.borrow(), [Accessibility]);
@@ -9265,6 +9267,18 @@ mod permission_requests {
         answer("permission-request-all-apps", cx);
         answer("modal-action-app-control-switch-confirm", cx);
         assert_eq!(*access.resets.borrow(), [Accessibility]);
+        assert!(offered(&pane, cx).is_empty());
+
+        // The old access stands until macOS removes it, and so does the offer.
+        access.take_reset()(Err(
+            crate::platform::permission_access::PermissionAccessError::PlatformRejected,
+        ));
+        cx.run_until_parked();
+        assert_eq!(offered(&pane, cx), [Accessibility]);
+        assert_eq!(
+            pane.read_with(cx, |pane, _| pane.permission_offer),
+            PermissionOffer::MoreApps
+        );
 
         // All apps leave nothing more to ask for.
         access.protect(Some(AccessibilityScope::AllApps));

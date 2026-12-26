@@ -1,7 +1,8 @@
 //! App Control: the dialog behind the Privacy row's Manage button, from macOS 27.3.
 //!
 //! It lists the apps macOS reports as usable at any time. macOS reports no app set to Ask First,
-//! which is its default, so the dialog says so and leads to System Settings for the whole list.
+//! which is its default, and SpaceTerm asks only about the apps in the Applications folders, so the
+//! dialog says so and leads to System Settings for the whole list.
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -21,11 +22,11 @@ use spaceterm_ui::{
 };
 
 use super::SettingsWindow;
-use crate::platform::permission_access::{AccessibilityScope, AllowedApp, SystemPermission};
+use crate::platform::permission_access::{AccessibilityScope, AllowedApp};
 use crate::ui::appearance::{ChromeAppearance, gpui_color, shared_chrome};
 use crate::ui::chrome_geometry::HAIRLINE;
 use crate::ui::chrome_typography::{ChromeTextStyleExt as _, TextRole};
-use crate::ui::permission_setup::{AppAccess, SetupTask, SwitchDecision, switch_alert};
+use crate::ui::permission_setup::{AppAccess, Returning, SetupTask, SwitchDecision, switch_alert};
 use crate::ui::sidebar_window::form::action_button;
 
 pub(super) const ADD_SELECTOR: &str = "settings-app-control-add";
@@ -42,7 +43,8 @@ const MODAL_ID: &str = "settings-app-control";
 const ICON_SIZE: f32 = 28.0;
 /// The widest an explanation with no list runs, unscaled.
 const EXPLANATION_WIDTH: f32 = 340.0;
-const ASK_FIRST: &str = "macOS asks before a program uses an app set to Ask First, and doesn\u{2019}t tell SpaceTerm which apps those are.";
+const ASK_FIRST: &str =
+    "Apps set to Ask First, or kept outside your Applications folders, aren\u{2019}t listed here.";
 
 /// A change to the whole grant, which the person confirms first.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -364,10 +366,14 @@ impl Render for AppControl {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let appearance = shared_chrome(cx);
         let body = if self.scope == Some(AccessibilityScope::AllApps) {
-            let can_switch = self
-                .owner
-                .upgrade()
-                .is_some_and(|settings| settings.read(cx).can_replace_app_control());
+            let can_switch = self.owner.upgrade().is_some_and(|settings| {
+                settings
+                    .read(cx)
+                    .permission_access
+                    .setup()
+                    .read(cx)
+                    .can_replace_access()
+            });
             let choose = can_switch.then(|| {
                 action_button(
                     CHOOSE_SELECTOR,
@@ -411,13 +417,6 @@ impl Render for AppControl {
 }
 
 impl SettingsWindow {
-    /// Whether SpaceTerm can remove the grant itself, which changing its level needs.
-    pub(super) fn can_replace_app_control(&self) -> bool {
-        self.permission_access
-            .row(SystemPermission::Accessibility)
-            .can_reset()
-    }
-
     /// Shows which apps App control reaches, and every way to change that.
     pub(super) fn open_app_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(scope) = self.permission_access.accessibility_scope(cx) else {
@@ -432,7 +431,7 @@ impl SettingsWindow {
             body.focus(cx)
         });
         let mut actions = Vec::new();
-        if self.can_replace_app_control() {
+        if self.permission_access.setup().read(cx).can_replace_access() {
             actions.push(ModalAction::new(
                 FooterAction::Change(AccessChange::Remove),
                 "Remove Access\u{2026}",
@@ -541,9 +540,22 @@ impl SettingsWindow {
     /// Leaves the dialog for the guide that leads through `task` in System Settings.
     fn change_apps(&mut self, task: SetupTask, window: &mut Window, cx: &mut Context<Self>) {
         self.close_app_control(window, cx);
+        let returning = Self::return_to_app_control(window, cx);
         self.permission_access
             .setup()
-            .update(cx, |setup, cx| setup.change(task, cx));
+            .update(cx, |setup, cx| setup.change(task, Some(returning), cx));
+    }
+
+    /// Shows the dialog again once a guide it started ends with App control on.
+    fn return_to_app_control(window: &Window, cx: &Context<Self>) -> Returning {
+        let owner = cx.weak_entity();
+        let handle = window.window_handle();
+        Box::new(move |cx| {
+            let _ = handle.update(cx, |_, window, cx| {
+                window.activate_window();
+                owner.update(cx, |settings, cx| settings.open_app_control(window, cx))
+            });
+        })
     }
 
     fn close_app_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -565,11 +577,16 @@ impl SettingsWindow {
             let _ = handle.update(cx, |_, window, cx| {
                 owner.update(cx, |settings, cx| match (confirmed, change) {
                     (false, _) => settings.open_app_control(window, cx),
-                    (true, AccessChange::Remove) => settings.remove_app_control(cx),
-                    (true, AccessChange::Switch(access)) => settings
+                    (true, AccessChange::Remove) => settings
                         .permission_access
                         .setup()
-                        .update(cx, |setup, cx| setup.switch_access(access, cx)),
+                        .update(cx, |setup, cx| setup.remove_access(cx)),
+                    (true, AccessChange::Switch(access)) => {
+                        let returning = Self::return_to_app_control(window, cx);
+                        settings.permission_access.setup().update(cx, |setup, cx| {
+                            setup.switch_access(access, Some(returning), cx);
+                        });
+                    }
                 })
             });
         };

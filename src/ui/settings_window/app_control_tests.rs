@@ -9,8 +9,8 @@ use super::super::permission_access::ACCESSIBILITY;
 use super::super::permission_access::tests::{click, click_modal_action, open_privacy};
 use super::*;
 use crate::platform::permission_access::PermissionAuthorization::{Granted, NotGranted};
+use crate::platform::permission_access::SystemPermission::Accessibility;
 use crate::platform::permission_access::testing::ScriptedPermissionAccess;
-use SystemPermission::Accessibility;
 
 const MANAGE: &str = ACCESSIBILITY.row.allow;
 
@@ -131,6 +131,44 @@ fn choosing_apps_instead_of_all_replaces_the_grant(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert_eq!(*access.prepared.borrow(), [Accessibility]);
     assert_eq!(*access.opened.borrow(), [Accessibility]);
+}
+
+#[gpui::test]
+fn a_change_begun_in_the_dialog_returns_to_it_while_access_is_on(cx: &mut TestAppContext) {
+    let access = scripted(chosen(&["Mail"]));
+    let (window, cx) = open_privacy(&access, cx);
+    let setup = window.read_with(cx, |window, _| window.permission_access.setup().clone());
+
+    click(MANAGE, cx);
+    click(ADD_SELECTOR, cx);
+    assert!(!shows_dialog(cx));
+    access.protect(chosen(&["Mail", "Safari"]));
+    setup.update(cx, |setup, cx| setup.leave(cx));
+    assert!(shows_dialog(cx));
+    assert_eq!(listed(cx), ["Mail", "Safari"]);
+
+    click(ADD_SELECTOR, cx);
+    setup.update(cx, |setup, cx| setup.cancel(cx));
+    assert!(!shows_dialog(cx), "closing the guide leads nowhere");
+}
+
+/// A Core from before macOS 27.3 reports the grant without its level.
+#[gpui::test]
+fn an_earlier_core_leads_to_system_settings(cx: &mut TestAppContext) {
+    let access = scripted(chosen(&[]));
+    *access.scope.borrow_mut() = None;
+    let (window, cx) = open_privacy(&access, cx);
+
+    click(ACCESSIBILITY.row.open_settings, cx);
+
+    assert_eq!(*access.opened.borrow(), [Accessibility]);
+    let shown = window.read_with(cx, |window, _| {
+        window.permission_access.row(Accessibility).presentation()
+    });
+    assert_eq!(
+        shown.caption,
+        "Update SpaceTerm Core to manage App control here."
+    );
 }
 
 #[gpui::test]

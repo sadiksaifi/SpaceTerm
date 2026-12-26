@@ -108,6 +108,9 @@ pub(crate) enum PermissionSetupStatus {
     Idle,
     /// The permission is being set up now or is next in the running setup.
     Running,
+    /// SpaceTerm is removing App control, for good or to change its level, so no other change to it
+    /// starts.
+    Removing,
     /// The latest setup of the permission ended without reaching the guide.
     Failed(PermissionSetupFailure),
     /// The person left the latest setup before the permission was granted, from macOS 27.3.
@@ -121,8 +124,10 @@ pub(crate) enum PermissionSetupFailure {
     SettingsUnavailable,
     /// System Settings did not come forward in time.
     SettingsNotShown,
-    /// The access a person wanted to replace could not be removed, so it stands as it was.
+    /// The access a person wanted to remove or replace could not be removed, so it stands as it was.
     AccessNotRemoved,
+    /// System Settings did not open for a change to the apps App control reaches.
+    ChangeNotShown,
 }
 
 /// One permission's progress through a running setup.
@@ -159,6 +164,9 @@ pub(crate) struct GuidePresentation {
     pub(crate) steps: Option<StepGuide>,
 }
 
+/// Takes the person back to where they began a change to App control.
+pub(crate) type Returning = Box<dyn FnOnce(&mut App)>;
+
 /// Owns the one running setup and the Setup Guide window it presents.
 pub(crate) struct PermissionSetup {
     access: Rc<dyn PermissionAccess>,
@@ -166,8 +174,11 @@ pub(crate) struct PermissionSetup {
     run: Option<SetupRun>,
     /// The latest failure of each permission's setup, cleared when its next setup starts.
     failures: Vec<(SystemPermission, PermissionSetupFailure)>,
-    /// The permissions whose latest setup the person left before the grant, from macOS 27.3.
-    unfinished: Vec<SystemPermission>,
+    /// The permissions whose latest setup the person left before the grant, from macOS 27.3, with
+    /// the apps they chose for App control.
+    unfinished: Vec<(SystemPermission, AppAccess)>,
+    /// The running removal of App control, which outlives a setup that waits for it.
+    removal: Option<Task<()>>,
     /// Notifies this setup's observers of authorization changes, from the first
     /// [`PermissionSetup::watch_authorization`] on.
     watch: Option<(Box<dyn PermissionAccessSubscription>, Task<()>)>,
@@ -195,6 +206,8 @@ struct SetupRun {
     /// The holder's bundle that the guide offers to drag, looked up once for each path the
     /// server reports.
     bundle: Option<(PathBuf, Option<ApplicationBundle>)>,
+    /// Where Back to SpaceTerm leads while App control is on.
+    returning: Option<Returning>,
     /// Tracking intervals with System Settings in front.
     intervals: u32,
     /// When System Settings was last asked for a list.
@@ -250,6 +263,7 @@ impl PermissionSetup {
             run: None,
             failures: Vec::new(),
             unfinished: Vec::new(),
+            removal: None,
             watch: None,
         }
     }
@@ -275,6 +289,9 @@ impl PermissionSetup {
     }
 
     pub(crate) fn status(&self, permission: SystemPermission) -> PermissionSetupStatus {
+        if permission == SystemPermission::Accessibility && self.removal.is_some() {
+            return PermissionSetupStatus::Removing;
+        }
         if self
             .run
             .as_ref()
@@ -288,7 +305,9 @@ impl PermissionSetup {
             .find(|(failed, _)| *failed == permission);
         match failure {
             Some((_, failure)) => PermissionSetupStatus::Failed(*failure),
-            None if self.unfinished.contains(&permission) => PermissionSetupStatus::Unfinished,
+            None if self.unfinished.iter().any(|(left, _)| *left == permission) => {
+                PermissionSetupStatus::Unfinished
+            }
             None => PermissionSetupStatus::Idle,
         }
     }
@@ -313,7 +332,7 @@ impl PermissionSetup {
 
     /// Whether SpaceTerm can remove the grant itself, which changing its level needs.
     pub(crate) fn can_replace_access(&self) -> bool {
-        self.access.can_reset()
+        self.removal.is_none() && self.access.can_reset()
     }
 
     /// What System Settings lists the grants under.
@@ -354,15 +373,23 @@ impl PermissionSetup {
         }
         let mut requested = VecDeque::new();
         for permission in permissions {
-            if !requested.contains(permission) {
+            if !requested.contains(permission)
+                && self.status(*permission) != PermissionSetupStatus::Removing
+            {
                 requested.push_back(*permission);
             }
         }
-        self.failures
-            .retain(|(permission, _)| !requested.contains(permission));
-        self.unfinished
-            .retain(|permission| !requested.contains(permission));
+        // A setup the person left resumes the level they chose.
+        let resumed = self
+            .unfinished
+            .iter()
+            .find(|(left, _)| *left == SystemPermission::Accessibility && requested.contains(left))
+            .map(|(_, app_access)| *app_access);
+        for permission in &requested {
+            self.forget(*permission);
+        }
         if let Some(run) = &mut self.run {
+            run.app_access = resumed.unwrap_or(run.app_access);
             // A permission asked for again after its grant, as a reset asks, starts over. Its
             // guide would otherwise keep reporting the grant the reset removed.
             let restart = run.step == SetupStep::Granted && requested.contains(&run.permission);
@@ -396,32 +423,75 @@ impl PermissionSetup {
         let Some(permission) = requested.pop_front() else {
             return;
         };
-        self.begin(permission, requested, SetupTask::Allow, cx);
+        self.begin(
+            permission,
+            requested,
+            SetupTask::Allow,
+            resumed.unwrap_or_default(),
+            cx,
+        );
         self.prepare(cx);
         cx.notify();
     }
 
     /// Guides the person through a change to App control that is already granted, from macOS 27.3.
-    pub(crate) fn change(&mut self, task: SetupTask, cx: &mut Context<Self>) {
+    pub(crate) fn change(
+        &mut self,
+        task: SetupTask,
+        returning: Option<Returning>,
+        cx: &mut Context<Self>,
+    ) {
+        const PERMISSION: SystemPermission = SystemPermission::Accessibility;
+        if self.removal.is_some() {
+            return;
+        }
         self.finish(cx);
-        self.begin(SystemPermission::Accessibility, VecDeque::new(), task, cx);
+        self.forget(PERMISSION);
+        self.begin(PERMISSION, VecDeque::new(), task, AppAccess::default(), cx);
+        if let Some(run) = &mut self.run {
+            run.returning = returning;
+        }
         self.open(cx);
         cx.notify();
     }
 
-    /// Forgets that the person left a setup of `permission`, whose access they removed since.
-    pub(crate) fn forget_unfinished(&mut self, permission: SystemPermission) {
-        self.unfinished.retain(|left| *left != permission);
+    /// Turns App control off, and leaves it off. The person confirmed the removal.
+    pub(crate) fn remove_access(&mut self, cx: &mut Context<Self>) {
+        if self.removal.is_none() {
+            self.finish(cx);
+            self.remove(None, cx);
+        }
     }
 
     /// Removes App control, which System Settings cannot switch between chosen apps and all
     /// apps, then sets it up again for `app_access`. The person confirmed the removal.
-    pub(crate) fn switch_access(&mut self, app_access: AppAccess, cx: &mut Context<Self>) {
-        const PERMISSION: SystemPermission = SystemPermission::Accessibility;
+    pub(crate) fn switch_access(
+        &mut self,
+        app_access: AppAccess,
+        returning: Option<Returning>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.removal.is_some() {
+            return;
+        }
         self.finish(cx);
-        self.failures.retain(|(failed, _)| *failed != PERMISSION);
-        self.unfinished.retain(|left| *left != PERMISSION);
-        self.begin(PERMISSION, VecDeque::new(), SetupTask::Allow, cx);
+        self.begin(
+            SystemPermission::Accessibility,
+            VecDeque::new(),
+            SetupTask::Allow,
+            app_access,
+            cx,
+        );
+        if let Some(run) = &mut self.run {
+            run.returning = returning;
+        }
+        self.remove(Some(app_access), cx);
+    }
+
+    /// Removes App control. The setup that waits for the removal leads to `replacement`.
+    fn remove(&mut self, replacement: Option<AppAccess>, cx: &mut Context<Self>) {
+        const PERMISSION: SystemPermission = SystemPermission::Accessibility;
+        self.forget(PERMISSION);
         let (sender, receiver) = async_channel::bounded(1);
         let started = self.access.reset(
             PERMISSION,
@@ -429,21 +499,39 @@ impl PermissionSetup {
                 let _ = sender.try_send(removed);
             }),
         );
-        if let Some(run) = &mut self.run {
-            run.app_access = app_access;
-            run._step = Some(cx.spawn(async move |setup, cx| {
-                let removed =
-                    started.is_ok() && receiver.recv().await.is_ok_and(|removed| removed.is_ok());
-                let _ = setup.update(cx, |setup, cx| {
-                    if removed {
-                        setup.prepare(cx);
-                    } else {
-                        setup.fail(PermissionSetupFailure::AccessNotRemoved, cx);
+        self.removal = Some(cx.spawn(async move |setup, cx| {
+            let removed =
+                started.is_ok() && receiver.recv().await.is_ok_and(|removed| removed.is_ok());
+            let _ = setup.update(cx, |setup, cx| {
+                setup.removal = None;
+                let waits = setup.current() == Some((PERMISSION, SetupStep::Preparing));
+                match (removed, replacement) {
+                    (true, Some(_)) if waits => setup.prepare(cx),
+                    // The person left the setup before the removal finished.
+                    (true, Some(app_access)) => {
+                        setup.forget(PERMISSION);
+                        setup.unfinished.push((PERMISSION, app_access));
                     }
-                });
-            }));
-        }
+                    (true, None) => {}
+                    (false, _) => {
+                        setup
+                            .failures
+                            .push((PERMISSION, PermissionSetupFailure::AccessNotRemoved));
+                        if waits {
+                            setup.finish(cx);
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        }));
         cx.notify();
+    }
+
+    /// Forgets how the latest setup of `permission` ended.
+    fn forget(&mut self, permission: SystemPermission) {
+        self.failures.retain(|(failed, _)| *failed != permission);
+        self.unfinished.retain(|(left, _)| *left != permission);
     }
 
     /// Makes `permission` the running setup's first, and follows System Settings and
@@ -453,6 +541,7 @@ impl PermissionSetup {
         permission: SystemPermission,
         queued: VecDeque<SystemPermission>,
         task: SetupTask,
+        app_access: AppAccess,
         cx: &mut Context<Self>,
     ) {
         let changes = self.access.observe().map(|observation| {
@@ -490,7 +579,7 @@ impl PermissionSetup {
             queued,
             completed: 0,
             task,
-            app_access: AppAccess::default(),
+            app_access,
             missing: None,
             step: SetupStep::Preparing,
             cleared: false,
@@ -498,6 +587,7 @@ impl PermissionSetup {
             _listing: None,
             guide: None,
             bundle: None,
+            returning: None,
             intervals: 0,
             opened_at: cx.background_executor().now(),
             _preparation: None,
@@ -512,10 +602,19 @@ impl PermissionSetup {
         self.finish(cx);
     }
 
-    /// Ends the running setup and returns the person to SpaceTerm.
+    /// Ends the running setup and returns the person to SpaceTerm, where they began a change that
+    /// left App control on.
     pub(crate) fn leave(&mut self, cx: &mut Context<Self>) {
+        let returning = self.run.as_mut().and_then(|run| run.returning.take());
         self.finish(cx);
         cx.activate(true);
+        if let Some(returning) = returning
+            && self
+                .ungranted(&[SystemPermission::Accessibility])
+                .is_empty()
+        {
+            cx.defer(returning);
+        }
     }
 
     /// Shows the steps that lead to `app_access`.
@@ -536,12 +635,15 @@ impl PermissionSetup {
         }
     }
 
-    /// Asks macOS for the permission again, so System Settings offers its holder, then brings the
-    /// list forward.
+    /// Asks macOS for the permission again, so System Settings offers its holder, then reopens the
+    /// list, which an open page does not refresh.
     pub(crate) fn ask_again(&mut self, cx: &mut Context<Self>) {
         let Some(run) = &mut self.run else {
             return;
         };
+        if run._listing.is_some() {
+            return;
+        }
         let permission = run.permission;
         let (sender, receiver) = async_channel::bounded(1);
         let started = self.access.request_listing(
@@ -550,18 +652,52 @@ impl PermissionSetup {
                 let _ = sender.try_send(asked);
             }),
         );
-        run._listing = started.is_ok().then(|| {
-            cx.spawn(async move |setup, cx| {
-                let _ = receiver.recv().await;
-                let _ = setup.update(cx, |setup, cx| {
-                    if setup.current() != Some((permission, SetupStep::Guiding)) {
-                        return;
-                    }
+        run._listing = Some(cx.spawn(async move |setup, cx| {
+            let asked = started.is_ok() && receiver.recv().await.is_ok_and(|asked| asked.is_ok());
+            let reopens = setup
+                .update(cx, |setup, cx| setup.asked_again(asked, cx))
+                .unwrap_or(false);
+            if reopens {
+                cx.background_executor().timer(OPENING_SETTLE).await;
+            }
+            let _ = setup.update(cx, |setup, _| {
+                if reopens {
                     let _ = setup.access.open_settings(permission);
-                    setup.show_missing(Some(MissingHolder::Asked), cx);
-                });
-            })
-        });
+                }
+                if let Some(run) = &mut setup.run {
+                    run._listing = None;
+                }
+            });
+        }));
+    }
+
+    /// Says whether macOS was asked, while the guide still shows that help, and leaves the list so
+    /// that it can open again. Returns whether it left.
+    fn asked_again(&mut self, asked: bool, cx: &mut Context<Self>) -> bool {
+        let Some(run) = &self.run else {
+            return false;
+        };
+        let shown = run.step == SetupStep::Guiding
+            && matches!(
+                run.missing,
+                Some(MissingHolder::AskAgain | MissingHolder::Asked | MissingHolder::AskFailed)
+            );
+        if !shown {
+            return false;
+        }
+        let other = match run.permission {
+            SystemPermission::ScreenRecording => SystemPermission::Accessibility,
+            SystemPermission::Accessibility => SystemPermission::ScreenRecording,
+        };
+        self.show_missing(
+            Some(if asked {
+                MissingHolder::Asked
+            } else {
+                MissingHolder::AskFailed
+            }),
+            cx,
+        );
+        asked && self.access.open_settings(other).is_ok()
     }
 
     /// Copies where the holder's bundle lies, which a hidden folder keeps out of a file panel.
@@ -773,9 +909,15 @@ impl PermissionSetup {
     }
 
     fn fail(&mut self, failure: PermissionSetupFailure, cx: &mut Context<Self>) {
-        if let Some((permission, _)) = self.current() {
-            self.failures.retain(|(failed, _)| *failed != permission);
-            self.failures.push((permission, failure));
+        if let Some(run) = &self.run {
+            let failure = if run.task == SetupTask::Allow {
+                failure
+            } else {
+                PermissionSetupFailure::ChangeNotShown
+            };
+            self.failures
+                .retain(|(failed, _)| *failed != run.permission);
+            self.failures.push((run.permission, failure));
         }
         self.finish(cx);
     }
@@ -791,9 +933,8 @@ impl PermissionSetup {
                 .chain(run.queued)
                 .collect::<Vec<_>>();
             for permission in self.ungranted(&permissions) {
-                if !self.unfinished.contains(&permission) {
-                    self.unfinished.push(permission);
-                }
+                self.unfinished.retain(|(left, _)| *left != permission);
+                self.unfinished.push((permission, run.app_access));
             }
         }
         cx.notify();

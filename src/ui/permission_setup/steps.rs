@@ -49,6 +49,8 @@ pub(crate) enum MissingHolder {
     AskAgain,
     /// macOS was asked again.
     Asked,
+    /// macOS could not be asked again.
+    AskFailed,
     /// Add the holder by its path.
     AddByPath,
     /// Its path is on the clipboard.
@@ -150,25 +152,36 @@ fn page<'a>(
             ),
             ..Page::default()
         },
-        (SetupTask::Allow, Some(MissingHolder::AskAgain | MissingHolder::Asked)) => Page {
+        (
+            SetupTask::Allow,
+            Some(
+                missing @ (MissingHolder::AskAgain
+                | MissingHolder::Asked
+                | MissingHolder::AskFailed),
+            ),
+        ) => Page {
             heading: Some(missing_heading(holder, app_control)),
             steps: vec![
                 vec![("Click ", false), ("Ask macOS Again", true), (" below.", false)],
                 if app_control {
                     vec![
-                        ("Leave this page in System Settings and open it again. Click ", false),
+                        ("Click ", false),
                         ("+", true),
                         (" and look under Recently Requested.", false),
                     ]
                 } else {
-                    vec![(
-                        "Leave this page in System Settings and open it again, then look for the entry.",
-                        false,
-                    )]
+                    vec![("Look for ", false), (holder, true), (" in the upper list.", false)]
                 },
             ],
-            after: (guide.missing == Some(MissingHolder::Asked))
-                .then(|| "macOS was asked again. It can take a few seconds.".to_owned()),
+            after: match missing {
+                MissingHolder::Asked => {
+                    Some("macOS was asked again. It can take a few seconds.".to_owned())
+                }
+                MissingHolder::AskFailed => {
+                    Some("Couldn\u{2019}t ask macOS. Try again.".to_owned())
+                }
+                _ => None,
+            },
             ..Page::default()
         },
         (SetupTask::Allow, Some(MissingHolder::AddByPath | MissingHolder::PathCopied)) => Page {
@@ -242,7 +255,11 @@ fn allow_page(access: AppAccess, holder: &str) -> Page<'_> {
                     ("Add", true),
                     (". \u{2318}\u{2011}click selects several.", false),
                 ],
-                vec![("Click ", false), ("Done", true), (".", false)],
+                vec![
+                    ("Click ", false),
+                    ("Done", true),
+                    (". macOS asks for your password or Touch ID.", false),
+                ],
             ],
             after: Some(
                 "Each app starts as Ask First, so macOS asks again each day. Always doesn\u{2019}t ask."
@@ -260,16 +277,16 @@ fn allow_page(access: AppAccess, holder: &str) -> Page<'_> {
                     (".", false),
                 ],
                 vec![
-                    ("Read each warning and click ", false),
+                    ("Scroll to read each warning and click ", false),
                     ("OK", true),
                     (". To stop, click ", false),
                     ("Cancel", true),
-                    (". Nothing changes.", false),
+                    (". App control stays off.", false),
                 ],
                 vec![
                     ("Click ", false),
                     ("Allow System & App Protection Override", true),
-                    (".", false),
+                    (". macOS asks for your password or Touch ID.", false),
                 ],
             ],
             ..Page::default()
@@ -287,7 +304,7 @@ fn granted_page<'a>(app_control: bool, guide: &StepGuide, holder: &str, next: bo
         ),
         (true, None) => (
             "App control is on",
-            "You can see what it reaches in Settings > Privacy.".to_owned(),
+            "Update SpaceTerm Core to manage it in Settings > Privacy.".to_owned(),
         ),
         (true, Some(AppAccess::Selected)) => (
             "App control is on for the apps you chose",
@@ -509,16 +526,20 @@ impl SetupGuide {
             ],
             (_, _, true) => vec![primary(
                 "setup-guide-done",
-                "Back to Terminal",
+                "Back to SpaceTerm",
                 |setup, cx| setup.leave(cx),
             )],
             (SetupTask::AddApp | SetupTask::ChangeApp(_), ..) => vec![button(
                 "setup-guide-done",
-                "Back to Terminal",
+                "Back to SpaceTerm",
                 |setup, cx| setup.leave(cx),
             )],
             (SetupTask::Allow, None, _) => return None,
-            (_, Some(MissingHolder::AskAgain | MissingHolder::Asked), _) => {
+            (
+                _,
+                Some(MissingHolder::AskAgain | MissingHolder::Asked | MissingHolder::AskFailed),
+                _,
+            ) => {
                 let mut actions = Vec::new();
                 if has_path {
                     actions.push(button(
