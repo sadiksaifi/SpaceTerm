@@ -122,6 +122,9 @@ pub(crate) struct CorePermissionAccess {
     open: SettingsOpener,
     /// The holder System Settings lists before the first report arrives.
     expected_holder: PermissionHolder,
+    /// Whether this macOS has System & App Protection Override. A Core from before macOS 27.3
+    /// reports an earlier name for it.
+    protection_override: bool,
     /// How often an unanswered capture request reads again.
     poll: Duration,
 }
@@ -135,6 +138,9 @@ struct Shared {
 struct State {
     /// The latest read, or `None` before the first one finished.
     latest: Option<Result<DetailedPermissions, Failure>>,
+    /// Whether the last read came from a Core without the detailed report, which prepares a setup
+    /// without asking macOS for the permission.
+    earlier_core: bool,
     reading: bool,
     read_again: bool,
     subscribers: Vec<async_channel::Sender<()>>,
@@ -150,7 +156,9 @@ impl Shared {
     }
 
     fn read(&self) -> Result<DetailedPermissions, Failure> {
-        match failure(self.lane.read(READ_LIMIT))? {
+        let reply = failure(self.lane.read(READ_LIMIT))?;
+        self.lock().earlier_core = matches!(reply, LaneReply::Permissions(_));
+        match reply {
             LaneReply::DetailedPermissions(detailed) => Ok(*detailed),
             LaneReply::Permissions(report) => Ok(DetailedPermissions {
                 report,
@@ -217,6 +225,7 @@ impl CorePermissionAccess {
             Box::new(LocalPermissionLane { identity }),
             Box::new(super::macos_system_settings::open),
             expected_holder(identity),
+            core_permissions::has_protection_override(),
             Duration::from_millis(500),
         )
     }
@@ -225,6 +234,7 @@ impl CorePermissionAccess {
         lane: Box<dyn PermissionLane>,
         open: SettingsOpener,
         expected_holder: PermissionHolder,
+        protection_override: bool,
         poll: Duration,
     ) -> Self {
         let shared = Arc::new(Shared {
@@ -236,6 +246,7 @@ impl CorePermissionAccess {
             shared,
             open,
             expected_holder,
+            protection_override,
             poll,
         }
     }
@@ -373,6 +384,7 @@ impl PermissionAccess for CorePermissionAccess {
     ) -> Result<PermissionSetupPreparation, PermissionAccessError> {
         let (preparation, cancellation) = PermissionSetupPreparation::new();
         let permission = core_permission(permission);
+        let protection_override = self.protection_override;
         let spawned = self.spawn("spaceterm-permission-setup", move |shared| {
             if cancellation.is_cancelled() {
                 return;
@@ -430,6 +442,14 @@ impl PermissionAccess for CorePermissionAccess {
                 }
                 _ => Err(Failure::Unavailable),
             });
+            // System Settings offers the holder from macOS 27.3 only once it asked. The guide
+            // helps when it still doesn't.
+            if protection_override
+                && matches!(readiness, Ok(PermissionSetupReadiness::Ready { .. }))
+                && shared.lock().earlier_core
+            {
+                let _ = shared.call(&LaneRequest::RequestPermission { permission }, CHANGE_LIMIT);
+            }
             completion(readiness.map_err(Into::into));
         });
         spawned
@@ -467,10 +487,8 @@ impl PermissionAccess for CorePermissionAccess {
 
     fn accessibility_naming(&self) -> AccessibilityNaming {
         match self.shared.latest() {
+            _ if self.protection_override => AccessibilityNaming::ProtectionOverride,
             Some(Ok(detailed)) => detailed.report.accessibility_naming,
-            _ if core_permissions::has_protection_override() => {
-                AccessibilityNaming::ProtectionOverride
-            }
             _ => AccessibilityNaming::default(),
         }
     }
@@ -658,10 +676,15 @@ mod tests {
     }
 
     fn access(lane: &Arc<ScriptedLane>) -> CorePermissionAccess {
+        access_on(lane, false)
+    }
+
+    fn access_on(lane: &Arc<ScriptedLane>, protection_override: bool) -> CorePermissionAccess {
         CorePermissionAccess::with(
             Box::new(Arc::clone(lane)),
             Box::new(|uri| uri.ends_with("Privacy_Microphone")),
             expected_holder("spaceterm"),
+            protection_override,
             Duration::from_millis(1),
         )
     }
@@ -870,6 +893,47 @@ mod tests {
                 ..
             }
         )));
+    }
+
+    /// An update restarts SpaceTerm Core later than the desktop, so macOS 27.3 can meet a Core that
+    /// reports an earlier name and doesn't ask macOS while it prepares.
+    #[test]
+    fn an_earlier_core_on_macos_27_3_is_asked_to_request_the_permission() {
+        let lane = Arc::new(ScriptedLane::default());
+        *lane.report.lock().unwrap() = Some(report(
+            PermissionState::NotRequested,
+            PermissionState::NotGranted,
+        ));
+        lane.replies.lock().unwrap().extend([
+            LaneReply::PermissionSetup(core_permissions::SetupReadiness::Ready { cleared: true }),
+            LaneReply::PermissionRequested(RequestOutcome::Requested),
+        ]);
+        let access = access_on(&lane, true);
+        settle(&access);
+        assert_eq!(
+            access.accessibility_naming(),
+            AccessibilityNaming::ProtectionOverride
+        );
+
+        let (sender, ready) = std::sync::mpsc::channel();
+        let _preparation = access
+            .prepare_setup(
+                SystemPermission::Accessibility,
+                Box::new(move |result| sender.send(result).unwrap()),
+            )
+            .unwrap();
+        assert_eq!(
+            ready.recv_timeout(Duration::from_secs(5)).unwrap(),
+            Ok(PermissionSetupReadiness::Ready { cleared: true })
+        );
+        assert!(
+            lane.requests
+                .lock()
+                .unwrap()
+                .contains(&LaneRequest::RequestPermission {
+                    permission: core_permissions::SystemPermission::Accessibility,
+                })
+        );
     }
 
     #[test]
