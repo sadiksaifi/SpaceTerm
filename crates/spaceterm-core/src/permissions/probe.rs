@@ -9,19 +9,23 @@ use std::io::Read as _;
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use super::{PermissionError, PermissionState, SystemPermission};
+use super::{AccessibilityScope, PermissionError, PermissionState, SystemPermission};
 
 /// The hidden command that runs the probe role.
 const PROBE_ARGUMENTS: [&str; 2] = ["internal", "permission-report"];
 /// A probe answers within milliseconds. A slower one is stuck and is stopped.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const CHILD_POLL: Duration = Duration::from_millis(5);
-const MAX_REPORT: usize = 256;
+/// One line of states, and one line of the applications a person allowed, which its writer bounds
+/// well below this.
+const MAX_REPORT: usize = 96 * 1024;
 
 /// Every permission's authorization one probe read.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(super) struct Probe {
     states: Vec<(SystemPermission, PermissionState)>,
+    /// Which applications a granted Accessibility permission reaches, from macOS 27.3.
+    scope: Option<AccessibilityScope>,
 }
 
 impl Probe {
@@ -31,12 +35,25 @@ impl Probe {
                 .iter()
                 .map(|&permission| (permission, read(permission)))
                 .collect(),
+            scope: None,
         }
+    }
+
+    pub(super) fn with_scope(mut self, scope: Option<AccessibilityScope>) -> Self {
+        self.scope = scope;
+        self
     }
 
     /// Reads this process's own authorization.
     pub(super) fn read_in_process() -> Self {
-        Self::read(super::macos::in_process_state)
+        let probe = Self::read(super::macos::in_process_state);
+        let scoped = probe.state(SystemPermission::Accessibility) == PermissionState::Granted
+            && super::macos::has_protection_override();
+        probe.with_scope(scoped.then(super::scope::in_process_scope))
+    }
+
+    pub(super) fn scope(&self) -> Option<&AccessibilityScope> {
+        self.scope.as_ref()
     }
 
     pub(super) fn states(&self) -> &[(SystemPermission, PermissionState)] {
@@ -50,7 +67,8 @@ impl Probe {
             .unwrap_or(PermissionState::NotGranted)
     }
 
-    /// One line naming each permission and state in [`SystemPermission::ALL`] order.
+    /// One line naming each permission and state in [`SystemPermission::ALL`] order, then one
+    /// line of JSON for the scope when there is one.
     pub(super) fn encode(&self) -> String {
         let mut line = self
             .states
@@ -59,12 +77,25 @@ impl Probe {
             .collect::<Vec<_>>()
             .join(" ");
         line.push('\n');
+        if let Some(scope) = self
+            .scope
+            .as_ref()
+            .and_then(|scope| serde_json::to_string(scope).ok())
+        {
+            line.push_str(&scope);
+            line.push('\n');
+        }
         line
     }
 
     /// Accepts only the exact encoding of a report.
     fn decode(output: &[u8]) -> Option<Self> {
-        let line = std::str::from_utf8(output).ok()?.strip_suffix('\n')?;
+        let output = std::str::from_utf8(output).ok()?;
+        let (line, scope) = output.split_once('\n')?;
+        let scope = match scope {
+            "" => None,
+            scope => Some(serde_json::from_str(scope.strip_suffix('\n')?).ok()?),
+        };
         let mut fields = line.split(' ');
         let mut states = Vec::new();
         for permission in SystemPermission::ALL {
@@ -74,8 +105,8 @@ impl Probe {
             }
             states.push((permission, state_from_name(state)?));
         }
-        let probe = Self { states };
-        (fields.next().is_none() && probe.encode() == format!("{line}\n")).then_some(probe)
+        let probe = Self { states, scope };
+        (fields.next().is_none() && probe.encode() == output).then_some(probe)
     }
 }
 
@@ -111,14 +142,24 @@ pub(super) fn run() -> Result<Probe, PermissionError> {
         .stderr(Stdio::null())
         .spawn()
         .map_err(|_| PermissionError::Unavailable)?;
-    let status = wait_bounded(&mut child, PROBE_TIMEOUT).ok_or(PermissionError::Unavailable)?;
-    let mut output = Vec::new();
-    let read = child
-        .stdout
-        .take()
-        .map(|stdout| stdout.take(MAX_REPORT as u64 + 1).read_to_end(&mut output));
-    match read {
-        Some(Ok(length)) if status.success() && length <= MAX_REPORT => {
+    // The report can outgrow the pipe's buffer, so it is read while the child still writes. The
+    // reader ends with the child, which the bounded wait stops when it is stuck.
+    let stdout = child.stdout.take();
+    let (status, output) = std::thread::scope(|threads| {
+        let reader = threads.spawn(move || {
+            let mut output = Vec::new();
+            stdout?
+                .take(MAX_REPORT as u64 + 1)
+                .read_to_end(&mut output)
+                .ok()?;
+            Some(output)
+        });
+        let status = wait_bounded(&mut child, PROBE_TIMEOUT);
+        (status, reader.join().ok().flatten())
+    });
+    let status = status.ok_or(PermissionError::Unavailable)?;
+    match output {
+        Some(output) if status.success() && output.len() <= MAX_REPORT => {
             Probe::decode(&output).ok_or(PermissionError::Rejected)
         }
         _ => Err(PermissionError::Rejected),
@@ -179,6 +220,29 @@ mod tests {
         let line = "microphone=not_requested camera=restricted screen_recording=granted accessibility=not_granted\n";
         assert_eq!(probe.encode(), line);
         assert_eq!(Probe::decode(line.as_bytes()), Some(probe));
+    }
+
+    /// A name may hold any character, a line break included.
+    #[test]
+    fn a_report_carries_which_applications_are_allowed() {
+        let granted = || Probe::read(|_| PermissionState::Granted);
+        for scope in [
+            AccessibilityScope::AllApps,
+            AccessibilityScope::ChosenApps { always: Vec::new() },
+            AccessibilityScope::ChosenApps {
+                always: vec![super::super::AllowedApp {
+                    identifier: "com.example.notes".into(),
+                    name: "Notes = \"two\"\nlines".into(),
+                    path: "/Applications/Notes.app".into(),
+                }],
+            },
+        ] {
+            let probe = granted().with_scope(Some(scope));
+            assert_eq!(Probe::decode(probe.encode().as_bytes()), Some(probe));
+        }
+        let mut unknown = granted().encode();
+        unknown.push_str("{\"scope\":\"some_apps\"}\n");
+        assert_eq!(Probe::decode(unknown.as_bytes()), None);
     }
 
     #[test]

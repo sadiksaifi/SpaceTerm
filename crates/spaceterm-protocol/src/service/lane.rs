@@ -1,6 +1,9 @@
 //! The service lane exchanges bounded JSON after its own protocol admission.
 use crate::diagnostics::TerminalCounterSnapshot;
-use crate::permissions::{PermissionsReport, RequestOutcome, SetupReadiness, SystemPermission};
+use crate::permissions::{
+    AccessibilityNaming, DetailedPermissions, PermissionsReport, RequestOutcome, SetupReadiness,
+    SystemPermission,
+};
 use crate::protocol::capability::Capability;
 use crate::update::facts::UpdateFacts;
 use crate::version::ProtocolVersion;
@@ -116,12 +119,16 @@ pub enum LaneRequest {
     /// Answers `CommandLineToolRemoved`. Since service
     /// [`crate::version::MINOR_COMMAND_LINE_TOOL`].
     UninstallCommandLineTool {},
+    /// As [`LaneRequest::Permissions`], with which applications the Accessibility permission
+    /// reaches. Answers `DetailedPermissions`. Since service
+    /// [`crate::version::MINOR_DETAILED_PERMISSIONS`].
+    DetailedPermissions {},
 }
 
 impl LaneReply {
     /// This reply as a connection whose admission selected `selected` reads it: its facts
-    /// through [`UpdateFacts::for_selected`], and a code the selected minor lacks as the nearest
-    /// one it has.
+    /// through [`UpdateFacts::for_selected`], and a code or list name the selected minor lacks
+    /// as the nearest one it has.
     #[must_use]
     pub fn for_selected(self, selected: ProtocolVersion) -> Self {
         let facts = |facts: Box<UpdateFacts>| Box::new(facts.for_selected(selected));
@@ -164,6 +171,13 @@ impl LaneReply {
                 receipt.code = Some(OPERATION_FAILED.to_owned());
                 Self::Receipt(receipt)
             }
+            Self::Permissions(mut report)
+                if report.accessibility_naming == AccessibilityNaming::ProtectionOverride
+                    && selected.minor < crate::version::MINOR_DETAILED_PERMISSIONS =>
+            {
+                report.accessibility_naming = AccessibilityNaming::DeviceControl;
+                Self::Permissions(report)
+            }
             reply => reply,
         }
     }
@@ -194,6 +208,7 @@ impl LaneRequest {
             Self::CommandLineTool {}
             | Self::InstallCommandLineTool {}
             | Self::UninstallCommandLineTool {} => crate::version::MINOR_COMMAND_LINE_TOOL,
+            Self::DetailedPermissions {} => crate::version::MINOR_DETAILED_PERMISSIONS,
             _ => 0,
         };
         ProtocolVersion { major: 1, minor }
@@ -309,6 +324,7 @@ pub enum LaneReply {
     },
     /// `UninstallCommandLineTool` left no SpaceTerm link at the path.
     CommandLineToolRemoved {},
+    DetailedPermissions(Box<DetailedPermissions>),
 }
 
 /// What the command-line launcher path holds. Only [`CliLauncher::Missing`] and SpaceTerm's
