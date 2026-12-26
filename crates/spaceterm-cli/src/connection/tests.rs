@@ -324,7 +324,12 @@ impl InteractionIo for Io {
     fn confirm_removal(&mut self, _: &str, _: Instant) -> Result<bool, Failure> {
         panic!("noninteractive command cannot prompt")
     }
-    fn comparison(&mut self, event: &ComparisonEvent, _: bool) -> Result<(), OutputError> {
+    fn comparison(
+        &mut self,
+        event: &ComparisonEvent,
+        _: bool,
+        _: Instant,
+    ) -> Result<(), OutputError> {
         self.events.push(event.clone());
         if self.broken {
             Err(OutputError::BrokenPipe)

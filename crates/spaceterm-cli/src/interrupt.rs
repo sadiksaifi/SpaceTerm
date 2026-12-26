@@ -128,7 +128,12 @@ pub fn install(command: &str, mode: Mode) -> Result<(), Failure> {
                         .timed_out
                         .is_some_and(|started| started.elapsed() >= OUTPUT_GRACE)
                     {
-                        exit_process(Class::Deadline.exit());
+                        // Interruption outranks the deadline.
+                        exit_process(if interrupted() {
+                            Class::Interrupted.exit()
+                        } else {
+                            Class::Deadline.exit()
+                        });
                     }
                 }
                 drop(guard);
@@ -185,6 +190,35 @@ fn interrupted_now() {
 /// Writes what `fd` accepts within about one [`TICK`] and leaves out the rest, so a reader that
 /// stopped draining holds nothing up.
 pub(crate) fn write_all(fd: libc::c_int, mut bytes: &[u8]) -> std::io::Result<()> {
+    write_ready(fd, &mut bytes)
+}
+
+/// Writes all of `bytes`, waiting for a slow reader until `deadline` or `SIGINT`. Either one ends
+/// it with [`std::io::ErrorKind::TimedOut`].
+pub(crate) fn write_until(
+    fd: libc::c_int,
+    mut bytes: &[u8],
+    deadline: Instant,
+) -> std::io::Result<()> {
+    use std::io::ErrorKind;
+    while !bytes.is_empty() {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if interrupted() || left.is_zero() {
+            return Err(ErrorKind::TimedOut.into());
+        }
+        match write_ready(fd, &mut bytes) {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(TICK.min(left));
+            }
+            Err(error) if error.kind() != ErrorKind::Interrupted => return Err(error),
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+/// Writes what `fd` accepts within about one [`TICK`], and leaves the rest in `bytes`.
+fn write_ready(fd: libc::c_int, bytes: &mut &[u8]) -> std::io::Result<()> {
     // This writer cannot wait for a reader. Restore the inherited flags afterward:
     // the parent can still share this open file description after the CLI exits.
     // SAFETY: fcntl acts only on the supplied standard descriptor.
@@ -207,7 +241,7 @@ pub(crate) fn write_all(fd: libc::c_int, mut bytes: &[u8]) -> std::io::Result<()
             if count == 0 || Instant::now() >= until {
                 break;
             }
-            bytes = &bytes[count as usize..];
+            *bytes = &bytes[count as usize..];
         }
         Ok(())
     })();
@@ -291,12 +325,17 @@ pub fn finish(exit: u8) -> bool {
     interrupted()
 }
 
-/// Bounds the stderr output of a command whose deadline passed, while it lives.
-pub struct BoundedStderr(());
+/// Bounds the stderr output of a command whose deadline passed, while it lives. For any other
+/// command it is inert and takes no lock, because [`interrupted_now`] renders while it holds one.
+pub struct BoundedStderr {
+    armed: bool,
+}
 
 impl Drop for BoundedStderr {
     fn drop(&mut self) {
-        if let Some(phase) = phase().as_mut() {
+        if self.armed
+            && let Some(phase) = phase().as_mut()
+        {
             phase.timed_out = None;
         }
     }
@@ -306,12 +345,11 @@ impl Drop for BoundedStderr {
 /// `exit` because its deadline passed has [`OUTPUT_GRACE`] for it, so a reader that ignores stderr
 /// cannot hold the command past its `--timeout`. Every other command waits for its reader.
 pub fn bound_stderr(exit: u8) -> BoundedStderr {
-    if exit == Class::Deadline.exit()
-        && let Some(phase) = phase().as_mut()
-    {
+    let armed = exit == Class::Deadline.exit();
+    if armed && let Some(phase) = phase().as_mut() {
         phase.timed_out = Some(Instant::now());
     }
-    BoundedStderr(())
+    BoundedStderr { armed }
 }
 
 #[cfg(test)]
@@ -329,5 +367,46 @@ mod tests {
             let _ = sender.send(result.is_err());
         });
         assert_eq!(written.recv_timeout(Duration::from_secs(5)), Ok(true));
+    }
+
+    /// Fills a pipe, then writes `text` to it for at most `limit`.
+    fn write_to_a_full_pipe(
+        text: &str,
+        limit: Duration,
+    ) -> (
+        std::io::PipeReader,
+        usize,
+        std::thread::JoinHandle<std::io::Result<()>>,
+    ) {
+        let (reader, writer) = std::io::pipe().unwrap();
+        let filler = vec![b'.'; 1024 * 1024];
+        let mut left = filler.as_slice();
+        while write_ready(writer.as_raw_fd(), &mut left).is_ok() {}
+        let filled = filler.len() - left.len();
+        let text = text.to_owned();
+        let written = std::thread::spawn(move || {
+            write_until(writer.as_raw_fd(), text.as_bytes(), Instant::now() + limit)
+        });
+        (reader, filled, written)
+    }
+
+    #[test]
+    fn a_reader_that_resumes_before_the_deadline_gets_the_whole_text() {
+        use std::io::Read as _;
+        let (mut reader, filled, written) =
+            write_to_a_full_pipe("Comparison Code: 123456\n", Duration::from_secs(30));
+        std::thread::sleep(TICK * 3);
+        assert!(!written.is_finished(), "the text waits for its reader");
+        let mut shown = Vec::new();
+        reader.read_to_end(&mut shown).unwrap();
+        written.join().unwrap().unwrap();
+        assert_eq!(&shown[filled..], b"Comparison Code: 123456\n");
+    }
+
+    #[test]
+    fn a_reader_that_never_resumes_ends_the_wait_at_the_deadline() {
+        let (_reader, _, written) = write_to_a_full_pipe("Comparison Code", TICK * 3);
+        let error = written.join().unwrap().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
     }
 }

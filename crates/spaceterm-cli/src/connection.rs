@@ -93,7 +93,13 @@ pub trait InteractionIo {
     fn invitation(&mut self, deadline: Instant) -> Result<Zeroizing<String>, Failure>;
     fn consent(&mut self, invitation: &Invitation, deadline: Instant) -> Result<bool, Failure>;
     fn confirm_removal(&mut self, name: &str, deadline: Instant) -> Result<bool, Failure>;
-    fn comparison(&mut self, event: &ComparisonEvent, json: bool) -> Result<(), OutputError>;
+    /// Shows the Comparison Code, waiting for a slow stderr reader until `deadline`.
+    fn comparison(
+        &mut self,
+        event: &ComparisonEvent,
+        json: bool,
+        deadline: Instant,
+    ) -> Result<(), OutputError>;
     fn wait(&mut self, duration: Duration);
 }
 
@@ -425,7 +431,7 @@ impl Connections<'_> {
                 comparison.to_string(),
                 timestamp(invitation.expires_at_unix_seconds())?,
             );
-            match self.io.comparison(&event, self.global.json) {
+            match self.io.comparison(&event, self.global.json, deadline) {
                 Ok(()) => {}
                 Err(OutputError::BrokenPipe) => {
                     let mut result =
@@ -433,7 +439,10 @@ impl Connections<'_> {
                     result.exit = contract::EXIT_BROKEN_PIPE;
                     return Ok(result);
                 }
-                Err(OutputError::Failed) => return Err(Code::OutputFailed.into()),
+                Err(OutputError::Failed) => {
+                    self.checkpoint(deadline)?;
+                    return Err(Code::OutputFailed.into());
+                }
             }
             loop {
                 self.checkpoint(deadline)?;

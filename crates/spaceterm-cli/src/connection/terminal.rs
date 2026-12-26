@@ -120,6 +120,7 @@ impl InteractionIo for Terminal {
         &mut self,
         event: &contract::ComparisonEvent,
         json: bool,
+        deadline: Instant,
     ) -> Result<(), super::OutputError> {
         if json {
             let mut output = std::io::stdout().lock();
@@ -133,11 +134,8 @@ impl InteractionIo for Terminal {
                 "Comparison Code: {}. Compare it on that machine, then approve this device.\n",
                 event.data.code
             );
-            match crate::interrupt::write_all(libc::STDERR_FILENO, text.as_bytes()) {
-                // Nobody reads stderr, so the command waits for the approval until its deadline.
-                Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => Ok(()),
-                written => written.map_err(super::OutputError::from),
-            }
+            crate::interrupt::write_until(libc::STDERR_FILENO, text.as_bytes(), deadline)
+                .map_err(super::OutputError::from)
         }
     }
     fn wait(&mut self, duration: Duration) {
