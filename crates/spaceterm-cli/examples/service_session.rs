@@ -46,7 +46,6 @@ fn run() -> Result<(), Box<dyn Error>> {
         Mutation::CreateWorkspace {
             name: "Service lifecycle check".into(),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     )?;
@@ -100,7 +99,7 @@ fn run() -> Result<(), Box<dyn Error>> {
     #[cfg(target_os = "macos")]
     {
         resumed.command(
-            "command -v git >/dev/null && command -v open >/dev/null && command -v pbcopy >/dev/null && command -v pbpaste >/dev/null && test -S \"$SSH_AUTH_SOCK\" && printf '\\nNATIVE-TOOLS-OK\\n'",
+            "command -v open >/dev/null && command -v pbcopy >/dev/null && command -v pbpaste >/dev/null && test -S \"$SSH_AUTH_SOCK\" && printf '\\nNATIVE-TOOLS-OK\\n'",
         )?;
         resumed.await_output("NATIVE-TOOLS-OK")?;
         println!("Service-launched shell resolved native tools and the login agent socket.");

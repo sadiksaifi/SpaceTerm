@@ -105,13 +105,8 @@ fn selected(cli: &Cli, command: &PaneCommand, credentials: &CliCredentials<'_>) 
         Ok(recovered) => recovered,
         Err(failure) => return failed(path, Some(core), failure),
     };
-    let actor = match connection.admitted_client_id() {
-        Ok(actor) => actor,
-        Err(error) => return failed(path, Some(core), from_core_error(error)),
-    };
     let mut reader = Connected {
         link: link.clone(),
-        actor,
         deadline: connecting,
     };
     let target = match target(cli, command, &mut reader, machine_id) {
@@ -205,11 +200,7 @@ fn target(
         _ => unreachable!("start handles only terminal I/O"),
     };
     let inventory = reader.inventory().map_err(fail)?;
-    let snapshot = Snapshot {
-        core,
-        repositories: inventory.repositories.clone(),
-        inventory,
-    };
+    let snapshot = Snapshot { core, inventory };
     let current = scope::current_from_context(
         &snapshot,
         env!("SPACETERM_CLI_IDENTITY"),

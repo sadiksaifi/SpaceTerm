@@ -26,7 +26,7 @@ from spaceterm_tasks.release import RELEASES, SPARKLE_NS, notes, verify_appcast
 CURRENT = bytes(range(32))
 BACKUP = bytes(range(1, 33))
 PROTOCOLS = {
-    "work": {"major": 2, "minor": 1},
+    "work": {"major": 4, "minor": 0},
     "service": {"major": 1, "minor": 3},
     "desktop_channel": {"major": 1, "minor": 0},
 }
@@ -393,7 +393,7 @@ class FeedTests(unittest.TestCase):
         source = self.root / release_feed.PROTOCOL_SOURCE
         source.parent.mkdir(parents=True)
         source.write_text(
-            "pub const WORK: ProtocolVersion = ProtocolVersion { major: 2, minor: 1 };\n"
+            "pub const WORK: ProtocolVersion = ProtocolVersion { major: 4, minor: 0 };\n"
             "pub const SERVICE: ProtocolVersion = ProtocolVersion { major: 1, minor: 3 };\n"
             "pub const DESKTOP_CHANNEL: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };\n"
             "pub const PREVIOUS_WORK: Option<ProtocolVersion> = None;\n"

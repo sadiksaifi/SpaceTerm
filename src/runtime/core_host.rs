@@ -3,7 +3,6 @@
 use crate::appearance::resolution::AppearanceGeneration;
 use crate::appearance::terminal_theme::Appearance;
 use crate::domain::workspace_collection::ValidatedLocalDirectory;
-use crate::platform::local_filesystem::LocalFilesystemError;
 use crate::terminal::accessibility::{
     AccessibilityCellRef, AccessibilityRowId, AccessibilityScreen, TerminalAccessibilityModel,
 };
@@ -128,7 +127,6 @@ pub(crate) mod testing {
     }
 
     impl DirectoryHost {
-        const DEVICE: [u8; 32] = [3; 32];
         const CONNECTION: [u8; 32] = [4; 32];
 
         /// Starts a directory read or creation as request `id`.
@@ -144,7 +142,7 @@ pub(crate) mod testing {
                 _ => return Err(()),
             };
             let id = request_id(id)?;
-            if let Some(reply) = self.host.read(Self::DEVICE, Self::CONNECTION, id, read) {
+            if let Some(reply) = self.host.read(Self::CONNECTION, id, read) {
                 self.settled.push(SettledRead {
                     connection: Self::CONNECTION,
                     id,
@@ -205,10 +203,7 @@ pub(crate) mod testing {
 
         /// A new connection with the channel open and visible, and no demand.
         pub(crate) fn connect() -> Self {
-            let outbox = spaceterm_core::connection::outbox::Outbox::new(
-                Arc::new(|| {}),
-                spaceterm_core::protocol::version::WORK,
-            );
+            let outbox = spaceterm_core::connection::outbox::Outbox::new(Arc::new(|| {}));
             outbox
                 .open(Self::CHANNEL)
                 .expect("a new connection opens a channel");
@@ -294,10 +289,6 @@ mod pane_host;
 mod pane_host_tests;
 mod preview;
 mod publish;
-mod repositories;
-#[cfg(test)]
-#[path = "core_host/repository_tests.rs"]
-mod repository_tests;
 mod screen;
 pub(crate) mod screen_encoder;
 #[cfg(test)]

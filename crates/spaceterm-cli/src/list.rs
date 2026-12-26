@@ -130,9 +130,8 @@ pub fn build(
             directory: workspace
                 .pinned_directory
                 .as_deref()
-                .or_else(|| root.map(|p| p.repository_directory()))
+                .or_else(|| root.map(|p| p.presented_directory()))
                 .map(|p| p.to_string_lossy().into_owned()),
-            group: workspace.group.as_ref().map(WorkspaceGroup::from),
             tabs,
         });
     }
@@ -195,9 +194,6 @@ pub fn text(list: &List) -> String {
         if let Some(directory) = &workspace.directory {
             output.push_str(&format!("    {directory}\n"));
         }
-        if let Some(group) = &workspace.group {
-            output.push_str(&format!("    Group: {}\n", group.name));
-        }
         text_tabs(&workspace.tabs, "    ", &mut output);
     }
     output
@@ -244,13 +240,8 @@ mod tests {
     }
 
     #[test]
-    fn list_text_names_the_group_and_each_pane() {
-        let mut snapshot = fixture();
-        snapshot.inventory.workspaces[0].group = Some(hierarchy::Group {
-            id: id(60),
-            name: "repo".into(),
-            named_at: 1,
-        });
+    fn list_text_names_each_pane() {
+        let snapshot = fixture();
         let target = scope::resolve(
             &snapshot,
             &ScopeArgs::default(),
@@ -274,7 +265,6 @@ mod tests {
         let workspace = &list.workspaces[0];
         assert_eq!(workspace.reference.id, hex(&id(1)));
         let text = text(&list);
-        assert!(text.contains("    Group: repo\n"));
         let pane = &workspace.tabs[1].panes[0];
         assert!(text.contains(&format!(
             "{} --pane id:{}\n",

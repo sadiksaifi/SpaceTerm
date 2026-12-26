@@ -30,8 +30,6 @@ pub(crate) struct SettingsDocument {
     #[serde(default)]
     pub(crate) notifications: super::notifications::NotificationPreferences,
     #[serde(default)]
-    pub(crate) git: super::git::GitPreferences,
-    #[serde(default)]
     pub(crate) sidebar: super::sidebar::SidebarPreferences,
     #[serde(default)]
     pub(crate) tabs: super::tabs::TabPreferences,
@@ -49,7 +47,6 @@ impl Default for SettingsDocument {
             keybindings: Default::default(),
             clipboard: Default::default(),
             notifications: Default::default(),
-            git: Default::default(),
             sidebar: Default::default(),
             tabs: Default::default(),
             appearance: AppearancePreferences::default(),
@@ -107,7 +104,6 @@ impl SettingsDocument {
         self.keybindings = defaults.keybindings;
         self.clipboard = defaults.clipboard;
         self.notifications = defaults.notifications;
-        self.git = defaults.git;
         self.sidebar = defaults.sidebar;
         self.tabs = defaults.tabs;
         self.terminal_themes = defaults.terminal_themes;
@@ -121,7 +117,6 @@ impl SettingsDocument {
         self.keybindings = imported.keybindings;
         self.clipboard = imported.clipboard;
         self.notifications = imported.notifications;
-        self.git = imported.git;
         self.sidebar = imported.sidebar;
         self.tabs = imported.tabs;
         self.terminal_themes = imported.terminal_themes;

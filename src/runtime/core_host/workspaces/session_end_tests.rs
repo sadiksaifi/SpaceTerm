@@ -205,17 +205,15 @@ fn choose_after_end_all_uses_restoration_directory_instead_of_live_osc7_director
 }
 
 fn ended_directory_recovery(confirmed: bool, choose: bool) {
-    use crate::runtime::core_host::repositories;
-    use crate::runtime::core_host::repository_tests::{GitFixture, git_facts};
-
-    let git = GitFixture::new();
-    let restoration = git.0.join("restoration");
-    let live = git.0.join("live");
+    let home = super::super::tests::Home::new();
+    let root = home.0.canonicalize().unwrap();
+    let restoration = root.join("restoration");
+    let live = root.join("live");
     std::fs::create_dir(&restoration).unwrap();
     std::fs::create_dir(&live).unwrap();
     let mut prototype = host();
     prototype.directory = if confirmed {
-        git.0.clone()
+        root.clone()
     } else {
         restoration.clone()
     };
@@ -246,11 +244,9 @@ fn ended_directory_recovery(confirmed: bool, choose: bool) {
         ),
     );
     await_text(&mut host, old, "LIVE-DIRECTORY");
-    let source = if confirmed { &restoration } else { &live };
-    let before = git_facts(&mut host, source, |facts| facts.worktrees.is_some());
+    let before = workspace_inventory(&mut host);
     let workspace = &before.workspaces[0];
     let tab = &workspace.tabs[0];
-    assert_eq!(&repositories::pane_directory(&tab.panes[0]), source);
     assert_eq!(tab.panes[0].presented_directory(), live);
     assert_eq!(
         tab.panes[0].confirmed_directory.as_ref(),
@@ -287,7 +283,7 @@ fn ended_directory_recovery(confirmed: bool, choose: bool) {
         ),
         "Retry must revalidate the restoration target rather than reject it as stale"
     );
-    let missing = git.0.join("missing-replacement");
+    let missing = root.join("missing-replacement");
     assert!(matches!(
         host.request(
             [1; 32],
@@ -321,10 +317,6 @@ fn ended_directory_recovery(confirmed: bool, choose: bool) {
         "live presentation cannot authorize recovery"
     );
     let unavailable = workspace_inventory(&mut host);
-    assert_eq!(
-        &repositories::pane_directory(&unavailable.workspaces[0].tabs[0].panes[0]),
-        source
-    );
     assert!(unavailable.close.unwrap().sessions[0].session.is_none());
     if !choose {
         std::fs::create_dir(&restoration).unwrap();
@@ -457,7 +449,6 @@ fn end_all_sessions_preserves_independent_grants_unclaimed_panes_and_other_machi
         Mutation::CreateWorkspace {
             name: "Second".into(),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     );
@@ -668,8 +659,8 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
         "stty -echo; printf '\\033[2J\\033[HOLD-SESSION-OUTPUT\\n'\n",
     );
     await_text(&mut host, old, "OLD-SESSION-OUTPUT");
-    let queued = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
-    let probe = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+    let queued = Outbox::new(Arc::new(|| {}));
+    let probe = Outbox::new(Arc::new(|| {}));
     host.connected([3; 32], [3; 32], &queued);
     host.connected([4; 32], [4; 32], &probe);
     read_preview(&host, &queued, RequestId(1), pane);
@@ -764,25 +755,9 @@ fn end_all_sessions_drops_output_and_fences_old_input_effects_and_snapshots() {
     };
     assert_eq!(
         windows[0].state,
-        WindowState::EndedWithCause {
-            session: Some(old.session),
-            cause: Some(spaceterm_core::pane::SessionEnd::EndAllSessions),
-        }
-    );
-    // A work 3.3 connection learns only that the session ended.
-    let older = Outbox::new(
-        Arc::new(|| {}),
-        spaceterm_core::protocol::version::ProtocolVersion { major: 3, minor: 3 },
-    );
-    host.connected([5; 32], [5; 32], &older);
-    read_preview(&host, &older, RequestId(1), pane);
-    let Ok(ReplyBody::PanePreviewWindows(windows)) = preview_reply(&older, RequestId(1)) else {
-        panic!("the kept Pane should have a preview status");
-    };
-    assert_eq!(
-        windows[0].state,
         WindowState::Ended {
             session: Some(old.session),
+            cause: Some(spaceterm_core::pane::SessionEnd::EndAllSessions),
         }
     );
     let replacement = start(&mut host, 1, pane);
@@ -855,7 +830,6 @@ fn end_all_sessions_directory_repair_never_replaces_the_running_shell() {
         Mutation::CreateWorkspace {
             name: "Repair".into(),
             directory: Some(root.clone()),
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         },
     );

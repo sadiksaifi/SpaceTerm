@@ -234,8 +234,8 @@ impl RemoteTerminalMetadataContext {
 
 /// A per-session secret that SpaceTerm's shell integration attaches to its own prompt markers.
 ///
-/// A nested shell, such as one inside `ssh` or `docker`, cannot know it, so its markers cannot end
-/// the owning shell's command and move the Repository Source Directory. Debug never shows it.
+/// Owned markers track the shell's prompt for run receipts and confirm the directory for
+/// restoration. Debug never shows the secret.
 #[derive(Clone, Eq, PartialEq)]
 pub struct PromptOwner(Arc<str>);
 
@@ -309,8 +309,7 @@ impl TerminalMetadataContext {
         }
     }
 
-    /// Lets only prompt markers that carry `owner` move the Repository Source Directory, once the
-    /// shell has sent one.
+    /// Identifies prompt markers from this Terminal Session's own shell.
     pub(crate) fn with_prompt_owner(mut self, owner: PromptOwner) -> Self {
         if let Self::Local { prompt_owner, .. } = &mut self {
             *prompt_owner = Some(owner);
@@ -409,9 +408,6 @@ pub struct TerminalMetadataSnapshot {
     pub shell_name: Arc<str>,
     pub title: TitleMetadata,
     pub directory: DirectoryMetadata,
-    /// The Repository Source Directory: the reported directory as of the last prompt. Reports
-    /// that arrive while a command runs apply only when it finishes.
-    pub repository_directory: Arc<str>,
     /// Directory confirmed by a prompt carrying this Terminal Session's Prompt Owner.
     pub confirmed_directory: Option<Arc<str>>,
     /// Completed commands since the session started.
@@ -451,9 +447,7 @@ pub(crate) struct MetadataTracker {
     epoch: Instant,
     fallback_title: Arc<str>,
     command_started: Option<Instant>,
-    deferred_repository_directory: Option<Arc<str>>,
-    /// Whether a prompt marker carrying the session's Prompt Owner has arrived. From then on
-    /// only such markers move the Repository Source Directory.
+    /// Whether the shell has identified itself with an owned prompt marker.
     prompt_owner_seen: bool,
     /// The latest directory report since the owning shell's last prompt marker. The owning shell
     /// reports its directory just before each prompt marker, so that marker commits it, and a
@@ -489,7 +483,7 @@ impl MetadataTracker {
         fallback_title: &str,
         epoch: Instant,
     ) -> Self {
-        let initial_directory = context.initial_directory().to_owned();
+        let initial_directory = Arc::from(context.initial_directory());
         Self {
             snapshot: Arc::new(TerminalMetadataSnapshot {
                 revision: 0,
@@ -500,10 +494,9 @@ impl MetadataTracker {
                     value: Arc::from(sanitize_title(fallback_title)),
                     provenance: TitleProvenance::Fallback,
                 },
-                repository_directory: Arc::from(initial_directory.as_str()),
                 confirmed_directory: None,
                 directory: DirectoryMetadata {
-                    path: Arc::from(initial_directory),
+                    path: initial_directory,
                     provenance: DirectoryProvenance::Initial,
                 },
                 finished_commands: 0,
@@ -516,7 +509,6 @@ impl MetadataTracker {
             epoch,
             fallback_title: Arc::from(sanitize_title(fallback_title)),
             command_started: None,
-            deferred_repository_directory: None,
             prompt_owner_seen: false,
             owner_reported_directory: None,
             progress_expiry: None,
@@ -631,23 +623,7 @@ impl MetadataTracker {
             // but only a matching Prompt Owner can confirm it for restoration.
             self.owner_reported_directory = Some(Arc::clone(&directory.path));
         }
-        let command_running = if self.prompt_owner_seen {
-            true
-        } else {
-            let running = self
-                .snapshot
-                .command
-                .as_ref()
-                .is_some_and(|command| command.state == CommandState::Running);
-            if running {
-                self.deferred_repository_directory = Some(Arc::clone(&directory.path));
-            }
-            running
-        };
         self.update(|snapshot| {
-            if !command_running {
-                snapshot.repository_directory = Arc::clone(&directory.path);
-            }
             snapshot.directory = directory;
             if snapshot.title.provenance != TitleProvenance::TerminalControl
                 && let Some(title) = local_path::directory_basename(&snapshot.directory.path)
@@ -697,11 +673,7 @@ impl MetadataTracker {
             return false;
         }
         let started = self.command_started.take().unwrap_or(self.epoch);
-        let deferred_directory = self.deferred_repository_directory.take();
         self.retire_command_reports(|snapshot| {
-            if let Some(directory) = deferred_directory {
-                snapshot.repository_directory = directory;
-            }
             snapshot.finished_commands = snapshot.finished_commands.saturating_add(1);
             snapshot.command = Some(CommandMetadata {
                 line: snapshot
@@ -725,7 +697,6 @@ impl MetadataTracker {
             return None;
         }
         self.prompt_owner_seen = true;
-        self.deferred_repository_directory = None;
         Some(match action {
             "A" | "P" => self.owner_reported_directory.take(),
             _ => None,
@@ -813,8 +784,7 @@ impl MetadataTracker {
                 self.update(|snapshot| {
                     snapshot.prompt_zone = PromptZone::Prompt;
                     if let Some(directory) = committed {
-                        snapshot.confirmed_directory = Some(Arc::clone(&directory));
-                        snapshot.repository_directory = directory;
+                        snapshot.confirmed_directory = Some(directory);
                     }
                 }) || completed
             }
@@ -1390,43 +1360,14 @@ mod tests {
     }
 
     #[test]
-    fn repository_source_follows_directory_reports_at_the_prompt() {
-        let mut tracker = local_tracker(Instant::now());
-        assert_eq!(&*tracker.snapshot().repository_directory, "/initial");
-
-        assert!(tracker.set_reported_directory("file://mac.local/project"));
-
-        assert_eq!(&*tracker.snapshot().repository_directory, "/project");
-    }
-
-    #[test]
-    fn repository_source_ignores_reports_while_a_command_runs_until_it_finishes() {
-        let epoch = Instant::now();
-        let mut tracker = local_tracker(epoch);
-        tracker.set_reported_directory("file://mac.local/project");
-        tracker.apply_semantic_prompt("C;cmdline=docker%20run", epoch);
-
-        assert!(tracker.set_reported_directory("file://localhost/container"));
-        assert_eq!(&*tracker.snapshot().directory.path, "/container");
-        assert_eq!(&*tracker.snapshot().repository_directory, "/project");
-
-        tracker.apply_semantic_prompt("D;0", epoch);
-        assert_eq!(&*tracker.snapshot().repository_directory, "/container");
-        tracker.set_reported_directory("file://mac.local/project");
-        assert_eq!(&*tracker.snapshot().repository_directory, "/project");
-    }
-
-    #[test]
-    fn a_prompt_without_completion_finishes_the_command_for_the_repository_source() {
+    fn a_prompt_without_completion_finishes_the_command() {
         let epoch = Instant::now();
         let mut tracker = local_tracker(epoch);
         tracker.apply_semantic_prompt("C", epoch);
-        tracker.set_reported_directory("file://mac.local/elsewhere");
         assert_eq!(tracker.snapshot().finished_commands, 0);
 
         tracker.apply_semantic_prompt("A", epoch);
 
-        assert_eq!(&*tracker.snapshot().repository_directory, "/elsewhere");
         assert_eq!(tracker.snapshot().finished_commands, 1);
     }
 
@@ -1457,6 +1398,7 @@ mod tests {
         );
         tracker.set_reported_directory("file://localhost/container");
         tracker.apply_semantic_prompt("A;spaceterm=foreign", epoch);
+        assert_eq!(&*tracker.snapshot().directory.path, "/container");
         assert_eq!(
             tracker.snapshot().confirmed_directory.as_deref(),
             Some("/project")
@@ -1464,50 +1406,7 @@ mod tests {
     }
 
     #[test]
-    fn a_nested_shell_should_not_move_the_repository_source_of_its_owning_shell() {
-        let epoch = Instant::now();
-        let mut tracker = owned_local_tracker(epoch);
-        tracker.set_reported_directory("file://mac.local/project");
-        tracker.apply_semantic_prompt("A;redraw=1;spaceterm=0f1e", epoch);
-        tracker.apply_semantic_prompt("C;cmdline=ssh%20host;spaceterm=0f1e", epoch);
-
-        // The remote shell reports its directory and prompts as its own commands finish.
-        for marker in ["D;0", "A;redraw=1", "D;0;spaceterm=forged"] {
-            tracker.set_reported_directory("file://localhost/srv/project");
-            tracker.apply_semantic_prompt(marker, epoch);
-            assert_eq!(&*tracker.snapshot().repository_directory, "/project");
-        }
-        tracker.set_reported_directory("file://localhost/srv/project");
-        assert_eq!(&*tracker.snapshot().directory.path, "/srv/project");
-
-        tracker.apply_semantic_prompt("D;0;spaceterm=0f1e", epoch);
-        assert_eq!(&*tracker.snapshot().repository_directory, "/project");
-        tracker.set_reported_directory("file://mac.local/project/next");
-        tracker.apply_semantic_prompt("A;redraw=1;spaceterm=0f1e", epoch);
-        assert_eq!(&*tracker.snapshot().repository_directory, "/project/next");
-    }
-
-    #[test]
-    fn a_nested_shell_should_not_move_the_repository_source_of_a_shell_without_command_markers() {
-        // Bash 3.2 does not expand PS0, so its owning shell never reports a command start.
-        let epoch = Instant::now();
-        let mut tracker = owned_local_tracker(epoch);
-        tracker.set_reported_directory("file://mac.local/project");
-        tracker.apply_semantic_prompt("A;redraw=last;spaceterm=0f1e", epoch);
-
-        tracker.set_reported_directory("file://localhost/srv/project");
-        tracker.apply_semantic_prompt("A;redraw=1", epoch);
-        assert_eq!(&*tracker.snapshot().directory.path, "/srv/project");
-        assert_eq!(&*tracker.snapshot().repository_directory, "/project");
-
-        tracker.apply_semantic_prompt("D;0;spaceterm=0f1e", epoch);
-        tracker.set_reported_directory("file://mac.local/project");
-        tracker.apply_semantic_prompt("A;redraw=last;spaceterm=0f1e", epoch);
-        assert_eq!(&*tracker.snapshot().repository_directory, "/project");
-    }
-
-    #[test]
-    fn a_shell_that_reports_its_directory_before_its_prompt_without_completion_should_move_it() {
+    fn a_prompt_without_completion_confirms_the_owning_shells_directory() {
         // Nushell reports its directory just before its prompt marker and sends no completion.
         let epoch = Instant::now();
         let mut tracker = owned_local_tracker(epoch);
@@ -1516,23 +1415,16 @@ mod tests {
         tracker.apply_semantic_prompt("C;spaceterm=0f1e", epoch);
 
         tracker.set_reported_directory("file://mac.local/other");
-        assert_eq!(&*tracker.snapshot().repository_directory, "/project");
+        assert_eq!(
+            tracker.snapshot().confirmed_directory.as_deref(),
+            Some("/project")
+        );
         tracker.apply_semantic_prompt("A;redraw=1;spaceterm=0f1e", epoch);
 
-        assert_eq!(&*tracker.snapshot().repository_directory, "/other");
-    }
-
-    #[test]
-    fn a_shell_that_never_sends_its_prompt_owner_should_keep_the_unowned_rule() {
-        let epoch = Instant::now();
-        let mut tracker = owned_local_tracker(epoch);
-        tracker.apply_semantic_prompt("C", epoch);
-        tracker.set_reported_directory("file://mac.local/elsewhere");
-        assert_eq!(&*tracker.snapshot().repository_directory, "/initial");
-
-        tracker.apply_semantic_prompt("D;0", epoch);
-
-        assert_eq!(&*tracker.snapshot().repository_directory, "/elsewhere");
+        assert_eq!(
+            tracker.snapshot().confirmed_directory.as_deref(),
+            Some("/other")
+        );
     }
 
     /// A fresh prompt follows the owning shell's directory report; a redraw does not.

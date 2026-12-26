@@ -21,8 +21,6 @@ pub(crate) enum SettingsSectionId {
     /// System permissions and clipboard access for terminal programs, and the desktop's own
     /// notifications.
     Privacy,
-    /// Repository Status and Pull Requests, and the tools that provide them.
-    Git,
     /// The servers this desktop presents, and the selected server's state, connection and
     /// Server Settings.
     Machines,
@@ -34,13 +32,12 @@ pub(crate) enum SettingsSectionId {
 
 impl SettingsSectionId {
     /// Every section in presentation order.
-    pub(super) const ALL: [Self; 9] = [
+    pub(super) const ALL: [Self; 8] = [
         Self::Interface,
         Self::Font,
         Self::Themes,
         Self::Keybindings,
         Self::Privacy,
-        Self::Git,
         Self::Machines,
         Self::Updates,
         Self::Advanced,
@@ -53,7 +50,6 @@ impl SettingsSectionId {
             Self::Themes => "Themes",
             Self::Keybindings => "Keybindings",
             Self::Privacy => "Privacy",
-            Self::Git => "Git",
             Self::Machines => "Machines",
             Self::Updates => "Updates",
             Self::Advanced => "Advanced",
@@ -69,7 +65,6 @@ impl SettingsSectionId {
                 "Click a Shortcut and press its new keys, or press Delete to remove it."
             }
             Self::Privacy => "System permissions, notifications, and clipboard access.",
-            Self::Git => "Repository Status, Pull Requests, and Worktrees.",
             Self::Machines => "Machines run Workspaces and Terminal Sessions.",
             // The rows say what each update changes, and Restart Core asks before it ends a
             // Terminal Session, so the page needs no introduction.
@@ -87,7 +82,6 @@ impl SettingsSectionId {
             Self::Themes => "settings-section-themes",
             Self::Keybindings => "settings-section-keybindings",
             Self::Privacy => "settings-section-privacy",
-            Self::Git => "settings-section-git",
             Self::Machines => "settings-section-servers",
             Self::Updates => "settings-section-updates",
             Self::Advanced => "settings-section-advanced",
@@ -136,12 +130,6 @@ pub(super) enum SettingsRowId {
     TerminalAttentionNotifications,
     ClipboardWrites,
     ClipboardReads,
-    ShowRepositoryStatus,
-    /// The Git the selected server runs, and its version.
-    GitTool,
-    ShowPullRequests,
-    /// Whether the GitHub CLI is installed and logged in.
-    GitHubCli,
     /// The selected server: its state, version and update, and the steps they allow.
     CoreStatus,
     /// Whether the selected server starts on its own when its computer or account starts.
@@ -158,8 +146,6 @@ pub(super) enum SettingsRowId {
     AddMachine,
     /// This build's command in the account's own bin directory, and installing it.
     CommandLineTool,
-    /// The selected server's New Worktree Location, a Server Setting.
-    MachineWorktreeLocation,
     /// SpaceTerm's version, status and update step, with its menu of checks and notes.
     UpdateStatus,
     /// SpaceTerm's automatic downloads, in SpaceTerm's card.
@@ -220,11 +206,6 @@ impl SettingsRowId {
             | Self::TerminalAttentionNotifications
             | Self::ClipboardWrites
             | Self::ClipboardReads
-            | Self::ShowRepositoryStatus
-            | Self::GitTool
-            | Self::ShowPullRequests
-            | Self::GitHubCli
-            | Self::MachineWorktreeLocation
             // The server rows hold status and actions, not a preference of this client.
             | Self::CoreStatus
             | Self::CoreAutoStart
@@ -695,38 +676,6 @@ const PREFERENCE_ROWS: &[SettingsRowDescriptor] = &[
         selector: "settings-row-clipboard-reads",
     },
     SettingsRowDescriptor {
-        id: SettingsRowId::ShowRepositoryStatus,
-        section: SettingsSectionId::Git,
-        group: "Repository Status",
-        label: "Show Repository Status",
-        keywords: &[
-            "git",
-            "branch",
-            "repository",
-            "changes",
-            "caption",
-            "version control",
-            "vcs",
-        ],
-        selector: "settings-row-show-repository-status",
-    },
-    SettingsRowDescriptor {
-        id: SettingsRowId::ShowPullRequests,
-        section: SettingsSectionId::Git,
-        group: "Pull Requests",
-        label: "Show Pull Requests",
-        keywords: &["pull request", "pr", "github", "gh", "branch", "sidebar"],
-        selector: "settings-row-show-pull-requests",
-    },
-    SettingsRowDescriptor {
-        id: SettingsRowId::GitHubCli,
-        section: SettingsSectionId::Git,
-        group: "Pull Requests",
-        label: "GitHub CLI",
-        keywords: &["gh", "login", "auth", "sign in", "install", "enterprise"],
-        selector: "settings-row-github-cli",
-    },
-    SettingsRowDescriptor {
         id: SettingsRowId::CoreStatus,
         section: SettingsSectionId::Machines,
         group: super::machine_list::CORE_GROUP,
@@ -895,44 +844,6 @@ const PREFERENCE_ROWS: &[SettingsRowDescriptor] = &[
             "local bin",
         ],
         selector: "settings-row-command-line-tool",
-    },
-    // Git on the selected server follows the Servers rows, so a query for "server" that both
-    // match equally opens Servers. Within Git these rows stay last.
-    SettingsRowDescriptor {
-        id: SettingsRowId::GitTool,
-        section: SettingsSectionId::Git,
-        // The heading names the selected server, whose Git this is.
-        group: super::machine_list::GIT_CORE_GROUP,
-        label: "Git",
-        keywords: &[
-            "version",
-            "install",
-            "installed",
-            "not found",
-            "xcode",
-            "command line tools",
-            "core",
-        ],
-        selector: "settings-row-git-tool",
-    },
-    SettingsRowDescriptor {
-        id: SettingsRowId::MachineWorktreeLocation,
-        section: SettingsSectionId::Git,
-        group: super::machine_list::GIT_CORE_GROUP,
-        label: "New Worktree Location",
-        keywords: &[
-            "core",
-            "machine settings",
-            "worktree",
-            "worktrees",
-            "path",
-            "folder",
-            "directory",
-            "template",
-            "branch",
-            "repository",
-        ],
-        selector: "settings-row-server-worktree-location",
     },
     SettingsRowDescriptor {
         id: SettingsRowId::UpdateStatus,
@@ -1103,12 +1014,9 @@ shortcut_rows! {
     NewScratchWorkspace => "new-scratch-workspace",
     NewWorkspace => "new-workspace",
     NewRemoteWorkspace => "new-remote-workspace",
-    NewWorktree => "new-worktree",
-    NewWorkspaceInGroup => "new-workspace-in-group",
-    NewScratchWorkspaceInGroup => "new-scratch-workspace-in-group",
-    NextWorkspaceInGroup => "next-workspace-in-group",
-    PreviousWorkspaceInGroup => "previous-workspace-in-group",
     KillWorkspace => "kill-workspace",
+    NextWorkspace => "next-workspace",
+    PreviousWorkspace => "previous-workspace",
     ActivateWorkspace1 => "activate-workspace-1",
     ActivateWorkspace2 => "activate-workspace-2",
     ActivateWorkspace3 => "activate-workspace-3",
@@ -1143,7 +1051,6 @@ shortcut_rows! {
     FocusPreviousPane => "focus-previous-pane",
     FocusNextPane => "focus-next-pane",
     TogglePaneZoom => "toggle-pane-zoom",
-    ShowRepositoryStatus => "show-repository-status",
     OpenTerminalFind => "open-terminal-find",
     FindNext => "find-next",
     FindPrevious => "find-previous",
@@ -1241,10 +1148,6 @@ mod tests {
         TerminalAttentionNotifications,
         ClipboardWrites,
         ClipboardReads,
-        ShowRepositoryStatus,
-        GitTool,
-        ShowPullRequests,
-        GitHubCli,
         CoreStatus,
         CoreAutoStart,
         EndAllSessions,
@@ -1253,7 +1156,6 @@ mod tests {
         AllMachines,
         AddMachine,
         CommandLineTool,
-        MachineWorktreeLocation,
         UpdateStatus,
         AutomaticUpdateDownloads,
         UpdateCheckNow,
@@ -1566,22 +1468,8 @@ mod tests {
     }
 
     #[test]
-    fn a_git_query_reaches_the_git_rows() {
-        for (query, row) in [
-            ("git", SettingsRowId::ShowRepositoryStatus),
-            ("branch", SettingsRowId::ShowRepositoryStatus),
-            ("pull request", SettingsRowId::ShowPullRequests),
-            ("gh", SettingsRowId::GitHubCli),
-            ("command line tools", SettingsRowId::GitTool),
-            // "login" also means the GitHub CLI's sign in, so it reaches both rows.
-            ("login", SettingsRowId::GitHubCli),
-            ("login", SettingsRowId::CoreAutoStart),
-        ] {
-            assert!(
-                matching_rows(query).contains(&row),
-                "{query:?} should reach {row:?}"
-            );
-        }
+    fn a_login_query_reaches_automatic_start() {
+        assert!(matching_rows("login").contains(&SettingsRowId::CoreAutoStart));
     }
 
     #[test]

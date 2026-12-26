@@ -70,7 +70,7 @@ impl PaneService for Toy {
                 recorded.deferred.push(id);
                 Dispatch::Deferred
             }
-            Operation::WorktreeRead(_) => {
+            Operation::MachineFacts => {
                 let recorded = Arc::clone(&self.0);
                 Dispatch::After(Box::new(move || {
                     let thread = std::thread::current().id();
@@ -133,14 +133,6 @@ struct Harness {
 
 impl Harness {
     fn new(pairing: Option<Pairing>) -> Self {
-        Self::selecting(pairing, crate::protocol::version::WORK)
-    }
-
-    /// A harness whose admission selected the work version `work`.
-    fn selecting(
-        pairing: Option<Pairing>,
-        work: crate::protocol::version::ProtocolVersion,
-    ) -> Self {
         let now = Instant::now();
         let (client, core) = Loopback::pair(4).unwrap();
         let events = Arc::new(Mutex::new(Vec::new()));
@@ -155,7 +147,7 @@ impl Harness {
             connection: [8; 32],
             pairing,
         };
-        let outbox = Outbox::new(Arc::new(|| {}), work);
+        let outbox = Outbox::new(Arc::new(|| {}));
         let recorded = Arc::new(Mutex::new(Recorded::default()));
         let mut service: Box<dyn PaneService> = Box::new(Toy(Arc::clone(&recorded)));
         service.admitted(&peer, "Build Mac".into(), outbox.clone());
@@ -302,10 +294,7 @@ fn requests_are_concurrent_and_sync_work_runs_off_the_io_thread() {
             attachment: attachment(),
         })
         .unwrap();
-    let after = harness
-        .link
-        .request(Operation::WorktreeRead(crate::worktree::Read::Settings))
-        .unwrap();
+    let after = harness.link.request(Operation::MachineFacts).unwrap();
     let direct = harness
         .link
         .request(Operation::Direct(Management::Status))
@@ -498,121 +487,9 @@ fn protocol_order_violations_end_the_connection() {
     );
 }
 
-/// SpaceTerm Core ends a connection below work 3.3 that sends a preview window read, and any
-/// connection that sends the retired preview variant.
+/// Transfer progress is dropped when half of L1 is taken.
 #[test]
-fn preview_windows_stay_off_a_connection_below_work_3_3() {
-    use crate::protocol::frame::encode_client;
-    use crate::protocol::preview::{Anchor, Target};
-    let read = Operation::PanePreviewWindows(vec![Target {
-        pane: [1; 32],
-        anchor: Anchor::TopLeft,
-        columns: 80,
-        rows: 24,
-        known: None,
-    }]);
-    let older = crate::protocol::version::ProtocolVersion { major: 3, minor: 2 };
-    for (selected, operation) in [
-        (older, read),
-        (
-            crate::protocol::version::WORK,
-            Operation::RetiredPanePreviews,
-        ),
-    ] {
-        let mut harness = Harness::selecting(None, selected);
-        let request = crate::protocol::ClientMessage::Request(Box::new(crate::protocol::Request {
-            id: RequestId(1),
-            operation,
-        }));
-        harness
-            .client
-            .offer(
-                &encode_client(&request).unwrap().frames[0],
-                super::carrier::Priority::L0,
-            )
-            .unwrap();
-        let frame = harness.core.receive().unwrap().unwrap();
-        assert_eq!(
-            harness
-                .connection
-                .receive(frame, Instant::now())
-                .unwrap_err(),
-            Fatal::ProtocolViolation
-        );
-    }
-}
-
-/// Below work 3.2 a client never sends a Transfer or an `Entries` read, SpaceTerm Core ends a
-/// connection that does, and the client ends one whose Core pushes Transfer progress.
-#[test]
-fn transfers_stay_off_a_connection_below_work_3_2() {
-    use crate::protocol::frame::{encode_client, encode_core};
-    use spaceterm_client::transfer;
-    let harness = Harness::new(None);
-    harness
-        .link
-        .select_work(crate::protocol::version::ProtocolVersion { major: 3, minor: 1 });
-    let operations = [
-        Operation::Transfer(transfer::Request::Capabilities),
-        Operation::DirectoryRead(crate::pane::directories::Operation::Entries {
-            path: transfer::MachinePath(b"/".to_vec()),
-        }),
-    ];
-    for operation in &operations {
-        assert_eq!(
-            harness.link.request(operation.clone()).err(),
-            Some(LinkError::Unsupported)
-        );
-    }
-    assert!(harness.link.next_frame().is_none(), "nothing was queued");
-    // The link stays usable.
-    harness
-        .link
-        .request(Operation::WorktreeRead(crate::worktree::Read::Settings))
-        .unwrap();
-
-    for operation in operations {
-        let mut harness = Harness::selecting(
-            None,
-            crate::protocol::version::ProtocolVersion { major: 3, minor: 1 },
-        );
-        let request = crate::protocol::ClientMessage::Request(Box::new(crate::protocol::Request {
-            id: RequestId(1),
-            operation,
-        }));
-        harness
-            .client
-            .offer(
-                &encode_client(&request).unwrap().frames[0],
-                super::carrier::Priority::L0,
-            )
-            .unwrap();
-        let frame = harness.core.receive().unwrap().unwrap();
-        assert_eq!(
-            harness
-                .connection
-                .receive(frame, Instant::now())
-                .unwrap_err(),
-            Fatal::ProtocolViolation
-        );
-    }
-
-    let progress = crate::protocol::CoreMessage::TransferProgress(Box::new(transfer::Progress {
-        transfer: transfer::TransferId([1; 16]),
-        entries: Vec::new(),
-    }));
-    let frame =
-        crate::protocol::RawFrame::parse(&encode_core(&progress).unwrap().frames[0]).unwrap();
-    assert_eq!(
-        harness.link.receive(frame, Instant::now()).err(),
-        Some(LinkError::Violation)
-    );
-}
-
-/// Progress is sent only on a connection whose work version carries Transfers, and it never
-/// stalls one: with half of L1 taken it is dropped, since it only feeds a display.
-#[test]
-fn transfer_progress_reaches_only_a_work_3_2_connection_and_never_fills_its_queue() {
+fn transfer_progress_leaves_room_for_replies() {
     use spaceterm_client::transfer;
     let progress = || transfer::Progress {
         transfer: transfer::TransferId([1; 16]),
@@ -622,14 +499,7 @@ fn transfer_progress_reaches_only_a_work_3_2_connection_and_never_fills_its_queu
             phase: transfer::Phase::Receiving,
         }],
     };
-    let at = |minor| Outbox::new(Arc::new(|| {}), ProtocolVersion { major: 3, minor });
-    use crate::protocol::version::ProtocolVersion;
-
-    let before = at(1);
-    before.transfer_progress(progress()).unwrap();
-    assert!(before.next_frame().is_none());
-
-    let outbox = at(2);
+    let outbox = Outbox::new(Arc::new(|| {}));
     outbox.transfer_progress(progress()).unwrap();
     let (frame, priority) = outbox.next_frame().unwrap();
     assert_eq!(priority, super::carrier::Priority::L1);

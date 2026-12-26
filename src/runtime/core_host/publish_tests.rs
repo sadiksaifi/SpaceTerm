@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 const CHANNEL: Channel = Channel(1);
 
 fn outbox() -> Outbox {
-    Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK)
+    Outbox::new(Arc::new(|| {}))
 }
 
 /// A screen whose rows read `text`, as wire generation `generation`.
@@ -559,13 +559,10 @@ mod wakes {
                 let rings = Arc::clone(&rings);
                 move || rings.ring(|rang| rang.host = true)
             }));
-            let outbox = Outbox::new(
-                Arc::new({
-                    let rings = Arc::clone(&rings);
-                    move || rings.ring(|rang| rang.connection = true)
-                }),
-                spaceterm_core::protocol::version::WORK,
-            );
+            let outbox = Outbox::new(Arc::new({
+                let rings = Arc::clone(&rings);
+                move || rings.ring(|rang| rang.connection = true)
+            }));
             served.admitted(&FIRST, "First".into(), outbox.clone());
             let mut fixture = Self {
                 served,
@@ -771,6 +768,35 @@ mod wakes {
         let mut fixture = Fixture::new();
         fixture.command(2, "printf 'ECH%s\\n' OED");
         fixture.await_output("ECHOED");
+    }
+
+    /// Once the shell shows its prompt, nothing wakes the Core or the connection for 3 seconds,
+    /// and the Core has no timed work left.
+    #[test]
+    fn an_idle_core_with_a_visible_pane_has_no_wakes_or_messages() {
+        let mut fixture = Fixture::new();
+        let quiet = |fixture: &Fixture| {
+            let rang = fixture.rings.rang.lock().unwrap();
+            let waited =
+                fixture
+                    .rings
+                    .ready
+                    .wait_timeout_while(rang, Duration::from_secs(3), |rang| {
+                        !rang.host && !rang.connection
+                    });
+            waited.unwrap().1.timed_out()
+        };
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !quiet(&fixture) {
+            assert!(Instant::now() < deadline, "the Core never became idle");
+            fixture.serve(Serve::Both, deadline);
+            fixture.receive();
+        }
+        assert_eq!(fixture.served.tick(Instant::now()), None);
+        fixture.receive();
+        // A tick nobody asked for finds nothing to publish or schedule.
+        assert_eq!(fixture.served.tick(Instant::now()), None);
+        assert!(fixture.receive().is_empty(), "nothing was pushed");
     }
 
     #[test]

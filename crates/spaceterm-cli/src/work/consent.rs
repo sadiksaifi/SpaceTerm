@@ -2,21 +2,15 @@
 //! authenticated client's existing ability to submit that review to the server.
 use crate::contract::{Code, Failure};
 use serde::{Deserialize, Serialize};
-use spaceterm_core::{
-    hierarchy::{CloseConfirmation, CloseTarget, Id},
-    worktree::Removal,
-};
+use spaceterm_core::hierarchy::{CloseConfirmation, CloseTarget, Id};
 
 const MAX_TOKEN_BYTES: usize = 128 * 1024;
 const LIFETIME: i64 = 300;
 
-#[derive(Clone, Serialize, Deserialize)]
-pub enum Review {
-    Close {
-        target: CloseTarget,
-        confirmation: CloseConfirmation,
-    },
-    Removal(Removal),
+#[derive(Serialize, Deserialize)]
+pub struct Review {
+    pub target: CloseTarget,
+    pub confirmation: CloseConfirmation,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -81,7 +75,7 @@ mod tests {
     #[test]
     fn exact_review_is_scoped_to_actor_core_and_expiry() {
         let target = CloseTarget::KillWorkspace { workspace: [3; 32] };
-        let review = Review::Close {
+        let review = Review {
             target,
             confirmation: CloseConfirmation {
                 boot: [4; 32],
@@ -96,7 +90,7 @@ mod tests {
         };
         let (token, _) = issue([1; 32], [2; 32], review, 100).unwrap();
         assert!(
-            matches!(verify(&token,[1;32],[2;32],101).unwrap(), Review::Close { target: t, .. } if t == target)
+            matches!(verify(&token,[1;32],[2;32],101).unwrap(), Review { target: t, .. } if t == target)
         );
         for (core, client, time) in [
             ([9; 32], [2; 32], 101),

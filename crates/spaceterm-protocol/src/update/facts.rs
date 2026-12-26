@@ -44,7 +44,7 @@ pub struct UpdateFacts {
 pub const MINOR_DETAILED_FACTS: u16 = 2;
 
 /// One Machine's [`UpdateFacts`] with what only its update engine knows, as one snapshot. Every
-/// work 2 connection receives it. Since service minor [`MINOR_DETAILED_FACTS`]; an older service
+/// Work connection receives it. Since service minor [`MINOR_DETAILED_FACTS`]; an older service
 /// peer never receives it.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

@@ -15,14 +15,12 @@ mod direct_join;
 mod direct_routes;
 mod editor;
 mod end_sessions;
-mod git;
 mod import;
 mod keybindings;
 pub(crate) mod local_operations;
 mod machine_card;
 mod machine_facts;
 mod machine_list;
-mod machine_location;
 mod machine_selection;
 pub(crate) mod machines;
 mod notices;
@@ -451,8 +449,6 @@ pub(crate) struct SettingsWindow {
     /// Where each row of the presented section was laid out in the latest frame, so keyboard focus
     /// reaching a row outside the viewport can scroll it into view.
     row_bounds: Rc<RefCell<HashMap<SettingsRowId, Bounds<Pixels>>>>,
-    /// A row to scroll into view again once the next frame lays it out, for a row that grew.
-    reveal_after_layout: Rc<std::cell::Cell<Option<SettingsRowId>>>,
     focus_handle: FocusHandle,
     navigation: SidebarNavigation,
     window_movement: WindowMovement,
@@ -476,7 +472,6 @@ pub(crate) struct SettingsWindow {
     shortcuts: ShortcutRows,
     /// The read-only settings file in the Advanced section.
     settings_file: advanced::SettingsFileView,
-    machine_location: machine_location::MachineLocation,
     end_all_sessions: end_sessions::EndAllSessions,
     /// The selected server's direct network access and paired devices.
     direct_access: direct_access::DirectAccess,
@@ -581,12 +576,10 @@ pub(super) const SEARCH_DETAIL: &str = "Check the spelling or try a different te
 /// How one row returns to its default.
 #[derive(Clone, Debug)]
 enum RowReset {
-    MachineLocation,
     Appearance(ResetTarget),
     Update,
     Clipboard,
     Notifications,
-    Git,
     Sidebar,
     Tabs,
     Shortcut(crate::keybindings::Command),
@@ -717,11 +710,6 @@ impl SettingsWindow {
             },
         )
         .detach();
-        // Tool discovery and the GitHub CLI login check finish after this window opens.
-        cx.observe_global::<crate::ui::repository_status_store::RepositoryTools>(|_, cx| {
-            cx.notify()
-        })
-        .detach();
         // Authorization can change in System Settings while this window is in the background.
         // Leaving the window also ends searching by Shortcut, so chords pressed on return are not
         // captured.
@@ -764,7 +752,6 @@ impl SettingsWindow {
         let theme_store = cx.new(|cx| ThemeStore::new(owner, theme_registry, window, cx));
         let shortcuts = ShortcutRows::new(window, cx);
         let settings_file = advanced::SettingsFileView::new(window, cx);
-        let machine_location = machine_location::MachineLocation::new(window, cx);
         let permission_changes =
             PermissionAccessChanges::observe(&permissions.system_permissions, cx);
         // A Permission Setup reports its progress and the grant it finds while this window waits
@@ -827,7 +814,6 @@ impl SettingsWindow {
             active_section: SettingsSectionId::Interface,
             revealed: None,
             row_bounds: Rc::default(),
-            reveal_after_layout: Rc::default(),
             focus_handle,
             navigation,
             window_movement,
@@ -853,7 +839,6 @@ impl SettingsWindow {
             theme_store,
             shortcuts,
             settings_file,
-            machine_location,
             end_all_sessions: end_sessions::EndAllSessions::new(),
             direct_access: direct_access::DirectAccess::new(),
             local_operations,
@@ -893,7 +878,7 @@ impl SettingsWindow {
             retained_status: std::collections::BTreeMap::new(),
             remote_admin: remote_admin::RemoteAdministration::default(),
         };
-        // Servers and Git present the retained selection, which loads after the window opens.
+        // The retained Machine selection loads after the window opens.
         cx.observe_global::<machine_selection::MachineSelection>(|settings, cx| {
             settings.follow_machine_selection(cx);
         })
@@ -909,24 +894,21 @@ impl SettingsWindow {
     /// Checks the local server when its section replaces another in the detail pane, so the
     /// status is current without opening Settings asking the server anything.
     fn section_presented(&mut self, previous: SettingsSectionId, cx: &mut Context<Self>) {
-        // Servers and Git both show the server picker, whose statuses come from these reads.
-        let picker = |section| {
-            matches!(
-                section,
-                SettingsSectionId::Machines | SettingsSectionId::Git
-            )
-        };
-        if picker(self.active_section) && !picker(previous) {
-            self.check_local_core(cx);
-            self.check_core_service(cx);
-            self.check_core_update(cx);
-        }
         if self.active_section == SettingsSectionId::Machines
             && previous != SettingsSectionId::Machines
         {
+            self.check_local_core(cx);
+            self.check_core_service(cx);
+            self.check_core_update(cx);
             self.check_command_line_tool(cx);
         }
-        self.sync_machine_location(cx);
+        self.sync_selected_machine(cx);
+    }
+
+    fn sync_selected_machine(&mut self, cx: &mut Context<Self>) {
+        self.sync_machine_facts(cx);
+        self.sync_end_all_sessions(cx);
+        self.sync_direct_access(cx);
     }
 
     fn close(&mut self, _: &CloseSettingsWindow, window: &mut Window, cx: &mut Context<Self>) {
@@ -934,11 +916,6 @@ impl SettingsWindow {
     }
 
     fn request_close(&mut self, intent: CloseIntent, cx: &mut Context<Self>) {
-        // Closing the window is the person's response to what it shows, if it shows the
-        // failure. Quitting is not.
-        if matches!(intent, CloseIntent::Window(_)) {
-            self.machine_location.answered();
-        }
         if !matches!(
             self.close_after_save.as_ref(),
             Some(CloseIntent::Application(_))
@@ -1023,18 +1000,6 @@ impl SettingsWindow {
         }
     }
 
-    /// Scrolls `row` into view now and again after the next layout, for a row that is about to
-    /// grow, such as one that starts showing an error.
-    pub(in crate::ui::settings_window) fn reveal_growing_row(
-        &mut self,
-        row: SettingsRowId,
-        cx: &mut Context<Self>,
-    ) {
-        self.scroll_row_into_view(row, cx);
-        self.reveal_after_layout.set(Some(row));
-        cx.notify();
-    }
-
     /// The rows this desktop can present that answer the query, best first, without regard to
     /// the server selected in the Servers list.
     fn reachable_rows(&self) -> Vec<SettingsRowId> {
@@ -1098,11 +1063,6 @@ impl SettingsWindow {
 
     /// How this row returns to its default, when it differs from it.
     fn pending_reset(&self, row: SettingsRowId, cx: &App) -> Option<RowReset> {
-        if row == SettingsRowId::MachineWorktreeLocation {
-            return self
-                .machine_location_differs()
-                .then_some(RowReset::MachineLocation);
-        }
         if let SettingsRowId::Shortcut(command) = row {
             return self
                 .shortcut_differs(command, cx)
@@ -1118,9 +1078,6 @@ impl SettingsWindow {
             return self
                 .notification_preference_differs()
                 .then_some(RowReset::Notifications);
-        }
-        if let Some(differs) = self.git_preference_differs(row) {
-            return differs.then_some(RowReset::Git);
         }
         if let Some(differs) = self.sidebar_preference_differs(row) {
             return differs.then_some(RowReset::Sidebar);
@@ -1210,12 +1167,10 @@ impl SettingsWindow {
                         RowReset::Capture(device) => {
                             settings.confirm_capture_reset(device, window, cx);
                         }
-                        RowReset::MachineLocation => settings.reset_machine_location(cx),
                         RowReset::Appearance(target) => settings.editor.reset(target, cx),
                         RowReset::Update => settings.reset_update_preference(row, cx),
                         RowReset::Clipboard => settings.reset_clipboard_preference(row, cx),
                         RowReset::Notifications => settings.reset_notification_preference(cx),
-                        RowReset::Git => settings.reset_git_preference(row, cx),
                         RowReset::Sidebar => settings.reset_sidebar_preference(cx),
                         RowReset::Tabs => settings.reset_tab_preference(cx),
                         RowReset::Shortcut(command) => settings.reset_shortcut(command, cx),
@@ -1263,8 +1218,6 @@ impl SettingsWindow {
         let settings = crate::ui::appearance::settings::shared(cx);
         let appearance = &settings.chrome;
         self.sync_scrollbar(cx);
-        // Rendering the Location row marks it shown again.
-        self.machine_location.render_begins();
         let surface = div()
             .debug_selector(|| "settings-window-surface".to_owned())
             .key_context(SETTINGS_KEY_CONTEXT)
@@ -1294,8 +1247,6 @@ impl SettingsWindow {
                     .child(self.render_detail(&settings, window, cx))
                     .child(self.render_footer(&settings)),
             );
-        // A failure the person can no longer see goes back to the Workspace Window.
-        self.machine_location.release_unless_rendered();
         ModalLayer::new(content).into_any_element()
     }
 }
@@ -1308,12 +1259,8 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let section = self.active_section;
-        // Servers and Git act on one server, which the same picker chooses on both.
-        let picker = matches!(
-            section,
-            SettingsSectionId::Machines | SettingsSectionId::Git
-        )
-        .then(|| self.render_machine_picker(&settings.chrome, cx));
+        let picker = (section == SettingsSectionId::Machines)
+            .then(|| self.render_machine_picker(&settings.chrome, cx));
         // Content scrolls under a pinned group, not under the heading, so the heading draws no
         // divider then.
         let scrolled = !self.pins_a_group(section)
@@ -1363,7 +1310,6 @@ impl SettingsWindow {
                     SettingsSectionId::Themes => IconName::Palette,
                     SettingsSectionId::Keybindings => IconName::Keyboard,
                     SettingsSectionId::Privacy => IconName::Shield,
-                    SettingsSectionId::Git => IconName::GitBranch,
                     SettingsSectionId::Machines => IconName::Terminal,
                     SettingsSectionId::Updates => IconName::Download,
                     SettingsSectionId::Advanced => IconName::Cog,
@@ -1561,7 +1507,6 @@ impl SettingsWindow {
         }
         let core_footnote = self.machine_card_footnote(cx);
         let network_footnote = self.network_access_footnote(cx);
-        let git_footnote = self.core_git_footnote();
         self.row_bounds.borrow_mut().clear();
         let mut rendered = groups
             .into_iter()
@@ -1570,10 +1515,7 @@ impl SettingsWindow {
                 // mode and, under Auto, with the slot chosen above it. Its selector stays fixed.
                 let heading = if title == SettingsRowId::InstalledThemes.descriptor().group {
                     SharedString::new_static(self.installed_themes_title(cx))
-                } else if matches!(
-                    section,
-                    SettingsSectionId::Machines | SettingsSectionId::Git
-                ) {
+                } else if section == SettingsSectionId::Machines {
                     // A group acting on the selected server names it where the picker doesn't.
                     self.core_group_heading(title)
                 } else {
@@ -1587,27 +1529,15 @@ impl SettingsWindow {
                     (SettingsSectionId::Machines, machine_list::NETWORK_GROUP) => {
                         network_footnote.clone()
                     }
-                    (SettingsSectionId::Git, machine_list::GIT_CORE_GROUP) => git_footnote.clone(),
                     _ => None,
                 };
                 let row_bounds = Rc::clone(&self.row_bounds);
-                let reveal_after_layout = Rc::clone(&self.reveal_after_layout);
-                let scroll = self.scroll.clone();
                 let group = FormGroup::new(group_selector(section, title), heading, members)
                     .footnote(footnote)
-                    .on_rows_prepainted(move |bounds, window, _| {
-                        let revealed = reveal_after_layout
-                            .get()
-                            .and_then(|row| Some(bounds[ids.iter().position(|id| *id == row)?]));
+                    .on_rows_prepainted(move |bounds, _, _| {
                         row_bounds
                             .borrow_mut()
                             .extend(ids.iter().copied().zip(bounds));
-                        if let Some(bounds) = revealed {
-                            reveal_after_layout.set(None);
-                            if reveal(&scroll, bounds) {
-                                window.refresh();
-                            }
-                        }
                     })
                     .render(settings)
                     .into_any_element();
@@ -1776,13 +1706,6 @@ impl SettingsWindow {
             SettingsRowId::ClipboardWrites | SettingsRowId::ClipboardReads => {
                 self.render_clipboard_preference(row, cx)
             }
-            SettingsRowId::ShowRepositoryStatus | SettingsRowId::ShowPullRequests => {
-                self.render_git_preference(row, cx)
-            }
-            SettingsRowId::GitTool | SettingsRowId::GitHubCli => {
-                self.render_git_tool(row, appearance, cx)
-            }
-            SettingsRowId::MachineWorktreeLocation => self.render_machine_location(appearance, cx),
             SettingsRowId::CoreStatus => self.render_core_status(appearance, cx),
             SettingsRowId::CoreAutoStart => self.render_auto_start(appearance, cx),
             SettingsRowId::EndAllSessions => self.render_end_all_sessions(appearance, cx),
@@ -2605,15 +2528,11 @@ impl SettingsWindow {
             SettingsRowId::NetworkAccess | SettingsRowId::PairedDevices => {
                 !self.network_access_live()
             }
-            SettingsRowId::GitTool | SettingsRowId::MachineWorktreeLocation => {
-                self.core_git_footnote().is_some()
-            }
             _ => false,
         }
     }
 
-    /// The one-line description of a Servers or Git row that acts on the selected server, and
-    /// the error under its control, if any.
+    /// The selected Machine row’s description and any error under its control.
     fn machine_row_text(
         &self,
         row: SettingsRowId,
@@ -2643,7 +2562,6 @@ impl SettingsWindow {
                 self.no_paired_devices_note()
                     .map(|text| (text, CaptionTone::Guidance)),
             ),
-            SettingsRowId::MachineWorktreeLocation => (self.machine_location_caption(cx).0, None),
             SettingsRowId::CommandLineTool => {
                 let presentation = self.command_line_tool_presentation()?;
                 (presentation.explanation, presentation.caption)
@@ -2697,15 +2615,6 @@ impl SettingsWindow {
             SettingsRowId::ClipboardReads => Some(
                 "Programs in the Focused Pane can retrieve clipboard text, including on remote Machines.",
             ),
-            SettingsRowId::ShowRepositoryStatus => {
-                Some("Show branch and changes in Pane Captions, and branch in sidebar rows.")
-            }
-            SettingsRowId::ShowPullRequests => {
-                Some("Show open Pull Requests in the sidebar and Repository Status popover.")
-            }
-            SettingsRowId::GitTool | SettingsRowId::GitHubCli => {
-                Some(self.git_tool_presentation(row, cx).explanation)
-            }
             SettingsRowId::ExportSettings => {
                 Some("Save every setting, keyboard shortcut, and installed theme to a file.")
             }

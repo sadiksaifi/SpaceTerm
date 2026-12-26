@@ -51,7 +51,7 @@ pub struct DataStream(pub u64);
 pub trait DataStreams {
     /// Lets the peer open `limit` data streams at once and gives the connection the credit to
     /// hold them without ever taking credit from its work frames. Call it once, after an
-    /// admission that selected a work version with Transfers.
+    /// admission on the Work lane.
     fn enable(&mut self, limit: usize);
     /// The next data stream the peer opened.
     fn accept(&mut self) -> Option<DataStream>;

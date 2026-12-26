@@ -32,8 +32,6 @@ pub struct ScreenCapture {
 pub(crate) struct ScreenEncoder {
     tables: Tables,
     baseline: Option<Baseline>,
-    /// The connection's work minor carries `Cells::SpacerHead`.
-    spacer_heads: bool,
     /// Rows the last `encode` call encoded.
     #[cfg(test)]
     encoded_rows: usize,
@@ -112,14 +110,6 @@ enum Mode {
 }
 
 impl ScreenEncoder {
-    /// An encoder for a channel whose work minor carries spacer heads when `spacer_heads`.
-    pub(crate) fn new(spacer_heads: bool) -> Self {
-        Self {
-            spacer_heads,
-            ..Self::default()
-        }
-    }
-
     #[cfg(test)]
     pub(crate) fn encoded_rows(&self) -> usize {
         self.encoded_rows
@@ -198,7 +188,7 @@ impl ScreenEncoder {
                         scan: None,
                     },
                     None => {
-                        let scan = Scan::of(source, self.spacer_heads && wrapped, &mut starts);
+                        let scan = Scan::of(source, wrapped, &mut starts);
                         Pending {
                             source,
                             wrapped,
@@ -238,7 +228,7 @@ impl ScreenEncoder {
                     }
                     let scan = match &new.scan {
                         Some(scan) => scan.clone(),
-                        None => Scan::of(new.source, self.spacer_heads && new.wrapped, &mut starts),
+                        None => Scan::of(new.source, new.wrapped, &mut starts),
                     };
                     Arc::new(Line::build(
                         new.source,
@@ -344,12 +334,10 @@ impl Baseline {
 }
 
 /// Encodes Scrollback rows with page-local tables, so a page never depends on frame order.
-/// Spacer heads travel as `Cells::SpacerHead` when `spacer_heads`, and as blanks otherwise.
 pub(crate) fn encode_page<'a>(
     epoch: u64,
     start: u64,
     rows: impl IntoIterator<Item = (&'a [CellSnapshot], bool)>,
-    spacer_heads: bool,
 ) -> Page {
     let mut tables = Tables::default();
     let rows = rows
@@ -357,7 +345,7 @@ pub(crate) fn encode_page<'a>(
         .take(usize::from(limits::MAX_PAGE_ROWS))
         .enumerate()
         .map(|(index, (cells, wrapped))| {
-            let line = Line::encode(cells, wrapped, spacer_heads, &mut tables);
+            let line = Line::encode(cells, wrapped, &mut tables);
             wire::Row {
                 index: index as u16,
                 wrapped: line.wrapped,
@@ -502,18 +490,13 @@ impl Pending<'_> {
 
 impl Scan {
     /// Scans `cells`, appending its run starts to `starts`. Trailing blank cells are skipped
-    /// first, as the encoding omits them. A spacer head in the last column is a run of its own
-    /// when `spacer_heads`, which a soft-wrapped row of a work 3.1 connection sets; any other
-    /// cell marked so is a blank.
-    fn of<'a>(
-        cells: &'a [CellSnapshot],
-        spacer_heads: bool,
-        starts: &mut Vec<RunStart<'a>>,
-    ) -> Self {
+    /// first, as the encoding omits them. A spacer head in the last column of a soft-wrapped
+    /// row is a run of its own.
+    fn of<'a>(cells: &'a [CellSnapshot], wrapped: bool, starts: &mut Vec<RunStart<'a>>) -> Self {
         let head = cells
             .len()
             .checked_sub(1)
-            .filter(|last| spacer_heads && cells[*last].spacer_head);
+            .filter(|last| wrapped && cells[*last].spacer_head);
         let end = cells
             .iter()
             .rposition(|cell| !blank(cell))
@@ -715,14 +698,9 @@ impl Line {
 
     /// Encodes `cells` without trailing blank cells. A style that does not fit the table travels
     /// inline. A link that does not fit loses its target and sets `overflowed`.
-    fn encode(
-        cells: &[CellSnapshot],
-        wrapped: bool,
-        spacer_heads: bool,
-        tables: &mut Tables,
-    ) -> Self {
+    fn encode(cells: &[CellSnapshot], wrapped: bool, tables: &mut Tables) -> Self {
         let mut starts = Vec::new();
-        let scan = Scan::of(cells, spacer_heads && wrapped, &mut starts);
+        let scan = Scan::of(cells, wrapped, &mut starts);
         Self::build(cells, wrapped, &scan, &starts, tables)
     }
 

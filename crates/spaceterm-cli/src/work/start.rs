@@ -8,7 +8,7 @@ use super::{
 };
 use crate::connection::{CliCredentials, route};
 use crate::{
-    args::{Cli, Command, WorktreeCommand},
+    args::{Cli, Command},
     contract::*,
 };
 use spaceterm_core::protocol::AgentName;
@@ -46,16 +46,7 @@ fn selected(cli: &Cli, credentials: &CliCredentials<'_>) -> Output {
         return failed(failure);
     }
     let identity = env!("SPACETERM_CLI_IDENTITY");
-    let timeout = cli.global.timeout.unwrap_or_else(|| {
-        if matches!(
-            cli.command,
-            Command::Worktree(WorktreeCommand::Create { .. })
-        ) {
-            Duration::from_secs(300)
-        } else {
-            Duration::from_secs(30)
-        }
-    });
+    let timeout = cli.global.timeout.unwrap_or(Duration::from_secs(30));
     let deadline = Instant::now() + timeout;
     let route::RoutedConnection {
         selected,
@@ -119,7 +110,6 @@ fn selected(cli: &Cli, credentials: &CliCredentials<'_>) -> Output {
             };
             let mut reader = Connected {
                 link: link.clone(),
-                actor: journal.client_id(),
                 deadline,
             };
             run_connected(
@@ -300,11 +290,8 @@ mod tests {
         fn home(&mut self) -> Result<PathBuf, Failure> {
             Ok("/server/home".into())
         }
-        fn worktree(
-            &mut self,
-            _: spaceterm_core::worktree::Read,
-        ) -> Result<spaceterm_core::worktree::ReadReply, Failure> {
-            panic!("workspace kill reads no Worktrees")
+        fn machine_facts(&mut self) -> Result<spaceterm_core::machine::MachineFacts, Failure> {
+            panic!("workspace kill reads no Machine facts")
         }
         fn panes(
             &mut self,

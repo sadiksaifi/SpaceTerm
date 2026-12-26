@@ -1428,9 +1428,6 @@ pub(crate) struct ApplicationCapabilities {
     pub(crate) setup_guide: Arc<dyn crate::platform::setup_guide_host::SetupGuideHost>,
     /// Reaches the Zed extension registry when the person browses it for Terminal Themes.
     pub(crate) theme_registry: Arc<dyn crate::theme_registry::RegistryTransport>,
-    /// Runs git and the GitHub CLI for Repository Status.
-    pub(crate) repository_status:
-        Option<crate::ui::repository_status_store::RepositoryStatusAdapters>,
     /// Keeps the Background Image copies.
     pub(crate) background_images: Arc<crate::background_image::BackgroundImageStore>,
     /// Launches and presents the account-local SpaceTerm Server in the Workspace Window.
@@ -1844,9 +1841,6 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
             Rc::clone(&host.adapters.settings_file),
             cx,
         );
-        if let Some(adapters) = &host.adapters.repository_status {
-            crate::ui::repository_status_store::install(&settings, adapters.clone(), cx);
-        }
         crate::ui::background_image_runtime::install(
             settings.clone(),
             Arc::clone(&host.adapters.background_images),
@@ -2690,7 +2684,6 @@ mod runtime_tests {
                 ),
                 setup_guide: crate::platform::setup_guide_host::testing::ScriptedSetupGuideHost::new(),
                 theme_registry: Arc::new(crate::theme_registry::testing::MemoryTransport::default()),
-                repository_status: None,
                 background_images: Arc::new(crate::background_image::testing::store().0),
                 local_core: crate::ui::launch_testing::presenting(session_factory),
                 ssh_setup: Rc::new(NoSshSetup),

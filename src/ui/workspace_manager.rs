@@ -33,10 +33,9 @@ use super::{
     ActivateWorkspace7, ActivateWorkspace8, ActivateWorkspace9, ChooseWorkspace, ClosePane,
     CloseTab, CloseTerminalFind, CopySelection, FindNext, FindPrevious, FocusNextPane,
     FocusPaneDown, FocusPaneLeft, FocusPaneRight, FocusPaneUp, FocusPreviousPane, KillWorkspace,
-    MoveTabLeft, MoveTabRight, NewRemoteWorkspace, NewScratchWorkspace, NewScratchWorkspaceInGroup,
-    NewTab, NewWorkspace, NewWorkspaceInGroup, NewWorktree, NextTab, NextWorkspaceInGroup,
-    OpenTerminalFind, PreviousTab, PreviousWorkspaceInGroup, ScrollPageDown, ScrollPageUp,
-    ScrollToBottom, ScrollToTop, ShowRepositoryStatus, SplitDown, SplitRight, TERMINAL_KEY_CONTEXT,
+    MoveTabLeft, MoveTabRight, NewRemoteWorkspace, NewScratchWorkspace, NewTab, NewWorkspace,
+    NextTab, NextWorkspace, OpenTerminalFind, PreviousTab, PreviousWorkspace, ScrollPageDown,
+    ScrollPageUp, ScrollToBottom, ScrollToTop, SplitDown, SplitRight, TERMINAL_KEY_CONTEXT,
     TabManager, TabManagerEvent, TogglePaneZoom, ToggleSidebar, ToggleSidebarFocus,
 };
 use crate::appearance::Color;
@@ -146,12 +145,8 @@ impl WorkspaceTransientUi {
 enum PinTarget {
     /// An existing Workspace, whose Pinned Directory changes.
     Workspace(WorkspaceId),
-    /// A new Local Workspace pinned from its first Terminal Session, named `name` unless blank,
-    /// and in `group` from the start.
-    NewLocalWorkspace {
-        name: String,
-        group: Option<spaceterm_core::hierarchy::Group>,
-    },
+    /// A new Local Workspace pinned from its first Terminal Session, named unless blank.
+    NewLocalWorkspace { name: String },
     /// A new Remote Workspace on the paired Machine at `key`, pinned to a directory there and named
     /// `name` unless blank.
     NewRemoteWorkspace { key: MachineKey, name: String },
@@ -326,10 +321,6 @@ pub(crate) struct WorkspaceManager {
     /// The Workspace this client's own creation opened while a modal was open, whose Focused
     /// Pane takes the keyboard once the modal closes.
     opened_focus: Option<(WorkspaceId, gpui::Subscription)>,
-    sidebar_worktrees: worktrees::SidebarWorktrees,
-    workspace_repositories: workspace_repositories::WorkspaceRepositories,
-    /// Group edits waiting for their Cores, and the Group name repairs this window sent.
-    groups: workspace_groups::GroupEdits,
     /// Each presented SpaceTerm Server's Workspaces, their edit state, and the answers still to
     /// present. Adopting a server adds its Workspaces beside the others and changes none of them.
     binding: CoreBindings,
@@ -431,12 +422,6 @@ impl WorkspaceManager {
                 let closed = std::mem::take(&mut manager.closed_while_inactive);
                 cx.defer(move |_| drop(closed));
             }
-            if window.is_window_active()
-                && let Some(store) =
-                    crate::ui::repository_status_store::InstalledRepositoryStatus::store(cx)
-            {
-                store.update(cx, |store, cx| store.window_activated(cx));
-            }
             cx.notify();
         })
         .detach();
@@ -487,9 +472,6 @@ impl WorkspaceManager {
             close_review: None,
             modal_reread: None,
             opened_focus: None,
-            sidebar_worktrees: worktrees::SidebarWorktrees::default(),
-            workspace_repositories: workspace_repositories::WorkspaceRepositories::default(),
-            groups: workspace_groups::GroupEdits::default(),
             binding: CoreBindings::default(),
             _direct_machines: None,
             direct_routes: direct_machines::DirectRoutes::default(),
@@ -742,9 +724,8 @@ impl WorkspaceManager {
         let presentation = crate::desktop_profile::DesktopPresentation::get(cx);
         // The Workspaces take the numbers their sidebar rows have, top to bottom.
         let mut items: Vec<_> = self
-            .numbered_workspaces()
-            .into_iter()
-            .filter_map(|workspace_id| self.workspaces.workspace(workspace_id))
+            .workspaces
+            .iter()
             .enumerate()
             .map(|(index, workspace)| {
                 // The icon says whether the Workspace has a Pinned Directory, as its sidebar row's
@@ -888,23 +869,21 @@ impl WorkspaceManager {
         &mut self,
         directory: ValidatedLocalDirectory,
         name: String,
-        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PinApplication {
         let Ok(directory) = self.local_filesystem.revalidate_directory(&directory) else {
             return PinApplication::Failed;
         };
-        self.open_directory_workspace(directory, name, group, window, cx)
+        self.open_directory_workspace(directory, name, window, cx)
     }
 
     /// Opens a chosen directory as a Workspace the account server owns: the presented Workspace
-    /// already pinned there, or a new one in `group` whose first Pane starts there.
+    /// already pinned there, or a new one whose first Pane starts there.
     fn open_directory_workspace(
         &mut self,
         directory: ValidatedLocalDirectory,
         name: String,
-        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> PinApplication {
@@ -925,9 +904,7 @@ impl WorkspaceManager {
         });
         let opened = match existing {
             Some(workspace_id) => self.activate_workspace(workspace_id, window, cx),
-            None => {
-                self.create_workspace(name, Some(directory.path().to_owned()), group, window, cx)
-            }
+            None => self.create_workspace(name, Some(directory.path().to_owned()), window, cx),
         };
         if opened {
             self.pin_operation = self.pin_operation.wrapping_add(1);
@@ -954,8 +931,8 @@ impl WorkspaceManager {
             PinTarget::Workspace(workspace_id) => PinApplication::from_applied(
                 self.apply_validated_local_pin(workspace_id, directory, window, cx),
             ),
-            PinTarget::NewLocalWorkspace { name, group } => {
-                self.open_pinned_local_workspace(directory, name, group, window, cx)
+            PinTarget::NewLocalWorkspace { name } => {
+                self.open_pinned_local_workspace(directory, name, window, cx)
             }
             // A paired server's Workspace never takes a directory on this computer.
             PinTarget::NewRemoteWorkspace { .. } => PinApplication::Failed,
@@ -1453,7 +1430,7 @@ impl WorkspaceManager {
                 None
             }
             None => match self.binding.get_mut(key) {
-                Some(binding) => match binding.create_workspace(name, Some(directory), None) {
+                Some(binding) => match binding.create_workspace(name, Some(directory)) {
                     WorkspaceSubmission::Submitted => None,
                     // Readiness was just checked, so only a publication arriving between the
                     // check and the submission refuses it this way; the next reading retries.
@@ -1557,20 +1534,14 @@ impl WorkspaceManager {
     }
 
     /// Opens the Directory Picker on This Mac for New Workspace, which creates a
-    /// Local Workspace pinned to the chosen directory, named `name` unless blank, in `group`.
+    /// Local Workspace pinned to the chosen directory, named `name` unless blank.
     fn choose_local_workspace_directory(
         &mut self,
         name: String,
-        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.choose_directory(
-            PinTarget::NewLocalWorkspace { name, group },
-            None,
-            window,
-            cx,
-        );
+        self.choose_directory(PinTarget::NewLocalWorkspace { name }, None, window, cx);
     }
 
     /// Chooses the directory `target` pins through the Directory Picker, which restores
@@ -1740,7 +1711,7 @@ impl WorkspaceManager {
         let Some(binding) = self.binding.local_mut() else {
             return false;
         };
-        match binding.create_workspace(String::new(), None, None) {
+        match binding.create_workspace(String::new(), None) {
             WorkspaceSubmission::Submitted => {
                 self.launch.finish_landing();
                 self.sync_workspaces(MachineKey::LOCAL, window, cx);
@@ -1841,14 +1812,23 @@ impl WorkspaceManager {
         true
     }
 
-    /// Activates the Workspace at `index` among the sidebar's Workspace rows, top to bottom,
-    /// members of collapsed Groups included. A hidden member's Group expands to show it.
     fn activate_workspace_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(workspace_id) = self.numbered_workspaces().get(index).copied() else {
+        let Some(workspace_id) = self.workspaces.iter().nth(index).map(WorkspaceEntry::id) else {
             return;
         };
-        if self.activate_workspace(workspace_id, window, cx) {
-            self.expand_group_of(workspace_id);
+        self.activate_workspace(workspace_id, window, cx);
+    }
+
+    /// Activates the neighboring Workspace in sidebar order, wrapping at either end.
+    fn step_workspace(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let order: Vec<_> = self.workspaces.iter().map(WorkspaceEntry::id).collect();
+        let active = self.workspaces.active_workspace_id();
+        let Some(index) = order.iter().position(|id| Some(*id) == active) else {
+            return;
+        };
+        if order.len() > 1 {
+            let step = if forward { 1 } else { order.len() - 1 };
+            self.activate_workspace(order[(index + step) % order.len()], window, cx);
         }
     }
 
@@ -2036,16 +2016,9 @@ impl WorkspaceManager {
                 workspaces,
                 command,
             } => match command {
-                WorkspaceBatchCommand::Group => self.request_new_group(workspaces, window, cx),
                 WorkspaceBatchCommand::Detach => self.detach_workspaces(workspaces, window, cx),
                 WorkspaceBatchCommand::Kill => self.request_batch_kill(workspaces, window, cx),
             },
-            SidebarEvent::GroupCommand { group, command } => {
-                self.perform_group_command(group, command, window, cx);
-            }
-            SidebarEvent::SetGroupExpanded { group, expanded } => {
-                self.set_group_expanded(group, expanded);
-            }
             SidebarEvent::Rename {
                 workspace_id,
                 name,
@@ -2056,16 +2029,19 @@ impl WorkspaceManager {
                 // the version it was started from.
                 self.rename_workspace(workspace_id, &name, version, window, cx);
             }
-            SidebarEvent::MoveItem { item, position } => self.move_sidebar_item(item, position),
-            SidebarEvent::MoveMember {
+            SidebarEvent::Move {
                 workspace_id,
                 position,
-            } => self.move_group_member(workspace_id, position),
+            } => match self.workspaces.move_workspace(workspace_id, position) {
+                Ok(true) => self.record_display_order(),
+                Ok(false) => {}
+                Err(error) => Self::report_workspace_error("move", error),
+            },
             SidebarEvent::Create(creation) => {
                 // The Create Workspace menu returns focus to its trigger on close, so return it to
                 // the terminal before a chooser captures its cancel-restore target.
                 self.focus(window, cx);
-                self.start_workspace_creation(creation, String::new(), None, window, cx)
+                self.start_workspace_creation(creation, String::new(), window, cx)
             }
             SidebarEvent::LayoutChanged => self.synchronize_tab_manager_layouts(window, cx),
             SidebarEvent::FocusPane => {
@@ -2100,7 +2076,11 @@ impl WorkspaceManager {
             }
             // The menu was built from an earlier reading, so the pin is checked again here.
             WorkspaceMenuCommand::UnpinDirectory => {
-                if self.unpins(workspace_id) {
+                if self.is_local_core_workspace(workspace_id)
+                    && self
+                        .workspace_row_facts(workspace_id)
+                        .is_some_and(|facts| facts.pinned)
+                {
                     self.apply_directory_pin(workspace_id, None, window, cx);
                 }
             }
@@ -2116,18 +2096,6 @@ impl WorkspaceManager {
                 }
                 self.sync_terminal_focus_blocker(window, cx);
                 cx.notify();
-            }
-            WorkspaceMenuCommand::NewWorktree => {
-                self.new_worktree(workspace_id, window, cx);
-            }
-            WorkspaceMenuCommand::RemoveWorktree => {
-                self.request_worktree_removal(workspace_id, window, cx);
-            }
-            WorkspaceMenuCommand::MoveToGroup => {
-                self.request_move_to_group(workspace_id, window, cx)
-            }
-            WorkspaceMenuCommand::RemoveFromGroup => {
-                self.remove_from_group(workspace_id, window, cx);
             }
             WorkspaceMenuCommand::StartCore => {
                 self.run_launch_action(launch::LaunchAction::Start, window, cx);
@@ -2174,52 +2142,6 @@ impl WorkspaceManager {
         self.run_workspace_creation(WorkspaceCreation::Scratch, window, cx);
     }
 
-    fn on_new_worktree(&mut self, _: &NewWorktree, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(workspace_id) = self.workspaces.active_workspace_id() {
-            self.new_worktree(workspace_id, window, cx);
-        }
-    }
-
-    fn on_next_workspace_in_group(
-        &mut self,
-        _: &NextWorkspaceInGroup,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.step_in_group(true, window, cx);
-    }
-
-    fn on_previous_workspace_in_group(
-        &mut self,
-        _: &PreviousWorkspaceInGroup,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.step_in_group(false, window, cx);
-    }
-
-    fn on_new_workspace_in_group(
-        &mut self,
-        _: &NewWorkspaceInGroup,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(group) = self.active_group() {
-            self.create_workspace_in_group(group, WorkspaceCreation::Local, window, cx);
-        }
-    }
-
-    fn on_new_scratch_workspace_in_group(
-        &mut self,
-        _: &NewScratchWorkspaceInGroup,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(group) = self.active_group() {
-            self.create_workspace_in_group(group, WorkspaceCreation::Scratch, window, cx);
-        }
-    }
-
     fn on_new_workspace(&mut self, _: &NewWorkspace, window: &mut Window, cx: &mut Context<Self>) {
         self.run_workspace_creation(WorkspaceCreation::Local, window, cx);
     }
@@ -2249,17 +2171,14 @@ impl WorkspaceManager {
                 sidebar.dismiss_editing(window, cx);
             });
         }
-        self.start_workspace_creation(creation, String::new(), None, window, cx);
+        self.start_workspace_creation(creation, String::new(), window, cx);
     }
 
-    /// Starts `creation` for a Workspace named `name` unless it is blank. The Local Workspace it
-    /// creates is in `group` from the start, which only New Workspace in Group and New Scratch
-    /// Workspace in Group ask for.
+    /// Starts `creation` for a Workspace named `name` unless it is blank.
     fn start_workspace_creation(
         &mut self,
         creation: WorkspaceCreation,
         name: String,
-        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -2268,10 +2187,10 @@ impl WorkspaceManager {
         match creation {
             // The account server owns local work, so a new local Workspace is the server's.
             WorkspaceCreation::Scratch => {
-                self.create_workspace(name, None, group, window, cx);
+                self.create_workspace(name, None, window, cx);
             }
             WorkspaceCreation::Local => {
-                self.choose_local_workspace_directory(name, group, window, cx);
+                self.choose_local_workspace_directory(name, window, cx);
             }
             WorkspaceCreation::Remote => self.open_machine_chooser(name, window, cx),
         }
@@ -2287,6 +2206,24 @@ impl WorkspaceManager {
         if let Some(workspace_id) = self.workspaces.active_workspace_id() {
             self.request_close(CloseTarget::KillWorkspace(workspace_id), window, cx);
         }
+    }
+
+    fn on_next_workspace(
+        &mut self,
+        _: &NextWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_workspace(true, window, cx);
+    }
+
+    fn on_previous_workspace(
+        &mut self,
+        _: &PreviousWorkspace,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.step_workspace(false, window, cx);
     }
 
     fn on_activate_workspace_1(
@@ -2473,19 +2410,10 @@ impl WorkspaceManager {
             .map(|status| format!("{path}: {status}"))
             .unwrap_or_else(|| path.clone());
 
-        // A Workspace's Repository Status is what the owning server read.
-        let repository = binding
-            .as_ref()
-            .and_then(|_| self.chip_line(workspace.id(), cx))
-            .map(|line| format!("\n{line}"))
-            .unwrap_or_default();
         Some((
             self.chrome_identity(workspace.id(), cx),
             Tooltip::new("workspace-switcher-tooltip", "Choose Workspace")
-                .detail(format!(
-                    "{}\n{tooltip_detail}{repository}",
-                    workspace.name()
-                ))
+                .detail(format!("{}\n{tooltip_detail}", workspace.name()))
                 .debug_selector("workspace-switcher-tooltip"),
         ))
     }
@@ -2681,7 +2609,7 @@ impl WorkspaceManager {
         .on_command(move |activation, window, cx| {
             let _ = manager.update(cx, |manager, cx| {
                 let name = activation.query().trim().to_owned();
-                manager.start_workspace_creation(*activation.command(), name, None, window, cx);
+                manager.start_workspace_creation(*activation.command(), name, window, cx);
                 manager.sync_terminal_focus_blocker(window, cx);
             });
         });
@@ -2777,38 +2705,24 @@ impl WorkspaceManager {
             .map(|workspace| {
                 let mut path = gpui::SharedString::default();
                 let mut tooltip = String::new();
-                // A Workspace's directory, pin, Worktrees, and Repository Status all live
-                // on the owning server. The row shows what the server read and published; this
-                // client reads none of it.
                 let binding = self.workspace_row_facts(workspace.id());
-                let repository = match &binding {
-                    // Another computer's directory is shown as that computer reports it: this
-                    // computer's home directory says nothing about it.
-                    Some(binding) if binding.machine.is_some() => {
+                if let Some(binding) = &binding {
+                    if let Some(machine) = &binding.machine {
                         path = binding.directory.display().to_string().into();
                         tooltip = format!(
-                            "{CORE_WORKSPACE_BADGE} on {}: {}",
-                            binding.machine.as_deref().unwrap_or_default(),
+                            "{CORE_WORKSPACE_BADGE} on {machine}: {}",
                             binding.directory.display()
                         );
-                        self.sidebar_badge(workspace.id(), cx)
-                    }
-                    Some(binding) => {
+                    } else {
                         path =
                             compact_home_path(&binding.directory, &self.local_home_directory_path)
                                 .into();
                         tooltip =
                             format!("{CORE_WORKSPACE_BADGE}: {}", binding.directory.display());
-                        self.sidebar_badge(workspace.id(), cx)
                     }
-                    None => None,
-                };
-                let worktree = self.pinned_worktree(workspace.id());
-                if binding.as_ref().is_some_and(|binding| binding.pinned) {
-                    tooltip.push_str(match worktree {
-                        Some(_) => "\nPinned to a Worktree",
-                        None => "\nPinned Directory",
-                    });
+                    if binding.pinned {
+                        tooltip.push_str("\nPinned Directory");
+                    }
                 }
                 let pinned = binding.as_ref().is_some_and(|binding| binding.pinned);
                 WorkspaceRowViewModel {
@@ -2823,14 +2737,7 @@ impl WorkspaceManager {
                     tooltip: tooltip.into(),
                     pinned,
                     remote_connection_phase: self.machine_connection_phase(workspace.id(), cx),
-                    repository,
-                    creates_worktrees: self.creates_worktrees(workspace.id(), cx),
-                    worktree_removal: worktree
-                        .as_ref()
-                        .filter(|worktree| !worktree.main)
-                        .map(|worktree| self.worktree_removal(workspace.id(), worktree, cx)),
-                    unpins: pinned && self.unpins(workspace.id()),
-                    group: None,
+                    unpins: pinned && self.is_local_core_workspace(workspace.id()),
                     active: Some(workspace.id()) == active_workspace_id,
                     binding: binding.map(|binding| binding.row),
                 }
@@ -2886,11 +2793,8 @@ impl WorkspaceManager {
         if !inserted {
             return key;
         }
-        if first {
-            self.follow_pull_requests(cx);
-            if let Some(handle) = window.window_handle().downcast::<Self>() {
-                cx.set_global(super::workspaces::WorkspaceHost(handle));
-            }
+        if first && let Some(handle) = window.window_handle().downcast::<Self>() {
+            cx.set_global(super::workspaces::WorkspaceHost(handle));
         }
         // Reads the server's inventory and this window's edits after each change either one
         // hints, starting at once. Nothing reads on a timer: every change the window shows is
@@ -2964,31 +2868,11 @@ impl WorkspaceManager {
         {
             self.continue_core_directory(window, cx);
         }
-        self.present_repositories(cx);
         cx.notify();
     }
 
-    /// Reads one server's answer and its inventory, then presents both. When that changes the
-    /// Groups this client presents there, each other Machine reconciles its new Group members
-    /// against them (ADR 0068).
+    /// Reads one server's answer and its inventory, then presents both.
     fn sync_workspaces(&mut self, key: MachineKey, window: &mut Window, cx: &mut Context<Self>) {
-        let before = self.binding.get(key).and_then(|w| w.presented_groups());
-        self.sync_machine_workspaces(key, window, cx);
-        if self.binding.get(key).and_then(|w| w.presented_groups()) != before {
-            for other in self.binding.keys() {
-                if other != key {
-                    self.sync_machine_workspaces(other, window, cx);
-                }
-            }
-        }
-    }
-
-    fn sync_machine_workspaces(
-        &mut self,
-        key: MachineKey,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
         let ready = self
             .binding
             .get_mut(key)
@@ -3001,18 +2885,10 @@ impl WorkspaceManager {
         // Binding a provisional Pane may replace its focus handle during reconciliation. Read
         // keyboard ownership first, so that replacement cannot erase the initiating close intent.
         let keyboard_before_reconciliation = window.focused(cx);
-        // A Group that spans Machines shows a new member here when another Machine presents it.
-        let mut elsewhere = spaceterm_core::attachments::OtherMachines::default();
-        for (_, workspaces) in self.binding.iter().filter(|(other, _)| *other != key) {
-            match workspaces.presented_groups() {
-                Some(groups) => elsewhere.groups.extend(groups),
-                None => elsewhere.complete = false,
-            }
-        }
         let Some(poll) = self
             .binding
             .get_mut(key)
-            .map(|workspaces| workspaces.poll_with(&elsewhere))
+            .map(super::workspaces::Workspaces::poll)
         else {
             return;
         };
@@ -3075,8 +2951,6 @@ impl WorkspaceManager {
             self.open_accepted(key, &accepted, window, cx);
         }
         self.present_reveal(window, cx);
-        // Members on different Machines that carry different names take the newest.
-        self.repair_group_names(cx);
         // Each answer below stays with this reading until its alert is admitted, and counts as
         // presented once the person answers that alert.
         if !spaceterm_ui::window_modal_is_open(window, cx)
@@ -3163,42 +3037,20 @@ impl WorkspaceManager {
                 cx,
             );
         }
-        // Each server's reading may change the Worktree under review.
-        self.revalidate_machine_removal(window, cx);
         // A Remote Workspace New Remote Workspace is opening may be asked for now.
         self.continue_core_directory(window, cx);
         // New Scratch Workspace chosen with no Workspace Window open waits for this reading.
         self.create_pending_workspace(key, window, cx);
-        // A form presents its own Create's answer, so a failure reaches here only when no
-        // surface that asked for it presents it.
-        while let Some((failure, notice)) = self
-            .binding
-            .get(key)
-            .and_then(super::workspaces::Workspaces::next_worktree_failure)
-            && self.core_worktree_operation_failure(
-                key,
-                &failure.operation,
-                failure.error,
-                &notice,
-                window,
-                cx,
-            )
-            && let Some(binding) = self.binding.get_mut(key)
-        {
-            let _ = binding.take_worktree_failure();
-        }
         self.save_arrangements(cx);
         self.report_client_view_error(window, cx);
         self.follow_refusal(cx);
         self.read_background_item(window, cx);
-        // Membership, connection, and Git facts all decide what each view presents, including
-        // Workspaces nobody is looking at.
         if poll.changed {
-            self.present_repositories(cx);
             // Metadata alone can change without a membership revision.
             if let Some(inventory) = self.binding.get(key).and_then(|s| s.latest_inventory()) {
                 self.present_metadata(key, inventory, cx);
             }
+            cx.notify();
         }
         if self.close_empty_workspace_window(window, cx) {
             return;
@@ -3349,8 +3201,7 @@ impl WorkspaceManager {
     }
 
     /// Gives the opened Workspace's Focused Pane the keyboard, as any explicit opening does. A
-    /// creation answered while a modal is open, as New Worktree's form waits for its Create,
-    /// focuses once the modal closes, so the modal returns no focus to where it opened. A later
+    /// creation answered while a modal is open focuses once the modal closes. A later
     /// Workspace selection wins.
     fn focus_opened_workspace(
         &mut self,
@@ -3423,10 +3274,6 @@ impl WorkspaceManager {
         };
         for step in plan {
             match step {
-                WorkspacePlan::Hide { local } => {
-                    self.save_arrangements(cx);
-                    self.remove_workspace_presentation(local, window, cx);
-                }
                 WorkspacePlan::Create { facts } => {
                     let Some(workspace) = inventory
                         .workspaces
@@ -3614,26 +3461,11 @@ impl WorkspaceManager {
         &mut self,
         name: String,
         directory: Option<PathBuf>,
-        group: Option<spaceterm_core::hierarchy::Group>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
         use super::workspaces::{WorkspaceRefusalReason, WorkspaceSubmission};
 
-        // A Group chosen before a directory picker opened is read again: it may have ended or
-        // been renamed meanwhile.
-        let group = match group.map(|group| self.current_group(&group)).transpose() {
-            Ok(group) => group,
-            Err(reason) => {
-                Self::show_unavailable_with_title(
-                    "Couldn\u{2019}t Create Workspace",
-                    &reason,
-                    window,
-                    cx,
-                );
-                return false;
-            }
-        };
         let Some(binding) = self.binding.local_mut() else {
             // The launch screen already says why the server is not ready, and offers its step.
             if self.workspaces.active_workspace_id().is_none() {
@@ -3648,7 +3480,7 @@ impl WorkspaceManager {
             }
             return false;
         };
-        let submission = binding.create_workspace(name, directory, group);
+        let submission = binding.create_workspace(name, directory);
         if let WorkspaceSubmission::Refused(reason) = submission {
             Self::show_refusal("create a Workspace", reason, window, cx);
         } else {
@@ -3762,21 +3594,12 @@ impl WorkspaceManager {
 
     /// The edit writer of the server that owns a Workspace. It reaches that server, and
     /// only it, over the route this client admitted for it.
-    pub(super) fn owning_client(
-        &self,
-        workspace_id: WorkspaceId,
-        cx: &mut App,
-    ) -> Option<crate::ui::core_worktrees::Client> {
-        self.core_client(self.binding.owner(workspace_id)?, cx)
-    }
-
-    /// The edit writer of the server presented at `key`.
     fn core_client(
         &self,
         key: MachineKey,
         cx: &mut App,
-    ) -> Option<crate::ui::core_worktrees::Client> {
-        use crate::ui::core_worktrees::Client;
+    ) -> Option<crate::ui::core_clients::Client> {
+        use crate::ui::core_clients::Client;
 
         match self.binding.origin(key)? {
             MachineOrigin::Local => Client::get(cx),
@@ -4722,8 +4545,7 @@ impl WorkspaceManager {
         .is_ok()
     }
 
-    /// Says that more refused changes and failed Worktree operations went unseen than this client
-    /// keeps. Returns whether the alert was admitted.
+    /// Shows when more changes were refused than this client can still present.
     fn present_forgotten_outcomes(
         &mut self,
         notice: &super::workspaces::OutcomeNotice,
@@ -4735,9 +4557,8 @@ impl WorkspaceManager {
             "Some Results Weren\u{2019}t Shown",
             "Some Results Weren\u{2019}t Shown",
             format!(
-                "More than {} changes or Worktree operations failed before SpaceTerm could show \
-                 them, and the earliest are no longer available. Review your Workspaces and \
-                 Worktrees.",
+                "More than {} changes failed before SpaceTerm could show \
+                 them, and the earliest are no longer available. Review your Workspaces.",
                 spaceterm_core::hierarchy::UNSEEN_OUTCOMES
             ),
             vec![ModalAction::new(
@@ -4815,7 +4636,7 @@ impl WorkspaceManager {
     }
 
     /// Whether the account-local server owns the Workspace. Only that server shares this
-    /// computer's filesystem, so only its Workspaces take local directories and Worktree writes.
+    /// computer's filesystem, so only its Workspaces take local directories.
     pub(super) fn is_local_core_workspace(&self, workspace_id: WorkspaceId) -> bool {
         self.binding.owner(workspace_id) == Some(MachineKey::LOCAL)
     }
@@ -4834,9 +4655,7 @@ impl WorkspaceManager {
         use spaceterm_core::hierarchy::Mutation;
 
         match &accepted.mutation {
-            // New Worktree's Workspace opens as a new Workspace does.
-            Mutation::CreateWorkspace { .. }
-            | Mutation::Worktree(spaceterm_core::worktree::Operation::Create { .. }) => {
+            Mutation::CreateWorkspace { .. } => {
                 let Some(workspace_id) = self
                     .binding
                     .get(key)
@@ -4872,12 +4691,9 @@ impl WorkspaceManager {
             // These edits change no membership or selection.
             Mutation::RenameWorkspace { .. }
             | Mutation::PinWorkspace { .. }
-            | Mutation::SetWorkspaceGroup { .. }
-            | Mutation::RenameGroup { .. }
-            | Mutation::Ungroup { .. }
             | Mutation::ReorderTab { .. } => {}
             // The published removal already moved the keyboard to what remains.
-            Mutation::Close { .. } | Mutation::Worktree(_) => {}
+            Mutation::Close { .. } => {}
             // Ended Panes stay where they are. Each one presents Session Ended until someone
             // starts it, so nothing here moves the keyboard or starts a shell.
             Mutation::EndAllSessions { .. } => {}
@@ -5099,24 +4915,23 @@ impl WorkspaceManager {
         let key = self.binding.owner(workspace_id)?;
         let binding = self.binding.get(key)?;
         let facts = binding.facts(workspace_id)?;
-        let editability = binding.editability();
         // A Pane's confirmed directory changes without a membership revision, so the row reads
         // the latest inventory.
-        let directory = binding
-            .core_workspace(workspace_id)
-            .and_then(super::workspaces::workspace_directory)
-            .unwrap_or_else(|| facts.displayed_directory());
+        let directory = facts
+            .pinned_directory
+            .as_deref()
+            .or_else(|| {
+                binding
+                    .core_workspace(workspace_id)
+                    .and_then(super::workspaces::WorkspaceFacts::root_directory)
+            })
+            .unwrap_or(&facts.directory);
         Some(WorkspaceRowFacts {
             row: super::workspace_sidebar::WorkspaceRow {
                 name_version: facts.name_version,
-                edits: editability.available(),
-                edits_reason: editability.explanation(),
+                edits: binding.editability().available(),
                 batch_kill_blocked: binding.batch_kill_blocker(facts),
-                status: binding.row_status(
-                    facts.core,
-                    self.workspace_inventory(workspace_id)
-                        .map(|inventory| inventory.main_root.as_path()),
-                ),
+                status: binding.row_status(),
                 detaches: binding.attachments_changeable(),
                 stopped: key == MachineKey::LOCAL
                     && binding.connection_error() == Some(spaceterm_core::CoreError::Stopped),
@@ -5167,10 +4982,10 @@ impl WorkspaceManager {
             .into_iter()
             .filter(|available| available.local.is_none())
             .map(|available| {
-                let state = match (available.hidden_checkout, changeable) {
-                    (true, _) => crate::repository_status::presentation::WORKTREE_MISSING,
-                    (false, true) => DETACHED_DESCRIPTION,
-                    (false, false) => DETACHED_UNAVAILABLE_DESCRIPTION,
+                let state = if changeable {
+                    DETACHED_DESCRIPTION
+                } else {
+                    DETACHED_UNAVAILABLE_DESCRIPTION
                 };
                 let description = match &destination {
                     Some(destination) => format!("{state} \u{b7} {destination}"),
@@ -5235,8 +5050,6 @@ impl WorkspaceManager {
                 window,
                 cx,
             );
-            // The Repository Status the server already read reaches the attached Workspace too.
-            self.present_repositories(cx);
         }
         let Some(workspace_id) = self
             .binding
@@ -5503,25 +5316,14 @@ impl WorkspaceManager {
                 cx,
             ),
         };
-        let items = self.sidebar_items(cx);
+        let rows = self.sidebar_rows(cx);
         // A Machine's connection can change while the chooser lists it.
         self.refresh_machine_chooser(cx);
 
         let rows_changed = self
             .sidebar
-            .update(cx, |sidebar, cx| sidebar.set_items(items, cx));
-        // The New Worktree Command is available only where it can act, so its menu item disables
-        // elsewhere.
-        let actions = WorkspaceActions {
-            new_worktree: self
-                .workspaces
-                .active_workspace_id()
-                .is_some_and(|workspace_id| self.creates_worktrees(workspace_id, cx)),
-            step_in_group: self.steps_in_group(),
-            create_in_group: self.active_group().is_some(),
-            workspaces: !recovery,
-        };
-        let content = Self::workspace_action_scope(actions, cx)
+            .update(cx, |sidebar, cx| sidebar.set_rows(rows, cx));
+        let content = Self::workspace_action_scope(!recovery, cx)
             .id("workspace-manager")
             .bg(gpui_color(super::appearance::chrome(cx).surface(
                 crate::appearance::SurfaceRole::Sheet,
@@ -5584,7 +5386,7 @@ impl WorkspaceManager {
                     cx,
                 ))
             });
-        let transients = Self::workspace_action_scope(actions, cx)
+        let transients = Self::workspace_action_scope(!recovery, cx)
             .absolute()
             .inset_0()
             .children(self.pin_picker.iter().cloned())
@@ -5634,45 +5436,21 @@ impl WorkspaceManager {
     }
 }
 
-/// The Workspace Commands the window can act on this frame. An unavailable Command has no route,
-/// so its menu item disables.
-#[derive(Clone, Copy)]
-struct WorkspaceActions {
-    new_worktree: bool,
-    /// The Active Workspace has another member in its Group.
-    step_in_group: bool,
-    /// The Active Workspace is in a Group, which a new Workspace can join.
-    create_in_group: bool,
-    /// Switching, creating, and closing Workspaces, and the sidebar that lists them.
-    workspaces: bool,
-}
-
 impl WorkspaceManager {
     /// Keeps ordinary content and complete transient owners on the same action routes while leaving
     /// the active modal outside those routes.
-    fn workspace_action_scope(actions: WorkspaceActions, cx: &Context<Self>) -> gpui::Div {
+    fn workspace_action_scope(workspaces: bool, cx: &Context<Self>) -> gpui::Div {
         div()
             .key_context(TERMINAL_KEY_CONTEXT)
-            .when(actions.new_worktree, |scope| {
-                scope.on_action(cx.listener(Self::on_new_worktree))
-            })
-            .when(actions.step_in_group, |scope| {
-                scope
-                    .on_action(cx.listener(Self::on_next_workspace_in_group))
-                    .on_action(cx.listener(Self::on_previous_workspace_in_group))
-            })
-            .when(actions.create_in_group, |scope| {
-                scope
-                    .on_action(cx.listener(Self::on_new_workspace_in_group))
-                    .on_action(cx.listener(Self::on_new_scratch_workspace_in_group))
-            })
-            .when(actions.workspaces, |scope| {
+            .when(workspaces, |scope| {
                 scope
                     .on_action(cx.listener(Self::on_choose_workspace))
                     .on_action(cx.listener(Self::on_new_scratch_workspace))
                     .on_action(cx.listener(Self::on_new_workspace))
                     .on_action(cx.listener(Self::on_new_remote_workspace))
                     .on_action(cx.listener(Self::on_kill_workspace))
+                    .on_action(cx.listener(Self::on_next_workspace))
+                    .on_action(cx.listener(Self::on_previous_workspace))
                     .on_action(cx.listener(Self::on_activate_workspace_1))
                     .on_action(cx.listener(Self::on_activate_workspace_2))
                     .on_action(cx.listener(Self::on_activate_workspace_3))
@@ -5715,7 +5493,6 @@ impl WorkspaceManager {
             .on_action(cx.listener(Self::forward_active_terminal_action::<FocusPreviousPane>))
             .on_action(cx.listener(Self::forward_active_terminal_action::<FocusNextPane>))
             .on_action(cx.listener(Self::forward_active_terminal_action::<TogglePaneZoom>))
-            .on_action(cx.listener(Self::forward_active_terminal_action::<ShowRepositoryStatus>))
             .on_action(cx.listener(Self::forward_active_terminal_action::<OpenTerminalFind>))
             .on_action(cx.listener(Self::forward_active_terminal_action::<FindNext>))
             .on_action(cx.listener(Self::forward_active_terminal_action::<FindPrevious>))
@@ -6101,7 +5878,6 @@ const fn close_target_workspace(target: CloseTarget) -> WorkspaceId {
 
 mod empty;
 mod launch;
-mod workspace_groups;
 #[cfg(test)]
 pub(crate) use launch::testing as launch_testing;
 pub(crate) use launch::{
@@ -6117,8 +5893,6 @@ mod direct_machines;
 mod display_order;
 mod remembered;
 mod workspace_batch;
-mod workspace_repositories;
-mod worktrees;
 
 #[cfg(test)]
 #[path = "workspace_manager/tests.rs"]

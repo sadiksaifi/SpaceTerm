@@ -475,9 +475,11 @@ fn pre_greenfield_settings_offer_reset_without_changing_files_and_become_writabl
         store
             .write(Area::Root, "settings.json.bak", b"earlier backup")
             .unwrap();
+        let generation = if marked { CONFIG.generations.oldest } else { 0 };
         if marked {
+            let marker = format!(r#"{{"generation":{generation}}}"#);
             store
-                .write(Area::Root, "generation.json", br#"{"generation":1}"#)
+                .write(Area::Root, "generation.json", marker.as_bytes())
                 .unwrap();
         }
         let paths = Arc::new(
@@ -502,7 +504,6 @@ fn pre_greenfield_settings_offer_reset_without_changing_files_and_become_writabl
         assert_eq!(after, before);
         settings.recover_by_reset().unwrap();
         assert_eq!(settings.snapshot().status, None);
-        let generation = if marked { 1 } else { 0 };
         assert_eq!(
             store
                 .read(Area::Reset, &format!("gen-{generation}/settings.json"))
@@ -660,64 +661,33 @@ fn every_desktop_config_migration_fixture_migrates_and_reads_strictly() {
     );
 }
 
-/// The generation-1 Settings Document with a Shortcut saved for each Workspace creation Command
-/// that generation 2 renames: `new_workspace` for New Scratch Workspace and
-/// `open_local_directory` for New Workspace.
-fn generation_one_settings_with_creation_shortcuts() -> serde_json::Value {
-    let mut settings: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../fixtures/migrations/desktop-config/gen-1/settings.json"
-    ))
-    .unwrap();
-    settings["keybindings"] = serde_json::json!({
-        "new_workspace": "cmd-y",
-        "open_local_directory": null,
-        "close_tab": "cmd-shift-x",
-    });
-    settings
-}
+const GENERATION_THREE_SETTINGS: &[u8] =
+    include_bytes!("../../fixtures/migrations/desktop-config/gen-3/settings.json");
 
-/// Each saved Shortcut stays on the Command it was assigned to.
-fn assert_creation_shortcuts_kept(migrated: &serde_json::Value) {
+fn assert_shortcuts_carried(migrated: &crate::settings::SettingsDocument) {
     assert_eq!(
-        migrated["schema_version"],
-        spaceterm_core::migration::generations::DESKTOP_CONFIG.current
-    );
-    assert_eq!(
-        migrated["keybindings"],
+        serde_json::to_value(&migrated.keybindings).unwrap(),
         serde_json::json!({
-            "new_scratch_workspace": "cmd-y",
-            "new_workspace": null,
-            "close_tab": "cmd-shift-x",
+            "next_workspace": "alt-cmd-right",
+            "previous_workspace": null,
+            "close_tab": "shift-cmd-x"
         })
     );
 }
 
 #[test]
-fn importing_generation_one_settings_keeps_creation_shortcuts_on_their_commands() {
-    let migrated = migration::migrate_document(
-        &CONFIG,
-        SETTINGS,
-        generation_one_settings_with_creation_shortcuts(),
-    )
-    .unwrap();
-
-    assert_creation_shortcuts_kept(&migrated);
+fn importing_generation_three_settings_carries_shortcuts() {
+    let imported = crate::settings::import_settings(GENERATION_THREE_SETTINGS).unwrap();
+    assert_shortcuts_carried(&imported);
 }
 
 #[test]
-fn launching_on_generation_one_config_keeps_creation_shortcuts_on_their_commands() {
+fn launching_on_generation_three_config_carries_shortcuts() {
     use migration::{Area, Store};
 
     let root = fixtures::scratch("desktop-config-shortcuts");
-    fixtures::copy_private(&fixtures::directory("desktop-config").join("gen-1"), &root);
+    fixtures::copy_private(&fixtures::directory("desktop-config").join("gen-3"), &root);
     let store = config_store(native(), root.clone());
-    store
-        .write(
-            Area::Root,
-            SETTINGS,
-            &serde_json::to_vec(&generation_one_settings_with_creation_shortcuts()).unwrap(),
-        )
-        .unwrap();
 
     let outcome = migration::run(&CONFIG, &store, &mut migration::NoCredentials, false);
 
@@ -726,46 +696,8 @@ fn launching_on_generation_one_config_keeps_creation_shortcuts_on_their_commands
         "{outcome:?}"
     );
     let bytes = store.read(Area::Root, SETTINGS).unwrap().unwrap();
-    assert_creation_shortcuts_kept(&serde_json::from_slice(&bytes).unwrap());
-    assert!(crate::settings::parse_settings(&bytes).is_ok());
+    assert_shortcuts_carried(&crate::settings::parse_settings(&bytes).unwrap());
     std::fs::remove_dir_all(&root).unwrap();
-}
-
-/// The generation-2 Settings Document with a Shortcut saved for Next Worktree and Previous
-/// Worktree, which generation 3 renames to Next Workspace in Group and Previous Workspace in
-/// Group.
-fn generation_two_settings_with_worktree_shortcuts() -> serde_json::Value {
-    let mut settings: serde_json::Value = serde_json::from_slice(include_bytes!(
-        "../../fixtures/migrations/desktop-config/gen-2/settings.json"
-    ))
-    .unwrap();
-    settings["keybindings"] = serde_json::json!({
-        "next_worktree": "cmd-y",
-        "previous_worktree": null,
-        "close_tab": "cmd-shift-x",
-    });
-    settings
-}
-
-#[test]
-fn importing_generation_two_settings_moves_worktree_shortcuts_to_the_group_commands() {
-    let migrated = migration::migrate_document(
-        &CONFIG,
-        SETTINGS,
-        generation_two_settings_with_worktree_shortcuts(),
-    )
-    .unwrap();
-
-    assert_eq!(migrated["schema_version"], 3);
-    assert_eq!(
-        migrated["keybindings"],
-        serde_json::json!({
-            "next_workspace_in_group": "cmd-y",
-            "previous_workspace_in_group": null,
-            "close_tab": "cmd-shift-x",
-        })
-    );
-    assert!(crate::settings::parse_settings(&serde_json::to_vec(&migrated).unwrap()).is_ok());
 }
 
 #[test]
@@ -773,6 +705,39 @@ fn every_desktop_state_migration_fixture_migrates_and_reads_strictly() {
     fixtures::check(&STATE, &fixtures::directory("desktop-state"), &[], |root| {
         Box::new(desktop_state(root))
     });
+}
+
+#[test]
+fn migrating_generation_four_state_keeps_machine_facts_and_workspace_presentation() {
+    use migration::{Area, Store};
+
+    let root = fixtures::scratch("desktop-state-presentation");
+    let directory = fixtures::directory("desktop-state");
+    fixtures::copy_private(&directory.join("gen-4"), &root);
+    let store = desktop_state(&root);
+
+    let outcome = migration::run(&STATE, &store, &mut migration::NoCredentials, false);
+
+    assert!(
+        matches!(outcome, Ok(migration::Outcome::Migrated { .. })),
+        "{outcome:?}"
+    );
+    let read = |path| {
+        serde_json::from_slice::<serde_json::Value>(&store.read(Area::Root, path).unwrap().unwrap())
+            .unwrap()
+    };
+    for path in [
+        "data/core-context.json",
+        "core/desktop/inventory.json",
+        "core/desktop/attachments.json",
+        "core/desktop/workspace-order.json",
+    ] {
+        let expected = std::fs::read(directory.join("gen-5").join(path)).unwrap();
+        let expected: serde_json::Value = serde_json::from_slice(&expected).unwrap();
+        assert_eq!(read(path), expected, "{path}");
+    }
+    assert!(read("core/desktop/operations.json")["pending"].is_null());
+    std::fs::remove_dir_all(&root).unwrap();
 }
 
 /// `mise run migration:fixture desktop-config` writes this build's generation's fixture.

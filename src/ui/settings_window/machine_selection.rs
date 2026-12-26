@@ -1,10 +1,9 @@
-//! The server Servers and Git present, retained across launches with its last-known facts.
+//! The Machine Settings presents, retained across launches with its last-known facts.
 //!
-//! One app-owned selection serves both pages. Choosing a server only changes what they present:
-//! it connects to, starts and installs nothing. The retained record lives outside the Settings
-//! Document and is read and written on one background worker, in the order the window asked, so
-//! rendering never waits for storage. A failure to retain the record leaves the choice in effect
-//! for this run.
+//! The app owns the Machines page's selection. Choosing a Machine changes which facts the page
+//! displays. The retained record lives outside the Settings Document and is read and written on
+//! one background worker, in the order the window asked, so rendering never waits for storage.
+//! A failure to retain the record leaves the choice in effect for this run.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -216,7 +215,7 @@ pub(crate) fn facts(key: &MachineKey, cx: &App) -> Option<LastKnownFacts> {
     cx.try_global::<MachineSelection>()?.facts.get(key).cloned()
 }
 
-/// Presents `key` on Servers and Git, now and after relaunch.
+/// Presents `key` in Machines, now and after relaunch.
 pub(crate) fn select(key: MachineKey, cx: &mut App) {
     ensure(cx);
     cx.update_global::<MachineSelection, _>(|selection, _| {
@@ -523,9 +522,8 @@ mod tests {
             machine: Some("Studio".to_owned()),
             ..LastKnownFacts::default()
         };
-        // A Git observation keeps the time the server's other facts were observed.
-        let with_location = LastKnownFacts {
-            worktree_location: Some("~/.worktrees/{repository}/{branch}".to_owned()),
+        let with_version = LastKnownFacts {
+            version: Some("2.1.0".to_owned()),
             ..observed.clone()
         };
         cx.update(|cx| {
@@ -533,19 +531,19 @@ mod tests {
             remember(studio(), observed, cx);
         });
         let earlier = worker.retain();
-        cx.update(|cx| remember(studio(), with_location.clone(), cx));
+        cx.update(|cx| remember(studio(), with_version.clone(), cx));
 
         arrive(earlier, cx);
         assert_eq!(
             cx.update(|cx| facts(&studio(), cx)).as_ref(),
-            Some(&with_location)
+            Some(&with_version)
         );
         let latest = worker.retain();
         arrive(latest, cx);
 
         assert_eq!(
             cx.update(|cx| facts(&studio(), cx)),
-            Some(with_location),
+            Some(with_version),
             "the latest snapshot presents what the window asked for"
         );
     }

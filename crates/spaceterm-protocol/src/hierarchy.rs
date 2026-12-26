@@ -10,8 +10,6 @@ pub const MAX_TABS: usize = 128;
 pub const MAX_PANES: usize = 128;
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Inventory {
-    /// Live owning-server Git facts. Excluded from retained Organization.
-    pub repositories: Option<crate::repository::Snapshot>,
     pub revision: u64,
     pub workspaces: Vec<Workspace>,
     /// Live facts accompany publication only; retained organization never supplies authority.
@@ -221,34 +219,6 @@ pub struct Workspace {
     pub pinned_directory: Option<PathBuf>,
     pub root_tab: Id,
     pub tabs: Vec<Tab>,
-    /// The Workspace Group this Workspace is in, under
-    /// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
-    pub group: Option<Group>,
-    /// Counts changes of `group`. A Group's name converges by its naming time instead.
-    pub group_version: u64,
-    /// The Workspace that Core data generation 3 split this one from. Only that migration sets
-    /// it and no edit changes it, so a client that attached the original attaches exactly its
-    /// split parts once after the upgrade, under
-    /// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
-    pub split_from: Option<Id>,
-}
-
-/// A Workspace Group as one Workspace carries it. Every Workspace that carries the same `id` is in
-/// the same Group, on any Machine.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Group {
-    pub id: Id,
-    pub name: String,
-    /// When a person set `name`, in Unix milliseconds of the naming client's clock.
-    pub named_at: u64,
-}
-
-impl Group {
-    /// Whether this name was set after `other`'s. At equal times the lexically larger name counts
-    /// as newer, so every Core and client settles on the same name.
-    pub fn named_after(&self, other: &Self) -> bool {
-        (self.named_at, &self.name) > (other.named_at, &other.name)
-    }
 }
 impl Workspace {
     /// Where a new Tab at `position` goes, or after the last Tab when it is `None`. Later Tabs
@@ -451,8 +421,7 @@ impl Workspace {
         }
     }
 }
-/// A Tab belongs to its Workspace only, under
-/// [ADR 0067](../../../docs/adr/0067-give-each-worktree-its-own-workspace-and-group-workspaces.md).
+/// A Tab in a Workspace.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Tab {
@@ -489,8 +458,6 @@ pub struct Pane {
     pub starting_directory: PathBuf,
     /// Live terminal directory presentation. Never retained as restoration authority.
     pub current_directory: Option<PathBuf>,
-    /// Protected Repository Source Directory from the owning Terminal Session, never retained.
-    pub repository_directory: Option<PathBuf>,
     /// Current presentation for every authorized client, independent of Pane control or visibility.
     pub presentation: Option<Box<crate::pane::metadata::Snapshot>>,
     /// Published after the inventory in its frame. Retained inventory omits it.
@@ -501,13 +468,6 @@ pub struct Pane {
     pub creator: Option<Id>,
 }
 impl Pane {
-    pub fn repository_directory(&self) -> &Path {
-        self.repository_directory
-            .as_deref()
-            .or(self.confirmed_directory.as_deref())
-            .unwrap_or(&self.starting_directory)
-    }
-
     pub fn presented_directory(&self) -> &Path {
         self.current_directory
             .as_deref()
@@ -606,10 +566,7 @@ impl CreateControl {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mutation {
     /// End the Sessions on this running server without removing their Panes.
-    EndAllSessions {
-        confirmation: CloseInventory,
-    },
-    Worktree(crate::worktree::Operation),
+    EndAllSessions { confirmation: CloseInventory },
     Close {
         target: CloseTarget,
         confirmation: CloseConfirmation,
@@ -618,9 +575,6 @@ pub enum Mutation {
         name: String,
         /// Pins the new Workspace here, and its first Pane starts here.
         directory: Option<PathBuf>,
-        /// Puts the new Workspace in this Group. A Group this Core's other Workspaces carry keeps
-        /// its newest name, as [`Mutation::SetWorkspaceGroup`] joins it.
-        group: Option<Group>,
         control: CreateControl,
     },
     /// Create a Tab at `position`, or after the last Tab when it is `None`.
@@ -670,24 +624,6 @@ pub enum Mutation {
         tab: Id,
         position: TabPosition,
     },
-    /// Put a Workspace in `group`, or in no Group. A Group whose `id` no Workspace carries yet
-    /// starts with this one. `version` is the Workspace's `group_version`.
-    SetWorkspaceGroup {
-        workspace: Id,
-        version: u64,
-        group: Option<Group>,
-    },
-    /// Name the Group on every Workspace of this Core that carries it, unless its name there was
-    /// set later, as [`Group::named_after`] orders names.
-    RenameGroup {
-        group: Id,
-        name: String,
-        named_at: u64,
-    },
-    /// Take every Workspace of this Core that carries the Group out of it.
-    Ungroup {
-        group: Id,
-    },
 }
 
 /// A Tab's destination in its Workspace.
@@ -721,8 +657,7 @@ impl Mutation {
         match self {
             Self::CreateWorkspace { control, .. }
             | Self::CreateTab { control, .. }
-            | Self::SplitPane { control, .. }
-            | Self::Worktree(crate::worktree::Operation::Create { control, .. }) => Some(*control),
+            | Self::SplitPane { control, .. } => Some(*control),
             _ => None,
         }
     }
@@ -731,7 +666,6 @@ impl Mutation {
             Self::EndAllSessions { confirmation } => {
                 confirmation.sessions.len() <= MAX_PANES && confirmation.controls.len() <= MAX_PANES
             }
-            Self::Worktree(operation) => operation.is_bounded(),
             Self::Close { confirmation, .. } => {
                 !confirmation.panes.is_empty()
                     && confirmation.panes.len() <= MAX_PANES
@@ -741,20 +675,9 @@ impl Mutation {
                         .is_none_or(|c| c.len() <= MAX_PANES)
             }
             Self::CreateWorkspace {
-                name,
-                directory,
-                group,
-                ..
-            } => {
-                name.len() <= 256
-                    && directory.as_deref().is_none_or(valid_path)
-                    && group.as_ref().is_none_or(|group| group.name.len() <= 256)
-            }
+                name, directory, ..
+            } => name.len() <= 256 && directory.as_deref().is_none_or(valid_path),
             Self::RenameWorkspace { name, .. } => name.len() <= 256,
-            Self::SetWorkspaceGroup {
-                group: Some(group), ..
-            } => group.name.len() <= 256,
-            Self::RenameGroup { name, .. } => name.len() <= 256,
             Self::PinWorkspace {
                 directory: Some(path),
                 ..
@@ -765,8 +688,6 @@ impl Mutation {
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Outcome {
-    Pending,
-    WorktreeFailed(crate::worktree::Error),
     Accepted { target: Id },
     Conflict,
     Missing,
@@ -776,9 +697,9 @@ pub enum Outcome {
 }
 impl Outcome {
     /// Whether the client that asked must present this answer itself. An accepted change
-    /// reaches every client through the inventory, and a pending one has no answer yet.
+    /// reaches every client through the inventory.
     pub const fn needs_presentation(&self) -> bool {
-        !matches!(self, Self::Pending | Self::Accepted { .. })
+        !matches!(self, Self::Accepted { .. })
     }
 }
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

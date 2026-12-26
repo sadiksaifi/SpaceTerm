@@ -453,7 +453,7 @@ mod tests {
             session,
             start: 1,
         };
-        // The Core, a Git child in its session, and two live shells with a job each.
+        // The Core, a child in its session, and two live Terminal Sessions.
         let members = [
             task(100, 100),
             task(101, 100),

@@ -20,7 +20,6 @@ use super::Wake;
 use super::carrier::Priority;
 use crate::protocol::frame::{EncodeError, encode_core};
 use crate::protocol::screen::ScreenUpdate;
-use crate::protocol::version::ProtocolVersion;
 use crate::protocol::{
     AccessibilityMessage, Channel, CoreMessage, Fatal, Frame, InventoryRevision, PaneEvent,
     PaneMessage, Ping, Pong, Refusal, Reply, ReplyBody, RequestId, limits,
@@ -105,8 +104,6 @@ pub struct Outbox {
 struct Shared {
     state: Mutex<State>,
     wake: Arc<dyn Wake>,
-    /// The work version this connection's admission selected.
-    work: ProtocolVersion,
     /// Set by [`Outbox::request_publication`] until the I/O thread takes it.
     publication: AtomicBool,
 }
@@ -196,21 +193,14 @@ enum Taken {
 }
 
 impl Outbox {
-    /// The outbox of a connection whose admission selected the work version `work`. It sends
-    /// each message as that version has it.
-    pub fn new(wake: Arc<dyn Wake>, work: ProtocolVersion) -> Self {
+    pub fn new(wake: Arc<dyn Wake>) -> Self {
         Self {
             shared: Arc::new(Shared {
                 state: Mutex::new(State::default()),
                 wake,
-                work,
                 publication: AtomicBool::new(false),
             }),
         }
-    }
-
-    pub fn work(&self) -> ProtocolVersion {
-        self.shared.work
     }
 
     fn lock(&self) -> std::sync::MutexGuard<'_, State> {
@@ -368,17 +358,12 @@ impl Outbox {
         })
     }
 
-    /// Queues a Transfer's progress (ADR 0070). A connection whose work version has no
-    /// Transfers is sent nothing. Progress only feeds a display, so it is dropped rather than
-    /// queued while half of L1 is taken: it never stalls a connection, and replies carry
-    /// every error.
+    /// Queues a Transfer's progress (ADR 0070). Progress only feeds a display, so it is
+    /// dropped while half of L1 is taken. Replies carry every error.
     pub fn transfer_progress(
         &self,
         progress: spaceterm_protocol::transfer::Progress,
     ) -> Result<(), OutboxError> {
-        if !crate::protocol::version::transfers(self.shared.work) {
-            return Ok(());
-        }
         let frames = encode(&CoreMessage::TransferProgress(Box::new(progress)))?;
         self.with(|state| {
             state.open()?;

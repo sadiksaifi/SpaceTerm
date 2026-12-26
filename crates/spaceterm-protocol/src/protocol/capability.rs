@@ -39,14 +39,10 @@ impl Capability {
     /// The lane that carries it and the first version that has it.
     pub const fn since(self) -> (Lane, ProtocolVersion) {
         const SERVICE_1_0: ProtocolVersion = ProtocolVersion { major: 1, minor: 0 };
-        const WORK_2_0: ProtocolVersion = ProtocolVersion { major: 2, minor: 0 };
-        const WORK_3_2: ProtocolVersion = ProtocolVersion {
-            major: 3,
-            minor: super::version::MINOR_TRANSFERS,
-        };
         match self {
-            Self::SwapPanes | Self::MovePaneToTab | Self::MergeTab => (Lane::Work, WORK_2_0),
-            Self::Transfers => (Lane::Work, WORK_3_2),
+            Self::SwapPanes | Self::MovePaneToTab | Self::MergeTab | Self::Transfers => {
+                (Lane::Work, ProtocolVersion { major: 4, minor: 0 })
+            }
             Self::Install | Self::Restart | Self::Uninstall => (Lane::Service, SERVICE_1_0),
         }
     }
@@ -149,7 +145,7 @@ mod tests {
 
     #[test]
     fn a_capability_needs_its_lane_admitted_at_its_version() {
-        let capabilities = Capabilities::new(Ok(v(2, 0)), Err(Unavailable::ClientTooOld));
+        let capabilities = Capabilities::new(Ok(v(4, 0)), Err(Unavailable::ClientTooOld));
         assert_eq!(capabilities.check(Capability::SwapPanes), Ok(()));
         assert_eq!(
             capabilities.check(Capability::Uninstall),
@@ -165,12 +161,12 @@ mod tests {
             capabilities.check(Capability::Transfers),
             Err(Unavailable::NotConnected)
         );
-        let capabilities = Capabilities::new(Ok(v(3, 1)), Ok(v(1, 0)));
+        let capabilities = Capabilities::new(Ok(v(3, 4)), Ok(v(1, 0)));
         assert_eq!(
             capabilities.check(Capability::Transfers),
             Err(Unavailable::CoreTooOld)
         );
-        let capabilities = Capabilities::new(Ok(v(3, 2)), Ok(v(1, 0)));
+        let capabilities = Capabilities::new(Ok(v(4, 0)), Ok(v(1, 0)));
         assert_eq!(capabilities.check(Capability::Transfers), Ok(()));
         let capabilities = Capabilities::new(Ok(v(0, 9)), Ok(v(0, 9)));
         assert_eq!(

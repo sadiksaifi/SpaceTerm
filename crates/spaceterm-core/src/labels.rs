@@ -236,7 +236,6 @@ mod tests {
                 hierarchy::Mutation::CreateWorkspace {
                     name: "test".into(),
                     directory: None,
-                    group: None,
                     control: hierarchy::CreateControl::Creator,
                 },
                 std::path::Path::new("/tmp"),

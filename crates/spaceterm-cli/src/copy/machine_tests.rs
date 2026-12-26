@@ -22,7 +22,7 @@ use spaceterm_core::connection::loopback::Loopback;
 use spaceterm_core::connection::outbox::Outbox;
 use spaceterm_core::connection::service::{PaneService, Peer, SharedPaneService};
 use spaceterm_core::connection::sync::SyncWorker;
-use spaceterm_core::protocol::version::{ProtocolVersion, WORK};
+use spaceterm_core::protocol::version::WORK;
 use spaceterm_core::transfer_testing::HostTransfers;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -43,8 +43,7 @@ struct Core {
 }
 
 impl Core {
-    /// A host whose connections select the work version `work`.
-    fn start(name: &str, work: ProtocolVersion) -> Self {
+    fn start(name: &str) -> Self {
         let dir = TestDir::new(name);
         for folder in ["machine", "here"] {
             std::fs::create_dir(dir.path().join(folder)).unwrap();
@@ -73,7 +72,7 @@ impl Core {
         }
         let (core, peer_end) = Loopback::pair(64).unwrap();
         let (waker, wake) = Waker::new().unwrap();
-        let outbox = Outbox::new(wake, work);
+        let outbox = Outbox::new(wake);
         let peer = Peer {
             client: CLIENT,
             connection: [1; 32],
@@ -98,7 +97,7 @@ impl Core {
         }
         let link = AdmittedWork {
             carrier: Box::new(peer_end),
-            selected: work,
+            selected: WORK,
         }
         .start(Arc::new(|_| {}))
         .unwrap();
@@ -388,7 +387,7 @@ fn assert_tree(folder: &Path) {
 
 #[test]
 fn cp_uploads_files_and_a_folder_and_downloads_them_back() {
-    let core = Core::start("machine-both-ways", WORK);
+    let core = Core::start("machine-both-ways");
     std::fs::write(core.here().join("hero.png"), content(3, 1_500_000)).unwrap();
     std::fs::write(core.here().join("notes.txt"), b"notes").unwrap();
     write_tree(&core.here().join("project"));
@@ -450,7 +449,7 @@ fn cp_uploads_files_and_a_folder_and_downloads_them_back() {
 
 #[test]
 fn cp_n_keeps_what_exists_on_either_side_and_reports_it_skipped() {
-    let core = Core::start("machine-no-clobber", WORK);
+    let core = Core::start("machine-no-clobber");
     std::fs::write(core.here().join("a.txt"), b"new").unwrap();
     std::fs::write(core.here().join("b.txt"), b"fresh").unwrap();
     std::fs::write(core.machine_dir().join("a.txt"), b"kept on the machine").unwrap();
@@ -480,7 +479,7 @@ fn cp_n_keeps_what_exists_on_either_side_and_reports_it_skipped() {
 
 #[test]
 fn a_rerun_continues_an_upload_and_a_download_whose_connection_went_away() {
-    let core = Core::start("machine-rerun", WORK);
+    let core = Core::start("machine-rerun");
     let size = 12 * 1024 * 1024;
     std::fs::write(core.here().join("big.bin"), content(4, size)).unwrap();
 
@@ -533,7 +532,7 @@ fn a_rerun_continues_an_upload_and_a_download_whose_connection_went_away() {
 
 #[test]
 fn what_the_machine_refuses_before_the_copy_changes_nothing() {
-    let core = Core::start("machine-refusals", WORK);
+    let core = Core::start("machine-refusals");
     std::fs::write(core.here().join("a.txt"), b"a").unwrap();
     std::fs::create_dir(core.machine_dir().join("folder")).unwrap();
     std::fs::write(core.machine_dir().join("folder/inside"), b"x").unwrap();
@@ -570,28 +569,6 @@ fn what_the_machine_refuses_before_the_copy_changes_nothing() {
     );
 }
 
-#[test]
-fn cp_is_unsupported_against_a_core_whose_connection_selected_work_3_1() {
-    let core = Core::start("machine-old", ProtocolVersion { major: 3, minor: 1 });
-    std::fs::write(core.here().join("a.txt"), b"a").unwrap();
-    let cut = Cut::never();
-    for argv in [
-        vec!["a.txt".to_owned(), core.remote("")],
-        vec![core.remote("a.txt"), ".".to_owned()],
-    ] {
-        let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let failure = core.cp(&argv, &cut).unwrap_err();
-        assert_eq!(failure.code, Code::Unsupported);
-        assert_eq!(failure.code.exit(), 5);
-    }
-    assert_eq!(std::fs::read_dir(core.machine_dir()).unwrap().count(), 0);
-    let mut machine = core.machine(&cut);
-    assert_eq!(
-        machine.available(CopyDirection::Upload).unwrap_err().code,
-        Code::Unsupported
-    );
-}
-
 /// A route whose link takes requests and never answers them.
 #[derive(Default)]
 struct Silent {
@@ -623,7 +600,7 @@ impl TransferLink for SilentLink {
 
 #[test]
 fn a_capabilities_reply_that_misses_the_timeout_is_a_timeout() {
-    let core = Core::start("machine-silent", WORK);
+    let core = Core::start("machine-silent");
     let route = Arc::new(Silent::default());
     let mut machine = Machine::new(
         core.link.clone(),

@@ -423,7 +423,7 @@ struct FinishedOperation {
 
 /// Dispatches the journal's Original Operation, or does so again with its original identity
 /// after a lost reply. The server replays an outcome it already recorded, so a retry never
-/// repeats the edit, and its reply waits for any Worktree write the outcome depends on.
+/// repeats the edit.
 fn finish(
     link: &CoreLink,
     journal: &mut impl PresentationJournal,
@@ -439,7 +439,7 @@ fn finish(
     }
     let EditProgress::Outcome {
         outcome,
-        reconciled: Some(reconciled),
+        reconciled,
     } = dispatch_original(
         journal,
         |operation| Ok(link.request(operation)?.wait()?),
@@ -770,10 +770,11 @@ mod tests {
                 commands,
                 alive: Arc::new(AtomicBool::new(true)),
             };
-            let operation = Mutation::Worktree(spaceterm_core::worktree::Operation::SetLocation {
+            let operation = Mutation::RenameWorkspace {
+                workspace: [4; 32],
                 version: 0,
-                template: "~/.worktrees/{repository}/{branch}".into(),
-            });
+                name: "Renamed".into(),
+            };
             let changes = client.subscribe();
             changes.try_recv().unwrap();
             assert!(client.submit(operation.clone()));
@@ -945,8 +946,7 @@ mod tests {
             ) -> (CoreLink, Connection) {
                 let (near, far) = Loopback::pair(1 << 20).unwrap();
                 let (waker, wake) = Waker::new().unwrap();
-                let outbox =
-                    Outbox::new(Arc::clone(&wake), spaceterm_core::protocol::version::WORK);
+                let outbox = Outbox::new(Arc::clone(&wake));
                 let mut connection = [0; 32];
                 getrandom::fill(&mut connection).unwrap();
                 let peer = Peer {
@@ -1050,7 +1050,6 @@ mod tests {
                 mutation: Mutation::CreateWorkspace {
                     name: name.into(),
                     directory: None,
-                    group: None,
                     control: spaceterm_core::hierarchy::CreateControl::Creator,
                 },
             })
@@ -1093,7 +1092,6 @@ mod tests {
             Mutation::CreateWorkspace {
                 name: "Kept".into(),
                 directory: None,
-                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         );
@@ -1213,7 +1211,6 @@ mod tests {
         let creation = |name: &str| Mutation::CreateWorkspace {
             name: name.into(),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         };
         let retired = RetainedOutcome {

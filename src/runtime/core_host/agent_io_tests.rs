@@ -62,7 +62,7 @@ impl Bench {
             .id;
         let mut served = Served::new(binding);
         served.ticker(Arc::new(|| {}));
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         served.admitted(&AGENT, "Agent".into(), outbox.clone());
         let mut bench = Self {
             served,
@@ -515,7 +515,7 @@ fn zsh_runs_settle_when_the_session_ends_or_control_moves() {
         bench.run_at_prompt(3, "sleep 30"),
         RunReply::Admitted { .. }
     ));
-    let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+    let outbox = Outbox::new(Arc::new(|| {}));
     bench.served.admitted(&PERSON, "Person".into(), outbox);
     // Another client binds and uses the Pane while the run follows its command.
     let selection = bench.claim(Channel(1), AttachmentClaim::Select { explicit: true });
@@ -596,7 +596,7 @@ struct Client {
 
 impl Client {
     fn admit(served: &mut Served<WorkspaceHost>, peer: Peer, name: &str) -> Self {
-        let outbox = Outbox::new(Arc::new(|| {}), protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         served.admitted(&peer, name.into(), outbox.clone());
         Self {
             peer,
@@ -1122,7 +1122,7 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         vec![all(None), target(neighbor, 20, 3, None)],
     );
     write(&mut served, 5, vec![text("exit 7\r")]);
-    let ended = WindowState::EndedWithCause {
+    let ended = WindowState::Ended {
         session: Some(lease.session),
         cause: Some(spaceterm_core::pane::SessionEnd::Exited { code: 7 }),
     };
@@ -1132,8 +1132,8 @@ fn pane_preview_windows_read_hidden_output_and_discard_it_when_the_shell_fails()
         let windows = read(&mut served, &agent, &link, vec![all(None)]);
         // The session can read as ended before the worker records why.
         match &windows[0].state {
-            WindowState::EndedWithCause { cause: None, .. } => {}
-            WindowState::EndedWithCause { .. } => {
+            WindowState::Ended { cause: None, .. } => {}
+            WindowState::Ended { .. } => {
                 assert_eq!(windows[0].state, ended);
                 break;
             }

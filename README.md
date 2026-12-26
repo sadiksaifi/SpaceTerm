@@ -36,7 +36,6 @@
 - **Handoff**: Pick up a live Pane on another device right where you left it, and it fits that device's size.
 - **Kitty graphics protocol**: We support the Kitty graphics protocol for both local and remote Machines.
 - **Accessibility**: We support VoiceOver.
-- **Git worktrees**: We support Git worktrees right inside the app.
 - **CLI**: `spaceterm` ships with SpaceTerm Core and can do almost everything the app can. Run `spaceterm --help` to see what it offers.
 
 ## Install

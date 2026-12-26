@@ -154,9 +154,9 @@ cmd-shift-k	None	terminal::ChooseWorkspace
 cmd-n	None	terminal::NewScratchWorkspace
 cmd-o	None	terminal::NewWorkspace
 cmd-shift-o	None	terminal::NewRemoteWorkspace
-alt-cmd-]	Some(Identifier("TerminalPane"))	terminal::NextWorkspaceInGroup
-alt-cmd-[	Some(Identifier("TerminalPane"))	terminal::PreviousWorkspaceInGroup
 ctrl-cmd-w	None	terminal::KillWorkspace
+alt-cmd-]	Some(Identifier("TerminalPane"))	terminal::NextWorkspace
+alt-cmd-[	Some(Identifier("TerminalPane"))	terminal::PreviousWorkspace
 ctrl-1	Some(Identifier("TerminalPane"))	terminal::ActivateWorkspace1
 ctrl-2	Some(Identifier("TerminalPane"))	terminal::ActivateWorkspace2
 ctrl-3	Some(Identifier("TerminalPane"))	terminal::ActivateWorkspace3

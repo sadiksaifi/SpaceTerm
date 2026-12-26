@@ -1,14 +1,11 @@
 use gpui::prelude::*;
 use gpui::{AnyElement, Pixels, SharedString, canvas, div, px};
-use spaceterm_ui::{Icon, IconName, Tooltip, TooltipTargetVisibility};
+use spaceterm_ui::{Icon, IconName};
 use unicode_segmentation::UnicodeSegmentation;
 
-use crate::appearance::PullRequestPaint;
-use crate::repository_status::presentation::SidebarBadge;
 use crate::ui::appearance::ChromeAppearance;
 use crate::ui::chrome_icons::IconRole;
 use crate::ui::chrome_typography::{ChromeTextStyleExt, ChromeTypography, TextRole};
-use crate::ui::workspace_status::WorkspaceStatusPaint;
 
 use crate::ui::appearance::gpui_color;
 
@@ -45,7 +42,7 @@ pub(super) fn title(
                 window,
             );
             let alert_size = appearance.icons.metrics(IconRole::Caption).glyph_size;
-            let machine = machine.and_then(|machine| {
+            let machine = machine.map(|machine| {
                 let alert_width = machine.alert.map_or(px(0.0), |_| {
                     window.pixel_snap(alert_size + appearance.spacing(ALERT_GAP))
                 });
@@ -55,8 +52,10 @@ pub(super) fn title(
                         .measure(TextRole::Secondary, &machine.name, window),
                     window,
                 ) + alert_width;
-                machine_width(bounds.size.width, name_width, full_width)
-                    .map(|width| (machine, width))
+                (
+                    machine,
+                    machine_width(bounds.size.width, name_width, full_width),
+                )
             });
             let mut content = div()
                 .w_full()
@@ -110,31 +109,14 @@ pub(super) fn title(
     .into_any_element()
 }
 
-fn machine_width(available: Pixels, name: Pixels, machine: Pixels) -> Option<Pixels> {
-    let remaining = (available - name - px(GAP)).min(machine);
-    (remaining >= machine.min(px(48.0)) && remaining > px(0.0)).then_some(remaining)
+/// The Machine takes what the name leaves, and up to a third of the line from a longer name.
+fn machine_width(available: Pixels, name: Pixels, machine: Pixels) -> Pixels {
+    machine.min((available - name - px(GAP)).max(available / 3.0))
 }
-
-/// The branch or Pull Request a row's second line shows before its directory.
-pub(super) struct RowRepository {
-    pub(super) badge: SidebarBadge,
-    pub(super) pull_request_paint: PullRequestPaint,
-    /// The warning color a missing Worktree or directory is drawn in.
-    pub(super) missing: crate::appearance::Color,
-    /// Whether a Pull Request number is a link. A row that is closing or has left draws it as
-    /// plain text, with no handler, tooltip or accessible role.
-    pub(super) interactive: bool,
-}
-
-/// The repository's share of line 2 when the directory also needs room.
-const MAXIMUM_REPOSITORY_SHARE: f32 = 0.6;
-/// The space between the branch mark and the branch name.
-const BRANCH_GLYPH_GAP: f32 = 4.0;
 
 pub(super) fn detail(
     text: SharedString,
-    repository: Option<RowRepository>,
-    status_paint: Option<WorkspaceStatusPaint>,
+    status_color: Option<crate::appearance::Color>,
     selector: Option<String>,
     id: u64,
     appearance: ChromeAppearance,
@@ -143,84 +125,36 @@ pub(super) fn detail(
         + appearance.spacing(super::SIDEBAR_ROW_DETAIL_LINE_PADDING);
     canvas(
         move |bounds, window, cx| {
-            let row_width = bounds.size.width;
-            let measure = |value: &str| {
-                ChromeTypography::round_measurement_up(
-                    appearance
-                        .typography
-                        .measure(TextRole::Secondary, value, window)
-                        .ceil(),
-                    window,
-                )
-            };
-            let repository_width = repository.as_ref().map_or(px(0.0), |repository| {
-                let (glyph, glyph_gap) = match &repository.badge {
-                    SidebarBadge::Branch { glyph, .. } => (
-                        crate::ui::tab_view::head_glyph_width(*glyph, &appearance, measure),
-                        appearance.spacing(BRANCH_GLYPH_GAP),
-                    ),
-                    SidebarBadge::PullRequest { .. } | SidebarBadge::Missing { .. } => {
-                        (px(0.0), px(0.0))
-                    }
-                };
-                spaceterm_ui::reserve_measured_width(
-                    px(0.0),
-                    [
-                        glyph,
-                        glyph_gap,
-                        measure(repository.badge.text()),
-                        appearance.spacing(GAP),
-                    ],
-                    window,
-                )
-                .min(row_width * MAXIMUM_REPOSITORY_SHARE)
-            });
-            let available = (row_width - repository_width).max(px(0.0));
-            let fitted = if status_paint.is_some() {
+            let fitted = if status_color.is_some() {
                 text
             } else {
-                fit_trailing_path(&text, available, |value| {
+                fit_trailing_path(&text, bounds.size.width, |value| {
                     appearance
                         .typography
                         .measure(TextRole::Secondary, value, window)
                 })
                 .into()
             };
-            let status_normal = status_paint.map(|paint| paint.normal);
-            let path = div()
-                .min_w_0()
-                .flex_1()
+            let mut content = div()
+                .w_full()
+                .h_full()
                 .flex()
                 .items_center()
+                .chrome_text(appearance.typography.style(TextRole::Secondary))
                 .child(
                     div()
                         .min_w_0()
+                        .w_full()
                         .truncate()
                         .id(("workspace-row-detail", id))
                         .debug_selector(move || {
                             selector.unwrap_or_else(|| format!("workspace-row-path-{id}"))
                         })
                         .text_color(gpui_color(
-                            status_normal.unwrap_or(appearance.colors.row_secondary),
+                            status_color.unwrap_or(appearance.colors.row_secondary),
                         ))
                         .child(fitted),
                 )
-                .when_some(repository.as_ref(), |path, repository| {
-                    path.child(render_repository(
-                        repository,
-                        repository_width,
-                        id,
-                        &appearance,
-                    ))
-                });
-            let mut content = div()
-                .w_full()
-                .h_full()
-                .flex()
-                .items_center()
-                .gap(appearance.spacing(GAP))
-                .chrome_text(appearance.typography.style(TextRole::Secondary))
-                .child(path)
                 .into_any_element();
             content.layout_as_root(bounds.size.map(gpui::AvailableSpace::Definite), window, cx);
             content.prepaint_at(bounds.origin, window, cx);
@@ -231,101 +165,6 @@ pub(super) fn detail(
     .w_full()
     .h(height)
     .into_any_element()
-}
-
-/// The branch, or the Pull Request number that opens the Pull Request, at the end of line 2.
-/// Hovering the number shows the cached Pull Request facts and makes no lookup of its own.
-fn render_repository(
-    repository: &RowRepository,
-    width: Pixels,
-    id: u64,
-    appearance: &ChromeAppearance,
-) -> AnyElement {
-    let secondary = gpui_color(appearance.colors.row_secondary);
-    let badge = match &repository.badge {
-        SidebarBadge::Branch { glyph, text } => div()
-            .id(("workspace-row-branch", id))
-            .debug_selector(move || format!("workspace-row-branch-{id}"))
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(appearance.spacing(BRANCH_GLYPH_GAP))
-            .text_color(secondary)
-            .child(crate::ui::tab_view::render_head_glyph(*glyph, appearance))
-            .child(div().min_w_0().truncate().child(text.clone()))
-            .into_any_element(),
-        SidebarBadge::Missing { .. } => div()
-            .id(("workspace-row-missing", id))
-            .debug_selector(move || format!("workspace-row-missing-{id}"))
-            .min_w_0()
-            .truncate()
-            .text_color(gpui_color(repository.missing))
-            .child(repository.badge.text().to_owned())
-            .into_any_element(),
-        SidebarBadge::PullRequest {
-            text,
-            url,
-            hover,
-            accessible_label,
-            ..
-        } => {
-            // The number is a link in either state, as in the popover; the hover names the state.
-            let color = repository.pull_request_paint.link;
-            if !repository.interactive {
-                return badge_column(
-                    div()
-                        .debug_selector(move || format!("workspace-row-pull-request-text-{id}"))
-                        .min_w_0()
-                        .truncate()
-                        .text_color(gpui_color(color))
-                        .child(text.clone())
-                        .into_any_element(),
-                    width,
-                    appearance,
-                );
-            }
-            let url = url.clone();
-            let number = div()
-                .id(("workspace-row-pull-request", id))
-                .debug_selector(move || format!("workspace-row-pull-request-{id}"))
-                .role(gpui::accesskit::Role::Link)
-                .aria_label(SharedString::from(accessible_label.clone()))
-                .min_w_0()
-                .truncate()
-                .cursor_pointer()
-                .text_color(gpui_color(color))
-                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                .on_click(move |_, _, cx| {
-                    cx.open_url(&url);
-                    cx.stop_propagation();
-                })
-                .child(text.clone());
-            let [heading, title, branches] = hover.lines();
-            Tooltip::new(
-                ("workspace-row-pull-request-tooltip", id),
-                heading.to_owned(),
-            )
-            .detail(format!("{title}\n{branches}"))
-            .debug_selector(format!("workspace-row-pull-request-tooltip-{id}"))
-            .attach(number, TooltipTargetVisibility::Visible)
-            .into_any_element()
-        }
-    };
-    badge_column(badge, width, appearance)
-}
-
-/// The end of line 2 that holds a row's branch or Pull Request, at most `width` wide.
-fn badge_column(badge: AnyElement, width: Pixels, appearance: &ChromeAppearance) -> AnyElement {
-    div()
-        .flex_shrink_0()
-        .max_w(width)
-        .min_w_0()
-        .ml_auto()
-        .pl(appearance.spacing(GAP))
-        .flex()
-        .items_center()
-        .child(badge)
-        .into_any_element()
 }
 
 fn fit_trailing_path(text: &str, available: Pixels, measure: impl Fn(&str) -> Pixels) -> String {
@@ -356,64 +195,6 @@ fn fit_trailing_path(text: &str, available: Pixels, measure: impl Fn(&str) -> Pi
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    struct RepositoryBadgeFixture;
-
-    impl gpui::Render for RepositoryBadgeFixture {
-        fn render(
-            &mut self,
-            _: &mut gpui::Window,
-            _: &mut gpui::Context<Self>,
-        ) -> impl IntoElement {
-            let appearance = ChromeAppearance::default();
-            div().w(px(400.0)).child(detail(
-                "~/project".into(),
-                Some(RowRepository {
-                    badge: SidebarBadge::Branch {
-                        glyph: crate::repository_status::presentation::HeadGlyph::Branch,
-                        text: "aaaaa".into(),
-                    },
-                    pull_request_paint: appearance
-                        .colors
-                        .pull_request(appearance.colors.panel_background),
-                    missing: appearance.colors.warning,
-                    interactive: true,
-                }),
-                None,
-                None,
-                1,
-                appearance,
-            ))
-        }
-    }
-
-    #[gpui::test]
-    fn repository_badge_should_fit_at_fractional_scales(cx: &mut gpui::TestAppContext) {
-        let (_, cx) = cx.add_window_view(|_, _| RepositoryBadgeFixture);
-        let mut failures = Vec::new();
-        for scale in [1.21, 1.25, 1.5, 1.75] {
-            cx.simulate_scale_factor_change(scale);
-            cx.run_until_parked();
-            let required = cx.update(|window, _| {
-                let appearance = ChromeAppearance::default();
-                window.pixel_snap(appearance.icons.metrics(IconRole::Caption).glyph_size)
-                    + window.pixel_snap(appearance.spacing(BRANCH_GLYPH_GAP))
-                    + appearance
-                        .typography
-                        .measure(TextRole::Secondary, "aaaaa", window)
-            });
-            let badge = cx
-                .debug_bounds("workspace-row-branch-1")
-                .expect("branch badge");
-            if badge.size.width < required {
-                failures.push((scale, required, badge));
-            }
-        }
-        assert!(
-            failures.is_empty(),
-            "repository badge must fit its glyph, gap, and text: {failures:?}"
-        );
-    }
 
     struct MachineLabelFixture {
         machine: &'static str,
@@ -473,19 +254,10 @@ mod tests {
     }
 
     #[test]
-    fn machine_should_shrink_then_hide_before_name_shrinks() {
-        let widths = [300.0, 220.0, 180.0, 100.0]
-            .map(|width| machine_width(px(width), px(150.0), px(120.0)));
-        assert_eq!(widths, [Some(px(120.0)), Some(px(62.0)), None, None]);
-    }
-
-    #[test]
-    fn short_machine_should_fit_without_an_artificial_minimum() {
-        assert_eq!(
-            machine_width(px(178.0), px(150.0), px(20.0)),
-            Some(px(20.0))
-        );
-        assert_eq!(machine_width(px(177.0), px(150.0), px(20.0)), None);
+    fn machine_should_stay_beside_a_long_name() {
+        let widths = [(120.0, 120.0), (240.0, 80.0), (900.0, 80.0), (900.0, 20.0)]
+            .map(|(name, machine)| machine_width(px(240.0), px(name), px(machine)));
+        assert_eq!(widths, [px(112.0), px(80.0), px(80.0), px(20.0)]);
     }
 
     #[test]

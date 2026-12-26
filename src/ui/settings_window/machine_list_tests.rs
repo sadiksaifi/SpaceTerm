@@ -323,19 +323,12 @@ fn the_picker_and_all_machines_share_one_selection_that_connects_nothing(cx: &mu
     assert_eq!(
         selected(machines.cx),
         MachineChoice::Direct(machines.routes[0]).key(),
-        "the choice is retained for Git and the next launch"
+        "the choice is retained for the next launch"
     );
     assert_eq!(status(&machines), "Not connected");
     assert!(
         machines.all_disconnected(),
         "choosing a server connects to nothing"
-    );
-
-    click("settings-navigation-settings-section-git", machines.cx);
-    assert_eq!(
-        A11yTree::read(machines.cx).node("Machine")["aria"]["value"],
-        "penguin",
-        "Git presents the same server"
     );
 }
 
@@ -482,31 +475,20 @@ fn picker_rows(name: &str, cx: &mut VisualTestContext) -> Vec<String> {
         .collect()
 }
 
-/// Two paired servers can share a name and a status. On Servers and on Git, the picker says
-/// where each one is, so choosing one never means guessing.
+/// The picker names the address of each Machine that shares a name and status.
 #[gpui::test]
 fn the_picker_tells_apart_machines_that_share_a_name(cx: &mut TestAppContext) {
     let machines = open_machines(true, &["studio", "studio"], cx);
 
-    for section in ["servers", "git"] {
-        click(
-            &format!("settings-navigation-settings-section-{section}"),
-            machines.cx,
-        );
-        click(super::PICKER_SELECTOR, machines.cx);
-        let rows = picker_rows("studio", machines.cx);
-        assert_eq!(rows.len(), 2, "both servers are offered on {section}");
-        assert_ne!(rows[0], rows[1], "the two rows read apart on {section}");
-        assert!(
-            rows[0].contains("192.168.1.10:9231") && rows[1].contains("192.168.1.11:9231"),
-            "each row names its own address on {section}, got {rows:?}"
-        );
-        machines.cx.simulate_keystrokes("escape");
-        machines.cx.run_until_parked();
-    }
+    click(super::PICKER_SELECTOR, machines.cx);
+    let rows = picker_rows("studio", machines.cx);
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows[0].contains("192.168.1.10:9231") && rows[1].contains("192.168.1.11:9231"),
+        "each row names its own address, got {rows:?}"
+    );
 
     // This computer's server lists first, then the two paired servers in order.
-    click(super::PICKER_SELECTOR, machines.cx);
     click(&format!("{}-2", super::PICKER_SELECTOR), machines.cx);
     assert_eq!(
         selected(machines.cx),
@@ -813,100 +795,6 @@ fn a_typed_host_is_offered_over_ssh_and_a_partial_name_is_not() {
     }
 }
 
-/// New Worktrees go where the selected server's own setting names, on the Git page.
-#[gpui::test]
-fn searching_for_the_worktree_location_reveals_the_selected_machines_setting(
-    cx: &mut TestAppContext,
-) {
-    let (mut machines, _alpha, _bravo) = present_both(cx);
-    select("bravo", machines.cx);
-
-    search_for("worktree", &mut machines);
-
-    machines.window.read_with(machines.cx, |settings, _| {
-        assert_eq!(settings.active_section, SettingsSectionId::Git);
-        assert_eq!(
-            settings.revealed,
-            Some(super::super::SettingsRowId::MachineWorktreeLocation)
-        );
-    });
-    settle(machines.cx, |cx| {
-        location_field(cx) == "~/bravo/{repository}/{branch}"
-    });
-}
-
-#[gpui::test]
-fn a_machine_settings_change_reaches_only_the_selected_machine(cx: &mut TestAppContext) {
-    use crate::ui::workspaces::testing::ScriptedEdits;
-    use spaceterm_core::hierarchy::Mutation;
-    use spaceterm_core::worktree::Operation;
-
-    let (machines, alpha, bravo) = present_both(cx);
-    select("bravo", machines.cx);
-    click("settings-navigation-settings-section-git", machines.cx);
-    settle(machines.cx, |cx| {
-        location_field(cx) == "~/bravo/{repository}/{branch}"
-    });
-    assert!(
-        A11yTree::read(machines.cx)
-            .with_role("Heading")
-            .iter()
-            .any(|heading| heading["aria"]["label"] == "Git on bravo"),
-        "the section names the server it acts on"
-    );
-
-    click("settings-server-worktree-location", machines.cx);
-    machines.cx.simulate_keystrokes("cmd-a");
-    machines
-        .cx
-        .simulate_input("~/elsewhere/{repository}/{branch}");
-    machines.cx.simulate_keystrokes("enter");
-    let submitted = |edits: &ScriptedEdits| edits.submitted();
-    settle(machines.cx, |_| !submitted(&bravo).is_empty());
-
-    assert_eq!(
-        submitted(&bravo),
-        vec![Mutation::Worktree(Operation::SetLocation {
-            version: 0,
-            template: "~/elsewhere/{repository}/{branch}".into(),
-        })]
-    );
-    assert!(
-        submitted(&alpha).is_empty(),
-        "the other server is untouched"
-    );
-}
-
-#[gpui::test]
-fn choosing_another_core_carries_no_draft_to_it(cx: &mut TestAppContext) {
-    let (machines, alpha, bravo) = present_both(cx);
-    select("bravo", machines.cx);
-    select("alpha", machines.cx);
-    click("settings-navigation-settings-section-git", machines.cx);
-    settle(machines.cx, |cx| {
-        location_field(cx) == "~/alpha/{repository}/{branch}"
-    });
-    click("settings-server-worktree-location", machines.cx);
-    machines.cx.simulate_keystrokes("cmd-a");
-    machines.cx.simulate_input("~/draft/{repository}/{branch}");
-
-    let bravo_route = machines.routes[1];
-    machines.window.update(machines.cx, |settings, cx| {
-        settings.select_machine(MachineChoice::Direct(bravo_route), cx);
-    });
-    settle(machines.cx, |cx| {
-        location_field(cx) == "~/bravo/{repository}/{branch}"
-    });
-    machines.cx.simulate_keystrokes("enter");
-    machines.cx.run_until_parked();
-
-    assert!(alpha.submitted().is_empty());
-    assert!(
-        bravo.submitted().is_empty(),
-        "a draft typed for alpha must never be written to bravo"
-    );
-}
-
 fn search_for(query: &str, machines: &mut Machines<'_>) {
     let search = machines
         .window
@@ -918,62 +806,17 @@ fn search_for(query: &str, machines: &mut Machines<'_>) {
     machines.cx.run_until_parked();
 }
 
-/// Two connected paired servers, each presented with its own scripted writer, as the Workspace
-/// Window presents them.
-fn present_both<'a>(
-    cx: &'a mut TestAppContext,
-) -> (
-    Machines<'a>,
-    Rc<crate::ui::workspaces::testing::ScriptedEdits>,
-    Rc<crate::ui::workspaces::testing::ScriptedEdits>,
-) {
-    use crate::ui::core_worktrees::testing::{ScriptedReads, present_direct};
-    use crate::ui::workspaces::testing::ScriptedEdits;
-
-    let paired = connected_paired(&["alpha", "bravo"], cx);
-    let machines = open_with(false, paired, cx);
-    // Each writer wraps its route's connection, as the Workspace Window's does.
-    let writers: Vec<_> = ["alpha", "bravo"]
-        .into_iter()
-        .zip(machines.routes.clone())
-        .map(|(name, route)| {
-            let edits = Rc::new(ScriptedEdits::new(None));
-            let reads = ScriptedReads::new(&format!("~/{name}/{{repository}}/{{branch}}"));
-            let writer = edits.clone();
-            machines
-                .cx
-                .update(|_, cx| present_direct(route, writer, reads, cx));
-            edits
-        })
-        .collect();
-    let [alpha, bravo]: [_; 2] = writers.try_into().ok().unwrap();
-    (machines, alpha, bravo)
-}
-
-fn location_field(cx: &mut VisualTestContext) -> String {
-    A11yTree::read(cx).node("New Worktree Location")["aria"]["value"]
-        .as_str()
-        .unwrap_or_default()
-        .to_owned()
-}
-
 /// Answers the open alert with the action `selector` names.
 fn answer_alert(selector: &str, cx: &mut VisualTestContext) {
     click(&format!("modal-action-{selector}"), cx);
 }
 
-/// Reset All and Import replace only the Settings Document. Saved paired servers live in their
-/// own record, and Server Settings belong to each server, so neither changes.
+/// Reset All and Import preserve Saved Connections and the retained Machine selection.
 #[gpui::test]
-fn reset_all_and_import_leave_machine_connections_and_machine_settings_alone(
-    cx: &mut TestAppContext,
-) {
-    let (machines, alpha, bravo) = present_both(cx);
+fn reset_all_and_import_keep_saved_connections_and_selection(cx: &mut TestAppContext) {
+    let paired = connected_paired(&["alpha", "bravo"], cx);
+    let machines = open_with(false, paired, cx);
     select("bravo", machines.cx);
-    click("settings-navigation-settings-section-git", machines.cx);
-    settle(machines.cx, |cx| {
-        location_field(cx) == "~/bravo/{repository}/{branch}"
-    });
     let saved_before = machines.direct.routes();
     click("settings-navigation-settings-section-advanced", machines.cx);
     click("settings-reset-all", machines.cx);
@@ -1016,11 +859,16 @@ fn reset_all_and_import_leave_machine_connections_and_machine_settings_alone(
             .iter()
             .all(|(_, status)| *status == DirectRouteStatus::Connected)
     );
-    assert!(alpha.submitted().is_empty() && bravo.submitted().is_empty());
-    click("settings-navigation-settings-section-git", machines.cx);
-    settle(machines.cx, |cx| {
-        location_field(cx) == "~/bravo/{repository}/{branch}"
-    });
+
+    click(NAVIGATION_SELECTOR, machines.cx);
+    assert_eq!(
+        selected(machines.cx),
+        MachineChoice::Direct(machines.routes[1]).key()
+    );
+    assert_eq!(
+        A11yTree::read(machines.cx).node("Machine")["aria"]["value"],
+        "bravo"
+    );
 }
 
 /// One server run with `live` running Terminal Sessions and a Pane waiting for its first shell.
@@ -1037,7 +885,6 @@ fn running_sessions(boot: u8, live: u8) -> spaceterm_core::hierarchy::Inventory 
         session: None,
     });
     Inventory {
-        repositories: None,
         revision: 1,
         workspaces: Vec::new(),
         close: Some(CloseInventory {
@@ -1064,10 +911,9 @@ fn present_local_sessions(
     local: Rc<crate::ui::workspaces::testing::ScriptedEdits>,
     cx: &mut TestAppContext,
 ) -> Machines<'_> {
-    use crate::ui::core_worktrees::testing::{ScriptedReads, present_local};
+    use crate::ui::core_clients::testing::present_local;
 
-    let reads = ScriptedReads::new("~/{repository}/{branch}");
-    cx.update(|cx| present_local(local, reads, cx));
+    cx.update(|cx| present_local(local, cx));
     let machines = open_machines(true, &["bravo"], cx);
     machines.cx.run_until_parked();
     machines

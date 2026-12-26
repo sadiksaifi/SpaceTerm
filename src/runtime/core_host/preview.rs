@@ -16,7 +16,6 @@ use spaceterm_core::protocol::limits::MAX_CELL_BYTES;
 use spaceterm_core::protocol::preview::{
     Anchor, Capture, MAX_WINDOW_PANES, PaneWindow, Stamp, Target, Window, WindowState,
 };
-use spaceterm_core::protocol::version::ProtocolVersion;
 use spaceterm_core::protocol::{Refusal, ReplyBody, RequestId};
 use std::sync::{Arc, Mutex};
 
@@ -126,7 +125,7 @@ fn cause(fence: &PreviewFence) -> Option<SessionEnd> {
 }
 
 fn ended(session: Id, cause: Option<SessionEnd>) -> WindowState {
-    WindowState::EndedWithCause {
+    WindowState::Ended {
         session: Some(session),
         cause,
     }
@@ -166,8 +165,6 @@ fn fit(answers: &mut [Answer], budget: usize) {
 /// A reply is owed even when some of the Panes' workers end before handling the read.
 struct Batch {
     reply: PreviewReply,
-    /// The work version the connection's admission selected.
-    work: ProtocolVersion,
     targets: Vec<Target>,
     answers: Mutex<Vec<Answer>>,
     /// Each live Pane's Terminal Session, which may end while the batch waits on another Pane.
@@ -190,28 +187,17 @@ impl Batch {
             .iter()
             .map(|fence| Fenced::of(fence.as_ref()))
             .collect::<Vec<_>>();
-        let work = self.work;
         match windows(self.targets, answers, &fenced, REPLY_BUDGET) {
             Ok(windows) => {
-                let unsent = Unsent::of(&windows, fences, work);
-                self.reply.send_rechecked(
-                    Ok(ReplyBody::PanePreviewWindows(at(windows, work))),
-                    move || unsent.recheck(),
-                );
+                let unsent = Unsent::of(&windows, fences);
+                self.reply
+                    .send_rechecked(Ok(ReplyBody::PanePreviewWindows(windows)), move || {
+                        unsent.recheck()
+                    });
             }
             Err(refusal) => self.reply.send(Err(refusal)),
         }
     }
-}
-
-fn at(windows: Vec<PaneWindow>, work: ProtocolVersion) -> Vec<PaneWindow> {
-    windows
-        .into_iter()
-        .map(|window| PaneWindow {
-            pane: window.pane,
-            state: window.state.at(work),
-        })
-        .collect()
 }
 
 /// A queued reply's states without its screens, so a session that ends before the reply is
@@ -220,15 +206,10 @@ struct Unsent {
     windows: Vec<PaneWindow>,
     /// The fence of each Pane the reply sends as live.
     fences: Vec<Option<PreviewFence>>,
-    work: ProtocolVersion,
 }
 
 impl Unsent {
-    fn of(
-        windows: &[PaneWindow],
-        fences: Vec<Option<PreviewFence>>,
-        work: ProtocolVersion,
-    ) -> Self {
+    fn of(windows: &[PaneWindow], fences: Vec<Option<PreviewFence>>) -> Self {
         let fences = windows
             .iter()
             .zip(fences)
@@ -252,11 +233,7 @@ impl Unsent {
                 },
             })
             .collect();
-        Self {
-            windows,
-            fences,
-            work,
-        }
+        Self { windows, fences }
     }
 
     /// The reply to send instead, when a session it sends as live has ended. The outbox may ask
@@ -270,8 +247,7 @@ impl Unsent {
         if !fenced.iter().any(|fence| matches!(fence, Fenced::Ended(_))) {
             return None;
         }
-        amended(self.windows.clone(), &fenced)
-            .map(|windows| ReplyBody::PanePreviewWindows(at(windows, self.work)))
+        amended(self.windows.clone(), &fenced).map(ReplyBody::PanePreviewWindows)
     }
 }
 
@@ -350,7 +326,6 @@ pub(super) fn read<'a>(
     };
     let batch = Arc::new(Batch {
         reply,
-        work: outbox.work(),
         answers: Mutex::new((0..targets.len()).map(|_| Answer::Pending).collect()),
         fences: Mutex::new(vec![None; targets.len()]),
         targets,
@@ -402,7 +377,7 @@ pub(super) fn read<'a>(
                 batch.record(index, Answer::State(busy));
             }
         } else if let Some(dormant) = &pane.dormant {
-            let state = WindowState::EndedWithCause {
+            let state = WindowState::Ended {
                 session: dormant.session.map(|target| target.session),
                 cause: Some(dormant.end),
             };
@@ -476,7 +451,6 @@ mod tests {
     use super::*;
     use spaceterm_core::pane::Color;
     use spaceterm_core::protocol::screen::{Cells, Colors, Row, Run, Style, StyleRef, flags};
-    use spaceterm_core::protocol::version::WORK;
 
     fn target(pane: u8, known: Option<Stamp>) -> Target {
         Target {
@@ -556,7 +530,7 @@ mod tests {
                     Capture::Unchanged => "unchanged",
                     Capture::Screen(_) => "screen",
                 }),
-                WindowState::EndedWithCause { .. } => Some("ended"),
+                WindowState::Ended { .. } => Some("ended"),
                 _ => None,
             })
             .collect()
@@ -834,7 +808,7 @@ mod tests {
                 state: WindowState::NotStarted,
             },
         ];
-        let unsent = Unsent::of(&windows, vec![None, None, None, None], WORK).windows;
+        let unsent = Unsent::of(&windows, vec![None, None, None, None]).windows;
         assert_eq!(
             captures(&unsent),
             [
@@ -866,20 +840,12 @@ mod tests {
         );
         assert_eq!(
             sent[1].state,
-            WindowState::EndedWithCause {
+            WindowState::Ended {
                 session: Some([2; 32]),
                 cause: exited,
             }
         );
         assert_eq!(sent[3].state, WindowState::NotStarted);
-        // A work 3.3 connection receives the ended Pane without its cause.
-        let older = ProtocolVersion { major: 3, minor: 3 };
-        assert_eq!(
-            at(sent, older)[1].state,
-            WindowState::Ended {
-                session: Some([2; 32])
-            }
-        );
     }
 
     /// A screen captured before its session ended answers `Ended` with the cause the session
@@ -897,7 +863,7 @@ mod tests {
             };
             assert_eq!(
                 state,
-                WindowState::EndedWithCause {
+                WindowState::Ended {
                     session: Some([1; 32]),
                     cause: Some(SessionEnd::Signaled),
                 }

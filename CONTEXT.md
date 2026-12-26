@@ -29,7 +29,7 @@ _Avoid_: Window, Terminal Session
 
 **Root Pane**: The stable Pane that supplies a Tab's automatic directory, independent of focus and layout order.
 
-**Root Tab**: The stable Tab whose Root Pane supplies the directory and automatic name of an unpinned Workspace that is in no repository.
+**Root Tab**: The stable Tab whose Root Pane supplies the directory and automatic name of an unpinned Workspace.
 
 **Pane Caption**: The header naming a Pane and carrying its direct controls.
 
@@ -64,9 +64,6 @@ _Avoid_: shim, alias, CLI install
 
 **Workspace Window**: A desktop SpaceTerm Client's single main Operating-System Window presenting its Workspace Attachments.
 
-**Workspace Group**: A named set of Workspaces that the sidebar presents together under one disclosure row. Each Workspace is in at most one, and Workspace Groups never nest. A repository's Worktree Workspaces start in one.
-_Avoid_: folder, worktree group
-
 **Scratch Workspace**: A Workspace with no Pinned Directory.
 
 **Workspace Attachment**: A SpaceTerm Client's association with a Core-owned Workspace for presentation.
@@ -77,7 +74,7 @@ _Avoid_: folder, worktree group
 
 **Kill Workspace**: The action that removes a Core-owned Workspace and its saved organization, ending all of its Terminal Sessions.
 
-**Workspace Inventory**: A SpaceTerm Core's authoritative Workspaces, Tabs, Panes, Worktrees, Workspace Groups, and their shared organization, with the live Terminal Session and Pane control facts its clients reconcile against.
+**Workspace Inventory**: A SpaceTerm Core's authoritative Workspaces, Tabs, Panes, and their shared organization, with the live Terminal Session and Pane control facts its clients reconcile against.
 
 **SpaceTerm Protocol**: The versioned exchange of Core state, terminal presentation, and client operations between a SpaceTerm Client and SpaceTerm Core over one multiplexed connection, on which the Core pushes changes as they happen.
 
@@ -141,7 +138,7 @@ _Avoid_: Update {Machine}
 
 **Machine Settings**: Preferences owned by one SpaceTerm Core and shared by its authorized clients.
 
-**Client View State**: A SpaceTerm Client's presentation choices for Core-owned work, including Workspace display order, Pane Layouts and Split ratios, Active Workspace, Active Tab, Focused Pane, Zoomed Pane, Selection, Terminal Find, and scroll position.
+**Client View State**: A SpaceTerm Client's presentation choices for Core-owned work, including the order of its Workspace Attachments, Pane Layouts and Split ratios, Active Workspace, Active Tab, Focused Pane, Zoomed Pane, Selection, Terminal Find, and scroll position.
 
 **Active Client**: The SpaceTerm Client whose focus last landed on a Pane or that last sent it input. The Pane's Terminal Session takes its size, and native effects go to it. Any client may use any Pane; none asks to become Active.
 
@@ -229,11 +226,9 @@ _Avoid_ in the interface: idle
 
 **Next Tab** / **Previous Tab**: The Commands activating the neighboring Tab in Workspace order.
 
+**Next Workspace** / **Previous Workspace**: The Commands activating the neighboring Workspace in sidebar order, wrapping at either end.
+
 **Move Tab Right** / **Move Tab Left**: The Commands moving the Active Tab among its Workspace's Tabs.
-
-**Next Workspace in Group** / **Previous Workspace in Group**: The Commands activating the neighboring Workspace in the Active Workspace's Workspace Group, in sidebar order, wrapping at either end.
-
-**New Workspace in Group** / **New Scratch Workspace in Group**: The Commands creating a Workspace, as New Workspace or New Scratch Workspace do, in the Active Workspace's Workspace Group.
 
 **Focused Pane**: The Pane selected by a Tab for Pane actions and focus restoration.
 
@@ -285,6 +280,9 @@ _Avoid_: session, terminal
 
 **Line Mode**: Whether a Terminal Session's PTY collects lines, echoes input and turns signal keys into signals, and whether the shell owns its foreground, as SpaceTerm Core last read them.
 
+**Prompt Owner**: A random value a Local Terminal Session gives its shell. Shell integration attaches it to the shell's prompt markers so SpaceTerm can use that shell's markers to decide whether a command is running.
+_Avoid_: shell token, session secret
+
 **Run**: One command admitted against an exact Terminal Session and shell prompt, with a receipt from SpaceTerm Core that correlates its dispatch and completion.
 
 **Predictive Echo**: A SpaceTerm Client drawing printable keys typed at the shell's line editor before SpaceTerm Core's echo arrives, marked until a frame confirms them.
@@ -325,27 +323,6 @@ _Avoid_: local echo, speculative echo
 **Terminal Diagnostics**: Terminal fault metadata, which a desktop's Panes record and the Export Terminal Diagnostics command writes, and typed counts of terminal pipeline stages, which each SpaceTerm Core and each desktop keep separately.
 
 **Close Confirmation**: Authorization for an exact user-requested close that may discard running work.
-
-## Repositories
-
-**Repository Status**: The read-only git facts SpaceTerm presents for the repository containing a directory: branch, operation, upstream divergence, and changes.
-_Avoid_: git status, VCS status, git info
-
-**Repository Source Directory**: The directory Repository Status reads for a Pane: its Current Directory as of the last prompt.
-_Avoid_: git directory, prompt directory
-
-**Prompt Owner**: A random value each Local Terminal Session gives its shell, which SpaceTerm's shell integration attaches to the shell's own prompt markers. Once the shell has sent it, only markers that carry it move the Repository Source Directory, so a nested `ssh` or `docker` shell cannot.
-_Avoid_: shell token, session secret
-
-**Pull Request**: The open GitHub pull request whose head is a repository's current branch, found through the local GitHub CLI.
-_Avoid_: PR, merge request
-
-**Worktree**: One of a git repository's working trees. SpaceTerm presents each one as a Workspace pinned to its directory, however it was made.
-_Avoid_: checkout, working copy
-
-**Main Worktree**: The Worktree git lists first, which holds the repository's own working tree. It cannot be removed.
-
-**Worktree Location**: The Settings template naming the directory of a new Worktree from its repository and branch.
 
 ## Appearance
 

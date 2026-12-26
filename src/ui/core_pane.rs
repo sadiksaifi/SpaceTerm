@@ -106,15 +106,12 @@ pub(crate) const RESTORED_DETAIL: &str = "This Pane\u{2019}s Terminal Session en
 pub(crate) const DIRECTORY_UNAVAILABLE_TITLE: &str = "Directory Unavailable";
 pub(crate) const DIRECTORY_UNAVAILABLE_DETAIL: &str =
     "Restore access and choose Try Again, or choose another directory.";
-pub(crate) const WORKTREE_MISSING_TITLE: &str =
-    crate::repository_status::presentation::WORKTREE_MISSING;
-pub(crate) const WORKTREE_MISSING_DETAIL: &str =
-    "Restore it with Git and choose Try Again, or choose another directory.";
 pub(crate) const STARTING_SHELL: &str = "Starting Session…";
 const RETRY_DIRECTORY: &str = "Try Again";
 const CHOOSE_DIRECTORY: &str = "Choose Directory…";
 const RETRY_DIRECTORY_DESCRIPTION: &str = "Try starting the shell in this directory again.";
-const CHOOSE_DIRECTORY_DESCRIPTION: &str = "Choose a directory for this Pane only; keep its Workspace\u{2019}s Pinned Directory and Worktree.";
+const CHOOSE_DIRECTORY_DESCRIPTION: &str =
+    "Choose a directory for this Pane independently of its Workspace\u{2019}s Pinned Directory.";
 pub(crate) const START_SHELL_UNCONFIRMED: &str = "Starting the shell was not confirmed.";
 /// A start the server may have run. Starting again could leave a second shell in the Pane, so the
 /// screen offers a check, which never starts a shell, and names the one restart that ends the wait
@@ -215,24 +212,14 @@ pub(crate) fn render_directory_screen(
     path: Option<SharedString>,
     actions: ScreenActions,
     status: Option<ScreenStatus>,
-    missing_worktree: bool,
     announcements: &ScreenAnnouncements,
     cx: &App,
 ) -> Stateful<gpui::Div> {
-    let detail = if missing_worktree {
-        WORKTREE_MISSING_DETAIL
-    } else {
-        DIRECTORY_UNAVAILABLE_DETAIL
-    };
     render_screen_content(
         selector,
         ScreenCopy {
-            title: if missing_worktree {
-                WORKTREE_MISSING_TITLE.into()
-            } else {
-                DIRECTORY_UNAVAILABLE_TITLE.into()
-            },
-            detail: detail.into(),
+            title: DIRECTORY_UNAVAILABLE_TITLE.into(),
+            detail: DIRECTORY_UNAVAILABLE_DETAIL.into(),
             path,
             intent: StatusIntent::Warning,
             glyph: None,

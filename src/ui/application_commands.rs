@@ -100,8 +100,6 @@ fn open(cx: &mut App) {
 /// One Workspace Window's palette.
 pub(crate) struct ApplicationPalette {
     palette: Entity<CommandPalette<PaletteEntry>>,
-    /// The Commands the palette lists disabled now.
-    disabled: HashSet<Command>,
 }
 
 impl ApplicationPalette {
@@ -130,10 +128,7 @@ impl ApplicationPalette {
             },
         )
         .detach();
-        Self {
-            palette,
-            disabled: HashSet::new(),
-        }
+        Self { palette }
     }
 
     /// Lists the entries afresh, so each Shortcut reads as it is assigned now and each Command
@@ -151,35 +146,14 @@ impl ApplicationPalette {
     fn list_entries(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let focus = self.palette.read(cx).return_focus();
         let availability = Availability::new(focus.as_ref(), window, cx);
-        self.disabled = disabled_commands(&availability, window, cx);
-        let items = entries(&self.disabled, cx);
+        let items = entries(&disabled_commands(&availability, window, cx), cx);
         self.palette
             .update(cx, |palette, cx| palette.set_items(items, cx));
-    }
-
-    /// Lists the entries again when a Command's availability changed while the palette is open,
-    /// as when another client takes the Active Workspace out of its Group.
-    fn follow_availability(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(focus) = self.palette.read(cx).return_focus() else {
-            return;
-        };
-        let availability = Availability::new(Some(&focus), window, cx);
-        if disabled_commands(&availability, window, cx) != self.disabled {
-            self.list_entries(window, cx);
-        }
     }
 }
 
 impl Render for ApplicationPalette {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The frame being drawn may register or drop a Command's handler, and availability reads
-        // the drawn frame, so it is read again once this frame is drawn.
-        if self.palette.read(cx).is_open() {
-            let palette = cx.entity().downgrade();
-            window.on_next_frame(move |window, cx| {
-                let _ = palette.update(cx, |palette, cx| palette.follow_availability(window, cx));
-            });
-        }
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         self.palette.clone()
     }
 }
@@ -247,8 +221,8 @@ impl<'a> Availability<'a> {
     }
 }
 
-/// The Commands that would do nothing where `availability` reads, as New Workspace in Group
-/// outside a Group, so the palette lists them disabled, as their menu items are.
+/// The Commands that would do nothing where `availability` reads, so the palette lists them
+/// disabled, as their menu items are.
 fn disabled_commands(
     availability: &Availability<'_>,
     window: &Window,
@@ -365,28 +339,6 @@ mod tests {
         })
     }
 
-    /// New Workspace in Group and New Scratch Workspace in Group need the Active Workspace to be
-    /// in a Group. Outside one the palette offers them disabled, as the File menu does, and New
-    /// Workspace stays available.
-    #[gpui::test]
-    fn group_creation_commands_should_be_disabled_outside_a_group(cx: &mut TestAppContext) {
-        let (_manager, cx) = workspace_window(cx);
-        cx.dispatch_action(OpenCommandPalette);
-        cx.run_until_parked();
-        cx.simulate_input("New");
-        cx.run_until_parked();
-
-        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
-        let disabled = |label: &str| {
-            tree.find(label)
-                .unwrap_or_else(|| panic!("the palette lists {label}"))["aria"]["disabled"]
-                == true
-        };
-        assert!(disabled("New Workspace in Group"));
-        assert!(disabled("New Scratch Workspace in Group"));
-        assert!(!disabled("New Scratch Workspace"));
-    }
-
     /// Whether the open palette offers `label` disabled, found by searching for it.
     fn disabled_in_palette(label: &str, cx: &mut VisualTestContext) -> bool {
         cx.simulate_input(label);
@@ -447,69 +399,6 @@ mod tests {
         assert!(
             !disabled_in_palette("Increase Font Size", cx),
             "the terminal that regains focus handles it"
-        );
-    }
-
-    /// Whether the open palette's list shows `label` disabled now, without searching again.
-    fn listed_disabled(label: &str, cx: &mut VisualTestContext) -> bool {
-        let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
-        tree.find(label)
-            .unwrap_or_else(|| panic!("the palette lists {label}"))["aria"]["disabled"]
-            == true
-    }
-
-    /// Another client puts the Active Workspace in a Group, or takes it out, as `group` says.
-    fn group_elsewhere(
-        group: Option<spaceterm_core::hierarchy::Group>,
-        cx: &mut VisualTestContext,
-    ) {
-        let core = cx.update(|_, cx| {
-            cx.global::<crate::ui::workspace_manager::tests::LocalCore>()
-                .clone()
-        });
-        let workspace = core.edits.applied_inventory().workspaces[0].clone();
-        let outcome = core.edits.apply_from_another_client(
-            spaceterm_core::hierarchy::Mutation::SetWorkspaceGroup {
-                workspace: workspace.id,
-                version: workspace.group_version,
-                group,
-            },
-        );
-        assert!(matches!(
-            outcome,
-            spaceterm_core::hierarchy::Outcome::Accepted { .. }
-        ));
-        cx.run_until_parked();
-    }
-
-    /// The palette opened in a Group. Another client takes the Active Workspace out of it, and
-    /// the open palette offers the Group's Commands disabled from then on.
-    #[gpui::test]
-    fn group_commands_should_follow_the_active_workspaces_group_while_the_palette_is_open(
-        cx: &mut TestAppContext,
-    ) {
-        let (_manager, cx) = workspace_window(cx);
-        group_elsewhere(
-            Some(spaceterm_core::hierarchy::Group {
-                id: [5; 32],
-                name: "app".to_owned(),
-                named_at: 1,
-            }),
-            cx,
-        );
-        cx.dispatch_action(OpenCommandPalette);
-        cx.run_until_parked();
-        assert!(!disabled_in_palette("New Scratch Workspace in Group", cx));
-
-        group_elsewhere(None, cx);
-        // Test windows have no frame loop, so the frame after the one without the handlers runs
-        // here.
-        cx.update(|window, cx| window.simulate_next_frame(cx));
-        cx.run_until_parked();
-
-        assert!(
-            listed_disabled("New Scratch Workspace in Group", cx),
-            "the Workspace left its Group"
         );
     }
 

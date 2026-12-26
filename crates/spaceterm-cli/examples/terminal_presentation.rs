@@ -1,12 +1,11 @@
 //! Existing foreground Development server acceptance. Never starts or installs a server.
+#[path = "support/journal.rs"]
+mod journal;
 #[path = "support/lifecycle.rs"]
 #[expect(dead_code, reason = "only the common Pane size is needed")]
 mod lifecycle;
 #[path = "support/presentation.rs"]
 mod presentation;
-#[path = "support/repository.rs"]
-#[expect(dead_code, reason = "only shared inventory operations are needed")]
-mod repository;
 #[expect(
     dead_code,
     reason = "shared fixture modules also serve other native exercises"
@@ -15,14 +14,9 @@ mod support;
 #[path = "support/terminal_semantics.rs"]
 #[expect(dead_code, reason = "only bounded failure diagnostics are needed")]
 mod terminal_semantics;
-#[path = "support/worktree.rs"]
-#[expect(dead_code, reason = "only journaled hierarchy operations are needed")]
-mod worktree_fixture;
 
 mod exercise {
-    use super::{
-        lifecycle, presentation, repository, support, terminal_semantics::*, worktree_fixture,
-    };
+    use super::{journal, lifecycle, presentation, support, terminal_semantics::*};
     use spaceterm_core::{
         MachineConnection,
         connection::link::CoreLink,
@@ -89,7 +83,7 @@ mod exercise {
                 return Ok(());
             };
             let connection = stage("cleanup-connect", support::connect(self.core))?;
-            let inventory = stage("cleanup-inventory", repository::inventory(&connection))?.0;
+            let inventory = stage("cleanup-inventory", support::inventory(&connection))?.0;
             if inventory.close.as_ref().map(|close| close.boot) != Some(self.boot) {
                 return Err("cleanup refused replacement server boot".into());
             }
@@ -131,7 +125,7 @@ mod exercise {
     fn accepted(core: &MachineConnection, connection: &CoreLink, mutation: Mutation) -> Result<Id> {
         let outcome = stage(
             "presentation-mutation",
-            worktree_fixture::journaled_mutation(core, connection, mutation),
+            journal::journaled_mutation(core, connection, mutation),
         )?;
         match outcome.outcome {
             Outcome::Accepted { target } => Ok(target),
@@ -181,7 +175,7 @@ mod exercise {
         // Client credentials are created by admission, without service registration or setup/reset.
         let connection = stage("presentation-connect", support::connect(&core))?;
         let observer = stage("observer-connect", support::connect(&observer))?;
-        let inventory = stage("presentation-inventory", repository::inventory(&connection))?.0;
+        let inventory = stage("presentation-inventory", support::inventory(&connection))?.0;
         let boot = inventory.close.as_ref().ok_or("server boot missing")?.boot;
         if options.boot.is_some_and(|expected| expected != boot) {
             return Err("expected server boot changed".into());
@@ -192,7 +186,6 @@ mod exercise {
             Mutation::CreateWorkspace {
                 name: "Presentation acceptance 612".into(),
                 directory: None,
-                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         )?;
@@ -201,7 +194,7 @@ mod exercise {
             boot,
             workspace: Some((workspace, None)),
         };
-        let current = stage("fixture-inventory", repository::inventory(&connection))?.0;
+        let current = stage("fixture-inventory", support::inventory(&connection))?.0;
         let pane = current
             .workspaces
             .iter()

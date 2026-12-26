@@ -150,14 +150,11 @@ const RULES: &[FileRule] = &[
 
 /// The CLI state root's generations, steps and records.
 pub const REGISTRY: Registry = Registry {
-    admission: spaceterm_core::migration::Admission::GenerationOne,
+    admission: spaceterm_core::migration::Admission::GenerationOne {
+        current_unmarked: |_| false,
+    },
     generations: migration::generations::CLI_STATE,
-    steps: &[
-        // Generation 2 keeps each Workspace's Group in retained copies (ADR 0067).
-        migration::client_files::WORKSPACE_GROUPS,
-        // Generation 3 remembers the Workspaces each attachment record saw (ADR 0068).
-        migration::client_files::WORKTREE_ADOPTION,
-    ],
+    steps: &[migration::client_files::REMOVE_GIT_AND_GROUPS],
     files: &[RULES, migration::client_files::RULES],
 };
 
@@ -815,18 +812,18 @@ mod tests {
         let marker = state.root.join("generation.json");
         assert_eq!(
             std::fs::read(&marker).unwrap(),
-            br#"{"generation":3}"#,
+            br#"{"generation":4}"#,
             "an empty root starts at the current generation"
         );
         let runs = state.root.join("routes/local/base");
         std::fs::create_dir_all(&runs).unwrap();
         std::fs::write(runs.join("runs.json"), br#"{"runs":[]}"#).unwrap();
-        std::fs::write(&marker, br#"{"generation":4}"#).unwrap();
+        std::fs::write(&marker, br#"{"generation":5}"#).unwrap();
         assert_eq!(
             prepare_at(state.root.clone(), &mut none, &never).err(),
             Some(from_core_error(CoreError::IncompatibleState))
         );
-        assert_eq!(std::fs::read(&marker).unwrap(), br#"{"generation":4}"#);
+        assert_eq!(std::fs::read(&marker).unwrap(), br#"{"generation":5}"#);
         assert_eq!(
             std::fs::read(runs.join("runs.json")).unwrap(),
             br#"{"runs":[]}"#
@@ -864,10 +861,10 @@ mod tests {
         );
         let store = store_at(state.root.clone());
         store
-            .write(Area::Backup, "generation.json", br#"{"generation":3}"#)
+            .write(Area::Backup, "generation.json", br#"{"generation":4}"#)
             .unwrap();
         store
-            .write(Area::Root, "generation.json", br#"{"generation":4}"#)
+            .write(Area::Root, "generation.json", br#"{"generation":5}"#)
             .unwrap();
         assert_eq!(
             prepare_at(state.root.clone(), &mut migration::NoCredentials, &|| Ok(
@@ -884,27 +881,31 @@ mod tests {
         );
         assert_eq!(
             store.read(Area::Root, "generation.json").unwrap(),
-            Some(br#"{"generation":3}"#.to_vec())
+            Some(br#"{"generation":4}"#.to_vec())
         );
         std::fs::remove_dir_all(&state.root).unwrap();
     }
 
-    /// Release 1.1.0 carries the CLI's state from generation 3, this build's, to 4. Release
-    /// 1.2.0 retires generation 3, so its floor is 1.1.0.
+    /// Release 1.1.0 carries the CLI's state from generation 4, this build's, to 5. Release
+    /// 1.2.0 retires generation 4, so its floor is 1.1.0.
     const STEPPING_STONE: Registry = Registry {
-        admission: spaceterm_core::migration::Admission::GenerationOne,
+        admission: spaceterm_core::migration::Admission::GenerationOne {
+            current_unmarked: |_| false,
+        },
         generations: migration::Generations {
-            oldest: 3,
-            current: 4,
+            oldest: 4,
+            current: 5,
         },
         steps: &[&[]],
         files: REGISTRY.files,
     };
     const AFTER_STONE: Registry = Registry {
-        admission: spaceterm_core::migration::Admission::GenerationOne,
+        admission: spaceterm_core::migration::Admission::GenerationOne {
+            current_unmarked: |_| false,
+        },
         generations: migration::Generations {
-            oldest: 4,
-            current: 5,
+            oldest: 5,
+            current: 6,
         },
         steps: &[&[]],
         files: REGISTRY.files,
@@ -945,7 +946,7 @@ mod tests {
         assert!(migration::is_current(&AFTER_STONE, &store).unwrap());
         assert_eq!(
             store.read(Area::Root, "generation.json").unwrap(),
-            Some(br#"{"generation":5}"#.to_vec())
+            Some(br#"{"generation":6}"#.to_vec())
         );
         assert_eq!(std::fs::read(&runs).unwrap(), br#"{"runs":[]}"#);
         std::fs::remove_dir_all(&state.root).unwrap();
@@ -983,7 +984,7 @@ mod tests {
         let store = store_at(state.root.clone());
         assert_eq!(
             store.read(Area::Root, "generation.json").unwrap(),
-            Some(br#"{"generation":3}"#.to_vec())
+            Some(br#"{"generation":4}"#.to_vec())
         );
         drop(command);
         prepare_for_core_at(
@@ -1072,7 +1073,7 @@ mod tests {
         let never = || Ok(false);
         drop(prepare_at(state.root.clone(), &mut migration::NoCredentials, &never).unwrap());
         // The stopped update installed a candidate whose CLI migrates the state to generation
-        // 4. Its `spaceterm start` then shares that state.
+        // 5. Its `spaceterm start` then shares that state.
         prepare_for_core_at(
             state.root.clone(),
             &STEPPING_STONE,
@@ -1103,7 +1104,7 @@ mod tests {
             }),
         };
         // The candidate fails before readiness, and Start waits while the activation returns to
-        // the previous Core, which restores generation 3 before it is ready.
+        // the previous Core, which restores generation 4 before it is ready.
         let returned = context.unshared(|| {
             prepare_for_core_at(
                 state.root.clone(),
@@ -1117,7 +1118,7 @@ mod tests {
         let store = store_at(state.root.clone());
         assert_eq!(
             store.read(Area::Root, "generation.json").unwrap(),
-            Some(br#"{"generation":3}"#.to_vec())
+            Some(br#"{"generation":4}"#.to_vec())
         );
         // The candidate's CLI no longer reads the state.
         assert!(context.require_state().is_err());
@@ -1129,7 +1130,7 @@ mod tests {
         let state = temporary("migration-setup-return");
         let never = || Ok(false);
         drop(prepare_at(state.root.clone(), &mut migration::NoCredentials, &never).unwrap());
-        // The candidate's CLI migrated the state to generation 4 and shares it.
+        // The candidate's CLI migrated the state to generation 5 and shares it.
         prepare_for_core_at(
             state.root.clone(),
             &STEPPING_STONE,
@@ -1170,7 +1171,7 @@ mod tests {
         assert_eq!(context.after_service(|| Ok(()), connect), Ok(()));
         std::fs::remove_file(&client).unwrap();
         // This time the service call settled an activation that returned to the previous Core,
-        // which restored generation 3.
+        // which restored generation 4.
         let restore = || {
             prepare_for_core_at(
                 state.root.clone(),
@@ -1222,7 +1223,7 @@ mod tests {
             store_at(state.root.clone())
                 .read(Area::Root, "generation.json")
                 .unwrap(),
-            Some(br#"{"generation":3}"#.to_vec())
+            Some(br#"{"generation":4}"#.to_vec())
         );
         drop(stalled);
         std::fs::remove_dir_all(&state.root).unwrap();

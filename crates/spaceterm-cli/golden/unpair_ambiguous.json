@@ -20,7 +20,7 @@
     "name": "local",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v3",
+  "schema": "spaceterm.cli.v4",
   "status": "error",
   "warnings": []
 }

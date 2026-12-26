@@ -409,7 +409,7 @@ description = "Test CLI identities, creation control and journals, then exercise
 run = [
     "cargo test -p spaceterm-cli --lib --locked -- state:: journal::",
     "cargo test -p spaceterm-core --features client --lib --locked -- admission:: control:: hierarchy:: a_cli_agent revocation_closes",
-    "cargo test -p spaceterm --lib {{vars.features}} --locked -- create_control_tests workspace_repositories::reveal shell_launch::",
+    "cargo test -p spaceterm --lib {{vars.features}} --locked -- create_control_tests ::reveal:: shell_launch::",
     "cargo test -p spaceterm --lib {{vars.native_tests}} --locked -- each_shell_puts_the_session_cli_first",
     "cargo run -p spaceterm-cli --example cli_identity --locked",
 ]
@@ -550,27 +550,6 @@ run = "cargo test --package spaceterm --lib --no-default-features --features des
 description = "Verify temporary provisioning and QUIC admission in an owner-confirmed native account"
 usage = 'arg "[test]" default="native_core_setup_acceptance" help="Exact function name in the native setup fixture; see docs/local-server.md for scope and opt-ins"'
 run = "cargo test --package spaceterm --lib --no-default-features --features desktop-tests,native-tests --locked -- ssh::provisioning::unix_adapter_tests::{{usage.test | quote}} --ignored --exact --nocapture"
-
-[tasks."core:worktree:smoke"]
-description = "Exercise owning-Machine Worktree writes and interrupted originals"
-run = [
-  "cargo build --package spaceterm-cli --example worktree_writes --bins --locked",
-  "cargo run --package spaceterm-cli --example worktree_writes --locked",
-]
-
-[tasks."core:repository:smoke"]
-description = "Read owning-Machine Git facts and external Worktrees through two clients"
-run = [
-  "cargo build --package spaceterm-cli --example repository_reads --bins --locked",
-  "cargo run --package spaceterm-cli --example repository_reads --locked",
-]
-
-[tasks."core:repository:desktop:test"]
-description = "Test Core-backed repository, Worktree and Settings presentation without native fixture windows"
-usage = '''
-arg "[filter]" help="Run one regression instead of the affected repository and Settings suites"
-'''
-run = "cargo test --package spaceterm --lib --all-features --locked -- {% if usage.filter %}{{usage.filter | quote}}{% else %}runtime::core_host::repositories runtime::core_host::repository_tests workspaces::repositories workspace_manager::tests::workspace_repositories settings_window{% endif %}"
 
 [tasks."core:test:host"]
 description = "Test the headless executable's build isolation"

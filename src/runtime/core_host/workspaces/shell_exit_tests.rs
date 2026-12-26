@@ -647,8 +647,8 @@ fn a_preview_waiting_to_be_written_when_its_shell_exits_says_why_instead() {
     // echoed line and the output follows it on the same row, so start the output on its own row.
     command(&mut host, 1, lease, "printf '\\nPREVIEW-BEFORE-EXIT\\n'");
     await_text(&mut host, lease, "PREVIEW-BEFORE-EXIT");
-    let queued = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
-    let probe = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+    let queued = Outbox::new(Arc::new(|| {}));
+    let probe = Outbox::new(Arc::new(|| {}));
     host.connected([3; 32], [3; 32], &queued);
     host.connected([4; 32], [4; 32], &probe);
     read(&host, &queued, pane);
@@ -676,7 +676,7 @@ fn a_preview_waiting_to_be_written_when_its_shell_exits_says_why_instead() {
     ));
     assert_eq!(
         reply(&queued),
-        WindowState::EndedWithCause {
+        WindowState::Ended {
             session: Some(lease.session),
             cause: Some(SessionEnd::Exited { code: 3 }),
         }

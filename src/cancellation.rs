@@ -21,7 +21,6 @@ impl CancellationToken {
         self.cancelled.store(true, Ordering::Release);
     }
 
-    #[cfg(any(feature = "desktop", test))]
     pub(crate) fn observing(flag: Arc<AtomicBool>) -> Self {
         Self {
             cancelled: Arc::new(AtomicBool::new(false)),
@@ -50,7 +49,6 @@ impl CancellationToken {
     }
 }
 
-#[cfg(feature = "desktop")]
 impl spaceterm_client::setup::Cancellation for CancellationToken {
     fn is_cancelled(&self) -> bool {
         self.is_cancelled()

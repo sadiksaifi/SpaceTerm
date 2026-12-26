@@ -1,11 +1,6 @@
-//! The servers Settings presents, the one selection Servers and Git share, and the two ways to
-//! choose: the server picker in the page header and the All Servers list.
-//!
-//! The list names this computer's server first, then each server this device is paired with by
-//! the name it gave. Choosing a server only changes
-//! what Servers and Git present: it connects to, starts and installs nothing, and the choice is
-//! retained across launches. Everything here reads what SpaceTerm already knows, so rendering
-//! reaches no computer and asks for no credential.
+//! The Machines in Settings and the two ways to select one, using the picker or All Machines.
+//! Selection is retained across launches. Listing and selecting a Machine use the routes
+//! SpaceTerm already knows.
 
 use gpui::prelude::*;
 use gpui::{AnyElement, App, Context, KeyDownEvent, SharedString, Window, accesskit, div};
@@ -45,10 +40,7 @@ pub(super) const NETWORK_GROUP: &str = "Network Access";
 pub(super) const ALL_MACHINES_GROUP: &str = "All Machines";
 /// The card of the selected Machine's command.
 pub(super) const COMMAND_LINE_GROUP: &str = "Command Line";
-/// The card of the selected server's Git and its Server Settings on the Git page.
-pub(super) const GIT_CORE_GROUP: &str = "Git on machine";
-
-/// The server a Servers or Git row acts on.
+/// The Machine a Settings row acts on.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(in crate::ui::settings_window) enum MachineChoice {
     Local,
@@ -136,7 +128,7 @@ const ACCOUNT_ROWS: [SettingsRowId; 4] = [
     SettingsRowId::EndAllSessions,
 ];
 
-/// Whether `row` presents something about `server`. Rows outside Servers and Git always do.
+/// Whether `row` presents something about `server`. Rows outside Machines always do.
 pub(super) fn row_presents(row: SettingsRowId, core: Option<&MachineChoice>) -> bool {
     if ACCOUNT_ROWS.contains(&row) {
         matches!(core, Some(MachineChoice::Local))
@@ -210,7 +202,7 @@ impl SettingsWindow {
             .collect()
     }
 
-    /// The server Servers and Git present: the one a search names while it lasts, otherwise the
+    /// The Machine Settings presents: the one a search names while it lasts, otherwise the
     /// retained choice while it is listed, otherwise this computer's, otherwise the first listed.
     pub(in crate::ui::settings_window) fn selected_machine(&self) -> Option<MachineChoice> {
         let listed = self.listed_choices();
@@ -255,7 +247,7 @@ impl SettingsWindow {
         )
     }
 
-    /// Presents `server` on Servers and Git, now and after relaunch. It connects to, starts and
+    /// Presents `server` in Machines, now and after relaunch. It connects to, starts and
     /// installs nothing. Its Server Settings are read afresh: nothing typed for another server
     /// carries over.
     pub(in crate::ui::settings_window) fn select_machine(
@@ -264,11 +256,10 @@ impl SettingsWindow {
         cx: &mut Context<Self>,
     ) {
         // Choosing a server is the person's response to the shown one's failed change.
-        self.machine_location.answered();
         self.selected_machine = Some(core.clone());
         self.search_selected_machine = None;
         machine_selection::select(core.key(), cx);
-        self.sync_machine_location(cx);
+        self.sync_selected_machine(cx);
         cx.notify();
     }
 
@@ -289,7 +280,7 @@ impl SettingsWindow {
                 Some((key, status))
             })
             .collect();
-        self.sync_machine_location(cx);
+        self.sync_selected_machine(cx);
         cx.notify();
     }
 
@@ -321,9 +312,7 @@ impl SettingsWindow {
     /// Whether `row` belongs on its page for `selected`, the resolved selection.
     fn presents_machine_row(&self, row: SettingsRowId, selected: Option<&MachineChoice>) -> bool {
         match row {
-            SettingsRowId::CoreStatus
-            | SettingsRowId::GitTool
-            | SettingsRowId::MachineWorktreeLocation => selected.is_some(),
+            SettingsRowId::CoreStatus => selected.is_some(),
             // Devices appear once other devices may connect.
             SettingsRowId::PairedDevices => row_presents(row, selected) && self.network_access_on(),
             SettingsRowId::CommandLineTool => {
@@ -416,13 +405,10 @@ impl SettingsWindow {
         ranked
     }
 
-    /// The heading of one Servers or Git group. The server card has none, because the picker
+    /// The heading of a Machines card. The server card has none, because the picker
     /// names the server.
     pub(super) fn core_group_heading(&self, group: &'static str) -> SharedString {
         match group {
-            GIT_CORE_GROUP => {
-                SharedString::from(format!("Git on {}", self.selected_machine_name()))
-            }
             COMMAND_LINE_GROUP => {
                 SharedString::from(format!("Command Line on {}", self.selected_machine_name()))
             }
@@ -430,7 +416,7 @@ impl SettingsWindow {
         }
     }
 
-    /// The server picker at the head of Servers and Git: the selected server's name and a small
+    /// The picker at the head of Machines: the selected server's name and a small
     /// chevron, with no bezel. It searches the servers, then offers Add Server, and connecting to
     /// a typed host it doesn't list. Its chevron ends on the rows' control edge.
     pub(super) fn render_machine_picker(

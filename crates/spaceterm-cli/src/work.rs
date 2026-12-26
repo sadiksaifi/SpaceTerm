@@ -10,7 +10,6 @@ pub mod paths;
 pub mod start;
 pub mod tab;
 pub mod workspace;
-pub mod worktree;
 
 use crate::contract::{Code, Source};
 use crate::scope::{Current, Resolved, Snapshot, TargetError};

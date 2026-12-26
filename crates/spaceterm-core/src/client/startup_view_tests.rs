@@ -70,7 +70,6 @@ fn startup_attachments_wait_for_the_previous_holder_then_keep_its_saved_choices(
                 revision: 1,
                 workspaces: Vec::new(),
                 close: None,
-                repositories: None,
             },
             None,
         )
@@ -109,7 +108,6 @@ fn startup_attachments_wait_for_the_previous_holder_then_keep_its_saved_choices(
                     revision: 1,
                     workspaces: Vec::new(),
                     close: None,
-                    repositories: None,
                 },
                 None
             )

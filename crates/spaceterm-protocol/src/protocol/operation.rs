@@ -1,6 +1,6 @@
 //! Client requests and their reply bodies.
 //!
-//! Operations reuse the `pane`, `hierarchy`, `worktree` and `direct` payload types where postcard
+//! Operations reuse the `pane`, `hierarchy`, `machine` and `direct` payload types where postcard
 //! encodes them.
 use super::message::{Channel, check};
 use super::screen::Page;
@@ -32,7 +32,7 @@ pub enum Operation {
     /// A Workspace edit, or its Original Operation dispatched again with the same
     /// identity. The server replays an outcome it already recorded. The reply carries the
     /// validated outcome after the inventory revision that contains it, once that revision is
-    /// retained, and waits for a Worktree write the outcome depends on.
+    /// retained.
     Mutate {
         sequence: u64,
         mutation: crate::hierarchy::Mutation,
@@ -72,8 +72,8 @@ pub enum Operation {
     /// Replied when the write settles. `Cancel` prevents the write if it has not started;
     /// directories it already created stay.
     DirectoryCreate(directories::Creation),
-    /// Replied when the read settles. `Cancel` abandons it.
-    WorktreeRead(crate::worktree::Read),
+    /// Reads the owning Machine's facts and replies immediately.
+    MachineFacts,
     /// Direct-network administration. Paired connections may send only what the host allows.
     Direct(crate::direct::Management),
     /// Stops the server. Account-local connections only.
@@ -110,17 +110,13 @@ pub enum Operation {
         confirmation: crate::hierarchy::CloseConfirmation,
     },
     /// Reads a window onto each Pane's visible text without using a Pane channel, replied
-    /// `ReplyBody::PanePreviewWindows` in request order. Work 3.3 and later only. It replaced
-    /// work 3.2's two preview operations in place under ADR 0035.
+    /// `ReplyBody::PanePreviewWindows` in request order.
     PanePreviewWindows(Vec<super::preview::Target>),
-    /// Never sent. It holds the variant index of work 3.2's second preview operation, so the
-    /// variants after it keep theirs, and SpaceTerm Core closes a connection that sends it.
-    RetiredPanePreviews,
     /// Makes the channel's client its Pane's Active Client, as focus and input on the channel do.
     /// A client sends it for an interaction that never reaches SpaceTerm Core, such as scrolling
     /// its Scrollback Cache. A channel claimed without a size never becomes Active.
     Activate { channel: Channel },
-    /// One Transfer request (ADR 0070), replied `ReplyBody::Transfer`. Work 3.2 and later only.
+    /// One Transfer request (ADR 0070), replied `ReplyBody::Transfer`.
     Transfer(crate::transfer::Request),
 }
 
@@ -147,7 +143,7 @@ pub enum ReplyBody {
     Page(Page),
     Graphics(Result<graphics::Chunk, graphics::Error>),
     Directory(Result<directories::Value, directories::Error>),
-    Worktree(Result<crate::worktree::ReadReply, crate::worktree::Error>),
+    MachineFacts(Result<crate::machine::MachineFacts, crate::machine::MachineFactsUnavailable>),
     Direct(Result<crate::direct::ManagementReply, crate::direct::DirectError>),
     Observe(ObserveReply),
     Run(RunReply),
@@ -282,19 +278,6 @@ impl Operation {
         }
     }
 
-    /// Whether a connection whose admission selected `selected` carries this operation. A client
-    /// never sends one it doesn't, and SpaceTerm Core treats one as a protocol violation.
-    pub fn supported_at(&self, selected: super::version::ProtocolVersion) -> bool {
-        match self {
-            Self::Transfer(_) | Self::DirectoryRead(directories::Operation::Entries { .. }) => {
-                super::version::transfers(selected)
-            }
-            Self::PanePreviewWindows(_) => super::version::preview_windows(selected),
-            Self::RetiredPanePreviews => false,
-            _ => true,
-        }
-    }
-
     /// Whether the server may skip this operation after `Cancel`.
     pub fn cancellable(&self) -> bool {
         matches!(
@@ -303,7 +286,6 @@ impl Operation {
                 | Self::Graphics { .. }
                 | Self::DirectoryRead(_)
                 | Self::DirectoryCreate(_)
-                | Self::WorktreeRead(_)
         )
     }
 }

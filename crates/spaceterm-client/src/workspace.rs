@@ -6,7 +6,7 @@ pub use journal::{ClientJournal, ClientOperation, JournalStore};
 use crate::{
     CoreError, PairedMachine, WaitLimit,
     connection::link::{CoreLink, LinkError, RequestError, WeakLink},
-    hierarchy::{Mutation, Outcome, RetainedOutcome},
+    hierarchy::{Mutation, RetainedOutcome},
     protocol::{InventoryRevision, Operation, Refusal, ReplyBody},
 };
 use std::sync::Arc;
@@ -74,8 +74,7 @@ impl From<EditError> for CoreError {
 pub enum EditProgress<T = ()> {
     Outcome {
         outcome: Box<RetainedOutcome>,
-        /// None while a Worktree write is still pending and has not been retired.
-        reconciled: Option<T>,
+        reconciled: T,
     },
     Missing,
 }
@@ -134,18 +133,12 @@ fn retire<J: EditJournal, T>(
     if outcome.sequence != pending.sequence || outcome.mutation != pending.mutation {
         return Err(CoreError::Protocol.into());
     }
-    if outcome.outcome == Outcome::Pending {
-        return Ok(EditProgress::Outcome {
-            outcome: Box::new(outcome),
-            reconciled: None,
-        });
-    }
     let reconciled = reconcile();
     journal.retire(outcome.clone())?;
     published(journal, &outcome, &reconciled)?;
     Ok(EditProgress::Outcome {
         outcome: Box::new(outcome),
-        reconciled: Some(reconciled),
+        reconciled,
     })
 }
 
@@ -321,9 +314,7 @@ impl WorkspaceEditor {
                 wait,
             ) {
                 Ok(ReplyBody::Outcome(outcome))
-                    if outcome.sequence == last.sequence
-                        && outcome.mutation == last.mutation
-                        && outcome.outcome != Outcome::Pending => {}
+                    if outcome.sequence == last.sequence && outcome.mutation == last.mutation => {}
                 // Core can answer Missing before its acknowledgement write is durable.
                 Err(EditError::Request(RequestError::Refused(Refusal::Missing))) => {}
                 Err(EditError::Unconfirmed) => return Err(EditError::Deadline),
@@ -372,11 +363,7 @@ impl WorkspaceEditor {
     }
 
     fn acknowledge(&mut self, link: &CoreLink, progress: &EditProgress) {
-        if let EditProgress::Outcome {
-            outcome,
-            reconciled: Some(()),
-        } = progress
-        {
+        if let EditProgress::Outcome { outcome, .. } = progress {
             // Core published its next offer before this reply, and the receipt is durable
             // locally. Keep it until superseded so a lost acknowledgement can be repeated.
             self.reconciled = link
@@ -466,7 +453,7 @@ mod tests {
     use crate::direct::{
         DeviceCredential, DirectConnection, DirectConnector, DirectError, MachinePin, PairedDevice,
     };
-    use crate::hierarchy::{CreateControl, Inventory};
+    use crate::hierarchy::{CreateControl, Inventory, Outcome};
     use crate::protocol::{ClientMessage, CoreMessage, RawFrame, Reply, frame};
     use std::cell::Cell;
     use std::sync::{
@@ -549,7 +536,6 @@ mod tests {
             link,
             CoreMessage::Inventory(Box::new(InventoryRevision {
                 inventory: Inventory {
-                    repositories: None,
                     revision: 0,
                     workspaces: Vec::new(),
                     close: None,
@@ -567,7 +553,6 @@ mod tests {
         Mutation::CreateWorkspace {
             name: "Original".into(),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         }
     }
@@ -667,7 +652,6 @@ mod tests {
                 mutation: Mutation::CreateWorkspace {
                     name: "Second".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 outcome: Outcome::Accepted { target: [8; 32] },
@@ -720,7 +704,6 @@ mod tests {
             mutation: Mutation::CreateWorkspace {
                 name: "Second".into(),
                 directory: None,
-                group: None,
                 control: CreateControl::Creator,
             },
             outcome: Outcome::Accepted { target: [8; 32] },
@@ -785,7 +768,6 @@ mod tests {
         let next = Mutation::CreateWorkspace {
             name: "Second".into(),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         };
         std::thread::scope(|scope| {
@@ -851,7 +833,6 @@ mod tests {
                 mutation: Mutation::CreateWorkspace {
                     name: "Second".into(),
                     directory: None,
-                    group: None,
                     control: CreateControl::Creator,
                 },
                 outcome: Outcome::Accepted { target: [8; 32] },
@@ -902,7 +883,6 @@ mod tests {
         let invalid = Mutation::CreateWorkspace {
             name: "Original".into(),
             directory: Some(PathBuf::from(OsString::from_vec(vec![b'/', 0xff]))),
-            group: None,
             control: CreateControl::Creator,
         };
         assert!(invalid.is_bounded());
@@ -1116,7 +1096,6 @@ mod tests {
         let oversized = Mutation::CreateWorkspace {
             name: "x".repeat(257),
             directory: None,
-            group: None,
             control: CreateControl::Creator,
         };
         assert_eq!(
@@ -1307,7 +1286,6 @@ mod tests {
                 Mutation::CreateWorkspace {
                     name: "New Workspace".into(),
                     directory: None,
-                    group: None,
                     control: crate::hierarchy::CreateControl::Creator,
                 }
             ),

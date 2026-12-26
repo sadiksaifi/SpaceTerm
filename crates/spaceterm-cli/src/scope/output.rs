@@ -58,7 +58,6 @@ pub(super) fn data_text(data: &TargetData) -> String {
 fn name(level: Level) -> &'static str {
     match level {
         Level::Workspace => "workspace",
-        Level::Worktree => "worktree",
         Level::Tab => "tab",
         Level::Pane => "pane",
         _ => "machine",

@@ -52,7 +52,6 @@ pub(crate) fn pane(id: Id, source: Option<Id>, axis: Axis) -> Pane {
         side: axis.into(),
         starting_directory: PathBuf::from("/server/work"),
         current_directory: None,
-        repository_directory: None,
         presentation: None,
         activity: None,
         confirmed_directory: None,
@@ -82,7 +81,6 @@ pub(crate) fn inventory(revision: u64, tabs: Vec<Tab>) -> Inventory {
         })
         .collect();
     Inventory {
-        repositories: None,
         revision,
         close: Some(CloseInventory {
             controls: Vec::new(),
@@ -93,9 +91,6 @@ pub(crate) fn inventory(revision: u64, tabs: Vec<Tab>) -> Inventory {
             id: WORKSPACE,
             name: "Build".to_owned(),
             name_version: 0,
-            group: None,
-            group_version: 0,
-            split_from: None,
             pin_version: 0,
             pinned_directory: None,
             root_tab: ROOT_TAB,
@@ -768,7 +763,7 @@ fn an_ended_pane_offers_what_the_person_typed_during_the_restart_to_copy(cx: &mu
     settle(&harness, cx);
     pane.keep_unsent(Some(UnsentInput {
         delivery: Delivery::NotSent,
-        text: "git push\n".into(),
+        text: "make check\n".into(),
     }));
     pane.reconnect_to(CorePaneStatus::Restored);
     settle(&harness, cx);
@@ -785,7 +780,7 @@ fn an_ended_pane_offers_what_the_person_typed_during_the_restart_to_copy(cx: &mu
     click("pane-copy-typed-text-1", cx);
     assert_eq!(
         cx.read_from_clipboard().and_then(|item| item.text()),
-        Some("git push\n".to_owned())
+        Some("make check\n".to_owned())
     );
     assert_eq!(pane.restored_starts(), 0, "copying starts nothing");
     assert!(cx.debug_bounds("pane-start-shell-1").is_some());
@@ -1515,7 +1510,7 @@ mod edits {
         edits.answer(Outcome::Conflict);
 
         assert_eq!(
-            binding.create_workspace("Logs".to_owned(), None, None),
+            binding.create_workspace("Logs".to_owned(), None),
             WorkspaceSubmission::Submitted,
             "a later connected interaction must retain the earlier conflict beside its snapshot"
         );
@@ -1525,7 +1520,7 @@ mod edits {
             WorkspaceDraft::Name("Mine".to_owned())
         );
         assert_eq!(
-            binding.create_workspace("Logs".to_owned(), None, None),
+            binding.create_workspace("Logs".to_owned(), None),
             WorkspaceSubmission::Submitted
         );
     }
@@ -1591,19 +1586,8 @@ mod edits {
         assert_eq!(conflict.authoritative.to_string(), "Theirs");
     }
 
-    /// A Worktree removal that this client asked for and the server refused.
-    fn refused_removal() -> spaceterm_core::worktree::Operation {
-        spaceterm_core::worktree::Operation::Remove {
-            root: "/srv/app".into(),
-            path: "/srv/app-feature".into(),
-            boot: [8; 32],
-            confirmation: [9; 32],
-        }
-    }
-
-    /// A refused rename waits behind an open dialog while a later Worktree removal fails, and
-    /// the process ends before either is presented. The relaunched process presents both, and
-    /// neither reaches the person again after that.
+    /// A rename and a later creation are refused before either answer is presented. Both
+    /// answers reach the next window once.
     #[test]
     fn a_relaunch_should_present_each_unseen_answer_once_whatever_finished_after_it() {
         let (mut first, edits) = binding(Some(root_only()));
@@ -1617,10 +1601,13 @@ mod edits {
         let poll = first.poll();
         bind(&mut first, poll.inventory.as_ref().expect("inventory"));
         let waiting = first.next_conflict().map(|(conflict, _)| conflict.draft);
-        edits.submit_for_recovery(Mutation::Worktree(refused_removal()));
-        edits.answer(Outcome::WorktreeFailed(
-            spaceterm_core::worktree::Error::Changed,
-        ));
+        edits.submit_for_recovery(Mutation::CreateTab {
+            workspace: WORKSPACE,
+            source: None,
+            position: None,
+            control: spaceterm_core::hierarchy::CreateControl::Creator,
+        });
+        edits.answer(Outcome::Limit);
         first.poll();
         drop(first);
 
@@ -1633,11 +1620,11 @@ mod edits {
             conflict.draft
         });
         let _ = second.take_conflict();
-        let alerted = second.next_worktree_failure().map(|(failure, notice)| {
+        let alerted = second.next_refusal().map(|(refusal, notice)| {
             notice.acknowledge();
-            failure.operation
+            refusal
         });
-        let _ = second.take_worktree_failure();
+        let _ = second.take_refusal();
         drop(second);
         let later = Rc::new(relaunched.relaunched());
         let mut third = reader(&later);
@@ -1647,9 +1634,9 @@ mod edits {
         let mine = Some(WorkspaceDraft::Name("Mine".to_owned()));
         assert_eq!(waiting, mine, "draft review waits behind the dialog");
         assert_eq!(reviewed, mine);
-        assert_eq!(alerted, Some(refused_removal()));
+        assert_eq!(alerted, Some(WorkspaceRefusal::Limit));
         assert!(third.next_conflict().is_none());
-        assert!(third.next_worktree_failure().is_none());
+        assert!(third.next_refusal().is_none());
         assert!(later.unseen().is_empty());
     }
 
@@ -1963,43 +1950,10 @@ mod edits {
     }
 
     #[test]
-    fn a_recovered_worktree_removal_keeps_its_target_and_offline_status() {
-        use spaceterm_core::worktree::Operation;
-        let (mut binding, edits) = binding(Some(root_only()));
-        let path = std::path::PathBuf::from("/fixture/linked");
-        edits.submit_for_recovery(Mutation::Worktree(Operation::Remove {
-            root: "/fixture".into(),
-            path,
-            boot: BOOT,
-            confirmation: [9; 32],
-        }));
-        binding.poll();
-        assert_eq!(
-            binding.worktree_status(WORKSPACE, Some(std::path::Path::new("/fixture"))),
-            Some("Removing Worktree…")
-        );
-        assert_eq!(
-            binding.row_status([10; 32], Some(std::path::Path::new("/other-repository"))),
-            None,
-            "an unrelated Workspace's row says nothing about another row's edit"
-        );
-        edits.set_connected(false);
-        edits.set_error(spaceterm_core::CoreError::NotRunning);
-        binding.poll();
-        assert_eq!(
-            binding
-                .row_status(WORKSPACE, Some(std::path::Path::new("/fixture")))
-                .map(|status| (status.text, status.warning)),
-            Some(("Not connected", true)),
-            "the Workspace row must show its offline status"
-        );
-    }
-
-    #[test]
     fn an_accepted_creation_this_client_asked_for_should_open_once() {
         let (mut binding, edits) = binding(Some(root_only()));
         bind(&mut binding, &root_only());
-        binding.create_workspace("Logs".to_owned(), None, None);
+        binding.create_workspace("Logs".to_owned(), None);
         edits.answer(Outcome::Accepted { target: WORKSPACE });
 
         let accepted = binding.poll().accepted.expect("the creator opens its own");
@@ -2019,7 +1973,7 @@ mod edits {
         let (mut binding, edits) = binding(Some(root_only()));
         binding.poll();
         bind(&mut binding, &root_only());
-        binding.create_workspace("Logs".to_owned(), None, None);
+        binding.create_workspace("Logs".to_owned(), None);
         binding.poll();
         let mut published = root_only();
         let mut created = published.workspaces[0].clone();
@@ -2042,63 +1996,6 @@ mod edits {
                     matches!(step, WorkspacePlan::Create { facts } if facts.core == target)
                 }),
             "the accepted Workspace remains attached after provisional binding"
-        );
-    }
-
-    /// New Worktree waits for its own answer, and the Workspace its Core accepted is still
-    /// attached and opened, as a created Workspace is.
-    #[test]
-    fn an_accepted_worktree_creation_attaches_and_opens_its_workspace() {
-        use spaceterm_core::worktree::Operation;
-        let (mut binding, edits) = binding(Some(root_only()));
-        binding.poll();
-        bind(&mut binding, &root_only());
-        let source = binding.edits();
-        let owner = source.owner();
-        let _answer = source
-            .submit_owned(
-                Mutation::Worktree(Operation::Create {
-                    workspace: WORKSPACE,
-                    root: "/fixture".into(),
-                    path: "/fixture-feature".into(),
-                    branch: spaceterm_core::worktree::Branch::Existing {
-                        name: "feature".into(),
-                    },
-                    control: spaceterm_core::hierarchy::CreateControl::Creator,
-                }),
-                owner.ticket(),
-            )
-            .expect("the Core takes the edit");
-        binding.poll();
-        let mut published = root_only();
-        let mut created = published.workspaces[0].clone();
-        let target = [21; 32];
-        created.id = target;
-        created.root_tab = [22; 32];
-        created.tabs[0].id = [22; 32];
-        created.tabs[0].root_pane = [23; 32];
-        created.tabs[0].panes[0].id = [23; 32];
-        created.pinned_directory = Some("/fixture-feature".into());
-        published.revision += 1;
-        published.workspaces.push(created);
-        edits.set_inventory(published);
-        edits.answer(Outcome::Accepted { target });
-
-        let poll = binding.poll();
-
-        assert_eq!(
-            poll.accepted.map(|accepted| accepted.target),
-            Some(target),
-            "the client that asked opens the new Workspace"
-        );
-        assert!(
-            binding
-                .plan(poll.inventory.as_ref().expect("accepted inventory"))
-                .iter()
-                .any(|step| {
-                    matches!(step, WorkspacePlan::Create { facts } if facts.core == target)
-                }),
-            "the new Workspace is attached, so the sidebar presents it"
         );
     }
 
@@ -2208,172 +2105,6 @@ mod edits {
         );
     }
 
-    /// The upgrade to Workspace Groups moved the second Tab to a new Workspace. This client
-    /// saved its split under the old Workspace. The first reading that shows the move moves the
-    /// saved Layout to the new Workspace by the Tab's identity, ratio and all, so saving the old
-    /// Workspace's own arrangement first, as attaching it before the new one does, keeps it.
-    #[test]
-    fn a_tab_moved_to_another_workspace_keeps_its_saved_layout() {
-        use spaceterm_core::client_view::{ClientView, Layout, LayoutNode, TabView, WorkspaceView};
-        let second_tab = || {
-            tab(
-                SECOND_TAB,
-                vec![
-                    pane(SECOND_TAB_PANE, None, Axis::Right),
-                    pane(SPLIT_PANE, Some(SECOND_TAB_PANE), Axis::Right),
-                ],
-            )
-        };
-        let mut before = root_only();
-        before.workspaces[0].tabs.push(second_tab());
-        let (mut binding, edits) = binding(Some(before.clone()));
-        binding.poll();
-        bind(&mut binding, &before);
-        let root = TabView {
-            tab: ROOT_TAB,
-            layout: Layout {
-                nodes: vec![LayoutNode::Pane(ROOT_PANE)],
-            },
-        };
-        let split = TabView {
-            tab: SECOND_TAB,
-            layout: Layout {
-                nodes: vec![
-                    LayoutNode::Split {
-                        axis: Axis::Right,
-                        ratio: 0.3,
-                        first: 1,
-                        second: 2,
-                    },
-                    LayoutNode::Pane(SPLIT_PANE),
-                    LayoutNode::Pane(SECOND_TAB_PANE),
-                ],
-            },
-        };
-        binding.save_arrangements(ClientView {
-            workspaces: vec![WorkspaceView {
-                workspace: WORKSPACE,
-                tabs: vec![root.clone(), split.clone()],
-            }],
-        });
-        let moved = Workspace {
-            id: [30; 32],
-            root_tab: SECOND_TAB,
-            tabs: vec![second_tab()],
-            ..root_only().workspaces[0].clone()
-        };
-        let mut after = root_only();
-        after.revision = 2;
-        after.workspaces.push(moved.clone());
-        edits.set_inventory(after.clone());
-        binding.poll();
-
-        // Only the old Workspace is presented, so only its own Tab is in the saved view.
-        binding.save_arrangements(ClientView {
-            workspaces: vec![WorkspaceView {
-                workspace: WORKSPACE,
-                tabs: vec![root.clone()],
-            }],
-        });
-
-        let saved = binding
-            .saved_arrangement(&moved)
-            .expect("the moved Tab's layout moved with it");
-        assert_eq!(saved.reconcile(&moved).tabs, [split]);
-        assert_eq!(
-            binding
-                .saved_arrangement(&after.workspaces[0])
-                .map(|view| view.tabs),
-            Some(vec![root])
-        );
-    }
-
-    /// This client saved the split of a Tab while offline, before the upgrade to Workspace
-    /// Groups moved the Tab to a new Workspace. The first live reading moves the saved Layout
-    /// and writes it, so a later offline launch, which presents the retained copy that already
-    /// shows the move, still finds it.
-    #[test]
-    fn a_tab_view_moved_after_an_offline_save_is_written_for_the_next_offline_launch() {
-        use spaceterm_core::client_view::{ClientView, Layout, LayoutNode, TabView, WorkspaceView};
-        let second_tab = || {
-            tab(
-                SECOND_TAB,
-                vec![
-                    pane(SECOND_TAB_PANE, None, Axis::Right),
-                    pane(SPLIT_PANE, Some(SECOND_TAB_PANE), Axis::Right),
-                ],
-            )
-        };
-        let mut before = root_only();
-        before.workspaces[0].tabs.push(second_tab());
-        let moved = Workspace {
-            id: [30; 32],
-            root_tab: SECOND_TAB,
-            tabs: vec![second_tab()],
-            ..root_only().workspaces[0].clone()
-        };
-        let mut after = root_only();
-        after.revision = 2;
-        after.workspaces.push(moved.clone());
-        let offline = |copy: &Inventory| {
-            let edits = Rc::new(ScriptedEdits::new(None));
-            edits.set_connected(false);
-            let source = WorkspaceEditSource::new(Rc::clone(&edits) as Rc<dyn WorkspaceEdits>);
-            source.stand_in(Some(copy.clone()));
-            (window(source), edits)
-        };
-        let root = TabView {
-            tab: ROOT_TAB,
-            layout: Layout {
-                nodes: vec![LayoutNode::Pane(ROOT_PANE)],
-            },
-        };
-        let split = TabView {
-            tab: SECOND_TAB,
-            layout: Layout {
-                nodes: vec![
-                    LayoutNode::Split {
-                        axis: Axis::Right,
-                        ratio: 0.3,
-                        first: 1,
-                        second: 2,
-                    },
-                    LayoutNode::Pane(SPLIT_PANE),
-                    LayoutNode::Pane(SECOND_TAB_PANE),
-                ],
-            },
-        };
-
-        let (mut binding, edits) = offline(&before);
-        binding.poll();
-        bind(&mut binding, &before);
-        binding.save_arrangements(ClientView {
-            workspaces: vec![WorkspaceView {
-                workspace: WORKSPACE,
-                tabs: vec![root.clone(), split.clone()],
-            }],
-        });
-        edits.set_inventory(after.clone());
-        edits.reconnect();
-        binding.poll();
-        // Only the old Workspace is presented, so only its own Tab is in the saved view.
-        binding.save_arrangements(ClientView {
-            workspaces: vec![WorkspaceView {
-                workspace: WORKSPACE,
-                tabs: vec![root],
-            }],
-        });
-        let written = binding.written_view().cloned().expect("a view was written");
-
-        let (mut relaunched, _) = offline(&after);
-        relaunched.read_saved_view_for_test(written);
-        relaunched.poll();
-        let saved = relaunched
-            .saved_arrangement(&moved)
-            .expect("the offline launch finds the moved Tab's layout");
-        assert_eq!(saved.reconcile(&moved).tabs, [split]);
-    }
-
     #[test]
     fn offline_detach_survives_publication_and_reattach_never_submits_creation() {
         let (mut binding, edits) = binding(Some(root_only()));
@@ -2432,7 +2163,6 @@ mod edits {
         }
 
         let gone = Inventory {
-            repositories: None,
             revision: 3,
             workspaces: Vec::new(),
             close: None,
@@ -2456,7 +2186,6 @@ mod edits {
         binding.poll();
 
         edits.set_inventory(Inventory {
-            repositories: None,
             revision: 9,
             workspaces: Vec::new(),
             close: None,
@@ -2829,10 +2558,6 @@ mod close {
             "Its 2 Tabs and 2 Terminal Sessions end for every client. This can\u{2019}t be undone.",
             "Kill counts live Sessions, not Panes"
         );
-        assert_eq!(
-            kill.detail(),
-            Some("Repository files and Worktrees stay on disk.")
-        );
     }
 
     #[test]
@@ -2856,10 +2581,7 @@ mod close {
             only.message(),
             "This is the only Pane in \u{201C}Build\u{201D}, so the Workspace is removed for every client. This ends 1 Terminal Session."
         );
-        assert_eq!(
-            only.detail(),
-            Some("Repository files and Worktrees stay on disk. This can\u{2019}t be undone.")
-        );
+        assert_eq!(only.detail(), Some("This can\u{2019}t be undone."));
     }
 }
 
@@ -2869,7 +2591,7 @@ mod draft {
 
     use super::*;
     use crate::ui::workspace_sidebar::{
-        SidebarEvent, SidebarItem, WorkspaceRow, WorkspaceRowViewModel, WorkspaceSidebar,
+        SidebarEvent, WorkspaceRow, WorkspaceRowViewModel, WorkspaceSidebar,
     };
 
     /// One Workspace row at `name_version`, as the Workspace Window publishes it.
@@ -2882,17 +2604,12 @@ mod draft {
             tooltip: "SpaceTerm Core: /server/work".into(),
             pinned: false,
             remote_connection_phase: None,
-            repository: None,
-            creates_worktrees: false,
-            worktree_removal: None,
             unpins: false,
-            group: None,
             active: true,
             binding: Some(WorkspaceRow {
                 detaches: true,
                 name_version,
                 edits: true,
-                edits_reason: "",
                 batch_kill_blocked: None,
                 status: None,
                 stopped: false,
@@ -2928,9 +2645,7 @@ mod draft {
         cx: &mut VisualTestContext,
     ) {
         cx.update(|_, cx| {
-            sidebar.update(cx, |sidebar, cx| {
-                sidebar.set_items(vec![SidebarItem::Workspace(row)], cx)
-            });
+            sidebar.update(cx, |sidebar, cx| sidebar.set_rows(vec![row], cx));
         });
         cx.run_until_parked();
     }
@@ -2959,11 +2674,7 @@ mod draft {
             .detach();
         });
         let set = |row: WorkspaceRowViewModel, cx: &mut VisualTestContext| {
-            cx.update(|_, cx| {
-                sidebar.update(cx, |sidebar, cx| {
-                    sidebar.set_items(vec![SidebarItem::Workspace(row)], cx)
-                })
-            })
+            cx.update(|_, cx| sidebar.update(cx, |sidebar, cx| sidebar.set_rows(vec![row], cx)))
         };
 
         assert!(!set(row("Build", 0), cx));

@@ -12,7 +12,7 @@
     "retryable": false
   },
   "machine": null,
-  "schema": "spaceterm.cli.v3",
+  "schema": "spaceterm.cli.v4",
   "status": "error",
   "warnings": []
 }

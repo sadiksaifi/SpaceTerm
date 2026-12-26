@@ -95,7 +95,7 @@ impl<'a> Editor<'a> {
     }
 
     /// Runs `mutation` as this identity's next edit. An outcome other than `Accepted` maps
-    /// through [`from_outcome`], so `Conflict` is `conflict` and a Worktree failure its own code.
+    /// through [`from_outcome`], so `Conflict` is `conflict`.
     ///
     /// A reply that does not arrive by `deadline` leaves the edit in the journal and fails with
     /// `outcome_unconfirmed`. The next command of any identity on this route resolves it.
@@ -162,7 +162,7 @@ enum Resolved {
     Outcome(Box<RetainedOutcome>),
     /// The server recorded no such sequence, so it never applied it.
     Missing,
-    /// The outcome waits for a Worktree write, or the server did not answer in time.
+    /// The server did not settle the outcome in time.
     Unknown,
 }
 
@@ -371,9 +371,6 @@ fn settle_journal(
 ) -> Result<Option<RecoveredOperation>, Failure> {
     if let Some(pending) = journal.pending().cloned() {
         let outcome = match resolve(journal, link, deadline)? {
-            Resolved::Outcome(outcome) if outcome.outcome == Outcome::Pending => {
-                RecoveredOutcome::unknown()
-            }
             Resolved::Outcome(outcome) => recovered_outcome(&outcome.outcome),
             Resolved::Missing => RecoveredOutcome {
                 state: RecoveredState::Refused,
@@ -475,7 +472,6 @@ fn recovered_outcome(outcome: &Outcome) -> RecoveredOutcome {
             code: None,
             target: Some(hex(target)),
         },
-        Outcome::Pending => RecoveredOutcome::unknown(),
         refused => RecoveredOutcome {
             state: RecoveredState::Refused,
             code: from_outcome(refused).err().map(|failure| failure.code),

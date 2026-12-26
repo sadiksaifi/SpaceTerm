@@ -12,7 +12,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 3
+      "const": 4
     },
     "revision": {
       "type": "integer",
@@ -39,9 +39,6 @@
     },
     "notifications": {
       "$ref": "#/$defs/notifications"
-    },
-    "git": {
-      "$ref": "#/$defs/git"
     },
     "sidebar": {
       "$ref": "#/$defs/sidebar"
@@ -482,22 +479,13 @@
         "new_remote_workspace": {
           "$ref": "#/$defs/shortcutOverride"
         },
-        "new_worktree": {
-          "$ref": "#/$defs/shortcutOverride"
-        },
-        "new_workspace_in_group": {
-          "$ref": "#/$defs/shortcutOverride"
-        },
-        "new_scratch_workspace_in_group": {
-          "$ref": "#/$defs/shortcutOverride"
-        },
-        "next_workspace_in_group": {
-          "$ref": "#/$defs/shortcutOverride"
-        },
-        "previous_workspace_in_group": {
-          "$ref": "#/$defs/shortcutOverride"
-        },
         "kill_workspace": {
+          "$ref": "#/$defs/shortcutOverride"
+        },
+        "next_workspace": {
+          "$ref": "#/$defs/shortcutOverride"
+        },
+        "previous_workspace": {
           "$ref": "#/$defs/shortcutOverride"
         },
         "activate_workspace1": {
@@ -602,9 +590,6 @@
         "toggle_pane_zoom": {
           "$ref": "#/$defs/shortcutOverride"
         },
-        "show_repository_status": {
-          "$ref": "#/$defs/shortcutOverride"
-        },
         "open_terminal_find": {
           "$ref": "#/$defs/shortcutOverride"
         },
@@ -689,20 +674,6 @@
       "additionalProperties": false,
       "properties": {
         "terminal_attention": {
-          "type": "boolean",
-          "default": true
-        }
-      }
-    },
-    "git": {
-      "type": "object",
-      "additionalProperties": false,
-      "properties": {
-        "show_repository_status": {
-          "type": "boolean",
-          "default": true
-        },
-        "show_pull_requests": {
           "type": "boolean",
           "default": true
         }

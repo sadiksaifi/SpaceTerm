@@ -279,18 +279,6 @@ fn an_account_local_download_arrives_on_the_data_connection_that_names_its_file(
     );
 }
 
-/// A data connection joins only a Core and a client that both carry Transfers.
-#[test]
-fn a_transfer_lane_hello_below_work_3_2_joins_nothing() {
-    let fixture = Fixture::new();
-    let _child = fixture.start();
-    let before = ProtocolVersion { major: 3, minor: 1 };
-    let (mut data, selected) = data_connection(&fixture, &[before]).unwrap();
-    assert_eq!(selected, before);
-    // The Core answered the Hello and then closed, having read nothing more.
-    assert_eq!(data.read(&mut [0; 8]).unwrap(), 0);
-}
-
 /// Data connections have their own budget. It fills without touching the work connections,
 /// and it is still there when every work place is taken.
 #[test]

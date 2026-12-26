@@ -39,53 +39,35 @@ pub(crate) const CONFIG: Registry = Registry {
         }],
     },
     generations: generations::DESKTOP_CONFIG,
-    steps: &[
-        &[Step::File {
-            name: SETTINGS,
-            apply: rename_workspace_creation_shortcuts,
-        }],
-        &[Step::File {
-            name: SETTINGS,
-            apply: rename_group_navigation_shortcuts,
-        }],
-    ],
+    steps: &[&[Step::File {
+        name: SETTINGS,
+        apply: remove_git_settings,
+    }]],
     files: &[CONFIG_RULES],
 };
 
-/// Generation 2 renamed two Workspace creation Commands. A saved `new_workspace` override
-/// belongs to New Scratch Workspace, and `open_local_directory` to New Workspace. The first
-/// move frees `new_workspace` for the second, so every Shortcut stays on its Command.
-fn rename_workspace_creation_shortcuts(settings: &mut Value) -> Result<(), Unmigratable> {
-    let Some(keybindings) = settings
+fn remove_git_settings(settings: &mut Value) -> Result<(), Unmigratable> {
+    let settings = settings.as_object_mut().ok_or(Unmigratable)?;
+    settings.remove("git");
+    if let Some(keybindings) = settings
         .get_mut("keybindings")
         .and_then(Value::as_object_mut)
-    else {
-        return Ok(());
-    };
-    if let Some(scratch) = keybindings.remove("new_workspace") {
-        keybindings.insert("new_scratch_workspace".to_owned(), scratch);
-    }
-    if let Some(local) = keybindings.remove("open_local_directory") {
-        keybindings.insert("new_workspace".to_owned(), local);
-    }
-    Ok(())
-}
-
-/// Generation 3 renamed Next Worktree and Previous Worktree to Next Workspace in Group and
-/// Previous Workspace in Group, under ADR 0067. A saved Shortcut moves to the renamed Command.
-fn rename_group_navigation_shortcuts(settings: &mut Value) -> Result<(), Unmigratable> {
-    let Some(keybindings) = settings
-        .get_mut("keybindings")
-        .and_then(Value::as_object_mut)
-    else {
-        return Ok(());
-    };
-    for (old, new) in [
-        ("next_worktree", "next_workspace_in_group"),
-        ("previous_worktree", "previous_workspace_in_group"),
-    ] {
-        if let Some(shortcut) = keybindings.remove(old) {
-            keybindings.insert(new.to_owned(), shortcut);
+    {
+        for command in [
+            "new_worktree",
+            "new_workspace_in_group",
+            "new_scratch_workspace_in_group",
+            "show_repository_status",
+        ] {
+            keybindings.remove(command);
+        }
+        for (from, to) in [
+            ("next_workspace_in_group", "next_workspace"),
+            ("previous_workspace_in_group", "previous_workspace"),
+        ] {
+            if let Some(shortcut) = keybindings.remove(from) {
+                keybindings.insert(to.into(), shortcut);
+            }
         }
     }
     Ok(())
@@ -158,16 +140,41 @@ pub(crate) const STATE: Registry = Registry {
         ],
     },
     generations: generations::DESKTOP_STATE,
-    steps: &[
-        // Generation 2 admits ReorderTab in the client journal. Prior records need no rewrite.
-        &[],
-        // Generation 3 keeps each Workspace's Group in retained copies (ADR 0067).
-        migration::client_files::WORKSPACE_GROUPS,
-        // Generation 4 remembers the Workspaces each attachment record saw (ADR 0068).
-        migration::client_files::WORKTREE_ADOPTION,
-    ],
+    steps: &[STATE_STEPS],
     files: &[STATE_RULES, migration::client_files::RULES],
 };
+
+/// Shared client file steps and the desktop's retained Machine facts, in one generation.
+const STATE_STEPS: &[Step] = &{
+    let [inventory, operations, attachments, order] =
+        *migration::client_files::REMOVE_GIT_AND_GROUPS;
+    [
+        inventory,
+        operations,
+        attachments,
+        order,
+        Step::File {
+            name: crate::core_context::FILE,
+            apply: remove_machine_git_facts,
+        },
+    ]
+};
+
+fn remove_machine_git_facts(context: &mut Value) -> Result<(), Unmigratable> {
+    let records = context
+        .get_mut("facts")
+        .and_then(Value::as_array_mut)
+        .ok_or(Unmigratable)?;
+    for record in records {
+        let facts = record
+            .get_mut("facts")
+            .and_then(Value::as_object_mut)
+            .ok_or(Unmigratable)?;
+        facts.remove("git");
+        facts.remove("worktree_location");
+    }
+    Ok(())
+}
 
 /// The desktop config root: the Settings Document in the config directory `config`, through
 /// the desktop's own filesystem authority.

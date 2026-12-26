@@ -154,7 +154,6 @@ impl DirectoryOperations {
         let work = match read {
             HostRead::Directory(operation) => Work::Read(operation),
             HostRead::Creation(creation) => Work::Create(creation.path),
-            HostRead::Worktree(_) => return Some(Err(Refusal::Unsupported)),
         };
         let started = self.begin(connection, id, work);
         started

@@ -96,12 +96,8 @@ mod tests {
         .unwrap();
         let resolved = profile.resolve(&KeybindingPreferences::default());
         let unassigned = [
-            Command::NewWorktree,
-            Command::NewWorkspaceInGroup,
-            Command::NewScratchWorkspaceInGroup,
             Command::MoveTabRight,
             Command::MoveTabLeft,
-            Command::ShowRepositoryStatus,
             Command::KeyboardShortcuts,
             Command::About,
         ];

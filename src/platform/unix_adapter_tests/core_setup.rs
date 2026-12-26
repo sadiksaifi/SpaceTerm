@@ -21,12 +21,8 @@ use crate::ssh::process::{
 };
 use spaceterm_core::native_client::credentials::{CredentialError, CredentialStore, Interaction};
 
-#[path = "../../../crates/spaceterm-cli/examples/support/repository.rs"]
-#[expect(
-    dead_code,
-    reason = "acceptance uses inventory and owning-server mutation helpers"
-)]
-mod repository;
+#[path = "../../../crates/spaceterm-cli/examples/support/journal.rs"]
+mod journal;
 #[path = "../../../crates/spaceterm-cli/examples/support/mod.rs"]
 #[expect(
     dead_code,
@@ -35,13 +31,6 @@ mod repository;
 mod support;
 #[path = "../../../crates/spaceterm-cli/examples/support/terminal_semantics.rs"]
 mod terminal_semantics;
-#[path = "../../../crates/spaceterm-cli/examples/support/worktree.rs"]
-#[expect(
-    dead_code,
-    reason = "acceptance uses journaled writes and exact removal review"
-)]
-mod worktree_fixture;
-
 /// Observes only a fixture's static witness or its bounded shell exit status.
 fn terminal_fixture_command(
     pane: &support::Pane,
@@ -87,7 +76,6 @@ fn native_core_owned_work(
         hierarchy::{CloseTarget, Mutation, Outcome},
         pane::{PaneSize, directories},
         protocol,
-        worktree::{Branch, BranchName, Operation},
     };
     use terminal_semantics::stage as api;
     if identity() != "spaceterm-preflight" {
@@ -99,20 +87,15 @@ fn native_core_owned_work(
     }
     drop(journal);
     let mut connection = api("quic-connect-pane", core.link())?;
-    let baseline = api(
-        "quic-baseline-inventory",
-        repository::inventory(&connection),
-    )?
-    .0;
+    let baseline = api("quic-baseline-inventory", support::inventory(&connection))?.0;
     let created = api(
         "quic-create-workspace",
-        worktree_fixture::journaled_mutation(
+        journal::journaled_mutation(
             core,
             &connection,
             Mutation::CreateWorkspace {
                 name: "QUIC native semantics".into(),
                 directory: None,
-                group: None,
                 control: spaceterm_core::hierarchy::CreateControl::Creator,
             },
         ),
@@ -125,7 +108,7 @@ fn native_core_owned_work(
     let mut remote_root = None;
     let mut root_identity = None;
     let exercise = (|| -> Result<_, terminal_semantics::Failure> {
-        let current = api("quic-fixture-inventory", repository::inventory(&connection))?.0;
+        let current = api("quic-fixture-inventory", support::inventory(&connection))?.0;
         let pane = current
             .workspaces
             .iter()
@@ -153,7 +136,7 @@ fn native_core_owned_work(
             "quic-live-shell",
             "ST653-LIVE",
         )?;
-        let before = api("quic-before-reconnect", repository::inventory(&connection))?.0;
+        let before = api("quic-before-reconnect", support::inventory(&connection))?.0;
         let reconnected = reconnect();
         if api("quic-original-client", core.client_scope())?
             != api("quic-reconnected-client", reconnected.client_scope())?
@@ -162,7 +145,7 @@ fn native_core_owned_work(
         }
         connection.close();
         connection = api("quic-reconnect-pane", reconnected.link())?;
-        let after = api("quic-after-reconnect", repository::inventory(&connection))?.0;
+        let after = api("quic-after-reconnect", support::inventory(&connection))?.0;
         let before = before.close.ok_or("QUIC original live inventory missing")?;
         let after = after
             .close
@@ -274,97 +257,21 @@ fn native_core_owned_work(
         if !matches!(value, directories::Value::Match { index: Some(0) }) {
             return Err("QUIC directory comparison did not resolve the owning-server alias".into());
         }
-        terminal_fixture_command(
-            shell,
-            r#"GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1 git -C "$st653_root" -c init.defaultBranch=main init -q && git -C "$st653_root" config core.hooksPath /dev/null && git -C "$st653_root" -c commit.gpgSign=false -c user.name=Fixture -c user.email=fixture@invalid commit -q --allow-empty -m fixture && printf 'ST-REPOSITORY-READY\n'"#,
-            "quic-repository-ready",
-            "ST-REPOSITORY-READY",
-        )?;
         let pinned = api(
             "quic-pin-fixture-workspace",
-            worktree_fixture::journaled_mutation(
+            journal::journaled_mutation(
                 core,
                 &connection,
                 Mutation::PinWorkspace {
                     workspace,
                     version: 0,
-                    directory: Some(path.clone()),
+                    directory: Some(path),
                 },
             ),
         )?;
         if !matches!(pinned.outcome, Outcome::Accepted { .. }) {
             return Err("QUIC fixture pin refused".into());
         }
-        let worktree = path.join("created");
-        let created = api(
-            "quic-create-fixture-worktree",
-            worktree_fixture::journaled_mutation(
-                core,
-                &connection,
-                Mutation::Worktree(Operation::Create {
-                    control: spaceterm_core::hierarchy::CreateControl::Creator,
-                    workspace,
-                    root: path.clone(),
-                    path: worktree.clone(),
-                    branch: Branch::New {
-                        name: "native-created".into(),
-                        base: BranchName::Local("main".into()),
-                    },
-                }),
-            ),
-        )?;
-        let Outcome::Accepted { target: created } = created.outcome else {
-            return Err("QUIC Worktree creation refused".into());
-        };
-        let published = api(
-            "quic-observe-created-worktree",
-            repository::await_facts(&connection, &path, |facts| {
-                facts
-                    .worktrees
-                    .as_ref()
-                    .is_some_and(|list| list.worktrees.iter().any(|row| row.root == worktree))
-            }),
-        )?;
-        // New Worktree creates a Workspace pinned to the Worktree on its owning server.
-        if !published
-            .workspaces
-            .iter()
-            .any(|work| work.id == created && work.pinned_directory.as_ref() == Some(&worktree))
-        {
-            return Err("QUIC Worktree Workspace did not belong to its owning server".into());
-        }
-        terminal_fixture_command(
-            shell,
-            r#"test -d "$st653_root/created" && printf 'ST-WORKTREE-EXISTS\n'"#,
-            "quic-worktree-exists",
-            "ST-WORKTREE-EXISTS",
-        )?;
-        let removal = api(
-            "quic-review-worktree-removal",
-            worktree_fixture::review(&connection, &path, &worktree),
-        )?;
-        let removed = api(
-            "quic-remove-fixture-worktree",
-            worktree_fixture::journaled_mutation(core, &connection, Mutation::Worktree(removal)),
-        )?;
-        if !matches!(removed.outcome, Outcome::Accepted { .. }) {
-            return Err("QUIC Worktree removal refused".into());
-        }
-        api(
-            "quic-observe-removed-worktree",
-            repository::await_facts(&connection, &path, |facts| {
-                facts
-                    .worktrees
-                    .as_ref()
-                    .is_some_and(|list| list.worktrees.iter().all(|row| row.root != worktree))
-            }),
-        )?;
-        terminal_fixture_command(
-            shell,
-            r#"test ! -e "$st653_root/created" && printf 'ST-WORKTREE-REMOVED\n'"#,
-            "quic-worktree-removed",
-            "ST-WORKTREE-REMOVED",
-        )?;
         Ok(report)
     })();
     if let Err(failure) = &exercise {
@@ -390,13 +297,13 @@ fn native_core_owned_work(
         Ok(())
     };
     let target = CloseTarget::KillWorkspace { workspace };
-    let current = api("quic-cleanup-inventory", repository::inventory(&connection))?.0;
+    let current = api("quic-cleanup-inventory", support::inventory(&connection))?.0;
     let confirmation = current
         .close_confirmation(target)
         .ok_or("QUIC fixture close target missing")?;
     let closed = api(
         "quic-close-fixture-workspace",
-        worktree_fixture::journaled_mutation(
+        journal::journaled_mutation(
             core,
             &connection,
             Mutation::Close {
@@ -410,7 +317,7 @@ fn native_core_owned_work(
     }
     let after = api(
         "quic-verify-baseline-inventory",
-        repository::inventory(&connection),
+        support::inventory(&connection),
     )?
     .0;
     if !baseline
@@ -431,7 +338,7 @@ fn native_core_owned_work(
     let report = exercise?;
     directory_cleanup?;
     eprintln!(
-        "PASS QUIC semantic protocol: copied rows={}, accessible rows={}, graphics supported={}, graphics bytes={}, owning-server Worktree create/remove; fixture cleanup and baseline work retained",
+        "PASS QUIC semantic protocol: copied rows={}, accessible rows={}, graphics supported={}, graphics bytes={}; fixture cleanup and baseline work retained",
         report.copied_rows,
         report.accessible_rows,
         report.graphics_supported,

@@ -10,9 +10,10 @@ use super::{
     Registry, StoreError, generations,
 };
 use crate::{CoreError, host::Paths, storage::Directory};
+use serde_json::Value;
 use std::path::Path;
 
-mod worktree_workspaces;
+use super::{Step, Unmigratable, remove_git_and_groups as removal};
 
 const RULES: &[FileRule] = &[
     FileRule {
@@ -49,67 +50,82 @@ const RULES: &[FileRule] = &[
 
 /// The Core data root's generations, steps and records.
 pub const REGISTRY: Registry = Registry {
-    admission: crate::migration::Admission::GenerationOne,
+    admission: crate::migration::Admission::GenerationOne {
+        current_unmarked: |path| path == "identity.json",
+    },
     generations: generations::CORE_DATA,
-    steps: &[
-        // Generation 2 admits ReorderTab outcomes. Prior organization needs no rewrite.
-        &[],
-        // Generation 3 gives each Worktree its own Workspace (ADR 0067).
-        &[super::Step::File {
-            name: crate::organization::FILE,
-            apply: worktree_workspaces::step,
-        }],
-        // Generation 4 remembers the Worktrees the Core presented (ADR 0068).
-        &[super::Step::File {
-            name: crate::organization::FILE,
-            apply: remember_no_worktrees,
-        }],
-        // Generation 5 drops each Pane's observer presence, which no client shows (ADR 0069).
-        &[super::Step::File {
-            name: crate::organization::FILE,
-            apply: forget_observers,
-        }],
-    ],
+    steps: &[&[Step::File {
+        name: crate::organization::FILE,
+        apply: retain_organization,
+    }]],
     files: &[RULES],
 };
 
-/// Organization now remembers the Worktrees the Core presented and the repositories it grouped.
-/// Organization written before adoption remembers none, so the Core adopts every Worktree its
-/// pinned repositories list.
-fn remember_no_worktrees(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
-    record
+fn retain_organization(record: &mut Value) -> Result<(), Unmigratable> {
+    let shared = record
         .get_mut("shared")
-        .and_then(serde_json::Value::as_object_mut)
-        .ok_or(super::Unmigratable)?
-        .insert(
-            "adoption".into(),
-            serde_json::json!({ "worktrees": [], "grouped": [] }),
-        );
-    Ok(())
-}
-
-/// Organization no longer records which clients observe each Pane.
-fn forget_observers(record: &mut serde_json::Value) -> Result<(), super::Unmigratable> {
-    let workspaces = record
-        .pointer_mut("/shared/inventory/workspaces")
-        .and_then(serde_json::Value::as_array_mut)
-        .ok_or(super::Unmigratable)?;
-    for workspace in workspaces {
-        let tabs = workspace
+        .and_then(Value::as_object_mut)
+        .ok_or(Unmigratable)?;
+    shared.remove("adoption");
+    shared.remove("worktree_settings");
+    let inventory = shared
+        .get_mut("inventory")
+        .and_then(Value::as_object_mut)
+        .ok_or(Unmigratable)?;
+    inventory.remove("repositories");
+    for workspace in inventory
+        .get_mut("workspaces")
+        .and_then(Value::as_array_mut)
+        .ok_or(Unmigratable)?
+    {
+        let workspace = workspace.as_object_mut().ok_or(Unmigratable)?;
+        for field in ["group", "group_version", "split_from"] {
+            workspace.remove(field);
+        }
+        for tab in workspace
             .get_mut("tabs")
-            .and_then(serde_json::Value::as_array_mut)
-            .ok_or(super::Unmigratable)?;
-        for tab in tabs {
-            let panes = tab
+            .and_then(Value::as_array_mut)
+            .ok_or(Unmigratable)?
+        {
+            for pane in tab
                 .get_mut("panes")
-                .and_then(serde_json::Value::as_array_mut)
-                .ok_or(super::Unmigratable)?;
-            for pane in panes {
+                .and_then(Value::as_array_mut)
+                .ok_or(Unmigratable)?
+            {
                 pane.as_object_mut()
-                    .ok_or(super::Unmigratable)?
-                    .remove("observers");
+                    .ok_or(Unmigratable)?
+                    .remove("repository_directory");
             }
         }
+    }
+    for device in shared
+        .get_mut("devices")
+        .and_then(Value::as_array_mut)
+        .ok_or(Unmigratable)?
+    {
+        let device = device.as_object_mut().ok_or(Unmigratable)?;
+        let mut retired = device
+            .get("retired")
+            .and_then(Value::as_u64)
+            .ok_or(Unmigratable)?;
+        let outcomes = device
+            .get_mut("pending")
+            .and_then(Value::as_array_mut)
+            .ok_or(Unmigratable)?;
+        // The device's outcomes must be contiguous above `retired`. Its client acknowledges
+        // all earlier outcomes before sending another edit, so retire the prefix through the
+        // last removed operation. Later outcomes still answer a retry at its original sequence.
+        if let Some(last) = outcomes.iter().rposition(removal::removed_edit) {
+            for outcome in outcomes.drain(..=last) {
+                let sequence = outcome
+                    .get("sequence")
+                    .and_then(Value::as_u64)
+                    .ok_or(Unmigratable)?;
+                retired = retired.max(sequence);
+            }
+        }
+        outcomes.iter_mut().for_each(removal::strip_create_group);
+        device.insert("retired".into(), retired.into());
     }
     Ok(())
 }
@@ -193,6 +209,7 @@ fn storage(error: StoreError) -> CoreError {
 mod tests {
     use super::*;
     use crate::migration::fixtures;
+    use serde::Deserialize;
 
     #[test]
     fn every_core_data_fixture_migrates_and_reads_strictly() {
@@ -201,34 +218,64 @@ mod tests {
         });
     }
 
-    /// The generation 2 fixture holds a Workspace whose Tabs name two Worktrees.
     #[test]
-    fn the_generation_2_fixture_splits_its_workspace_of_two_worktrees() {
-        let fixture = fixtures::directory("core-data").join("gen-2/organization.json");
-        let mut organization: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(fixture).unwrap()).unwrap();
-        worktree_workspaces::step(&mut organization).unwrap();
-        let mut current = organization.clone();
-        remember_no_worktrees(&mut current).unwrap();
-        assert!(crate::organization::readable(&current));
-        let workspaces = organization["shared"]["inventory"]["workspaces"]
+    fn migration_preserves_workspace_layout_and_retires_removed_edits() {
+        let path = fixtures::directory("core-data").join("gen-5/organization.json");
+        let original: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let mut migrated = original.clone();
+        retain_organization(&mut migrated).unwrap();
+        let mut organization = crate::organization::Organization::deserialize(&migrated).unwrap();
+        organization.validate().unwrap();
+
+        let workspaces = &organization.shared.inventory.workspaces;
+        let previous = original
+            .pointer("/shared/inventory/workspaces")
+            .unwrap()
             .as_array()
             .unwrap();
-        let pinned: Vec<_> = workspaces
-            .iter()
-            .map(|workspace| workspace["pinned_directory"].as_str())
-            .collect();
+        assert_eq!(workspaces.len(), 2);
+        for (workspace, old) in workspaces.iter().zip(previous) {
+            assert_eq!(serde_json::json!(workspace.id), old["id"]);
+            assert_eq!(workspace.name, old["name"].as_str().unwrap());
+            assert_eq!(
+                serde_json::json!(workspace.pinned_directory),
+                old["pinned_directory"]
+            );
+            assert_eq!(serde_json::json!(workspace.root_tab), old["root_tab"]);
+            assert_eq!(
+                serde_json::json!(workspace.tabs[0].root_pane),
+                old["tabs"][0]["root_pane"]
+            );
+        }
+
+        use crate::hierarchy::{CreateControl, Mutation, Outcome};
+        let device = [8; 32];
+        let edit = Mutation::CreateWorkspace {
+            name: "Feature".into(),
+            directory: Some("/src/feature".into()),
+            control: CreateControl::Unclaimed,
+        };
+        assert!(organization.shared.outcome(device, 2).is_none());
+        assert_eq!(organization.shared.next_sequence(device), 4);
         assert_eq!(
-            pinned,
-            [None, Some("/src/api"), Some("/worktrees/api/feature")]
+            organization
+                .shared
+                .apply(device, 2, edit.clone(), Path::new("/"), |_| true),
+            Err(crate::pane::Refusal::Stale)
         );
-        assert_eq!(workspaces[1]["group"], workspaces[2]["group"]);
-        assert_eq!(workspaces[1]["group"]["name"], "api");
+        let target = organization.shared.inventory.workspaces[1].id;
+        assert_eq!(
+            organization
+                .shared
+                .apply(device, 3, edit, Path::new("/"), |_| true),
+            Ok(Outcome::Accepted { target })
+        );
+        assert_eq!(organization.shared.inventory.workspaces.len(), 2);
     }
 
     #[test]
     fn a_migration_reader_refuses_what_the_store_would_refuse() {
-        let fixture = fixtures::directory("core-data").join("gen-1/direct.json");
+        let fixture = fixtures::directory("core-data").join("gen-6/direct.json");
         let bytes = std::fs::read(fixture).unwrap();
         assert!(REGISTRY.readable("direct.json", &bytes));
         let mut record: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
@@ -240,7 +287,7 @@ mod tests {
     #[cfg(feature = "client")]
     #[test]
     fn a_migration_reader_refuses_client_records_the_store_would_refuse() {
-        let client = fixtures::directory("cli-state").join("gen-2/routes/local/base");
+        let client = fixtures::directory("cli-state").join("gen-4/routes/local/base");
         let order = std::fs::read(client.join("workspace-order.json")).unwrap();
         let rules = Registry {
             files: &[super::super::client_files::RULES],

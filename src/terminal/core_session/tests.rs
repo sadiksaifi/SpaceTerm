@@ -238,8 +238,7 @@ fn paired_panes_have_no_local_file_authority_even_with_local_composition() {
     assert!(factory.local_file_authority().is_none());
 }
 
-/// Whether a Pane takes a file drop as an upload: only on another Machine, and only while its
-/// connection selected a work version with Transfers.
+/// Only a paired Pane with a live connection takes a file drop as an upload.
 #[test]
 fn only_a_paired_pane_whose_core_takes_transfers_accepts_uploads() {
     use spaceterm_core::connection::loopback::Loopback;
@@ -301,11 +300,7 @@ fn only_a_paired_pane_whose_core_takes_transfers_accepts_uploads() {
     assert!(current.remote_uploads().is_some());
     assert!(!current.allows_local_file_insertion());
 
-    let (older, _core) = paired(42, Some(ProtocolVersion { major: 3, minor: 1 }));
-    assert!(!older.accepts_uploads());
-    assert!(older.remote_uploads().is_none());
-
-    let (disconnected, _) = paired(43, None);
+    let (disconnected, _) = paired(42, None);
     assert!(!disconnected.accepts_uploads());
 
     // This computer's own Pane pastes local paths, whatever its Core takes.
@@ -685,7 +680,6 @@ fn scrollback_copy_readiness_and_page_decoding() {
             history.epoch,
             request.start,
             rows.iter().map(|row| (row.as_ref(), false)),
-            true,
         );
         state.reading.lock().unwrap().page(request, Some(page));
     }

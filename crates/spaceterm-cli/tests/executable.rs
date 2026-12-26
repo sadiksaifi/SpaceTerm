@@ -177,7 +177,6 @@ fn remote_admin_verbs_and_work_commands_reach_machine_resolution() {
             &["workspace", "create", "api", "--directory", "/srv/api"][..],
             "workspace.create",
         ),
-        (&["worktree", "create", "feature"][..], "worktree.create"),
         (&["tab", "create"][..], "tab.create"),
         (&["pane", "split"][..], "pane.split"),
         (&["pane", "read"][..], "pane.read"),

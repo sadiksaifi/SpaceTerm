@@ -11,8 +11,8 @@ mod chrome_state;
 pub(crate) mod chrome_typography;
 mod client_view_state;
 mod control_theme;
+pub(crate) mod core_clients;
 pub(crate) mod core_pane;
-pub(crate) mod core_worktrees;
 pub(crate) mod data_reset;
 #[cfg(feature = "developer-tools")]
 pub(crate) mod developer_workbench;
@@ -29,7 +29,6 @@ mod pane_snapshot;
 pub(crate) mod permission_setup;
 pub(crate) mod remembered_view;
 mod render_lifecycle;
-pub(crate) mod repository_status_store;
 mod selection_chip;
 pub(crate) mod settings_file;
 pub(crate) mod settings_recovery;
@@ -53,13 +52,11 @@ pub(crate) mod window_opening;
 mod workspace_chrome;
 mod workspace_creation;
 mod workspace_frame;
-mod workspace_groups;
 mod workspace_manager;
 mod workspace_order_state;
 mod workspace_sidebar;
 mod workspace_status;
 pub(crate) mod workspaces;
-mod worktree_form;
 
 use gpui::{App, actions};
 
@@ -136,7 +133,6 @@ actions!(
         FocusPreviousPane,
         FocusNextPane,
         TogglePaneZoom,
-        ShowRepositoryStatus,
         NewTab,
         ActivateTab1,
         ActivateTab2,
@@ -160,6 +156,8 @@ actions!(
         ActivateWorkspace7,
         ActivateWorkspace8,
         ActivateWorkspace9,
+        NextWorkspace,
+        PreviousWorkspace,
         ClosePane,
         CloseTab,
         KillWorkspace,
@@ -167,11 +165,6 @@ actions!(
         NewScratchWorkspace,
         NewWorkspace,
         NewRemoteWorkspace,
-        NewWorktree,
-        NewWorkspaceInGroup,
-        NewScratchWorkspaceInGroup,
-        NextWorkspaceInGroup,
-        PreviousWorkspaceInGroup,
         ToggleSidebar,
         ToggleSidebarFocus,
         OpenTerminalFind,

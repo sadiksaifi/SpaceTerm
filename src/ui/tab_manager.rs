@@ -1090,7 +1090,6 @@ impl TabManager {
         let ids = self.visible_tab_ids();
         self.tab_reorder.begin(
             tab_id,
-            None,
             session,
             &self.tab_bar_scroll_handle,
             &ids,
@@ -2230,7 +2229,7 @@ impl TabManager {
         SelectionOverlay::new(
             gpui::Axis::Horizontal,
             &self.tab_bar_scroll_handle,
-            self.tab_reorder.selection_motion(selected, (), cx),
+            self.tab_reorder.selection_motion(selected, cx),
             move |cx| if lifted { None } else { place(cx) },
             move |size, opacity, part| {
                 let face = div()
@@ -4400,18 +4399,6 @@ impl TabManager {
         self.tabs
             .iter()
             .any(|(_, view)| view.read(cx).holds_keyboard(window, cx))
-    }
-
-    /// Presents the Repository Status the server read for every Pane in this strip.
-    pub(crate) fn present_repositories(
-        &mut self,
-        view: &dyn Fn(spaceterm_core::hierarchy::Id) -> crate::repository_status::RepositoryView,
-        cx: &mut Context<Self>,
-    ) {
-        let tabs: Vec<_> = self.tabs.iter().map(|(_, tab)| tab.clone()).collect();
-        for tab in tabs {
-            tab.update(cx, |tab, cx| tab.present_repositories(view, cx));
-        }
     }
 
     /// Presents the Terminal Metadata the server published for every Pane in this strip,

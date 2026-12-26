@@ -118,7 +118,7 @@ impl WorkspaceManager {
             }
             self.withdraw_core_workspaces(key, window, cx);
             self.direct_routes.0.remove(&route);
-            crate::ui::core_worktrees::Client::forget_direct(&route, cx);
+            crate::ui::core_clients::Client::forget_direct(&route, cx);
         }
         for (direct, core) in presented {
             if self.direct_route_presented(&direct.route) {
@@ -222,9 +222,9 @@ impl WorkspaceManager {
             Rc::clone(&panes) as Rc<dyn WorkspacePaneOpener>,
             &self.pane_construction,
         );
-        let unavailable = crate::ui::core_worktrees::disconnected_transport(route, cx);
+        let unavailable = crate::ui::core_clients::disconnected_transport(route, cx);
         // Settings and every window present the route through its one source.
-        let edits = crate::ui::core_worktrees::Client::route_source(route, cx);
+        let edits = crate::ui::core_clients::Client::route_source(route, cx);
         let key = self.present_core_workspaces(
             MachineOrigin::Direct(direct),
             edits,
@@ -278,8 +278,7 @@ impl WorkspaceManager {
         let direct = followed.panes.direct_route().cloned();
         let connection = match (core, direct) {
             (Some(core), Some(direct)) => {
-                let client =
-                    crate::ui::core_worktrees::Client::for_direct(*route, core.clone(), cx);
+                let client = crate::ui::core_clients::Client::for_direct(*route, core.clone(), cx);
                 let opener = WorkspacePaneSessions::remote_opener(
                     core,
                     client.controls.clone(),
@@ -289,7 +288,7 @@ impl WorkspaceManager {
                 Some((client.transport(), opener))
             }
             _ => {
-                crate::ui::core_worktrees::Client::forget_direct(route, cx);
+                crate::ui::core_clients::Client::forget_direct(route, cx);
                 None
             }
         };

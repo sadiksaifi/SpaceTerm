@@ -489,7 +489,6 @@ fn final_workspace_close_dismisses_on_publication_without_acknowledgement(cx: &m
     // Publish directly: after this synchronization the Workspace Window must already be gone.
     harness.edits.set_inventory(Inventory {
         revision: 2,
-        repositories: None,
         workspaces: Vec::new(),
         close: None,
     });
@@ -572,7 +571,6 @@ fn unavailable_commands_on_a_replacement_screen_terminate_without_redispatch(
     for action in [
         crate::ui::OpenTerminalFind.boxed_clone(),
         crate::ui::FindNext.boxed_clone(),
-        crate::ui::ShowRepositoryStatus.boxed_clone(),
     ] {
         cx.update(|window, cx| window.dispatch_action(action, cx));
         cx.run_until_parked();
@@ -904,9 +902,6 @@ fn an_unresolved_creation_outcome_blocks_its_close_until_that_same_creation_sett
     let original = harness.edits.submitted();
     // Publishing membership alone cannot settle a lost creation reply or authorize its close.
     harness.publish(pending_close_inventory(), cx);
-    harness.edits.answer(Outcome::Pending);
-    harness.sync(cx);
-    harness.sync(cx);
     assert_eq!(harness.edits.submitted(), original);
     assert!(cx.debug_bounds("modal-action-close-confirm").is_none());
     harness.edits.answer(Outcome::Accepted {
@@ -1478,7 +1473,7 @@ fn workspace_batch_range_should_start_at_the_current_workspace_after_switching(
 
     let tree = spaceterm_ui::a11y_testing::A11yTree::read(cx);
     let selected = tree
-        .with_role("TreeItem")
+        .with_role("ListBoxOption")
         .into_iter()
         .filter(|node| node["aria"]["selected"] == true)
         .filter_map(|node| node["aria"]["label"].as_str())
@@ -1564,12 +1559,7 @@ fn present_paired_machine(
     )));
     let route = named_route("penguin");
     let remote_key = cx.update(|window, cx| {
-        crate::ui::core_worktrees::testing::present_direct(
-            route,
-            Rc::clone(&remote_edits),
-            crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}"),
-            cx,
-        );
+        crate::ui::core_clients::testing::present_direct(route, Rc::clone(&remote_edits), cx);
         harness.manager.update(cx, |manager, cx| {
             let key = manager.present_core_workspaces(
                 MachineOrigin::Direct(DirectMachine {

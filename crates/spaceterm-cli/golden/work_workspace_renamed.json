@@ -22,7 +22,7 @@
     "name": "fixture",
     "route": "local"
   },
-  "schema": "spaceterm.cli.v3",
+  "schema": "spaceterm.cli.v4",
   "status": "ok",
   "warnings": []
 }

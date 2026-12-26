@@ -31,7 +31,6 @@ mod session_end_tests;
 #[cfg(test)]
 #[path = "workspaces/shell_exit_tests.rs"]
 mod shell_exit_tests;
-mod worktrees;
 use journal::{Journal, Retention, Revision};
 use spaceterm_core::connection::outbox::Outbox;
 use spaceterm_core::connection::service::Dispatch;
@@ -75,10 +74,8 @@ impl Selection {
 }
 
 pub struct WorkspaceHost {
-    writes: worktrees::Writes,
     prototype: CorePaneHost,
     directories: super::directories::DirectoryOperations,
-    repositories: super::repositories::CoreRepositories,
     state: State,
     panes: BTreeMap<Id, CorePaneHost>,
     /// Pane identities introduced in this server run, independent of their Active Client grants.
@@ -92,14 +89,8 @@ pub struct WorkspaceHost {
     publication: Arc<publication::Publication>,
     /// The durable End All Sessions whose in-flight preview reads were already retired.
     preview_clear: Option<CloseInventory>,
-    /// Edits whose replies wait for a Worktree write to settle.
-    waiting: Vec<edits::Waiting>,
-    /// Revoked devices whose records wait for their Worktree write to settle before they are
-    /// forgotten.
+    /// Revoked devices whose records still need to be forgotten after storage recovers.
     forgetting: BTreeSet<Id>,
-    /// The git reading, organization revision and unheld readings adoption last ran on. It runs
-    /// again only when one changes.
-    adopted_on: Option<(Id, u64, u64, usize)>,
     /// The host's wake, and the deadline the host last received from a tick.
     ticker: Option<Arc<dyn spaceterm_core::connection::Wake>>,
     armed: Option<Instant>,
@@ -121,14 +112,10 @@ pub struct WorkspaceHost {
     /// Receipts that settled and wait for [`HostCommands::take_settled_runs`].
     settled_runs: Vec<spaceterm_core::pane::run::Settled>,
 }
-/// The settled answer to an edit, or the Worktree write it still waits for.
-enum Answer {
-    /// Final. Reply once `revision` is retained.
-    Outcome {
-        outcome: Box<RetainedOutcome>,
-        revision: Option<Revision>,
-    },
-    Pending,
+/// The outcome of an edit and the revision that must be retained before replying.
+struct Answer {
+    outcome: Box<RetainedOutcome>,
+    revision: Option<Revision>,
 }
 
 impl WorkspaceHost {
@@ -173,12 +160,9 @@ impl WorkspaceHost {
     fn with_sync(prototype: CorePaneHost, sync: SyncWorker) -> Self {
         let mut state = State::empty();
         state.begin_boot(prototype.boot);
-        let repositories = super::repositories::CoreRepositories::new(prototype.boot);
         Self {
             prototype,
             directories: super::directories::DirectoryOperations::default(),
-            writes: worktrees::Writes::new(),
-            repositories,
             state,
             panes: BTreeMap::new(),
             fresh_panes: BTreeSet::new(),
@@ -186,9 +170,7 @@ impl WorkspaceHost {
             sync,
             publication: Arc::default(),
             preview_clear: None,
-            waiting: Vec::new(),
             forgetting: BTreeSet::new(),
-            adopted_on: None,
             ticker: None,
             armed: None,
             rung: false,
@@ -211,9 +193,7 @@ impl WorkspaceHost {
         }
         let mut next = self.state.clone();
         if next.inventory.workspaces.is_empty() {
-            let settings = std::mem::take(&mut next.worktree_settings);
             next = State::first(&self.prototype.directory).map_err(|_| Refusal::Failed)?;
-            next.worktree_settings = settings;
             next.begin_boot(self.prototype.boot);
         }
         let revision = self.commit(next)?;
@@ -236,7 +216,6 @@ impl WorkspaceHost {
         );
         // Runtime facts authorize an in-memory comparison, never a later recovery read.
         next.inventory.close = None;
-        next.inventory.repositories = None;
         let revision = self
             .journal
             .as_ref()
@@ -315,13 +294,14 @@ impl WorkspaceHost {
         self.state.begin_boot(self.prototype.boot);
         self.fresh_panes.retain(|id| self.state.pane(*id).is_some());
         self.organization_prepared = record.is_some();
-        // A restored revision can repeat one adoption already ran on, whose result was lost.
-        self.adopted_on = None;
     }
     /// Applies runtime changes to the state and ends the processes durable deletions name. It
     /// runs on the tick, never on a request's path.
     fn synchronize(&mut self) -> Result<(), Refusal> {
         self.recover()?;
+        for device in std::mem::take(&mut self.forgetting) {
+            self.forget(device);
+        }
         // Durable deletion is the cleanup intent. An uncertain commit is read back before any
         // process is stopped, and an incomplete stop blocks replies and new work until resolved.
         let durable = self.settled();
@@ -359,7 +339,6 @@ impl WorkspaceHost {
             }
         }
         let mut next = self.state.clone();
-        let mut commands = BTreeMap::new();
         for (id, host) in &mut self.panes {
             host.retain_directory();
             host.retire_exited()?;
@@ -368,14 +347,8 @@ impl WorkspaceHost {
                 .as_ref()
                 .and_then(|pane| pane.runtime.metadata_snapshot())
             {
-                commands.insert(*id, metadata.finished_commands);
-                // Keep live OSC 7 display separate from the owning shell's Repository Source
-                // Directory and retain_directory's independently confirmed restoration target.
+                // Keep live OSC 7 display separate from the confirmed restoration directory.
                 next.present_directory(*id, metadata.directory.path.as_ref().into());
-                next.present_repository_directory(
-                    *id,
-                    metadata.repository_directory.as_ref().into(),
-                );
             }
             if let Some(identity) = &host.identity {
                 if let Some(path) = &identity.confirmed_directory {
@@ -384,23 +357,6 @@ impl WorkspaceHost {
             } else if next.pane(*id).is_some() {
                 next.remove_pane(*id);
             }
-        }
-        self.repositories.commands(commands, &next);
-        self.repositories.update(&mut next);
-        // New Worktree's checkout appears to git before its Workspace does, and Remove Worktree
-        // closes Workspaces before git removes the checkout, so adoption waits for both.
-        let facts = self.repositories.facts();
-        let unheld = self.repositories.unheld();
-        let on = (
-            facts.boot,
-            facts.revision,
-            next.inventory.revision,
-            unheld.len(),
-        );
-        if self.adopted_on != Some(on) && next.pending_worktrees().is_empty() {
-            self.repositories
-                .adopt_worktrees(&mut next, worktrees::unix_millis());
-            self.adopted_on = Some(on);
         }
         if next != self.state {
             let revision = self.commit(next)?;
@@ -471,7 +427,6 @@ impl WorkspaceHost {
                     .map(|pane| pane.target.session),
             })
             .collect();
-        inventory.repositories = Some(self.repositories.snapshot());
         inventory.close = Some(CloseInventory {
             boot: self.prototype.boot,
             sessions,
@@ -686,24 +641,19 @@ impl WorkspaceHost {
             .start_directory(device, connection, size, style, directory)
             .map(|lease| Reply::Attached { lease })
     }
-    /// Validates and commits one edit. The answer is final once its revision is retained, unless
-    /// a Worktree write must settle first.
+    /// Validates and commits one edit. The answer is final once its revision is retained.
     fn mutate(&mut self, device: Id, sequence: u64, mutation: Mutation) -> Result<Answer, Refusal> {
-        self.finish_worktrees(false)?;
         // Replay is resolved before filesystem validation; a changed directory cannot turn an
         // already committed pin into a different outcome.
         if let Some(old) = self.state.outcome(device, sequence) {
             return if old.mutation == mutation {
-                Ok(self.answer(old.clone()))
+                Ok(Answer {
+                    outcome: Box::new(old.clone()),
+                    revision: self.latest(),
+                })
             } else {
                 Err(Refusal::Stale)
             };
-        }
-        if let Mutation::Worktree(operation) = mutation {
-            return self.begin_worktree(device, sequence, operation);
-        }
-        if !self.state.pending_worktrees().is_empty() {
-            return Ok(Answer::Pending);
         }
         let mut next = self.state.clone();
         next.inventory = self.inventory();
@@ -739,7 +689,7 @@ impl WorkspaceHost {
             .clone();
         let revision = self.commit(next)?;
         self.reveal(&outcome);
-        Ok(Answer::Outcome {
+        Ok(Answer {
             outcome: Box::new(outcome),
             revision,
         })
@@ -779,24 +729,15 @@ impl WorkspaceHost {
     }
     /// The recorded outcome of an Original Operation.
     fn resolve(&mut self, device: Id, sequence: u64) -> Result<Answer, Refusal> {
-        self.finish_worktrees(false)?;
         let outcome = self
             .state
             .outcome(device, sequence)
             .ok_or(Refusal::Missing)?
             .clone();
-        Ok(self.answer(outcome))
-    }
-    /// A recorded outcome is retained with the newest revision, or still waits for Git.
-    fn answer(&self, outcome: RetainedOutcome) -> Answer {
-        if outcome.outcome == Outcome::Pending {
-            Answer::Pending
-        } else {
-            Answer::Outcome {
-                outcome: Box::new(outcome),
-                revision: self.latest(),
-            }
-        }
+        Ok(Answer {
+            outcome: Box::new(outcome),
+            revision: self.latest(),
+        })
     }
     /// Retires a delivered outcome. Nothing waits for the write: a lost acknowledgement leaves
     /// the outcome recorded, and the client acknowledges it again after reconnecting.
@@ -810,18 +751,15 @@ impl WorkspaceHost {
         Ok(())
     }
     /// Forgets a revoked device's edit outcomes and record in a journaled commit. Nothing waits
-    /// for the write. A device whose Worktree work is still in progress, or whose commit failed,
-    /// is tried again each time the server settles Worktree outcomes. Every boot also delivers
-    /// each revoked device again, so a write lost to a crash is repeated then.
+    /// for the write. A failed recovery is retried on the next synchronization. Every boot also
+    /// delivers each revoked device again, so a write lost to a crash is repeated then.
     fn forget(&mut self, device: Id) {
         self.forgetting.insert(device);
         if self.recover().is_err() {
             return;
         }
         let mut next = self.state.clone();
-        if !next.forget(device) {
-            return;
-        }
+        next.forget(device);
         if next != self.state {
             let Ok(revision) = self.commit(next) else {
                 return;
@@ -832,13 +770,8 @@ impl WorkspaceHost {
     }
     /// An in-process edit waits for its revision under the lock.
     fn reply(&self, answer: Answer) -> Result<Reply, Refusal> {
-        match answer {
-            Answer::Outcome { outcome, revision } => {
-                self.retained(revision)?;
-                Ok(Reply::Outcome(*outcome))
-            }
-            Answer::Pending => Ok(Reply::MutationPending),
-        }
+        self.retained(answer.revision)?;
+        Ok(Reply::Outcome(*answer.outcome))
     }
     fn handle(&mut self, device: Id, connection: Id, request: Request) -> Result<Reply, Refusal> {
         self.ready()?;
@@ -975,8 +908,6 @@ impl WorkspaceHost {
                 Ok(Reply::Unchanged)
             }
             Request::Inventory => {
-                self.repositories.subscribe(connection);
-                self.finish_worktrees(false)?;
                 self.synchronized()?;
                 Ok(Reply::Inventory {
                     inventory: self.inventory(),
@@ -1100,10 +1031,8 @@ impl WorkspaceHost {
             .map_err(|_| CoreError::StorageUnavailable)
     }
     /// Runs timed work, pushes the inventory it changed, and returns when work is next due.
-    /// `None` means nothing waits: no write, Git or directory work, and no Git facts read that
-    /// has yet to start. A live terminal rings the host's wake when its screen, metadata or
-    /// lifetime changes, and a running Git facts read rings it when it has results, so neither
-    /// needs a tick.
+    /// A live terminal rings the host's wake when its screen, metadata or lifetime changes.
+    /// Directory operations ring it when they settle.
     pub(super) fn tick_until(&mut self, now: Instant) -> Option<Instant> {
         let presenting =
             std::mem::take(&mut self.rung) && self.armed.is_none_or(|armed| now < armed);
@@ -1113,20 +1042,15 @@ impl WorkspaceHost {
             return self.armed;
         }
         self.paced = (Some(now + PRESENTATION_INTERVAL), false);
-        let _ = self.finish_worktrees(false);
         self.directories.tick();
         let _ = self.synchronized();
-        self.answer_waiting();
         self.publish();
         self.armed = self.due(now);
         self.armed
     }
     /// When timed work is next due, without running it.
     fn due(&self, now: Instant) -> Option<Instant> {
-        let waiting = !self.settled()
-            || self.writes.busy()
-            || !self.waiting.is_empty()
-            || !self.admitting_runs.is_empty();
+        let waiting = !self.settled() || !self.admitting_runs.is_empty();
         // A failed synchronization reads the record back from storage on each retry, and a stuck
         // process or full disk rarely recovers within milliseconds, so it retries once a second.
         let soon = if self.blocked.is_some() {
@@ -1136,15 +1060,8 @@ impl WorkspaceHost {
         };
         let paced = self.paced.0.filter(|_| self.paced.1);
         // A read that settles wakes the host. A read that outlasts its deadline settles then.
-        let reads = [self.directories.due(), self.worktree_reads_due()];
-        // A failed synchronization never reaches the Git read it would start, so its due time
-        // stays past. Retrying waits for the tick instead.
-        let repositories = (self.blocked.is_none() && self.settled())
-            .then(|| self.repositories.due(now))
-            .flatten();
-        [soon, paced, repositories]
+        [soon, paced, self.directories.due()]
             .into_iter()
-            .chain(reads)
             .flatten()
             .min()
     }
@@ -1195,30 +1112,18 @@ impl HostCommands for WorkspaceHost {
         self.tick_until(now)
     }
     fn ticker(&mut self, wake: Arc<dyn spaceterm_core::connection::Wake>) {
-        self.repositories.set_wake(Arc::clone(&wake));
         self.directories.set_wake(Arc::clone(&wake));
-        self.wake_worktree_reads(Arc::clone(&wake));
         self.ticker = Some(wake);
     }
     fn rung(&mut self) {
         self.rung = true;
     }
-    fn stopping(&mut self) {
-        self.refuse_waiting();
-    }
     fn connected(&mut self, client: Id, connection: Id, outbox: &Outbox) {
         self.subscribe(client, connection, outbox.clone());
         self.rearm();
     }
-    fn mutate(
-        &mut self,
-        client: Id,
-        connection: Id,
-        id: RequestId,
-        sequence: u64,
-        mutation: Option<Mutation>,
-    ) -> Dispatch {
-        let dispatch = self.edit(client, connection, id, sequence, mutation);
+    fn mutate(&mut self, client: Id, sequence: u64, mutation: Option<Mutation>) -> Dispatch {
+        let dispatch = self.edit(client, sequence, mutation);
         self.rearm();
         dispatch
     }
@@ -1227,15 +1132,6 @@ impl HostCommands for WorkspaceHost {
         self.rearm();
     }
     fn request(&mut self, device: Id, connection: Id, request: Request) -> Reply {
-        if let Request::Focus { lease, target, .. } = &request
-            && *target != pane::FocusTarget::Unfocused
-            && let Some(pane) = self
-                .panes
-                .iter()
-                .find_map(|(id, host)| host.lease_live(lease).then_some(*id))
-        {
-            self.repositories.focused(pane, &self.state);
-        }
         // Claims and releases move the Active Client and start or end sessions. Terminal work on a lease
         // changes no inventory; the tick pushes what it changes in a Pane's metadata.
         let control = matches!(
@@ -1259,7 +1155,6 @@ impl HostCommands for WorkspaceHost {
     }
     fn read(
         &mut self,
-        device: Id,
         connection: Id,
         id: RequestId,
         read: super::HostRead,
@@ -1267,19 +1162,12 @@ impl HostCommands for WorkspaceHost {
         if let Err(refusal) = self.ready() {
             return Some(Err(refusal));
         }
-        let started = match read {
-            super::HostRead::Worktree(read) => self
-                .worktree_read(device, connection, id, read)
-                .transpose()
-                .map(|result| Ok(ReplyBody::Worktree(result))),
-            read => self.directories.read(connection, id, read),
-        };
+        let started = self.directories.read(connection, id, read);
         self.rearm();
         started
     }
     fn cancel_read(&mut self, connection: Id, id: RequestId) {
         self.directories.cancel((connection, id));
-        self.cancel_worktree_read(connection, id);
     }
     fn pane_previews(
         &self,
@@ -1307,9 +1195,7 @@ impl HostCommands for WorkspaceHost {
         )
     }
     fn settled_reads(&mut self) -> Vec<super::SettledRead> {
-        let mut settled = self.directories.settled_reads();
-        settled.extend(self.settled_worktree_reads());
-        settled
+        self.directories.settled_reads()
     }
     fn lease_live(&self, lease: &Lease) -> bool {
         self.panes.values().any(|host| host.lease_live(lease))
@@ -1412,9 +1298,7 @@ impl HostCommands for WorkspaceHost {
     }
     fn disconnected(&mut self, connection: Id) {
         self.unsubscribe(connection);
-        self.cancel_worktree_reads(connection);
         self.directories.cancel_connection(connection);
-        self.repositories.disconnected(connection);
         for host in self.panes.values_mut() {
             host.disconnected(connection);
         }
@@ -1539,11 +1423,7 @@ impl HostCommands for WorkspaceHost {
         self.publish();
     }
     fn shutdown(&mut self) -> Result<(), CoreError> {
-        self.stop_worktree_reads();
-        self.finish_worktrees(true)
-            .map_err(|_| CoreError::StorageUnavailable)?;
         self.directories.stop();
-        self.repositories.shutdown();
         self.synchronize()
             .map_err(|_| CoreError::StorageUnavailable)?;
         for host in self.panes.values_mut() {
@@ -1644,6 +1524,38 @@ mod tests {
     }
 
     #[test]
+    fn machine_facts_reply_immediately_without_a_workspace() {
+        use super::super::dispatch::Served;
+        use spaceterm_core::connection::service::{PaneService as _, Peer};
+        use spaceterm_core::protocol::Operation;
+
+        let mut served = Served::new(WorkspaceHost::new(host()));
+        let peer = Peer {
+            client: [1; 32],
+            connection: [1; 32],
+            pairing: None,
+        };
+        served.admitted(&peer, "Test".into(), Outbox::new(Arc::new(|| {})));
+        assert!(served.host().state.inventory.workspaces.is_empty());
+        let Dispatch::Reply(reply) = served.request(&peer, RequestId(1), Operation::MachineFacts)
+        else {
+            panic!("MachineFacts did not reply immediately");
+        };
+        let Ok(ReplyBody::MachineFacts(Ok(facts))) = *reply else {
+            panic!("MachineFacts unavailable: {reply:?}");
+        };
+        let machine = crate::platform::launch_host::terminal_machine(std::path::Path::new("/"));
+        assert_eq!(facts.machine, machine.hostname().unwrap());
+        #[cfg(target_os = "macos")]
+        assert_eq!(facts.operating_system, "macOS");
+        #[cfg(target_os = "linux")]
+        assert_eq!(facts.operating_system, "Linux");
+        assert_eq!(facts.version, env!("SPACETERM_VERSION"));
+        assert!(served.host().state.inventory.workspaces.is_empty());
+        served.shutdown().unwrap();
+    }
+
+    #[test]
     fn tab_reorder_preserves_identity_and_reaches_another_client() {
         use spaceterm_core::protocol::{CoreMessage, ReplyBody};
         let (mut host, memory) = journaled();
@@ -1676,7 +1588,7 @@ mod tests {
         ) else {
             panic!("the Pane must have a live Terminal Session")
         };
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, observer, observer, &outbox);
         let messages = drain(&outbox);
         let [CoreMessage::Inventory(before)] = messages.as_slice() else {
@@ -1684,7 +1596,7 @@ mod tests {
         };
         let before = &before.inventory.workspaces[0];
         let tab = before.tabs[1].id;
-        let mover = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let mover = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, device, device, &mover);
         let _ = drain(&mover);
         let id = RequestId(1);
@@ -1694,8 +1606,7 @@ mod tests {
             tab,
             position: spaceterm_core::hierarchy::TabPosition::Index(0),
         };
-        let Dispatch::After(work) =
-            HostCommands::mutate(&mut host, device, device, id, 2, Some(mutation))
+        let Dispatch::After(work) = HostCommands::mutate(&mut host, device, 2, Some(mutation))
         else {
             panic!("the edit must reply after it is retained")
         };
@@ -1740,7 +1651,7 @@ mod tests {
         use spaceterm_core::protocol::{CoreMessage, ReplyBody};
         let (mut host, memory) = journaled();
         let device = [1; 32];
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, device, device, &outbox);
         assert!(matches!(
             drain(&outbox).as_slice(),
@@ -1750,8 +1661,7 @@ mod tests {
         outbox.begin(id).unwrap();
         let release = memory.hold();
         let mutation = rename(&host, "Edited");
-        let Dispatch::After(work) =
-            HostCommands::mutate(&mut host, device, device, id, 1, Some(mutation))
+        let Dispatch::After(work) = HostCommands::mutate(&mut host, device, 1, Some(mutation))
         else {
             panic!("an edit replies after its write");
         };
@@ -1876,15 +1786,14 @@ mod tests {
         use std::sync::atomic::Ordering;
         let (mut host, memory) = journaled();
         let device = [1; 32];
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
+        let outbox = Outbox::new(Arc::new(|| {}));
         HostCommands::connected(&mut host, device, device, &outbox);
         drain(&outbox);
         memory.fail.store(true, Ordering::SeqCst);
         let id = RequestId(1);
         outbox.begin(id).unwrap();
         let mutation = rename(&host, "Lost");
-        let Dispatch::After(work) =
-            HostCommands::mutate(&mut host, device, device, id, 1, Some(mutation))
+        let Dispatch::After(work) = HostCommands::mutate(&mut host, device, 1, Some(mutation))
         else {
             panic!("an edit replies after its write");
         };
@@ -1912,9 +1821,8 @@ mod tests {
         use spaceterm_core::protocol::CoreMessage;
         let mut host = WorkspaceHost::new(host());
         host.prepare_initial_organization().unwrap();
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
-        // A subscriber without Git facts, so nothing else is due.
-        host.publication.subscribe([1; 32], [1; 32], outbox.clone());
+        let outbox = Outbox::new(Arc::new(|| {}));
+        HostCommands::connected(&mut host, [1; 32], [1; 32], &outbox);
         let start = Instant::now();
         HostCommands::rung(&mut host);
         HostCommands::tick(&mut host, start);
@@ -2026,9 +1934,6 @@ mod tests {
     fn a_failing_synchronization_waits_a_tick_before_trying_again() {
         use std::sync::atomic::Ordering;
         let (mut host, memory) = journaled();
-        let outbox = Outbox::new(Arc::new(|| {}), spaceterm_core::protocol::version::WORK);
-        // A subscriber's Git facts are due at once.
-        HostCommands::connected(&mut host, [1; 32], [1; 32], &outbox);
         memory.fail.store(true, Ordering::SeqCst);
         let mutation = rename(&host, "Uncertain");
         assert!(matches!(
@@ -2067,7 +1972,7 @@ mod tests {
             panic!("explicit first use");
         };
         let confirmation = workspace_inventory(&mut host).close.unwrap();
-        let Ok(Answer::Outcome { outcome, revision }) =
+        let Ok(Answer { outcome, revision }) =
             host.mutate([2; 32], 1, Mutation::EndAllSessions { confirmation })
         else {
             panic!("End All Sessions answers at once");

@@ -132,18 +132,13 @@ impl MultiMachineHarness {
             .read_with(cx, |manager, _| manager.binding.get(key)?.local([core; 32]))
     }
 
-    /// The row status `key`'s server Workspace `server` shows in place of its directory.
-    fn row_status(
-        &self,
-        key: MachineKey,
-        core: u8,
-        cx: &mut VisualTestContext,
-    ) -> Option<&'static str> {
+    /// What a Workspace row on the Machine at `key` shows in place of its directory.
+    fn row_status(&self, key: MachineKey, cx: &mut VisualTestContext) -> Option<&'static str> {
         self.manager.read_with(cx, |manager, _| {
             manager
                 .binding
                 .get(key)?
-                .row_status([core; 32], None)
+                .row_status()
                 .map(|status| status.text)
         })
     }
@@ -245,7 +240,7 @@ fn a_saved_route_should_present_what_it_retained_before_it_connects(cx: &mut Tes
     assert_eq!(harness.active_name(cx), "Farther");
     // Storage keeps the shell's name, never the title a program set.
     assert_eq!(harness.active_tabs(cx), ("zsh".to_owned(), 1));
-    assert_eq!(harness.row_status(key, 2, cx), Some("Not connected"));
+    assert_eq!(harness.row_status(key, cx), Some("Not connected"));
     assert!(offline_notice_shown(cx), "the Pane says it isn't connected");
     assert_eq!(
         harness.create_tab(key, 2, cx),
@@ -283,7 +278,7 @@ fn disconnect_should_keep_the_routes_workspaces_until_reconnecting_reconciles_th
         harness.local(key, 1, cx),
         harness.local(key, 2, cx),
         harness.active_name(cx),
-        harness.row_status(key, 2, cx),
+        harness.row_status(key, cx),
         harness.active_tabs(cx),
         offline_notice_shown(cx),
         harness.create_tab(key, 2, cx),
@@ -328,7 +323,7 @@ fn disconnect_should_keep_the_routes_workspaces_until_reconnecting_reconciles_th
     );
     assert_eq!(harness.active_name(cx), "Farther");
     assert_eq!(harness.active_tabs(cx).1, 2);
-    assert_eq!(harness.row_status(key, 2, cx), None);
+    assert_eq!(harness.row_status(key, cx), None);
     assert!(
         !second.opened().is_empty(),
         "each Pane opens again through the new connection"
@@ -402,7 +397,7 @@ fn a_core_publishing_the_retained_revision_should_open_the_routes_panes(cx: &mut
         "the Panes open through the connection"
     );
     assert!(!offline_notice_shown(cx));
-    assert_eq!(harness.row_status(key, 1, cx), None);
+    assert_eq!(harness.row_status(key, cx), None);
     assert_eq!(
         harness.create_tab(key, 1, cx),
         WorkspaceSubmission::Submitted
@@ -455,7 +450,7 @@ fn a_connection_should_take_edits_only_once_the_machine_publishes(cx: &mut TestA
     harness.connect_route(route, &edits, &[], cx);
     let waiting = (
         harness.names(cx),
-        harness.row_status(key, 1, cx),
+        harness.row_status(key, cx),
         harness.create_tab(key, 1, cx),
     );
     harness.republish(key, &edits, published, cx);
@@ -468,7 +463,7 @@ fn a_connection_should_take_edits_only_once_the_machine_publishes(cx: &mut TestA
             WorkspaceSubmission::Refused(WorkspaceRefusalReason::Offline),
         )
     );
-    assert_eq!(harness.row_status(key, 1, cx), None);
+    assert_eq!(harness.row_status(key, cx), None);
     assert!(harness.permits(key, 101, cx));
     assert_eq!(
         harness.create_tab(key, 1, cx),
@@ -512,63 +507,4 @@ fn only_a_structural_change_should_write_the_routes_copy(cx: &mut TestAppContext
     assert_eq!(written, Some(RetainedInventory::retain(&first)));
     assert_eq!(after_title, written, "a new title writes nothing");
     assert_eq!(saved(cx), Some(RetainedInventory::retain(&renamed)));
-}
-
-/// Only Settings is open when a paired server refuses its New Worktree Location change, and the
-/// person has not answered the failure Settings shows when the Workspace Window presents that
-/// server. The window leaves the failure to Settings, and alerts it only once Settings gives it
-/// up.
-#[gpui::test]
-fn a_window_should_leave_a_failure_settings_still_shows_to_settings(cx: &mut TestAppContext) {
-    use spaceterm_core::hierarchy::Outcome;
-    use spaceterm_core::worktree::{Error, Operation};
-
-    const ALERT: &str = "modal-action-server-worktree-location-failed-ok";
-    let (harness, cx) = MultiMachineHarness::new(cx);
-    let route = named_route("penguin");
-    let edits = Rc::new(ScriptedEdits::new(Some(titled_inventory(
-        harness.next_revision(),
-        &[("Far", 1)],
-    ))));
-    // Settings writes through the route's writer and keeps the answer it shows.
-    let answer = cx.update(|_, cx| {
-        crate::ui::core_worktrees::testing::present_direct(
-            route,
-            Rc::clone(&edits),
-            crate::ui::core_worktrees::testing::ScriptedReads::new("~/{branch}"),
-            cx,
-        );
-        let client = crate::ui::core_worktrees::Client::direct(&route, cx).expect("a writer");
-        let answer = client.source.owner();
-        client
-            .write_owned(
-                Operation::SetLocation {
-                    version: 0,
-                    template: "/Volumes/Locked/{branch}".into(),
-                },
-                answer.ticket(),
-                cx,
-            )
-            .detach();
-        answer
-    });
-    edits.answer(Outcome::WorktreeFailed(Error::Unavailable));
-    cx.executor()
-        .advance_clock(std::time::Duration::from_millis(50));
-    cx.run_until_parked();
-
-    harness.present_saved_route("penguin", route, None, cx);
-    harness.connect_route(route, &edits, &[("Far", 1)], cx);
-    let alerted_while_settings_shows = cx.debug_bounds(ALERT).is_some();
-    drop(answer);
-    cx.run_until_parked();
-
-    assert!(
-        !alerted_while_settings_shows,
-        "Settings still shows the failure"
-    );
-    assert!(
-        cx.debug_bounds(ALERT).is_some(),
-        "the window presents it once Settings gives it up"
-    );
 }

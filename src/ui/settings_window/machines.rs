@@ -25,7 +25,7 @@ pub(super) type CoreAnswer<'a, T> =
 /// The blocking local server check the section runs on the background executor. The Workspace
 /// Window sets up and starts the server; this row only reports how it answers.
 pub(super) trait LocalCoreControl: Send + Sync {
-    fn worktree_core(&self) -> Option<MachineConnection> {
+    fn machine_connection(&self) -> Option<MachineConnection> {
         None
     }
     /// The server's direct network access, managed with this account's authority.
@@ -54,8 +54,8 @@ pub(super) enum CoreLifetime {
 pub(super) struct DevelopmentRunCore(pub(super) Arc<dyn LocalCoreControl>);
 
 impl LocalCoreControl for DevelopmentRunCore {
-    fn worktree_core(&self) -> Option<MachineConnection> {
-        self.0.worktree_core()
+    fn machine_connection(&self) -> Option<MachineConnection> {
+        self.0.machine_connection()
     }
     fn direct_access(&self) -> Option<Arc<dyn DirectAccessControl>> {
         self.0.direct_access()
@@ -74,7 +74,7 @@ pub(super) const DEVELOPMENT_RUN_DESCRIPTION: &str = "Machines run your Workspac
                                                        run\u{2019}s SpaceTerm Core ends when the run ends.";
 
 impl LocalCoreControl for MachineConnection {
-    fn worktree_core(&self) -> Option<MachineConnection> {
+    fn machine_connection(&self) -> Option<MachineConnection> {
         Some(self.clone())
     }
     fn direct_access(&self) -> Option<Arc<dyn DirectAccessControl>> {
@@ -267,8 +267,8 @@ pub(super) struct LocalMachineRow {
 }
 
 impl LocalMachineRow {
-    pub(super) fn worktree_core(&self) -> Option<MachineConnection> {
-        self.control.as_ref().ok()?.worktree_core()
+    pub(super) fn machine_connection(&self) -> Option<MachineConnection> {
+        self.control.as_ref().ok()?.machine_connection()
     }
     pub(super) fn direct_access(&self) -> Option<Arc<dyn DirectAccessControl>> {
         self.control.as_ref().ok()?.direct_access()

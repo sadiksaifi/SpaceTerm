@@ -320,7 +320,6 @@ impl EchoPane {
         let mutation = Mutation::CreateWorkspace {
             name: format!("Latency probe {}", std::process::id()),
             directory: None,
-            group: None,
             control: spaceterm_core::hierarchy::CreateControl::Creator,
         };
         let outcome = mutate(&link, next_sequence, mutation)?;
@@ -623,12 +622,10 @@ fn mutate(link: &CoreLink, sequence: u64, mutation: Mutation) -> Result<Outcome>
     let ReplyBody::Outcome(result) = reply else {
         return fail("mutation outcome");
     };
-    if result.outcome != Outcome::Pending {
-        at("mutate", link.acknowledge(sequence))?;
-        // The link writes everything queued in one pass, so the retirement queued before this
-        // request has left once its reply arrives, and ending the link cannot drop it.
-        request(link, "mutate", nothing())?;
-    }
+    at("mutate", link.acknowledge(sequence))?;
+    // The link writes everything queued in one pass, so the retirement queued before this
+    // request has left once its reply arrives, and ending the link cannot drop it.
+    request(link, "mutate", nothing())?;
     Ok(result.outcome)
 }
 

@@ -202,7 +202,6 @@ pub(super) fn select_section(section: SettingsSectionId, cx: &mut VisualTestCont
         SettingsSectionId::Themes => "settings-navigation-settings-section-themes",
         SettingsSectionId::Keybindings => "settings-navigation-settings-section-keybindings",
         SettingsSectionId::Privacy => "settings-navigation-settings-section-privacy",
-        SettingsSectionId::Git => "settings-navigation-settings-section-git",
         SettingsSectionId::Machines => "settings-navigation-settings-section-servers",
         SettingsSectionId::Updates => "settings-navigation-settings-section-updates",
         SettingsSectionId::Advanced => "settings-navigation-settings-section-advanced",
@@ -978,11 +977,6 @@ fn every_appearance_row_reset_restores_only_its_field(cx: &mut TestAppContext) {
             | SettingsRowId::TerminalAttentionNotifications
             | SettingsRowId::ClipboardWrites
             | SettingsRowId::ClipboardReads
-            | SettingsRowId::ShowRepositoryStatus
-            | SettingsRowId::GitTool
-            | SettingsRowId::ShowPullRequests
-            | SettingsRowId::GitHubCli
-            | SettingsRowId::MachineWorktreeLocation
             | SettingsRowId::CoreStatus
             | SettingsRowId::CoreAutoStart
             | SettingsRowId::EndAllSessions
@@ -2240,7 +2234,7 @@ fn assert_the_footer_closes_only_the_content_column(
         let sidebar = cx.debug_bounds("settings-sidebar").unwrap();
         let footer = cx.debug_bounds("settings-footer").unwrap();
         let status = cx.debug_bounds("settings-save-status").unwrap();
-        // The heading ends on the content gutter. On Servers and Git the server picker sits
+        // The heading ends on the content gutter. On Machines the picker sits
         // beside it and its chevron ends on the gutter instead, as Check Now does on Updates.
         let gutter = cx
             .debug_bounds(leaked_owned(format!(
@@ -2253,11 +2247,8 @@ fn assert_the_footer_closes_only_the_content_column(
         assert_eq!(
             cx.debug_bounds(super::machine_list::PICKER_SELECTOR)
                 .is_some(),
-            matches!(
-                section,
-                SettingsSectionId::Machines | SettingsSectionId::Git
-            ),
-            "only Servers and Git present the server picker, not {section:?}"
+            section == SettingsSectionId::Machines,
+            "the Machines section presents the picker, got {section:?}"
         );
         assert_eq!(
             sidebar.bottom(),
@@ -2514,11 +2505,6 @@ fn rendered_control_selector(row: SettingsRowId) -> Option<String> {
             }
             SettingsRowId::ClipboardWrites => "settings-clipboard-writes",
             SettingsRowId::ClipboardReads => "settings-clipboard-reads",
-            SettingsRowId::ShowRepositoryStatus => "settings-show-repository-status",
-            SettingsRowId::ShowPullRequests => "settings-show-pull-requests",
-            SettingsRowId::GitTool => "settings-row-git-tool-control",
-            SettingsRowId::GitHubCli => "settings-row-github-cli-control",
-            SettingsRowId::MachineWorktreeLocation => "settings-server-worktree-location-frame",
             SettingsRowId::CoreStatus => "settings-server-status",
             // The fixture has no service observation, so the row says Unknown.
             SettingsRowId::CoreAutoStart => "settings-server-auto-start-unknown",
@@ -3905,74 +3891,6 @@ fn an_unusable_import_file_is_explained_and_changes_nothing(cx: &mut TestAppCont
 }
 
 #[gpui::test]
-fn git_switches_save_reset_and_hiding_repository_status_locks_pull_requests(
-    cx: &mut TestAppContext,
-) {
-    let (window, harness, cx) = open_settings(cx);
-    select_section(SettingsSectionId::Git, cx);
-    assert_eq!(document_of(&window, cx).git, Default::default());
-
-    click("settings-show-repository-status", cx);
-    settle(cx);
-    assert!(
-        !harness
-            .storage
-            .document()
-            .unwrap()
-            .git
-            .show_repository_status
-    );
-    click("settings-show-pull-requests", cx);
-    settle(cx);
-    assert!(
-        harness.storage.document().unwrap().git.show_pull_requests,
-        "the Pull Requests switch is disabled while Repository Status is hidden"
-    );
-
-    click("settings-row-show-repository-status-reset", cx);
-    click("settings-show-pull-requests", cx);
-    settle(cx);
-    let saved = harness.storage.document().unwrap().git;
-    assert!(saved.show_repository_status);
-    assert!(!saved.show_pull_requests);
-    set_query(&window, "pull request", cx);
-    assert!(cx.debug_bounds("settings-row-show-pull-requests").is_some());
-}
-
-#[gpui::test]
-fn the_github_cli_row_follows_this_computer_and_the_git_row_only_its_machine(
-    cx: &mut TestAppContext,
-) {
-    use crate::repository_status::GitHubCliStatus;
-    use crate::ui::repository_status_store::RepositoryTools;
-
-    let (_window, _harness, cx) = open_settings(cx);
-    select_section(SettingsSectionId::Git, cx);
-    assert!(cx.debug_bounds("settings-git-tool-state-unknown").is_some());
-    assert!(
-        cx.debug_bounds("settings-github-cli-state-unknown")
-            .is_some()
-    );
-
-    cx.update(|_, cx| {
-        cx.set_global(RepositoryTools {
-            github_cli: GitHubCliStatus::SignedOut,
-        });
-    });
-    cx.run_until_parked();
-
-    assert!(
-        cx.debug_bounds("settings-github-cli-state-signed-out")
-            .is_some(),
-        "the GitHub CLI row follows this computer's tools"
-    );
-    // The Git row reports the selected server's Git, which only that server answers. This
-    // computer's Git never stands in for it.
-    assert!(cx.debug_bounds("settings-git-tool-state-unknown").is_some());
-    assert!(cx.debug_bounds("settings-git-tool-state-ready").is_none());
-}
-
-#[gpui::test]
 fn the_default_sidebar_state_saves_resets_and_remains_searchable(cx: &mut TestAppContext) {
     let (window, harness, cx) = open_settings(cx);
     select_section(SettingsSectionId::Interface, cx);
@@ -4570,13 +4488,12 @@ fn a_search_that_orders_a_group_apart_should_still_show_it_as_one_card(cx: &mut 
     use spaceterm_ui::a11y_testing::A11yTree;
 
     let (window, _harness, cx) = open_settings(cx);
-    select_section(SettingsSectionId::Git, cx);
+    select_section(SettingsSectionId::Privacy, cx);
     let _ = A11yTree::read(cx);
-    // "re" matches Repository Status, Show Pull Requests and New Worktree Location at the start
-    // of a word, and GitHub CLI and Git only inside one, so ordered by match a group's rows come
-    // apart. Two cards for one group would publish the same accessibility node twice.
-    set_query(&window, "re", cx);
-    let rows = cx.update(|_, cx| window.read(cx).rows_for(SettingsSectionId::Git));
+    // Camera and microphone access match within "record", after the rows that match
+    // at the start of "computer use", "command finished", or "copy".
+    set_query(&window, "co", cx);
+    let rows = cx.update(|_, cx| window.read(cx).rows_for(SettingsSectionId::Privacy));
     let groups: Vec<_> = rows.iter().map(|row| row.descriptor().group).collect();
     let mut runs = groups.clone();
     runs.dedup();
@@ -4588,10 +4505,10 @@ fn a_search_that_orders_a_group_apart_should_still_show_it_as_one_card(cx: &mut 
 
     let tree = A11yTree::read(cx);
     for label in [
-        "Show Repository Status",
-        "Show Pull Requests",
-        "GitHub CLI",
-        "New Worktree Location",
+        "Camera access",
+        "Screen recording",
+        "Terminal attention notifications",
+        "Let terminal programs copy text",
     ] {
         // Each row publishes its visible label as a Label.
         assert!(

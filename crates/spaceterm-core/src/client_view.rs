@@ -258,15 +258,15 @@ impl ClientView {
     }
 }
 
-/// The bound on one retained Workspace or Group name, which the server applies to every name it
+/// The bound on one retained Workspace name, which the server applies to every name it
 /// accepts.
 const MAX_NAME_BYTES: usize = 256;
 
 /// The Workspaces and Tabs a client last presented from one server, kept so it can present them
 /// while that server is not connected.
 ///
-/// It holds identities, Workspace names, each Workspace's Workspace Group, Split structure and
-/// each Pane's shell name only. Program-set titles, directories, Worktrees, terminal contents,
+/// It holds identities, Workspace names, Split structure and each Pane's shell name only.
+/// Program-set titles, directories, terminal contents,
 /// commands and live Session facts never enter it, and it never supplies authority: the server's
 /// next inventory replaces it.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -283,18 +283,6 @@ pub struct RetainedWorkspace {
     pub name: String,
     pub root_tab: Id,
     pub tabs: Vec<RetainedTab>,
-    /// So the copy presents its Workspaces in their Groups before the server connects.
-    pub group: Option<RetainedGroup>,
-}
-
-/// A Workspace's Workspace Group as the copy keeps it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct RetainedGroup {
-    pub id: Id,
-    pub name: String,
-    /// When a person set `name`, in Unix milliseconds of the naming client's clock.
-    pub named_at: u64,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -358,11 +346,6 @@ impl RetainedInventory {
                                 .collect(),
                         })
                         .collect(),
-                    group: workspace.group.as_ref().map(|group| RetainedGroup {
-                        id: group.id,
-                        name: group.name.clone(),
-                        named_at: group.named_at,
-                    }),
                 })
                 .collect(),
         }
@@ -383,10 +366,6 @@ impl RetainedInventory {
         for workspace in &self.workspaces {
             if !ids.insert(workspace.id)
                 || !text(&workspace.name, MAX_NAME_BYTES)
-                || workspace
-                    .group
-                    .as_ref()
-                    .is_some_and(|group| group.id == [0; 32] || !text(&group.name, MAX_NAME_BYTES))
                 || !workspace
                     .tabs
                     .iter()
@@ -423,7 +402,6 @@ impl RetainedInventory {
     pub fn inventory(&self) -> Inventory {
         use crate::hierarchy::Pane;
         Inventory {
-            repositories: None,
             revision: self.revision,
             workspaces: self
                 .workspaces
@@ -432,16 +410,6 @@ impl RetainedInventory {
                     id: workspace.id,
                     name: workspace.name.clone(),
                     name_version: 0,
-                    group: workspace
-                        .group
-                        .as_ref()
-                        .map(|group| crate::hierarchy::Group {
-                            id: group.id,
-                            name: group.name.clone(),
-                            named_at: group.named_at,
-                        }),
-                    group_version: 0,
-                    split_from: None,
                     pin_version: 0,
                     pinned_directory: None,
                     root_tab: workspace.root_tab,
@@ -460,7 +428,6 @@ impl RetainedInventory {
                                     side: pane.side,
                                     starting_directory: std::path::PathBuf::new(),
                                     current_directory: None,
-                                    repository_directory: None,
                                     presentation: None,
                                     activity: None,
                                     confirmed_directory: None,
@@ -962,7 +929,6 @@ mod tests {
             side,
             starting_directory: "/tmp".into(),
             current_directory: None,
-            repository_directory: None,
             presentation: None,
             activity: None,
             confirmed_directory: None,
@@ -981,9 +947,6 @@ mod tests {
             id: [1; 32],
             name: "work".into(),
             name_version: 1,
-            group: None,
-            group_version: 0,
-            split_from: None,
             pin_version: 1,
             pinned_directory: None,
             root_tab: tabs[0].id,
@@ -1087,7 +1050,6 @@ mod reconciliation_tests {
                     side: Side::Right,
                     starting_directory: "/tmp".into(),
                     current_directory: None,
-                    repository_directory: None,
                     presentation: None,
                     activity: None,
                     confirmed_directory: None,
@@ -1099,7 +1061,6 @@ mod reconciliation_tests {
                     side: Side::Down,
                     starting_directory: "/tmp".into(),
                     current_directory: None,
-                    repository_directory: None,
                     presentation: None,
                     activity: None,
                     confirmed_directory: None,
@@ -1208,7 +1169,6 @@ mod retained_inventory_tests {
             side: Side::Down,
             starting_directory: "/home/tester/project".into(),
             current_directory: Some("/home/tester/project/src".into()),
-            repository_directory: Some("/home/tester/project".into()),
             presentation,
             activity: None,
             confirmed_directory: Some("/home/tester/project".into()),
@@ -1218,15 +1178,11 @@ mod retained_inventory_tests {
 
     fn inventory(panes: Vec<Pane>) -> Inventory {
         Inventory {
-            repositories: None,
             revision: 7,
             workspaces: vec![Workspace {
                 id: [1; 32],
                 name: "Work".into(),
                 name_version: 3,
-                group: None,
-                group_version: 0,
-                split_from: None,
                 pin_version: 2,
                 pinned_directory: Some("/home/tester/project".into()),
                 root_tab: [2; 32],
@@ -1323,35 +1279,6 @@ mod retained_inventory_tests {
         let copy = duplicate.workspaces[0].clone();
         duplicate.workspaces.push(copy);
         for invalid in [oversized, unnamed, too_many_panes, duplicate] {
-            assert_eq!(invalid.validate(), Err(CoreError::UnsafeStorage));
-        }
-    }
-
-    /// The copy keeps each Workspace's Group, so a Machine not yet connected presents its
-    /// Workspaces in their Groups, and a Group change rewrites the copy.
-    #[test]
-    fn a_retained_copy_keeps_each_workspaces_group() {
-        let group = crate::hierarchy::Group {
-            id: [6; 32],
-            name: "project".into(),
-            named_at: 1_765_000_000_000,
-        };
-        let mut published = inventory(vec![pane(3, None)]);
-        published.workspaces[0].group = Some(group.clone());
-        published.workspaces[0].group_version = 4;
-        let retained = RetainedInventory::retain(&published);
-        assert_eq!(retained.validate(), Ok(()));
-        assert_eq!(retained.inventory().workspaces[0].group, Some(group));
-
-        let ungrouped = RetainedInventory::retain(&inventory(vec![pane(3, None)]));
-        assert!(!retained.same_structure(&ungrouped));
-        assert_eq!(ungrouped.inventory().workspaces[0].group, None);
-
-        let mut unnamed = retained.clone();
-        unnamed.workspaces[0].group.as_mut().unwrap().name = "\n".into();
-        let mut unidentified = retained.clone();
-        unidentified.workspaces[0].group.as_mut().unwrap().id = [0; 32];
-        for invalid in [unnamed, unidentified] {
             assert_eq!(invalid.validate(), Err(CoreError::UnsafeStorage));
         }
     }

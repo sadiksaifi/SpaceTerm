@@ -18,4 +18,3 @@ pub(crate) fn local_filesystem() -> crate::platform::local_filesystem::LocalFile
 
 #[cfg(feature = "desktop")]
 mod selected_file;
-mod worktrees;

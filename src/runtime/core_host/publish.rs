@@ -97,9 +97,7 @@ impl Publication {
             outbox: outbox.clone(),
             channel,
             visible: false,
-            encoder: Arc::new(Mutex::new(ScreenEncoder::new(
-                spaceterm_core::protocol::version::spacer_heads(outbox.work()),
-            ))),
+            encoder: Arc::new(Mutex::new(ScreenEncoder::default())),
             counters,
             presented: None,
             line: None,

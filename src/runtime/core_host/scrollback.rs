@@ -15,8 +15,6 @@ pub struct ScrollbackRead {
     pub epoch: u64,
     pub start: u64,
     pub rows: u16,
-    /// The connection's work minor carries `Cells::SpacerHead`.
-    pub spacer_heads: bool,
 }
 
 /// Receives the encoded page, or the refusal, on the terminal worker.
@@ -54,7 +52,6 @@ impl OwnedPane {
         if !(1..=MAX_PAGE_ROWS).contains(&read.rows) {
             return Err(Refusal::Unsupported);
         }
-        let spacer_heads = read.spacer_heads;
         self.runtime.read_scrollback(
             read.epoch,
             read.start,
@@ -67,7 +64,6 @@ impl OwnedPane {
                         page.rows
                             .iter()
                             .map(|(cells, wrapped)| (cells.as_ref(), *wrapped)),
-                        spacer_heads,
                     )
                 }));
             }),

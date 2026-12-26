@@ -1,14 +1,11 @@
-//! The CLI output contract, `spaceterm.cli.v3`: the envelope, codes, exit classes, bounded
+//! The CLI output contract, `spaceterm.cli.v4`: the envelope, codes, exit classes, bounded
 //! details and per-command data.
 //!
 //! Errors and warnings carry fixed messages and closed `details` structs only: IDs, counts,
 //! enums, versions, durations, exit statuses, operation IDs and timestamps. Labels, titles,
-//! paths, selector values, rejected arguments, regex sources, Git output and native error
+//! paths, selector values, rejected arguments, regex sources and native error
 //! strings never appear in them. Operational facts such as candidates and captured output go in
 //! `data`.
-//!
-//! Within v3, fields are only added. Removing, renaming or retyping one creates
-//! `spaceterm.cli.v4`. v3 removed Pane control (ADR 0069).
 use serde::{Serialize, Serializer};
 use spaceterm_core::{
     CoreError,
@@ -17,11 +14,10 @@ use spaceterm_core::{
     migration::{DataKind, ResetReason},
     protocol::{Fatal, version::Incompatible},
     update::ordering::Floor,
-    worktree,
 };
 use std::borrow::Cow;
 
-pub const SCHEMA: &str = "spaceterm.cli.v3";
+pub const SCHEMA: &str = "spaceterm.cli.v4";
 /// A broken stdout pipe stops output and exits with this status, without a message.
 pub const EXIT_BROKEN_PIPE: u8 = 141;
 
@@ -448,8 +444,6 @@ pub enum Details {
     UnsupportedSession(UnsupportedSessionDetails),
     /// `history_reset`.
     History(HistoryDetails),
-    /// `invalid_location` from a Worktree Location template.
-    Template(TemplateDetails),
     /// `command_failed`.
     CommandFailed(CommandFailedDetails),
     /// `run_unconfirmed`.
@@ -481,7 +475,6 @@ impl Serialize for Details {
             Self::Session(details) => details.serialize(serializer),
             Self::UnsupportedSession(details) => details.serialize(serializer),
             Self::History(details) => details.serialize(serializer),
-            Self::Template(details) => details.serialize(serializer),
             Self::CommandFailed(details) => details.serialize(serializer),
             Self::RunUnconfirmed(details) => details.serialize(serializer),
             Self::Operation(details) => details.serialize(serializer),
@@ -539,11 +532,9 @@ pub enum UsageKind {
 pub enum Level {
     Machine,
     Workspace,
-    Worktree,
     Tab,
     Pane,
     Session,
-    Branch,
     Device,
 }
 
@@ -576,11 +567,9 @@ const fn ambiguous_message(level: Level) -> &'static str {
     match level {
         Level::Machine => "More than one machine matches.",
         Level::Workspace => "More than one Workspace matches.",
-        Level::Worktree => "More than one Worktree matches.",
         Level::Tab => "More than one Tab matches.",
         Level::Pane => "More than one Pane matches.",
         Level::Session => "More than one Terminal Session matches.",
-        Level::Branch => "More than one branch matches.",
         Level::Device => "More than one Paired Device matches.",
     }
 }
@@ -589,11 +578,9 @@ const fn not_found_message(level: Level) -> &'static str {
     match level {
         Level::Machine => "No machine matches.",
         Level::Workspace => "No Workspace matches.",
-        Level::Worktree => "No Worktree matches.",
         Level::Tab => "No Tab matches.",
         Level::Pane => "No Pane matches.",
         Level::Session => "No Terminal Session matches.",
-        Level::Branch => "No branch matches.",
         Level::Device => "No Paired Device matches.",
     }
 }
@@ -642,26 +629,6 @@ pub struct HistoryDetails {
     pub epoch: u64,
     pub oldest: u64,
     pub total: u64,
-}
-
-/// A `WorktreePathTemplateError` variant name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum TemplateError {
-    Empty,
-    TooLong,
-    NotAbsolute,
-    ParentSegment,
-    UnclosedBrace,
-    UnknownPlaceholder,
-    MissingBranch,
-    InvalidCharacter,
-    NotWritable,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
-pub struct TemplateDetails {
-    pub template: TemplateError,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -959,6 +926,7 @@ codes! {
     ProtocolError = "protocol_error", Unavailable, false, "The connection to SpaceTerm Core did not complete.";
     StartupFailed = "startup_failed", Failed, false, "The Terminal Session could not start.";
     Unsupported = "unsupported", Unavailable, false, "This operation isn\u{2019}t supported.";
+    MachineFactsUnavailable = "machine_facts_unavailable", Unavailable, false, "SpaceTerm Core could not report its Machine information.";
     DirectoryUnavailable = "directory_unavailable", Target, false, "The Terminal Session's directory is unavailable. Repair it with --directory.";
     CleanupUnresolved = "cleanup_unresolved", Unconfirmed, false, "SpaceTerm couldn\u{2019}t confirm the Terminal Sessions ended.";
     EscapedProcesses = "escaped_processes", ActionRequired, false, "Processes that left their Terminal Sessions keep SpaceTerm Core from stopping. End them or restart this computer, then try again.";
@@ -979,17 +947,6 @@ codes! {
     ClaimDecided = "claim_decided", Target, false, "This pairing claim was already decided.";
     ComparisonMismatch = "comparison_mismatch", Failed, false, "The Comparison Code did not match.";
     WrongMachine = "wrong_machine", Target, false, "This invitation or connection names another machine.";
-    // worktree::Error.
-    MainWorktree = "main_worktree", Target, false, "This is the Main Worktree.";
-    WorktreeLocked = "worktree_locked", Failed, false, "The Worktree is locked.";
-    InvalidLocation = "invalid_location", Failed, false, "The Worktree location is invalid.";
-    GitFailed = "git_failed", Failed, false, "Git could not finish the Worktree change.";
-    InvalidBranchName = "invalid_branch_name", Failed, false, "Git refuses this branch name.";
-    BranchExists = "branch_exists", Target, false, "A branch with this name already exists.";
-    BranchCheckedOut = "branch_checked_out", Target, false, "Another Worktree has this branch checked out.";
-    GitUnavailable = "git_unavailable", Unavailable, false, "Git is unavailable on that machine.";
-    WorktreeChangedAfterClosing = "worktree_changed_after_closing", Target, false, "Git kept the Worktree because it changed after its Tabs closed and their Terminal Sessions ended. Review it before removing it.";
-    WorktreeInterrupted = "worktree_interrupted", Unconfirmed, false, "SpaceTerm couldn\u{2019}t confirm the Worktree change finished.";
     // Fatal.
     Stopping = "stopping", Unavailable, true, "SpaceTerm Core is stopping.";
     // hierarchy::Outcome.
@@ -1101,44 +1058,6 @@ pub fn from_direct_error(error: DirectError) -> Failure {
     })
 }
 
-pub fn from_worktree_error(error: worktree::Error) -> Failure {
-    use worktree::path_template::WorktreePathTemplateError as T;
-    let target =
-        |level| Failure::with(Code::NotFound, Details::Target(TargetDetails::level(level)));
-    Failure::new(match error {
-        worktree::Error::Missing => return target(Level::Worktree),
-        worktree::Error::Main => Code::MainWorktree,
-        worktree::Error::Locked => Code::WorktreeLocked,
-        worktree::Error::Changed => Code::Changed,
-        worktree::Error::ChangedAfterClosing => Code::WorktreeChangedAfterClosing,
-        worktree::Error::Location => Code::InvalidLocation,
-        worktree::Error::Branch => Code::GitFailed,
-        worktree::Error::InvalidName => Code::InvalidBranchName,
-        worktree::Error::BranchExists => Code::BranchExists,
-        worktree::Error::BranchCheckedOut => Code::BranchCheckedOut,
-        worktree::Error::BranchMissing => return target(Level::Branch),
-        worktree::Error::Unavailable => Code::GitUnavailable,
-        worktree::Error::Interrupted => Code::WorktreeInterrupted,
-        worktree::Error::Template(template) => {
-            let template = match template {
-                T::Empty => TemplateError::Empty,
-                T::TooLong => TemplateError::TooLong,
-                T::NotAbsolute => TemplateError::NotAbsolute,
-                T::ParentSegment => TemplateError::ParentSegment,
-                T::UnclosedBrace => TemplateError::UnclosedBrace,
-                T::UnknownPlaceholder => TemplateError::UnknownPlaceholder,
-                T::MissingBranch => TemplateError::MissingBranch,
-                T::InvalidCharacter => TemplateError::InvalidCharacter,
-                T::NotWritable => TemplateError::NotWritable,
-            };
-            return Failure::with(
-                Code::InvalidLocation,
-                Details::Template(TemplateDetails { template }),
-            );
-        }
-    })
-}
-
 /// A connection-ending `Fatal`. Inside a service operation, `Stopping` is an observation, and
 /// the caller handles it before mapping.
 pub fn from_fatal(fatal: Fatal) -> Failure {
@@ -1152,8 +1071,7 @@ pub fn from_fatal(fatal: Fatal) -> Failure {
     })
 }
 
-/// A Workspace edit's outcome. `Accepted` is success. `Pending` maps to `outcome_unconfirmed`;
-/// the caller waits up to its deadline before it maps a pending outcome.
+/// A Workspace edit's outcome. `Accepted` is success.
 pub fn from_outcome(outcome: &hierarchy::Outcome) -> Result<(), Failure> {
     Err(Failure::new(match outcome {
         hierarchy::Outcome::Accepted { .. } => return Ok(()),
@@ -1162,8 +1080,6 @@ pub fn from_outcome(outcome: &hierarchy::Outcome) -> Result<(), Failure> {
         hierarchy::Outcome::Invalid => Code::InvalidTarget,
         hierarchy::Outcome::Limit => Code::LimitReached,
         hierarchy::Outcome::StaleConfirmation => Code::Changed,
-        hierarchy::Outcome::WorktreeFailed(error) => return Err(from_worktree_error(*error)),
-        hierarchy::Outcome::Pending => Code::OutcomeUnconfirmed,
     }))
 }
 
@@ -1435,23 +1351,6 @@ pub struct CloseEffects {
     pub removes_workspace: bool,
 }
 
-/// `effects` of `worktree.remove`: everything the removal destroys, as SpaceTerm Core reviewed
-/// it.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct WorktreeRemoveEffects {
-    /// The Worktree directory Git removes.
-    pub worktree: String,
-    /// Git discards the Worktree's uncommitted changes and untracked files.
-    pub discards_changes: bool,
-    /// Git deletes the Worktree's submodule directories.
-    pub deletes_submodules: bool,
-    /// Every Workspace pinned at or inside the Worktree, which the removal kills for every
-    /// client, including those without a live Terminal Session.
-    pub kills_workspaces: Vec<Ref>,
-    pub ends_sessions: u32,
-    pub sessions: Vec<EndedSession>,
-}
-
 // Shared data types
 
 /// A Workspace, Tab or Pane. `id` is 64 hex.
@@ -1460,13 +1359,6 @@ pub struct Ref {
     pub id: String,
     pub label: String,
     pub line: String,
-}
-
-/// A Worktree SpaceTerm Core created. Worktrees have path identity, not IDs.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct WorktreeRef {
-    pub path: String,
-    pub branch: String,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
@@ -2126,29 +2018,11 @@ pub struct ListTab {
     pub panes: Vec<ListPane>,
 }
 
-/// A Workspace Group as one Workspace carries it. `id` is 64 hex and names the same Group on
-/// every Machine.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct WorkspaceGroup {
-    pub id: String,
-    pub name: String,
-}
-
-impl From<&hierarchy::Group> for WorkspaceGroup {
-    fn from(group: &hierarchy::Group) -> Self {
-        Self {
-            id: group.id.iter().map(|b| format!("{b:02x}")).collect(),
-            name: group.name.clone(),
-        }
-    }
-}
-
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct ListWorkspace {
     #[serde(rename = "ref")]
     pub reference: Ref,
     pub directory: Option<String>,
-    pub group: Option<WorkspaceGroup>,
     pub tabs: Vec<ListTab>,
 }
 
@@ -2181,7 +2055,7 @@ pub struct WorkspacePin {
     pub revision: u64,
 }
 
-/// `workspace.kill`, `tab.close`, `pane.close` and `worktree.remove` after confirmation.
+/// `workspace.kill`, `tab.close` and `pane.close` after confirmation.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct Closed {
     pub target: Vec<TargetStep>,
@@ -2203,19 +2077,6 @@ pub struct Created {
     pub tab: Ref,
     pub pane: CreatedPane,
     pub source_pane: Option<String>,
-    pub revision: u64,
-}
-
-/// `worktree.create`: the Workspace SpaceTerm Core created, pinned to the new Worktree, in the
-/// source Workspace's Group or the repository Group it formed.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
-pub struct WorktreeCreate {
-    pub target: Vec<TargetStep>,
-    pub workspace: Ref,
-    pub group: Option<WorkspaceGroup>,
-    pub worktree: WorktreeRef,
-    /// The Starting Directory of the new Workspace's Root Pane.
-    pub directory: String,
     pub revision: u64,
 }
 
@@ -2648,40 +2509,6 @@ mod tests {
     }
 
     #[test]
-    fn worktree_errors_map_to_their_table_rows() {
-        use worktree::Error as E;
-        use worktree::path_template::WorktreePathTemplateError as T;
-        for (error, code, exit) in [
-            (E::Missing, "not_found", 4),
-            (E::Main, "main_worktree", 4),
-            (E::Locked, "worktree_locked", 1),
-            (E::Changed, "changed", 4),
-            (E::ChangedAfterClosing, "worktree_changed_after_closing", 4),
-            (E::Location, "invalid_location", 1),
-            (E::Branch, "git_failed", 1),
-            (E::InvalidName, "invalid_branch_name", 1),
-            (E::BranchExists, "branch_exists", 4),
-            (E::BranchCheckedOut, "branch_checked_out", 4),
-            (E::BranchMissing, "not_found", 4),
-            (E::Unavailable, "git_unavailable", 5),
-            (E::Interrupted, "worktree_interrupted", 7),
-            (E::Template(T::NotAbsolute), "invalid_location", 1),
-        ] {
-            let failure = from_worktree_error(error);
-            assert_eq!((failure.code.as_str(), failure.code.exit()), (code, exit));
-        }
-        assert_eq!(
-            serde_json::to_value(from_worktree_error(E::BranchMissing).details).unwrap(),
-            serde_json::json!({ "level": "branch" })
-        );
-        assert_eq!(
-            serde_json::to_value(from_worktree_error(E::Template(T::MissingBranch)).details)
-                .unwrap(),
-            serde_json::json!({ "template": "missing_branch" })
-        );
-    }
-
-    #[test]
     fn fatals_outcomes_and_lane_codes_map_to_their_table_rows() {
         for (fatal, code) in [
             (Fatal::ProtocolViolation, Code::ProtocolError),
@@ -2702,8 +2529,6 @@ mod tests {
             (O::Invalid, Code::InvalidTarget),
             (O::Limit, Code::LimitReached),
             (O::StaleConfirmation, Code::Changed),
-            (O::Pending, Code::OutcomeUnconfirmed),
-            (O::WorktreeFailed(worktree::Error::Main), Code::MainWorktree),
         ] {
             assert_eq!(from_outcome(&outcome).unwrap_err().code, code);
         }
