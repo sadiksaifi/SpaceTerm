@@ -526,10 +526,10 @@ fn a_service_1_5_client_reads_the_accessibility_list_under_its_earlier_name() {
     };
     assert_eq!(naming(released), AccessibilityNaming::DeviceControl);
     assert_eq!(naming(SERVICE), AccessibilityNaming::ProtectionOverride);
-    assert!(!LaneRequest::DetailedPermissions {}.supported_at(released));
-    assert!(LaneRequest::DetailedPermissions {}.supported_at(SERVICE));
+    assert!(!LaneRequest::DetailedPermissions { apps: false }.supported_at(released));
+    assert!(LaneRequest::DetailedPermissions { apps: false }.supported_at(SERVICE));
     assert_eq!(
-        lane.answer(LaneRequest::DetailedPermissions {}, &ACTOR),
+        lane.answer(LaneRequest::DetailedPermissions { apps: false }, &ACTOR),
         LaneReply::Error {
             code: "local_only".into()
         }

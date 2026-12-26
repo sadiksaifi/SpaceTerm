@@ -120,9 +120,12 @@ pub enum LaneRequest {
     /// [`crate::version::MINOR_COMMAND_LINE_TOOL`].
     UninstallCommandLineTool {},
     /// As [`LaneRequest::Permissions`], with which applications the Accessibility permission
-    /// reaches. Answers `DetailedPermissions`. Since service
-    /// [`crate::version::MINOR_DETAILED_PERMISSIONS`].
-    DetailedPermissions {},
+    /// reaches. `apps` also lists the ones macOS allows at any time, which asks about each
+    /// installed application, so only a reader that shows them sets it. Answers
+    /// `DetailedPermissions`. Since service [`crate::version::MINOR_DETAILED_PERMISSIONS`].
+    DetailedPermissions {
+        apps: bool,
+    },
 }
 
 impl LaneReply {
@@ -208,7 +211,7 @@ impl LaneRequest {
             Self::CommandLineTool {}
             | Self::InstallCommandLineTool {}
             | Self::UninstallCommandLineTool {} => crate::version::MINOR_COMMAND_LINE_TOOL,
-            Self::DetailedPermissions {} => crate::version::MINOR_DETAILED_PERMISSIONS,
+            Self::DetailedPermissions { .. } => crate::version::MINOR_DETAILED_PERMISSIONS,
             _ => 0,
         };
         ProtocolVersion { major: 1, minor }

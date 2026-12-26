@@ -463,7 +463,7 @@ impl LaneCore {
             LaneRequest::Resolve { operation } => self.resolve(&operation),
             LaneRequest::Acknowledge { operation } => self.acknowledge(&operation, actor),
             LaneRequest::Permissions
-            | LaneRequest::DetailedPermissions {}
+            | LaneRequest::DetailedPermissions { .. }
             | LaneRequest::RequestPermission { .. }
             | LaneRequest::PreparePermissionSetup { .. }
             | LaneRequest::CancelPermissionSetup { .. }
@@ -504,8 +504,8 @@ impl LaneCore {
         let permissions = self.permissions.as_ref();
         let reply = match request {
             LaneRequest::Permissions => permissions.read().map(LaneReply::Permissions),
-            LaneRequest::DetailedPermissions {} => permissions
-                .read_detailed()
+            LaneRequest::DetailedPermissions { apps } => permissions
+                .read_detailed(apps)
                 .map(|detailed| LaneReply::DetailedPermissions(Box::new(detailed))),
             LaneRequest::RequestPermission { permission } => permissions
                 .request(permission)

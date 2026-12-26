@@ -20,9 +20,9 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext as _, Bounds, Context, DisplayId, Entity, Pixels, Task};
 
 use crate::platform::permission_access::{
-    AccessibilityNaming, AccessibilityScope, PermissionAccess, PermissionAccessSubscription,
-    PermissionAuthorization, PermissionHolder, PermissionSetupPreparation,
-    PermissionSetupReadiness, SystemPermission,
+    AccessibilityNaming, AccessibilityScope, AllowedApp, PermissionAccess,
+    PermissionAccessSubscription, PermissionAuthorization, PermissionHolder,
+    PermissionSetupPreparation, PermissionSetupReadiness, SystemPermission,
 };
 use crate::platform::setup_guide_host::{ApplicationBundle, SetupGuideHost, SystemSettingsWindow};
 
@@ -320,6 +320,25 @@ impl PermissionSetup {
     /// Which apps the Accessibility permission reaches, while it is granted from macOS 27.3.
     pub(crate) fn accessibility_scope(&self) -> Option<AccessibilityScope> {
         self.access.accessibility_scope()
+    }
+
+    /// Lists the chosen apps macOS allows at any time, or none when they can't be read.
+    pub(crate) fn allowed_apps(&self, cx: &App) -> Task<Vec<AllowedApp>> {
+        let (sender, receiver) = async_channel::bounded(1);
+        let started = self.access.allowed_apps(Box::new(move |apps| {
+            let _ = sender.try_send(apps);
+        }));
+        cx.background_spawn(async move {
+            if started.is_err() {
+                return Vec::new();
+            }
+            receiver
+                .recv()
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .unwrap_or_default()
+        })
     }
 
     /// Whether App control is on for chosen apps only.

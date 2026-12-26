@@ -22,10 +22,11 @@ use super::capture_access::{
     CaptureDevice, CaptureResetCompletion,
 };
 use super::permission_access::{
-    AccessibilityNaming, AccessibilityScope, PermissionAccess, PermissionAccessError,
-    PermissionAccessObservation, PermissionAccessSubscription, PermissionAuthorization,
-    PermissionListingCompletion, PermissionResetCompletion, PermissionSetupCompletion,
-    PermissionSetupPreparation, PermissionSetupReadiness, SystemPermission,
+    AccessibilityNaming, AccessibilityScope, AllowedAppsCompletion, PermissionAccess,
+    PermissionAccessError, PermissionAccessObservation, PermissionAccessSubscription,
+    PermissionAuthorization, PermissionListingCompletion, PermissionResetCompletion,
+    PermissionSetupCompletion, PermissionSetupPreparation, PermissionSetupReadiness,
+    SystemPermission,
 };
 
 /// A probe answers within three seconds, and the server's own tools within ten each.
@@ -42,8 +43,9 @@ pub(crate) trait PermissionLane: Send + Sync {
     /// a lane error.
     fn call(&self, request: &LaneRequest, limit: Duration) -> Result<LaneReply, CoreError>;
 
-    /// Reads every permission as `Permissions` or, when the lane has it, `DetailedPermissions`.
-    fn read(&self, limit: Duration) -> Result<LaneReply, CoreError> {
+    /// Reads every permission as `Permissions` or, when the lane has it, `DetailedPermissions`,
+    /// with the allowed applications when `apps` asks for them.
+    fn read(&self, _apps: bool, limit: Duration) -> Result<LaneReply, CoreError> {
         self.call(&LaneRequest::Permissions, limit)
     }
 }
@@ -62,11 +64,11 @@ impl PermissionLane for LocalPermissionLane {
     }
 
     /// A Core that still runs an earlier version lacks the detailed report until it restarts.
-    fn read(&self, limit: Duration) -> Result<LaneReply, CoreError> {
+    fn read(&self, apps: bool, limit: Duration) -> Result<LaneReply, CoreError> {
         let mut session = spaceterm_core::MachineConnection::for_identity(self.identity)?
             .service_lane()?
             .session()?;
-        let detailed = LaneRequest::DetailedPermissions {};
+        let detailed = LaneRequest::DetailedPermissions { apps };
         let request = if detailed.supported_at(session.selected()) {
             detailed
         } else {
@@ -156,7 +158,7 @@ impl Shared {
     }
 
     fn read(&self) -> Result<DetailedPermissions, Failure> {
-        let reply = failure(self.lane.read(READ_LIMIT))?;
+        let reply = failure(self.lane.read(false, READ_LIMIT))?;
         self.lock().earlier_core = matches!(reply, LaneReply::Permissions(_));
         match reply {
             LaneReply::DetailedPermissions(detailed) => Ok(*detailed),
@@ -495,6 +497,26 @@ impl PermissionAccess for CorePermissionAccess {
 
     fn accessibility_scope(&self) -> Option<AccessibilityScope> {
         self.shared.latest()?.ok()?.accessibility_scope
+    }
+
+    fn allowed_apps(&self, completion: AllowedAppsCompletion) -> Result<(), PermissionAccessError> {
+        self.spawn("spaceterm-permission-apps", move |shared| {
+            let listed =
+                failure(shared.lane.read(true, READ_LIMIT)).and_then(|reply| match reply {
+                    LaneReply::DetailedPermissions(detailed) => {
+                        match detailed.accessibility_scope {
+                            Some(AccessibilityScope::ChosenApps {
+                                always: Some(always),
+                            }) => Ok(always),
+                            _ => Err(Failure::Unavailable),
+                        }
+                    }
+                    _ => Err(Failure::Unavailable),
+                });
+            completion(listed.map_err(Into::into));
+        })
+        .then_some(())
+        .ok_or(PermissionAccessError::PlatformUnavailable)
     }
 
     fn holder(&self) -> PermissionHolder {

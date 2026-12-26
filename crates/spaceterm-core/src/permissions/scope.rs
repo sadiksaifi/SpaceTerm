@@ -59,17 +59,22 @@ impl TargetCheck {
 
 /// Reads this process's own scope, which a person has granted for at least one application. When
 /// macOS cannot say, it reads as the smaller one, so nothing claims access the person never gave.
-pub(super) fn in_process_scope() -> AccessibilityScope {
+/// Only `apps` lists the applications, because that asks about each installed one.
+pub(super) fn in_process_scope(apps: bool) -> AccessibilityScope {
     let Some(check) = TargetCheck::load() else {
-        return AccessibilityScope::ChosenApps { always: Vec::new() };
+        return AccessibilityScope::ChosenApps {
+            always: apps.then(Vec::new),
+        };
     };
     if check.reaches(check.every_application) {
         return AccessibilityScope::AllApps;
     }
     AccessibilityScope::ChosenApps {
-        always: allowed(installed(), |identifier| {
-            let identifier = NSString::from_str(identifier);
-            check.reaches((&raw const *identifier).cast())
+        always: apps.then(|| {
+            allowed(installed(), |identifier| {
+                let identifier = NSString::from_str(identifier);
+                check.reaches((&raw const *identifier).cast())
+            })
         }),
     }
 }

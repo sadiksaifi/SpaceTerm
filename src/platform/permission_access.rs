@@ -53,6 +53,9 @@ pub(crate) enum PermissionSetupReadiness {
     Ready { cleared: bool },
 }
 
+pub(crate) type AllowedAppsCompletion =
+    Box<dyn FnOnce(Result<Vec<AllowedApp>, PermissionAccessError>) + Send>;
+
 pub(crate) type PermissionListingCompletion =
     Box<dyn FnOnce(Result<(), PermissionAccessError>) + Send>;
 
@@ -160,8 +163,13 @@ pub(crate) trait PermissionAccess {
     fn accessibility_naming(&self) -> AccessibilityNaming;
 
     /// Which applications the Accessibility permission reaches, while it is granted under
-    /// [`AccessibilityNaming::ProtectionOverride`].
+    /// [`AccessibilityNaming::ProtectionOverride`]. It never lists the chosen ones.
     fn accessibility_scope(&self) -> Option<AccessibilityScope>;
+
+    /// Lists the chosen applications macOS allows at any time. The server asks about each
+    /// installed application, so only a view that shows them reads this. The completion may run
+    /// on any thread.
+    fn allowed_apps(&self, completion: AllowedAppsCompletion) -> Result<(), PermissionAccessError>;
 
     /// Whose System Settings entry holds the grants, so SpaceTerm names the entry a person turns
     /// on.
@@ -219,6 +227,8 @@ pub(crate) mod testing {
         reads: Cell<usize>,
         pub(crate) naming: Cell<AccessibilityNaming>,
         pub(crate) scope: RefCell<Option<AccessibilityScope>>,
+        /// How often the allowed applications were listed.
+        pub(crate) app_reads: Cell<usize>,
         pub(crate) holder: RefCell<PermissionHolder>,
     }
 
@@ -258,6 +268,7 @@ pub(crate) mod testing {
                 reads: Cell::new(0),
                 naming: Cell::new(AccessibilityNaming::default()),
                 scope: RefCell::default(),
+                app_reads: Cell::new(0),
                 holder: RefCell::new(PermissionHolder::Core {
                     name: "SpaceTerm Development".into(),
                     bundle: Some(TEST_BUNDLE.into()),
@@ -387,7 +398,26 @@ pub(crate) mod testing {
         }
 
         fn accessibility_scope(&self) -> Option<AccessibilityScope> {
-            self.scope.borrow().clone()
+            self.scope.borrow().as_ref().map(|scope| match scope {
+                AccessibilityScope::AllApps => AccessibilityScope::AllApps,
+                AccessibilityScope::ChosenApps { .. } => {
+                    AccessibilityScope::ChosenApps { always: None }
+                }
+            })
+        }
+
+        fn allowed_apps(
+            &self,
+            completion: AllowedAppsCompletion,
+        ) -> Result<(), PermissionAccessError> {
+            self.app_reads.set(self.app_reads.get() + 1);
+            completion(match &*self.scope.borrow() {
+                Some(AccessibilityScope::ChosenApps { always }) => {
+                    Ok(always.clone().unwrap_or_default())
+                }
+                _ => Err(PermissionAccessError::PlatformUnavailable),
+            });
+            Ok(())
         }
 
         fn holder(&self) -> PermissionHolder {

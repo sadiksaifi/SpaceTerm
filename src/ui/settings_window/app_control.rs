@@ -10,8 +10,8 @@ use std::sync::Arc;
 
 use gpui::prelude::*;
 use gpui::{
-    AnyElement, Entity, FocusHandle, SharedString, Text, WeakEntity, Window, accesskit, div, img,
-    px,
+    AnyElement, Entity, FocusHandle, SharedString, Task, Text, WeakEntity, Window, accesskit, div,
+    img, px,
 };
 use spaceterm_ui::{
     Alert, AlertOutcome, Button, ButtonSize, ButtonVariant, Dialog, DialogCloseDecision,
@@ -65,6 +65,10 @@ pub(super) struct AppControl {
     owner: WeakEntity<SettingsWindow>,
     /// The scope the list shows. `None` while the permission is off or its scope is unknown.
     scope: Option<AccessibilityScope>,
+    /// The apps macOS reports as usable at any time.
+    always: Vec<AllowedApp>,
+    /// The running read of those apps, which only this dialog needs.
+    listing: Option<Task<()>>,
     icons: BTreeMap<PathBuf, Option<Arc<gpui::Image>>>,
     search: Entity<TextInput>,
     query: SharedString,
@@ -103,6 +107,8 @@ impl AppControl {
         Self {
             owner,
             scope: None,
+            always: Vec::new(),
+            listing: None,
             icons: BTreeMap::new(),
             search,
             query: SharedString::default(),
@@ -110,17 +116,9 @@ impl AppControl {
         }
     }
 
-    /// The apps macOS reports as usable at any time.
-    fn always(&self) -> &[AllowedApp] {
-        match &self.scope {
-            Some(AccessibilityScope::ChosenApps { always }) => always,
-            Some(AccessibilityScope::AllApps) | None => &[],
-        }
-    }
-
     /// The apps matching the query, best match first, or every app from A to Z.
     fn matches(&self) -> Vec<&AllowedApp> {
-        let always = self.always();
+        let always = &self.always;
         let mut matched = fuzzy_filter(always, &self.query, |app| FuzzyTarget::new(&app.name))
             .into_iter()
             .map(|matched| &always[matched.item_index()])
@@ -395,7 +393,7 @@ impl Render for AppControl {
                 choose.into_iter().collect(),
                 &appearance,
             )
-        } else if self.always().is_empty() {
+        } else if self.always.is_empty() {
             Self::render_statement(
                 "Your apps are listed in System Settings",
                 ASK_FIRST,
@@ -417,8 +415,49 @@ impl Render for AppControl {
 }
 
 impl SettingsWindow {
-    /// Shows which apps App control reaches, and every way to change that.
+    /// Shows which apps App control reaches, and every way to change that. Chosen apps are read
+    /// first, so the dialog opens with them.
     pub(super) fn open_app_control(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.permission_access.accessibility_scope(cx) {
+            Some(AccessibilityScope::ChosenApps { .. }) => self.list_apps(true, cx),
+            Some(AccessibilityScope::AllApps) => self.present_app_control(Vec::new(), window, cx),
+            None => {}
+        }
+    }
+
+    /// Reads the chosen apps, then opens the dialog with them or, unless `opens`, shows them in the
+    /// dialog if it is still open.
+    fn list_apps(&mut self, opens: bool, cx: &mut Context<Self>) {
+        let listed = self.permission_access.setup().read(cx).allowed_apps(cx);
+        let handle = self.update_window;
+        let task = cx.spawn(async move |settings, cx| {
+            let always = listed.await;
+            let _ = handle.update(cx, |_, window, cx| {
+                settings.update(cx, |settings, cx| {
+                    let body = settings.app_control.clone();
+                    if opens {
+                        settings.present_app_control(always, window, cx);
+                    } else if body.read(cx).presented.is_some()
+                        && let Some(scope @ AccessibilityScope::ChosenApps { .. }) =
+                            settings.permission_access.accessibility_scope(cx)
+                    {
+                        body.update(cx, |body, cx| {
+                            body.show(scope, always, &settings.permission_access, cx);
+                        });
+                    }
+                })
+            });
+        });
+        self.app_control
+            .update(cx, |body, _| body.listing = Some(task));
+    }
+
+    fn present_app_control(
+        &mut self,
+        always: Vec<AllowedApp>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(scope) = self.permission_access.accessibility_scope(cx) else {
             return;
         };
@@ -427,7 +466,7 @@ impl SettingsWindow {
         let focus = body.update(cx, |body, cx| {
             body.search
                 .update(cx, |search, cx| search.set_value(String::new(), cx));
-            body.show(scope, &self.permission_access, cx);
+            body.show(scope, always, &self.permission_access, cx);
             body.focus(cx)
         });
         let mut actions = Vec::new();
@@ -521,13 +560,11 @@ impl SettingsWindow {
         let body = self.app_control.clone();
         let shown = body.read(cx).scope.clone();
         match (scope, shown) {
-            (scope, shown) if scope == shown => {}
             (
-                Some(scope @ AccessibilityScope::ChosenApps { .. }),
                 Some(AccessibilityScope::ChosenApps { .. }),
-            ) => body.update(cx, |body, cx| {
-                body.show(scope, &self.permission_access, cx);
-            }),
+                Some(AccessibilityScope::ChosenApps { .. }),
+            ) => self.list_apps(false, cx),
+            (scope, shown) if scope == shown => {}
             _ => {
                 let handle = self.update_window;
                 cx.defer(move |cx| {
@@ -609,16 +646,18 @@ impl SettingsWindow {
 }
 
 impl AppControl {
-    /// Lists `scope`, reading the icons it newly needs.
+    /// Shows `scope` and the apps in `always`, reading the icons it newly needs.
     fn show(
         &mut self,
         scope: AccessibilityScope,
+        always: Vec<AllowedApp>,
         access: &super::permission_access::PermissionAccessRows,
         cx: &mut Context<Self>,
     ) {
         self.scope = Some(scope);
+        self.always = always;
         let paths = self
-            .always()
+            .always
             .iter()
             .map(|app| app.path.clone())
             .collect::<Vec<_>>();
@@ -634,7 +673,7 @@ impl AppControl {
 
     /// The search field, while there is a list to search.
     fn focus(&self, cx: &gpui::App) -> Option<FocusHandle> {
-        (!self.always().is_empty()).then(|| self.search.read(cx).focus_handle())
+        (!self.always.is_empty()).then(|| self.search.read(cx).focus_handle())
     }
 }
 

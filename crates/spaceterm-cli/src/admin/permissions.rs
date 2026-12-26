@@ -92,7 +92,7 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
                 .call(&LaneRequest::RequestPermission { permission }, deadline());
             // The report it was made against lets the text name the holder.
             let until = deadline();
-            let report = read(&mut opened.session, &|| until).ok();
+            let report = read(&mut opened.session, false, &|| until).ok();
             match reply.map_err(super::lane_failure) {
                 Ok(LaneReply::PermissionRequested(outcome)) => {
                     let report = report.as_ref().map(|detailed| &detailed.report);
@@ -118,7 +118,7 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
             envelope.data.recovered_operations = opened.recovered;
             Reply::new(&envelope, text)
         }
-        _ => match read(&mut opened.session, &{
+        _ => match read(&mut opened.session, true, &{
             let until = deadline();
             move || until
         }) {
@@ -140,9 +140,14 @@ type Deadline<'a> = &'a dyn Fn() -> Instant;
 
 /// Reads every permission. A Core older than the detailed report answers without a scope, and may
 /// name the Accessibility list as an earlier macOS did, so this Mac's version decides that name.
-fn read(session: &mut Session, deadline: Deadline<'_>) -> Result<DetailedPermissions, Failure> {
+/// `apps` also lists the apps App control reaches, which takes the Core longer.
+fn read(
+    session: &mut Session,
+    apps: bool,
+    deadline: Deadline<'_>,
+) -> Result<DetailedPermissions, Failure> {
     let request = if reports_apps(session) {
-        LaneRequest::DetailedPermissions {}
+        LaneRequest::DetailedPermissions { apps }
     } else {
         LaneRequest::Permissions
     };
@@ -165,7 +170,7 @@ fn read(session: &mut Session, deadline: Deadline<'_>) -> Result<DetailedPermiss
 
 /// Whether the running Core says which apps App control reaches.
 fn reports_apps(session: &Session) -> bool {
-    LaneRequest::DetailedPermissions {}.supported_at(session.selected())
+    LaneRequest::DetailedPermissions { apps: true }.supported_at(session.selected())
 }
 
 /// How long a setup waits: until its deadline, or until Control-C.
@@ -262,7 +267,7 @@ fn follow(
         let DetailedPermissions {
             report,
             accessibility_scope,
-        } = wait.step(LIMIT, |deadline| read(session, deadline))?;
+        } = wait.step(LIMIT, |deadline| read(session, false, deadline))?;
         let naming = report.accessibility_naming;
         let state = report
             .state(permission)
@@ -447,7 +452,11 @@ fn scoped_status(
     let detail = match &scope {
         AccessibilityScope::AllApps => String::new(),
         AccessibilityScope::ChosenApps { always } => {
-            let mut names: Vec<_> = always.iter().map(|app| app.name.as_str()).collect();
+            let mut names: Vec<_> = always
+                .iter()
+                .flatten()
+                .map(|app| app.name.as_str())
+                .collect();
             names.sort_by_key(|name| name.to_lowercase());
             let mut detail = if names.is_empty() {
                 String::new()
@@ -779,7 +788,9 @@ mod tests {
             name: name.into(),
             path: format!("/Applications/{name}.app").into(),
         };
-        let chosen = |always| AccessibilityScope::ChosenApps { always };
+        let chosen = |always| AccessibilityScope::ChosenApps {
+            always: Some(always),
+        };
 
         let (envelope, text) =
             scoped_status(core(), &held, chosen(vec![app("Safari"), app("calendar")]));
@@ -829,7 +840,7 @@ mod tests {
             recording[2].contains("click Later"),
             "quitting SpaceTerm Core ends Terminal Sessions"
         );
-        let chosen = AccessibilityScope::ChosenApps { always: Vec::new() };
+        let chosen = AccessibilityScope::ChosenApps { always: None };
         assert!(
             finished(
                 SystemPermission::Accessibility,
@@ -891,7 +902,7 @@ mod tests {
         ) -> Result<Vec<u8>, spaceterm_core::CoreError> {
             let request = self.requests.lock().unwrap().last().cloned();
             let reply = match request {
-                Some(LaneRequest::DetailedPermissions {}) => {
+                Some(LaneRequest::DetailedPermissions { .. }) => {
                     let mut report = report(PermissionHolder::Launcher);
                     report.accessibility_naming = AccessibilityNaming::ProtectionOverride;
                     report.permissions[3].state = self.state;
@@ -966,7 +977,7 @@ mod tests {
 
         assert!(envelope.error.is_none());
         assert_eq!(envelope.data.body.state, Some(PermissionState::Granted));
-        assert_eq!(requests, [LaneRequest::DetailedPermissions {}]);
+        assert_eq!(requests, [LaneRequest::DetailedPermissions { apps: false }]);
     }
 
     #[test]

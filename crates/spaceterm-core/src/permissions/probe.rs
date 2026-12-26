@@ -13,7 +13,7 @@ use super::{AccessibilityScope, PermissionError, PermissionState, SystemPermissi
 
 /// The hidden command that runs the probe role.
 const PROBE_ARGUMENTS: [&str; 2] = ["internal", "permission-report"];
-/// Adds which applications a person allowed.
+/// Also lists the applications a person allowed.
 const APPS_ARGUMENT: &str = "--apps";
 /// A probe answers within milliseconds. A slower one is stuck and is stopped.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -46,13 +46,13 @@ impl Probe {
         self
     }
 
-    /// Reads this process's own authorization, and with `apps` which applications it reaches.
+    /// Reads this process's own authorization and how far it reaches, and with `apps` lists the
+    /// applications.
     pub(super) fn read_in_process(apps: bool) -> Self {
         let probe = Self::read(super::macos::in_process_state);
-        let scoped = apps
-            && probe.state(SystemPermission::Accessibility) == PermissionState::Granted
+        let scoped = probe.state(SystemPermission::Accessibility) == PermissionState::Granted
             && super::macos::has_protection_override();
-        probe.with_scope(scoped.then(super::scope::in_process_scope))
+        probe.with_scope(scoped.then(|| super::scope::in_process_scope(apps)))
     }
 
     pub(super) fn scope(&self) -> Option<&AccessibilityScope> {
@@ -232,13 +232,16 @@ mod tests {
         let granted = || Probe::read(|_| PermissionState::Granted);
         for scope in [
             AccessibilityScope::AllApps,
-            AccessibilityScope::ChosenApps { always: Vec::new() },
+            AccessibilityScope::ChosenApps { always: None },
             AccessibilityScope::ChosenApps {
-                always: vec![super::super::AllowedApp {
+                always: Some(Vec::new()),
+            },
+            AccessibilityScope::ChosenApps {
+                always: Some(vec![super::super::AllowedApp {
                     identifier: "com.example.notes".into(),
                     name: "Notes = \"two\"\nlines".into(),
                     path: "/Applications/Notes.app".into(),
-                }],
+                }]),
             },
         ] {
             let probe = granted().with_scope(Some(scope));

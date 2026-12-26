@@ -84,8 +84,9 @@ pub trait SystemPermissions: Send + Sync {
     /// Reads every permission as a program started now receives it.
     fn read(&self) -> Result<PermissionsReport, PermissionError>;
 
-    /// Reads every permission with which applications the Accessibility permission reaches.
-    fn read_detailed(&self) -> Result<DetailedPermissions, PermissionError> {
+    /// Reads every permission with how far the Accessibility permission reaches. `apps` also lists
+    /// the applications macOS allows at any time, which asks about each installed one.
+    fn read_detailed(&self, _apps: bool) -> Result<DetailedPermissions, PermissionError> {
         self.read().map(|report| DetailedPermissions {
             report,
             accessibility_scope: None,
@@ -148,9 +149,9 @@ pub fn native(identity: &str) -> Arc<dyn SystemPermissions> {
 }
 
 /// The probe role: this process's own authorization, which a child of the server reads the way a
-/// program started now in a Terminal Session does. `apps` adds which applications the
-/// Accessibility permission reaches, which asks about each installed one. `None` on a platform
-/// without System Permissions.
+/// program started now in a Terminal Session does. `apps` also lists the applications macOS allows
+/// at any time, which asks about each installed one. `None` on a platform without System
+/// Permissions.
 pub fn probe_report(apps: bool) -> Option<String> {
     #[cfg(target_os = "macos")]
     {

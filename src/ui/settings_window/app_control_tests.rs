@@ -30,7 +30,7 @@ fn scripted(scope: Option<AccessibilityScope>) -> Rc<ScriptedPermissionAccess> {
 
 fn chosen(names: &[&str]) -> Option<AccessibilityScope> {
     Some(AccessibilityScope::ChosenApps {
-        always: names.iter().map(|name| app(name)).collect(),
+        always: Some(names.iter().map(|name| app(name)).collect()),
     })
 }
 
@@ -53,6 +53,9 @@ fn the_dialog_lists_and_searches_the_apps_usable_at_any_time(cx: &mut TestAppCon
     let access = scripted(chosen(&["Safari", "calendar", "Mail"]));
     let (_, cx) = open_privacy(&access, cx);
     assert!(cx.debug_bounds(ACCESSIBILITY.row.status).is_none());
+    access.report_change();
+    cx.run_until_parked();
+    assert_eq!(access.app_reads.get(), 0, "only the dialog lists the apps");
 
     click(MANAGE, cx);
     assert_eq!(listed(cx), ["calendar", "Mail", "Safari"]);

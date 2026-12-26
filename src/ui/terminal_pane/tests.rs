@@ -9246,7 +9246,7 @@ mod permission_requests {
         let (pane, cx, _) = terminal_pane_with_session_options(cx, |sessions| sessions);
         let granted = PermissionAuthorization::Granted;
         let access = install_setup(&pane, granted, granted, cx);
-        access.protect(Some(AccessibilityScope::ChosenApps { always: Vec::new() }));
+        access.protect(Some(AccessibilityScope::ChosenApps { always: None }));
 
         request(&pane, &[Accessibility], cx);
         answer("permission-request-all-apps", cx);

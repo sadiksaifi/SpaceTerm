@@ -46,8 +46,8 @@ const CHOSEN_APPS_SERVICE: &str = "AccessibilityPerTarget";
 
 /// The native effects, so the policy around them runs without the system in tests.
 pub(super) trait Native: Send + Sync {
-    /// Reads every permission. Only `apps` also asks which applications a person allowed, which
-    /// takes a check of each installed one.
+    /// Reads every permission and how far the Accessibility permission reaches. Only `apps` also
+    /// lists the applications a person allowed, which takes a check of each installed one.
     fn probe(&self, apps: bool) -> Result<Probe, PermissionError>;
     /// Asks the system for `permission` from this process. It returns before anyone answers.
     fn request(&self, permission: SystemPermission) -> Result<(), PermissionError>;
@@ -189,9 +189,9 @@ impl SystemPermissions for MacosSystemPermissions {
         self.native.probe(false).map(|probe| self.report(&probe))
     }
 
-    fn read_detailed(&self) -> Result<DetailedPermissions, PermissionError> {
+    fn read_detailed(&self, apps: bool) -> Result<DetailedPermissions, PermissionError> {
         let _probing = self.probing();
-        self.native.probe(true).map(|probe| DetailedPermissions {
+        self.native.probe(apps).map(|probe| DetailedPermissions {
             report: self.report(&probe),
             accessibility_scope: probe.scope().cloned(),
         })

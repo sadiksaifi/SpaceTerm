@@ -100,8 +100,12 @@ pub enum AccessibilityScope {
     AllApps,
     /// Only the applications the person chose. `always` holds the ones macOS allows at any time.
     /// macOS reports an application it asks about first the same way as one the person never
-    /// chose, so none of those is listed, and `always` is often empty.
-    ChosenApps { always: Vec<AllowedApp> },
+    /// chose, so none of those is listed, and `always` is often empty. It is absent when the
+    /// reader did not ask for it.
+    ChosenApps {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        always: Option<Vec<AllowedApp>>,
+    },
 }
 
 /// Whose entry in System Settings holds the grants.

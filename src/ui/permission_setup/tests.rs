@@ -841,7 +841,7 @@ impl Fixture {
 }
 
 fn chosen() -> AccessibilityScope {
-    AccessibilityScope::ChosenApps { always: Vec::new() }
+    AccessibilityScope::ChosenApps { always: None }
 }
 
 /// Reads what the guide publishes to assistive technology.
