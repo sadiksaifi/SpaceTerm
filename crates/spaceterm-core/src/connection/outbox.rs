@@ -24,9 +24,10 @@ use crate::protocol::{
     AccessibilityMessage, Channel, CoreMessage, Fatal, Frame, InventoryRevision, PaneEvent,
     PaneMessage, Ping, Pong, Refusal, Reply, ReplyBody, RequestId, limits,
 };
+use spaceterm_client::connection::data::DataTable;
 use std::collections::{BTreeMap, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
 mod semantics;
@@ -106,6 +107,8 @@ struct Shared {
     wake: Arc<dyn Wake>,
     /// Set by [`Outbox::request_publication`] until the I/O thread takes it.
     publication: AtomicBool,
+    /// The data streams of this connection, which a revocation closes without its I/O thread.
+    data: OnceLock<DataTable>,
 }
 
 type Frames = Vec<Vec<u8>>;
@@ -196,6 +199,7 @@ impl Outbox {
                 state: Mutex::new(State::default()),
                 wake,
                 publication: AtomicBool::new(false),
+                data: OnceLock::new(),
             }),
         }
     }
@@ -401,14 +405,29 @@ impl Outbox {
 
     /// Ends the connection because the peer's access was revoked, also when it was already
     /// closing. Everything queued is dropped, no goodbye joins it, and the carrier takes no frame
-    /// after this returns. The transport's close carries the reason instead (ADR 0038).
+    /// after this returns. The transport's close carries the reason instead (ADR 0038). Transfer
+    /// workers let go of the connection's data streams at once, even while its I/O thread waits
+    /// for the service.
     pub fn revoke(&self) {
         *self.lock() = State {
             closing: true,
             revoked: true,
             ..State::default()
         };
+        if let Some(data) = self.shared.data.get() {
+            data.close();
+        }
         self.shared.wake.wake();
+    }
+
+    /// Names the data streams a revocation closes.
+    pub(crate) fn carry(&self, data: DataTable) {
+        let _ = self.shared.data.set(data);
+        if self.revoked()
+            && let Some(data) = self.shared.data.get()
+        {
+            data.close();
+        }
     }
 
     /// Asks the connection's I/O thread to call

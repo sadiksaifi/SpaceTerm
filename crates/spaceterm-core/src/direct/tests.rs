@@ -3864,6 +3864,110 @@ mod quic_connections {
         }
     }
 
+    /// A server and a client connection on loopback, both admitted to nothing. The listener must
+    /// outlive the server's connection.
+    fn carriers(
+        fixture: &Fixture,
+    ) -> (
+        QuicListener,
+        crate::connection::quic::QuicCarrier,
+        crate::connection::quic::QuicCarrier,
+    ) {
+        let (listener, endpoint) = listener(&fixture.state);
+        let pin = fixture.state.lock().unwrap().pin.clone();
+        let credential = DeviceCredential::generate().unwrap();
+        let dialing = std::thread::spawn(move || {
+            let mut stream = quic::dial_until(&endpoint, &pin, &credential, None).unwrap();
+            assert_eq!(stream.receive::<String>().unwrap(), "open");
+            stream.into_carrier()
+        });
+        let mut stream = accept_from(&listener);
+        stream.send(&"open").unwrap();
+        (listener, stream.into_carrier(), dialing.join().unwrap())
+    }
+
+    /// A cut-off waits for a datagram that passed the check and has not reached the socket yet, so
+    /// none leaves once it returned.
+    #[test]
+    fn a_cut_off_waits_for_the_datagram_being_sent() {
+        use crate::connection::carrier::{Carrier, Priority};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let fixture = Fixture::new();
+        let (_listener, mut carrier, _client) = carriers(&fixture);
+        let sever = carrier.sever();
+        let sent = Arc::new(AtomicUsize::new(0));
+        let (sending, reached) = std::sync::mpsc::channel();
+        let counted = Arc::clone(&sent);
+        let writer = std::thread::spawn(move || {
+            let frame = raw(crate::protocol::Kind::Frame, 64 * 1024, 7);
+            carrier.offer(&frame, Priority::L1).unwrap();
+            spaceterm_client::connection::quic::BEFORE_SEND.set(Some(Box::new(move || {
+                let _ = sending.send(());
+                // Long enough for the cut-off below to overtake this send if nothing stops it.
+                std::thread::sleep(Duration::from_millis(100));
+                counted.fetch_add(1, Ordering::SeqCst);
+            })));
+            let _ = carrier.flush();
+            carrier
+        });
+        reached.recv_timeout(Duration::from_secs(5)).unwrap();
+        sever.cut_off();
+        let before = sent.load(Ordering::SeqCst);
+        assert!(before >= 1, "the cut-off overtook a send under way");
+        let carrier = writer.join().unwrap();
+        assert_eq!(sent.load(Ordering::SeqCst), before, "a datagram followed");
+        drop(carrier);
+    }
+
+    /// A client that already holds another goodbye, which waits for the frames before it, still
+    /// reports a revocation it reads.
+    #[test]
+    fn a_revocation_wins_over_a_goodbye_the_client_still_holds() {
+        use crate::connection::carrier::{Carrier, CarrierError, Priority};
+        for cut in [false, true] {
+            let fixture = Fixture::new();
+            let (_listener, mut carrier, mut client) = carriers(&fixture);
+            let goodbye = crate::protocol::frame::encode_core(
+                &crate::protocol::CoreMessage::Goodbye(crate::protocol::Fatal::Stalled),
+            )
+            .unwrap()
+            .frames
+            .remove(0);
+            carrier.offer(&goodbye, Priority::L0).unwrap();
+            carrier.flush().unwrap();
+            let settle = Instant::now() + Duration::from_millis(100);
+            while Instant::now() < settle {
+                assert!(
+                    matches!(client.receive(), Ok(None)),
+                    "the goodbye waits for L1 and L2"
+                );
+                client.flush().unwrap();
+                crate::connection::io::wait_fd(client.readiness().read, false, settle);
+            }
+            if cut {
+                carrier.sever().cut_off();
+            }
+            drop(carrier);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            let end = loop {
+                match client.receive() {
+                    Ok(None) => {}
+                    end => break end,
+                }
+                let _ = client.flush();
+                assert!(Instant::now() < deadline, "the connection never closed");
+                let until = Instant::now() + Duration::from_millis(50);
+                crate::connection::io::wait_fd(client.readiness().read, false, until);
+            };
+            if cut {
+                assert_eq!(end.err(), Some(CarrierError::Revoked));
+            } else {
+                let goodbye = end.unwrap().unwrap();
+                assert_eq!(goodbye.kind, crate::protocol::Kind::Goodbye as u8);
+            }
+        }
+    }
+
     /// Revoking a pairing whose client reads nothing ends its connection at once, though the
     /// carrier still holds a reply the client never acknowledged. The client then reads the reason
     /// and nothing of the reply.

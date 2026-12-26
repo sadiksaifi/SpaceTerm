@@ -52,6 +52,8 @@ pub(super) struct Faults {
     pub(super) lose_commit_unapplied: bool,
     /// Refuse to connect while set.
     pub(super) refuse_connects: bool,
+    /// Refuse to connect as revoked once a link ended.
+    pub(super) revoke_on_drop: bool,
     /// Hold one `Commit` unapplied until [`Core::release_held_request`], which applies it on
     /// the link it came by.
     pub(super) hold_commit_request: bool,
@@ -532,6 +534,10 @@ impl TransferRoute for Route {
         if state.faults.refuse_connects {
             state.refused_connects += 1;
             return Err(CoreError::ServiceUnavailable);
+        }
+        if state.faults.revoke_on_drop && state.epoch > 0 {
+            state.refused_connects += 1;
+            return Err(CoreError::Direct(crate::direct::DirectError::Revoked));
         }
         let epoch = state.epoch;
         drop(state);

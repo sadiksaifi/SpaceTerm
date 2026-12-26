@@ -6,6 +6,8 @@ use super::{
     Capabilities, EntryStatus, Error, ItemKind, Progress, Reply, Request, ResumePolicy, Transfer,
     TransferError, TransferEvent, TransferId, TransferPhase, TransferProgress, TransferSummary,
 };
+use crate::CoreError;
+use crate::direct::DirectError;
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
@@ -24,6 +26,12 @@ const BUSY_PAUSE: Duration = Duration::from_millis(50);
 const CANCEL_WAIT: Duration = Duration::from_secs(2);
 /// How often progress is reported at most, apart from phase changes.
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
+
+/// Whether SpaceTerm Core refused this device because it was unpaired. It is never let in again, so
+/// trying again cannot help.
+fn unpaired(error: &CoreError) -> bool {
+    *error == CoreError::Direct(DirectError::Revoked)
+}
 
 /// How a caller stopped a transfer.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -266,7 +274,7 @@ impl<P> Run<P> {
                     self.link = Some(Arc::clone(&link));
                     return Ok(link);
                 }
-                Err(error) if Instant::now() >= deadline => {
+                Err(error) if Instant::now() >= deadline || unpaired(&error) => {
                     return Err(Halt::Failed(TransferError::Route(error)));
                 }
                 Err(_) => {
@@ -580,9 +588,9 @@ impl<P> Run<P> {
                         self.link = Some(Arc::clone(&link));
                         link
                     }
-                    Err(_) => {
+                    Err(error) => {
                         let left = deadline.saturating_duration_since(Instant::now());
-                        if left.is_zero() {
+                        if left.is_zero() || unpaired(&error) {
                             return;
                         }
                         std::thread::sleep(backoff.min(left));

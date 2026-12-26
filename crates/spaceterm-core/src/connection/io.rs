@@ -1582,11 +1582,12 @@ mod tests {
     }
 
     /// A carrier whose peer acknowledges nothing: it takes frames, but a flush always leaves some
-    /// waiting, and its data streams take no bytes. `closed` is set when it is dropped.
+    /// waiting, and its data streams take no bytes. `closed` receives a message
+    /// when it is dropped.
     struct Jammed {
         peer_closed: bool,
         data: JammedData,
-        closed: Arc<AtomicBool>,
+        closed: mpsc::Sender<()>,
         bell: UnixStream,
         _peer: UnixStream,
     }
@@ -1657,7 +1658,7 @@ mod tests {
 
     impl Drop for Jammed {
         fn drop(&mut self) {
-            self.closed.store(true, Ordering::SeqCst);
+            let _ = self.closed.send(());
         }
     }
 
@@ -1674,6 +1675,7 @@ mod tests {
             Stopping,
             Expired,
             PeerClosed,
+            WaitingForService,
         }
         let uploads = crate::migration::fixtures::scratch("revoked-workers");
         let host = crate::transfer::TransferHost::open(
@@ -1689,6 +1691,7 @@ mod tests {
             Before::Stopping,
             Before::Expired,
             Before::PeerClosed,
+            Before::WaitingForService,
         ] {
             let (waker, wake) = Waker::new().unwrap();
             let (sync, _) = super::super::sync::SyncWorker::spawn().unwrap();
@@ -1732,17 +1735,24 @@ mod tests {
                 outbox.goodbye(Fatal::Stalled).unwrap();
             }
             let (bell, _peer) = UnixStream::pair().unwrap();
-            let closed = Arc::new(AtomicBool::new(false));
+            let (closed, closes) = mpsc::channel();
             let carrier = Jammed {
                 peer_closed: before == Before::PeerClosed,
                 data: JammedData::default(),
-                closed: Arc::clone(&closed),
+                closed,
                 bell,
                 _peer,
             };
             let service: SharedPaneService =
                 Arc::new(std::sync::Mutex::new(Box::new(Counting(Arc::default()))));
             let busy = Arc::clone(&service);
+            // Another connection's request keeps the service busy. In the last case the I/O
+            // thread already waits for it when the revocation comes.
+            let mut held = None;
+            if before == Before::WaitingForService {
+                held = Some(busy.lock().unwrap());
+                outbox.request_publication();
+            }
             let serving = std::thread::spawn(move || {
                 serve(
                     Box::new(carrier),
@@ -1756,8 +1766,7 @@ mod tests {
                 releases.recv_timeout(Duration::from_millis(100)).is_err(),
                 "{before:?}: the workers wait for the carrier"
             );
-            // Another connection's request keeps the service busy.
-            let busy = busy.lock().unwrap();
+            let held = held.unwrap_or_else(|| busy.lock().unwrap());
             outbox.revoke();
             for _ in 0..2 {
                 assert_eq!(
@@ -1766,8 +1775,11 @@ mod tests {
                     "{before:?}: a worker is still held"
                 );
             }
-            assert!(closed.load(Ordering::SeqCst), "{before:?}");
-            drop(busy);
+            if before != Before::WaitingForService {
+                let close = closes.recv_timeout(limits::STALL_AFTER / 2);
+                assert_eq!(close, Ok(()), "{before:?}: the close waits for the service");
+            }
+            drop(held);
             serving.join().unwrap();
         }
         host.stop();

@@ -221,6 +221,28 @@ fn download_reconnects_and_pulls_from_the_bytes_written_after_the_link_drops() {
 }
 
 #[test]
+fn a_download_whose_device_was_unpaired_ends_without_waiting_to_reconnect() {
+    let core = Core::new();
+    let bytes = contents(29, 1024 * 1024);
+    serve(&core, "/srv/big.bin", vec![(None, FakeKind::File(bytes))]);
+    {
+        let mut state = core.state();
+        state.faults.drop_download_after = Some(400 * 1024);
+        state.faults.revoke_on_drop = true;
+    }
+    let scratch = Scratch::new();
+    let events = download(&core, quick(), &["/srv/big.bin"], &scratch.0, &["big.bin"]);
+    assert_eq!(
+        events.last(),
+        Some(&TransferEvent::Failed(TransferError::Route(
+            crate::CoreError::Direct(crate::direct::DirectError::Revoked)
+        )))
+    );
+    // One attempt to resume, and one to cancel.
+    assert_eq!(core.state().refused_connects, 2);
+}
+
+#[test]
 fn download_asks_for_its_manifest_again_after_core_forgot_it_and_pulls_on_from_its_partial() {
     let core = Core::new();
     let bytes = contents(28, 1024 * 1024);

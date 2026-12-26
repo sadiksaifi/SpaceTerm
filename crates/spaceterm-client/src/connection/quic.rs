@@ -48,12 +48,12 @@ use noq_proto::{
 use std::collections::VecDeque;
 use std::io::ErrorKind;
 use std::mem::ManuallyDrop;
-use std::net::{SocketAddr, UdpSocket};
+use std::net::{IpAddr, SocketAddr, UdpSocket};
 use std::os::fd::{AsRawFd, RawFd};
 #[cfg(any(test, feature = "core-transport"))]
 use std::os::unix::net::UnixStream;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 pub use spaceterm_protocol::direct::wire::ALPN;
@@ -545,14 +545,38 @@ struct Driver {
     side: Side,
     state: DriverState,
     /// Set from another thread by [`QuicSever::cut_off`]. No datagram leaves from then on but the
-    /// close, whatever QUIC still holds.
-    cut: Arc<AtomicBool>,
+    /// close, whatever QUIC still holds. Held while a datagram is sent.
+    cut: Arc<Mutex<bool>>,
+}
+
+#[cfg(feature = "test-support")]
+thread_local! {
+    /// Runs on a server connection's thread right before it hands a datagram to the socket, so a
+    /// test can act then.
+    pub static BEFORE_SEND: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// What one turn of [`Driver::transmit_next`] did.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sent {
+    /// A datagram left, and another may follow.
+    Datagram,
+    /// QUIC has none, the socket has no room, or the connection was cut off.
+    Nothing,
+    /// The connected socket's local address left with its network.
+    Unreachable,
+}
+
+/// The gate of [`Driver::cut`]. A panic while it is held leaves a plain flag, still right.
+fn lock(cut: &Mutex<bool>) -> MutexGuard<'_, bool> {
+    cut.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 impl Driver {
     /// Whether the connection was cut off and has not closed yet, so nothing may leave.
     fn silenced(&self) -> bool {
-        self.cut.load(Ordering::Acquire) && !self.connection.is_closed()
+        *lock(&self.cut) && !self.connection.is_closed()
     }
 
     /// The descriptor that becomes readable when datagrams arrive for this connection.
@@ -573,7 +597,11 @@ impl Driver {
         match &self.side {
             Side::Client { socket, .. } => socket.send(bytes, destination, source),
             #[cfg(any(test, feature = "core-transport"))]
-            Side::Server { shared, .. } => shared.send(bytes, destination, source),
+            Side::Server { shared, .. } => {
+                #[cfg(feature = "test-support")]
+                BEFORE_SEND.with_borrow_mut(|before| before.as_mut().map(|before| before()));
+                shared.send(bytes, destination, source)
+            }
         }
     }
 
@@ -760,68 +788,86 @@ impl Driver {
     /// Sends datagrams until QUIC has none or the socket would block. A connection that was cut
     /// off sends nothing until it closes, and then only its close.
     fn transmit(&mut self, now: Instant) {
-        if self.cut.load(Ordering::Acquire) {
+        let cut = Arc::clone(&self.cut);
+        // Held across the check and the send of each datagram, and only for one, so a cut-off
+        // waits for no more than a send already under way and none follows it.
+        let sent = loop {
+            let sent = self.transmit_next(now, *lock(&cut));
+            if sent != Sent::Datagram {
+                break sent;
+            }
+        };
+        // Moving the connection sends again, so it happens after the gate is free.
+        if sent == Sent::Unreachable {
+            let _ = self.rebind(now);
+        }
+    }
+
+    /// Sends one datagram while the caller holds [`Self::cut`], whose value is `cut`.
+    fn transmit_next(&mut self, now: Instant, cut: bool) -> Sent {
+        if cut {
             // A datagram built before the cut-off can hold stream data.
             self.state.stashed = None;
-        }
-        if self.silenced() {
-            return;
+            if !self.connection.is_closed() {
+                return Sent::Nothing;
+            }
         }
         if let Some((destination, source, bytes)) = self.state.stashed.take() {
-            match self.send(&bytes, destination, source) {
+            return match self.send(&bytes, destination, source) {
                 Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    self.state.stashed = Some((destination, source, bytes));
-                    #[cfg(any(test, feature = "core-transport"))]
-                    {
-                        self.state.retry = Some(now + STASH_RETRY);
-                    }
-                    return;
+                    self.stash(destination, source, bytes, now);
+                    Sent::Nothing
                 }
-                _ => {}
-            }
-        }
-        loop {
-            self.state.transmit.clear();
-            let Some(transmit) = self.connection.poll_transmit(
-                now,
-                std::num::NonZeroUsize::MIN,
-                &mut self.state.transmit,
-            ) else {
-                return;
+                _ => Sent::Datagram,
             };
-            // Read again before each datagram, so a cut-off never waits for a turn to end.
-            if self.silenced() {
-                return;
+        }
+        self.state.transmit.clear();
+        let Some(transmit) = self.connection.poll_transmit(
+            now,
+            std::num::NonZeroUsize::MIN,
+            &mut self.state.transmit,
+        ) else {
+            return Sent::Nothing;
+        };
+        let bytes = &self.state.transmit[..transmit.size];
+        match self.send(bytes, transmit.destination, transmit.src_ip) {
+            Err(error) if error.kind() == ErrorKind::WouldBlock => {
+                let bytes = bytes.to_vec();
+                self.stash(transmit.destination, transmit.src_ip, bytes, now);
+                Sent::Nothing
             }
-            let bytes = &self.state.transmit[..transmit.size];
-            match self.send(bytes, transmit.destination, transmit.src_ip) {
-                Err(error) if error.kind() == ErrorKind::WouldBlock => {
-                    self.state.stashed =
-                        Some((transmit.destination, transmit.src_ip, bytes.to_vec()));
-                    #[cfg(any(test, feature = "core-transport"))]
-                    {
-                        self.state.retry = Some(now + STASH_RETRY);
-                    }
-                    return;
-                }
-                // The connected socket's local address left with its network: move to a socket
-                // the system binds afresh. QUIC retransmits what this send lost.
-                Err(error)
-                    if self.peer.is_some()
-                        && matches!(
-                            error.kind(),
-                            ErrorKind::AddrNotAvailable
-                                | ErrorKind::NetworkUnreachable
-                                | ErrorKind::HostUnreachable
-                                | ErrorKind::NetworkDown
-                        ) =>
-                {
-                    let _ = self.rebind(now);
-                    return;
-                }
-                // A lost datagram is QUIC's to recover.
-                _ => {}
+            // The caller moves to a socket the system binds afresh. QUIC retransmits what this
+            // send lost.
+            Err(error)
+                if self.peer.is_some()
+                    && matches!(
+                        error.kind(),
+                        ErrorKind::AddrNotAvailable
+                            | ErrorKind::NetworkUnreachable
+                            | ErrorKind::HostUnreachable
+                            | ErrorKind::NetworkDown
+                    ) =>
+            {
+                Sent::Unreachable
             }
+            // A lost datagram is QUIC's to recover.
+            _ => Sent::Datagram,
+        }
+    }
+
+    /// Keeps a datagram the socket had no room for.
+    fn stash(
+        &mut self,
+        destination: SocketAddr,
+        source: Option<IpAddr>,
+        bytes: Vec<u8>,
+        #[cfg_attr(not(any(test, feature = "core-transport")), allow(unused_variables))]
+        now: Instant,
+    ) {
+        self.state.stashed = Some((destination, source, bytes));
+        #[cfg(any(test, feature = "core-transport"))]
+        {
+            self.state.retry = Some(now + STASH_RETRY);
         }
     }
 
@@ -962,16 +1008,25 @@ impl Drop for Driver {
     /// lost. A connection that was cut off closes with the reason, and what it never sent is gone.
     fn drop(&mut self) {
         let now = Instant::now();
+        let gate = Arc::clone(&self.cut);
+        // Held from choosing the reason until the close left, so they never disagree with a
+        // cut-off on another thread.
+        let cut = lock(&gate);
         if !self.connection.is_closed() {
-            let code = if self.cut.load(Ordering::Acquire) {
-                REVOKED
-            } else {
-                0
-            };
+            let code = if *cut { REVOKED } else { 0 };
             self.connection
                 .close(now, VarInt::from_u32(code), bytes::Bytes::new());
         }
-        self.transmit(now);
+        let sent = loop {
+            let sent = self.transmit_next(now, *cut);
+            if sent != Sent::Datagram {
+                break sent;
+            }
+        };
+        drop(cut);
+        if sent == Sent::Unreachable {
+            let _ = self.rebind(now);
+        }
         // A connection that already drained told its endpoint here, so it is told only once.
         self.endpoint_events();
         // SAFETY: `drop` runs once, and nothing reads the field after this.
@@ -1409,16 +1464,16 @@ struct DataOutgoing {
 #[cfg(any(test, feature = "core-transport"))]
 pub struct QuicSever {
     severed: Arc<std::sync::atomic::AtomicBool>,
-    cut: Arc<AtomicBool>,
+    cut: Arc<Mutex<bool>>,
     ring: Option<UnixStream>,
 }
 
 #[cfg(any(test, feature = "core-transport"))]
 impl QuicSever {
-    /// Ends the connection at once, for revocation: from this call on nothing more is received,
+    /// Ends the connection at once, for revocation: once this returns nothing more is received,
     /// and no datagram leaves but the close, which tells the peer why.
     pub fn cut_off(&self) {
-        self.cut.store(true, Ordering::Release);
+        *lock(&self.cut) = true;
         self.sever();
     }
 
@@ -1986,6 +2041,10 @@ impl Carrier for QuicCarrier {
         if let Some(frame) = self.inbound.pop_front() {
             self.inbound_bytes -= limits::HEADER_BYTES + frame.body.len();
             return Ok(Some(frame));
+        }
+        if self.driver.state.lost == Some(CarrierError::Revoked) {
+            // A revocation ends the connection whatever goodbye came before it.
+            return Err(CarrierError::Revoked);
         }
         // Once the connection is gone nothing more can arrive before the goodbye.
         if self.goodbye.is_some() && (self.levels_ended() || self.driver.state.lost.is_some()) {

@@ -4,7 +4,7 @@ use noq_proto::{ConnectionEvent, EndpointEvent};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::sync::atomic::AtomicU8;
-use std::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use std::sync::{RwLock, RwLockReadGuard};
 
 /// A listener's sockets: one at its address, or one per family for every interface. Each reply
 /// leaves from the address its client dialed, which packet info reports on receipt.
