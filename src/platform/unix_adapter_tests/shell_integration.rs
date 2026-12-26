@@ -1454,3 +1454,42 @@ fn zsh_prompt_hook_renders_protocol_marker_once_without_changing_printable_promp
         String::from_utf8_lossy(&output.stdout),
     );
 }
+
+/// A path that a paste or drop inserts reaches the program unchanged in every installed shell.
+#[test]
+fn every_shell_passes_an_inserted_path_to_the_program_unchanged() {
+    let paths = [
+        "/plain name",
+        r"/one\backslash",
+        r"/two\\backslashes",
+        r"/three\\\backslashes",
+        r"/before\'an apostrophe",
+        r"/at the end\",
+        r"/at the end\\",
+        "/it's $HOME `x` ! * ~ \"quoted\" \u{939}\u{948}",
+    ];
+    let inserted = crate::terminal::native_services::PastePayload::remote_paths(&paths)
+        .unwrap()
+        .into_text();
+    let expected: String = paths.iter().map(|path| format!("[{path}]\n")).collect();
+    let fixture = DirectoryFixture::new();
+    let script = fixture.path().join("script");
+    std::fs::write(&script, format!("/usr/bin/printf '[%s]\\n' {inserted}\n")).unwrap();
+    for shell in ["bash", "zsh", "fish", "nu", "elvish"] {
+        let Some(program) = installed_shell_path(shell) else {
+            continue;
+        };
+        let output = session_free_command(&program)
+            .arg(&script)
+            .env("HOME", fixture.path())
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{shell}: {output:?}");
+        assert_eq!(
+            String::from_utf8(output.stdout).unwrap(),
+            expected,
+            "{shell}"
+        );
+    }
+}

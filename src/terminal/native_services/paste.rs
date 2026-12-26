@@ -281,7 +281,7 @@ impl PastePayload {
         access.insertion(paths).map(|text| Some(Self { text }))
     }
 
-    /// Quotes paths on a Machine, such as a finished upload's staged paths, for a POSIX shell.
+    /// Quotes paths on a Machine, such as a finished upload's staged paths, for the shell.
     /// A Machine path grants no local authority, so it never passes through `LocalFileAccess`.
     pub(crate) fn remote_paths(paths: &[&str]) -> Result<Self, &'static str> {
         const REFUSED: &str = "Couldn\u{2019}t paste these paths.";
@@ -291,7 +291,7 @@ impl PastePayload {
         {
             return Err(REFUSED);
         }
-        file_insertion::quote_posix_words(paths)
+        file_insertion::quote_shell_words(paths)
             .map(|text| Self { text })
             .map_err(|_| REFUSED)
     }
