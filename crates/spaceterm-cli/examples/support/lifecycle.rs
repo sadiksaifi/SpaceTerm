@@ -27,12 +27,16 @@ pub fn require_idle(client: &MachineConnection) -> Result<(), Box<dyn Error>> {
 pub struct Core(pub Child);
 impl Core {
     pub fn start() -> Result<Self, Box<dyn Error>> {
-        let executable = std::env::current_exe()?
-            .parent()
-            .ok_or("example directory")?
-            .parent()
-            .ok_or("build directory")?
-            .join("spaceterm");
+        // Cargo names the program it built for a test. An example finds it in the build directory.
+        let executable = match option_env!("CARGO_BIN_EXE_spaceterm") {
+            Some(built) => built.into(),
+            None => std::env::current_exe()?
+                .ancestors()
+                .skip(1)
+                .map(|directory| directory.join("spaceterm"))
+                .find(|candidate| candidate.is_file())
+                .ok_or("build the spaceterm program first")?,
+        };
         Ok(Self(
             Command::new(executable)
                 .args(["internal", "serve", "--identity", "spaceterm-development"])
