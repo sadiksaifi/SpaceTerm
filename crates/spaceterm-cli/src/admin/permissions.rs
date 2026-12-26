@@ -114,6 +114,7 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
                 &opened.lane,
                 &mut opened.session,
                 &wait,
+                &open_settings,
             );
             envelope.data.recovered_operations = opened.recovered;
             Reply::new(&envelope, text)
@@ -137,6 +138,9 @@ pub fn run(context: &Context<'_>, command: Option<&PermissionsCommand>) -> Reply
 
 /// How long one lane call may still take. `deadline` is read again while the call waits.
 type Deadline<'a> = &'a dyn Fn() -> Instant;
+
+/// Opens System Settings at a permission's list, as [`open_settings`] does.
+type Opener<'a> = &'a dyn Fn(SystemPermission, Deadline<'_>) -> Result<(), Failure>;
 
 /// Reads every permission. A Core older than the detailed report answers without a scope, and may
 /// name the Accessibility list as an earlier macOS did, so this Mac's version decides that name.
@@ -199,13 +203,17 @@ impl Wait {
         }
     }
 
-    /// Runs one step for at most `limit`. A step the setup's own end cut short failed for that
-    /// reason, whatever it reports.
+    /// Runs one step for at most `limit`, or none once the setup must stop, so every effect is
+    /// checked here. A step the setup's own end cut short failed for that reason, whatever it
+    /// reports.
     fn step<T>(
         &self,
         limit: Duration,
         step: impl FnOnce(Deadline<'_>) -> Result<T, Failure>,
     ) -> Result<T, Failure> {
+        if let Some(failure) = self.over() {
+            return Err(failure);
+        }
         let until = self.end.min(Instant::now() + limit);
         let result = step(&|| {
             if crate::interrupt::interrupted() {
@@ -226,6 +234,7 @@ fn set_up(
     lane: &Lane,
     session: &mut Session,
     wait: &Wait,
+    open: Opener<'_>,
 ) -> (Envelope<PermissionSetUp>, String) {
     let mut data = PermissionSetUp {
         permission,
@@ -233,7 +242,7 @@ fn set_up(
         accessibility_scope: None,
         steps: Vec::new(),
     };
-    let result = follow(context, permission, lane, session, wait, &mut data);
+    let result = follow(context, permission, lane, session, wait, open, &mut data);
     let text = match (&result, data.state) {
         (Ok(naming), _) => finished(permission, *naming, data.accessibility_scope.as_ref()),
         (Err(_), Some(PermissionState::Restricted)) => format!(
@@ -257,6 +266,7 @@ fn follow(
     lane: &Lane,
     session: &mut Session,
     wait: &Wait,
+    open: Opener<'_>,
     data: &mut PermissionSetUp,
 ) -> Result<AccessibilityNaming, Failure> {
     // Ctrl-C ends the wait. What macOS already lists stays for the person to turn on or remove.
@@ -279,6 +289,16 @@ fn follow(
         match state {
             PermissionState::Granted => return Ok(naming),
             PermissionState::Restricted => return Err(Failure::new(Code::PermissionFailed)),
+            // From macOS 27.3 a Screen Recording request raises the system's own message, which
+            // System Settings would cover if it opened afterward. Its open list shows the entry.
+            PermissionState::NotGranted
+                if !guided
+                    && naming == AccessibilityNaming::ProtectionOverride
+                    && permission == SystemPermission::ScreenRecording =>
+            {
+                guided = true;
+                guide(context, permission, &report, wait, open, data)?;
+            }
             PermissionState::NotRequested | PermissionState::NotGranted if !asked => {
                 asked = true;
                 ask(permission, naming, lane, session, wait)?;
@@ -290,9 +310,7 @@ fn follow(
             }
             PermissionState::NotGranted if !guided => {
                 guided = true;
-                data.steps = steps(permission, naming, holder_name(&report.holder));
-                wait.step(OPEN_LIMIT, |deadline| open_settings(permission, deadline))?;
-                show(context, &data.steps);
+                guide(context, permission, &report, wait, open, data)?;
             }
             PermissionState::NotRequested | PermissionState::NotGranted => {}
         }
@@ -304,6 +322,25 @@ fn follow(
             std::thread::sleep(crate::interrupt::TICK);
         }
     }
+}
+
+/// Opens System Settings at the list that holds `permission` and shows what to do there.
+fn guide(
+    context: &Context<'_>,
+    permission: SystemPermission,
+    report: &PermissionsReport,
+    wait: &Wait,
+    open: Opener<'_>,
+    data: &mut PermissionSetUp,
+) -> Result<(), Failure> {
+    data.steps = steps(
+        permission,
+        report.accessibility_naming,
+        holder_name(&report.holder),
+    );
+    wait.step(OPEN_LIMIT, |deadline| open(permission, deadline))?;
+    show(context, &data.steps);
+    Ok(())
 }
 
 /// Has the Core offer its entry in System Settings or show the system's prompt.
@@ -863,9 +900,10 @@ mod tests {
         crate::contract::golden::assert_golden("permissions_setup_timeout", &envelope);
     }
 
-    /// A Core that answers reads with one state and never finishes a preparation.
+    /// A Core that answers reads with one state, and finishes a preparation only when `prepares`.
     struct Stalled {
         state: PermissionState,
+        prepares: bool,
         requests: std::sync::Arc<std::sync::Mutex<Vec<LaneRequest>>>,
     }
 
@@ -878,6 +916,7 @@ mod tests {
             let version = spaceterm_core::protocol::version::SERVICE;
             let connection = StalledConnection {
                 state: self.state,
+                prepares: self.prepares,
                 requests: std::sync::Arc::clone(&self.requests),
             };
             Ok((Box::new(connection), version, version))
@@ -886,6 +925,7 @@ mod tests {
 
     struct StalledConnection {
         state: PermissionState,
+        prepares: bool,
         requests: std::sync::Arc<std::sync::Mutex<Vec<LaneRequest>>>,
     }
 
@@ -905,11 +945,15 @@ mod tests {
                 Some(LaneRequest::DetailedPermissions { .. }) => {
                     let mut report = report(PermissionHolder::Launcher);
                     report.accessibility_naming = AccessibilityNaming::ProtectionOverride;
+                    report.permissions[2].state = self.state;
                     report.permissions[3].state = self.state;
                     LaneReply::DetailedPermissions(Box::new(DetailedPermissions {
                         report,
                         accessibility_scope: None,
                     }))
+                }
+                Some(LaneRequest::PreparePermissionSetup { .. }) if self.prepares => {
+                    LaneReply::PermissionSetup(SetupReadiness::Ready { cleared: true })
                 }
                 _ => {
                     std::thread::sleep(deadline.saturating_duration_since(Instant::now()));
@@ -925,9 +969,26 @@ mod tests {
         state: PermissionState,
         limit: Duration,
     ) -> (Envelope<PermissionSetUp>, Vec<LaneRequest>) {
-        let requests = std::sync::Arc::default();
+        let (envelope, requests, opened) =
+            scripted(SystemPermission::Accessibility, state, false, limit);
+        assert!(opened.is_empty());
+        (envelope, requests)
+    }
+
+    /// Runs a setup against a [`Stalled`] Core for at most `limit`. Also returns how many requests
+    /// the Core had received each time System Settings opened.
+    fn scripted(
+        permission: SystemPermission,
+        state: PermissionState,
+        prepares: bool,
+        limit: Duration,
+    ) -> (Envelope<PermissionSetUp>, Vec<LaneRequest>, Vec<usize>) {
+        let requests: std::sync::Arc<std::sync::Mutex<Vec<LaneRequest>>> =
+            std::sync::Arc::default();
+        let opened = std::cell::RefCell::new(Vec::new());
         let lane = Lane::over(std::sync::Arc::new(Stalled {
             state,
+            prepares,
             requests: std::sync::Arc::clone(&requests),
         }));
         let mut session = lane.session().unwrap();
@@ -942,13 +1003,47 @@ mod tests {
         let (envelope, _) = set_up(
             &context,
             core(),
-            SystemPermission::Accessibility,
+            permission,
             &lane,
             &mut session,
             &Wait::new(limit),
+            &|_, _| {
+                opened.borrow_mut().push(requests.lock().unwrap().len());
+                Ok(())
+            },
         );
         let requests = requests.lock().unwrap().clone();
-        (envelope, requests)
+        (envelope, requests, opened.into_inner())
+    }
+
+    /// System Settings would cover the system's Screen Recording message if it opened after the
+    /// request, while App control's open page keeps its menu from before one.
+    #[test]
+    fn only_screen_recording_opens_system_settings_before_it_asks() {
+        let run = |permission| {
+            let limit = Duration::from_millis(1500);
+            let (_, requests, opened) =
+                scripted(permission, PermissionState::NotGranted, true, limit);
+            let asked = requests
+                .iter()
+                .position(|request| matches!(request, LaneRequest::PreparePermissionSetup { .. }))
+                .expect("the setup asks");
+            let [opened] = opened[..] else {
+                panic!("System Settings opens once: {opened:?}");
+            };
+            opened <= asked
+        };
+        assert!(run(SystemPermission::ScreenRecording));
+        assert!(!run(SystemPermission::Accessibility));
+    }
+
+    #[test]
+    fn a_setup_past_its_deadline_takes_no_step() {
+        let wait = Wait::new(Duration::ZERO);
+        let step = wait.step(OPEN_LIMIT, |_| -> Result<(), Failure> {
+            panic!("an expired setup opens nothing")
+        });
+        assert_eq!(step.unwrap_err().code, Code::Timeout);
     }
 
     #[test]
