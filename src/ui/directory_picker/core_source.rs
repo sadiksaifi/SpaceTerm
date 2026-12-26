@@ -121,18 +121,11 @@ impl CoreDirectorySource {
             original: Some(original),
             selection_label: "Choose",
             creation: false,
-            ..Self::browsing(core, None, available)
+            ..Self::browsing_through(Arc::new(core), None, available)
         }
     }
     /// Browses the server's directories from its home, naming `machine` when the server runs on
     /// another computer. A missing directory can be created there, after the person confirms.
-    pub(crate) fn browsing(
-        core: MachineConnection,
-        machine: Option<String>,
-        available: Rc<dyn Fn() -> bool>,
-    ) -> Self {
-        Self::browsing_through(Arc::new(core), machine, available)
-    }
     pub(crate) fn browsing_through(
         connector: Arc<dyn DirectoryConnector>,
         machine: Option<String>,
