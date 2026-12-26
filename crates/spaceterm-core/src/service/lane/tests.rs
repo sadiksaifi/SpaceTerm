@@ -1783,6 +1783,8 @@ mod flow {
                     std::thread::sleep(Duration::from_millis(200));
                     let helper = helper_lock(&old);
                     old.ledger().unwrap().claim(&op).unwrap();
+                    // The old server's process ends here, so nothing of it settles the record.
+                    host.stopping.store(true, Ordering::SeqCst);
                     switch.down();
                     std::thread::sleep(Duration::from_millis(1500));
                     drop(helper);
@@ -1790,7 +1792,7 @@ mod flow {
                     let new = LaneCore::new(
                         service.clone(),
                         Updates::open(service.clone()),
-                        host,
+                        Arc::new(Host::default()),
                         None,
                         Box::new(|_| Ok(())),
                         Arc::new(crate::permissions::Unsupported),
