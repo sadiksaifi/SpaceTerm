@@ -100,8 +100,8 @@ pub trait SystemPermissions: Send + Sync {
     /// permission. The server's own bundle has its earlier entry removed. Before macOS 27.3 the
     /// person then drags the bundle into the list, where it arrives turned on. From macOS 27.3 the
     /// list takes no drag, so the server requests the permission and System Settings offers it. An
-    /// application that holds the grants is asked for the permission too. `cancelled` is read again immediately
-    /// before the reset or the request, and a cancelled setup takes neither.
+    /// application that holds the grants is asked for the permission too. `cancelled` is read again
+    /// immediately before each reset and the request, and a cancelled setup takes no further one.
     fn prepare_setup(
         &self,
         permission: SystemPermission,
@@ -148,15 +148,17 @@ pub fn native(identity: &str) -> Arc<dyn SystemPermissions> {
 }
 
 /// The probe role: this process's own authorization, which a child of the server reads the way a
-/// program started now in a Terminal Session does. `None` on a platform without System
-/// Permissions.
-pub fn probe_report() -> Option<String> {
+/// program started now in a Terminal Session does. `apps` adds which applications the
+/// Accessibility permission reaches, which asks about each installed one. `None` on a platform
+/// without System Permissions.
+pub fn probe_report(apps: bool) -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        Some(probe::Probe::read_in_process().encode())
+        Some(probe::Probe::read_in_process(apps).encode())
     }
     #[cfg(not(target_os = "macos"))]
     {
+        let _ = apps;
         None
     }
 }

@@ -71,8 +71,8 @@ pub fn run(command: &InternalCommand) -> Result<(), Error> {
                 .write_all(include_bytes!(concat!(env!("OUT_DIR"), "/build-info.json")))
                 .map_err(Error::Output)?;
         }
-        InternalCommand::PermissionReport => {
-            let report = spaceterm_core::permissions::probe_report()
+        InternalCommand::PermissionReport { apps } => {
+            let report = spaceterm_core::permissions::probe_report(*apps)
                 .ok_or(Error::Failure(Failure::new(Code::Unsupported)))?;
             std::io::stdout()
                 .lock()

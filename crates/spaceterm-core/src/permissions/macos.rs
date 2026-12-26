@@ -46,7 +46,9 @@ const CHOSEN_APPS_SERVICE: &str = "AccessibilityPerTarget";
 
 /// The native effects, so the policy around them runs without the system in tests.
 pub(super) trait Native: Send + Sync {
-    fn probe(&self) -> Result<Probe, PermissionError>;
+    /// Reads every permission. Only `apps` also asks which applications a person allowed, which
+    /// takes a check of each installed one.
+    fn probe(&self, apps: bool) -> Result<Probe, PermissionError>;
     /// Asks the system for `permission` from this process. It returns before anyone answers.
     fn request(&self, permission: SystemPermission) -> Result<(), PermissionError>;
     /// Registers the bundle at `bundle` with Launch Services, so System Settings can name the
@@ -134,14 +136,19 @@ impl MacosSystemPermissions {
     }
 
     /// Removes the server's own entry for `permission` from every service that may hold it. A
-    /// failure leaves the others to be removed still.
+    /// failure leaves the others to be removed still, and `cancelled` is read again before each
+    /// one after the first.
     fn remove_entry(
         &self,
         permission: SystemPermission,
         own: &OwnBundle,
+        cancelled: &dyn Fn() -> bool,
     ) -> Result<(), PermissionError> {
         let removed = self.native.reset(tcc_service(permission), &own.identifier);
-        if permission == SystemPermission::Accessibility && self.native.protection_override() {
+        if permission == SystemPermission::Accessibility
+            && self.native.protection_override()
+            && !cancelled()
+        {
             return self
                 .native
                 .reset(CHOSEN_APPS_SERVICE, &own.identifier)
@@ -179,12 +186,12 @@ impl MacosSystemPermissions {
 impl SystemPermissions for MacosSystemPermissions {
     fn read(&self) -> Result<PermissionsReport, PermissionError> {
         let _probing = self.probing();
-        self.native.probe().map(|probe| self.report(&probe))
+        self.native.probe(false).map(|probe| self.report(&probe))
     }
 
     fn read_detailed(&self) -> Result<DetailedPermissions, PermissionError> {
         let _probing = self.probing();
-        self.native.probe().map(|probe| DetailedPermissions {
+        self.native.probe(true).map(|probe| DetailedPermissions {
             report: self.report(&probe),
             accessibility_scope: probe.scope().cloned(),
         })
@@ -193,7 +200,7 @@ impl SystemPermissions for MacosSystemPermissions {
     fn request(&self, permission: SystemPermission) -> Result<RequestOutcome, PermissionError> {
         let state = {
             let _probing = self.probing();
-            self.native.probe()?.state(permission)
+            self.native.probe(false)?.state(permission)
         };
         // A prompt appears only before anyone decided. A permission without one is requested
         // again until it is granted, because each request lists the holder in System Settings.
@@ -216,7 +223,7 @@ impl SystemPermissions for MacosSystemPermissions {
     ) -> Result<SetupReadiness, PermissionError> {
         let _probing = self.probing();
         // A failed read resets nothing, so a grant it could not see is never removed.
-        let state = self.native.probe()?.state(permission);
+        let state = self.native.probe(false)?.state(permission);
         if state == PermissionState::Granted {
             return Ok(SetupReadiness::AlreadyGranted);
         }
@@ -238,7 +245,7 @@ impl SystemPermissions for MacosSystemPermissions {
         // own setup did before the server held the grants: a request lists the bundle turned off
         // and raises the system's own alert. A failed reset leaves an entry the person turns on
         // instead.
-        let cleared = self.remove_entry(permission, own).is_ok();
+        let cleared = self.remove_entry(permission, own, cancelled).is_ok();
         // From macOS 27.3 the lists take no drag and a request raises no alert. It lists the
         // bundle turned off for Screen Recording, and offers it in the + menu of System & App
         // Protection Override.
@@ -251,7 +258,7 @@ impl SystemPermissions for MacosSystemPermissions {
     fn reset(&self, permission: SystemPermission) -> Result<(), PermissionError> {
         let own = self.own.as_ref().ok_or(PermissionError::Unavailable)?;
         let _probing = self.probing();
-        self.remove_entry(permission, own)
+        self.remove_entry(permission, own, &|| false)
     }
 }
 
@@ -375,8 +382,8 @@ struct System {
 }
 
 impl Native for System {
-    fn probe(&self) -> Result<Probe, PermissionError> {
-        probe::run()
+    fn probe(&self, apps: bool) -> Result<Probe, PermissionError> {
+        probe::run(apps)
     }
 
     /// Each request runs in a fresh child, which inherits the server's responsibility as a
@@ -635,8 +642,9 @@ mod tests {
     }
 
     impl Native for Arc<Scripted> {
-        fn probe(&self) -> Result<Probe, PermissionError> {
-            self.effects.lock().unwrap().push("probe".into());
+        fn probe(&self, apps: bool) -> Result<Probe, PermissionError> {
+            let probe = if apps { "probe apps" } else { "probe" };
+            self.effects.lock().unwrap().push(probe.into());
             if self.probe_fails.load(std::sync::atomic::Ordering::Relaxed) {
                 return Err(PermissionError::Unavailable);
             }
@@ -920,6 +928,17 @@ mod tests {
             !effects(&scripted)
                 .iter()
                 .any(|effect| effect.starts_with("request"))
+        );
+
+        // One that arrives during the first removal stops the second.
+        reads.set(0);
+        permissions
+            .prepare_setup(SystemPermission::Accessibility, &cancelled)
+            .unwrap();
+        assert_eq!(
+            effects(&scripted),
+            ["probe", &resets[0], REGISTER],
+            "a cancelled setup takes no further effect"
         );
 
         permissions.reset(SystemPermission::Accessibility).unwrap();

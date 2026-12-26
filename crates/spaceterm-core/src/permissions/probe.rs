@@ -13,6 +13,8 @@ use super::{AccessibilityScope, PermissionError, PermissionState, SystemPermissi
 
 /// The hidden command that runs the probe role.
 const PROBE_ARGUMENTS: [&str; 2] = ["internal", "permission-report"];
+/// Adds which applications a person allowed.
+const APPS_ARGUMENT: &str = "--apps";
 /// A probe answers within milliseconds. A slower one is stuck and is stopped.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 const CHILD_POLL: Duration = Duration::from_millis(5);
@@ -44,10 +46,11 @@ impl Probe {
         self
     }
 
-    /// Reads this process's own authorization.
-    pub(super) fn read_in_process() -> Self {
+    /// Reads this process's own authorization, and with `apps` which applications it reaches.
+    pub(super) fn read_in_process(apps: bool) -> Self {
         let probe = Self::read(super::macos::in_process_state);
-        let scoped = probe.state(SystemPermission::Accessibility) == PermissionState::Granted
+        let scoped = apps
+            && probe.state(SystemPermission::Accessibility) == PermissionState::Granted
             && super::macos::has_protection_override();
         probe.with_scope(scoped.then(super::scope::in_process_scope))
     }
@@ -132,10 +135,11 @@ fn state_from_name(name: &str) -> Option<PermissionState> {
 
 /// Starts this executable as a probe and waits for its report. It blocks for the probe's life,
 /// so callers run it on a lane connection's thread.
-pub(super) fn run() -> Result<Probe, PermissionError> {
+pub(super) fn run(apps: bool) -> Result<Probe, PermissionError> {
     let executable = std::env::current_exe().map_err(|_| PermissionError::Unavailable)?;
     let mut child = Command::new(executable)
         .args(PROBE_ARGUMENTS)
+        .args(apps.then_some(APPS_ARGUMENT))
         .env_clear()
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

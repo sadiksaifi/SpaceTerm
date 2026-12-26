@@ -358,7 +358,11 @@ pub enum InternalCommand {
     BuildInfo,
     Check,
     /// Report this process's own System Permissions, as SpaceTerm Core's probe child.
-    PermissionReport,
+    PermissionReport {
+        /// Also ask which applications the person allowed.
+        #[arg(long)]
+        apps: bool,
+    },
     /// Ask the system for one System Permission, as SpaceTerm Core's request child.
     PermissionRequest {
         permission: PermissionName,
@@ -381,7 +385,7 @@ impl InternalCommand {
             Self::SshInstall { .. } => "internal.ssh-install",
             Self::BuildInfo => "internal.build-info",
             Self::Check => "internal.check",
-            Self::PermissionReport => "internal.permission-report",
+            Self::PermissionReport { .. } => "internal.permission-report",
             Self::PermissionRequest { .. } => "internal.permission-request",
         }
     }
@@ -986,6 +990,10 @@ mod tests {
             (&["internal", "check"], "internal.check"),
             (
                 &["internal", "permission-report"],
+                "internal.permission-report",
+            ),
+            (
+                &["internal", "permission-report", "--apps"],
                 "internal.permission-report",
             ),
             (
