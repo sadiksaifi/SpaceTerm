@@ -242,7 +242,7 @@ impl PermissionAccessRow {
                 let (action, reach) = match self.access.accessibility_scope() {
                     Some(AccessibilityScope::AllApps) => (
                         AccessAction::Manage,
-                        "Terminal programs can control every app on this Mac.",
+                        "Terminal programs can control every app.",
                     ),
                     Some(AccessibilityScope::ChosenApps { .. }) => (
                         AccessAction::Manage,

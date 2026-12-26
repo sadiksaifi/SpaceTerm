@@ -6055,8 +6055,8 @@ fn permission_notice(
             (
                 format!("A program wants to {wants}"),
                 format!(
-                    "macOS gives this access to {holder}, so every program in your terminals on \
-                     this Mac shares it.{steps}"
+                    "This access goes to {holder}, so every program in your terminals shares \
+                     it.{steps}"
                 ),
                 "Set Up\u{2026}",
             )

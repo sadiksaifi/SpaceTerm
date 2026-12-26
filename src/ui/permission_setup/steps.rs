@@ -95,7 +95,7 @@ struct Page<'a> {
 }
 
 const LIMITS: &str = "Programs can read the apps you add and press their buttons. Typing, shortcuts, scrolling and pointer clicks may not get through.";
-const CONSEQUENCES: &str = "Every program in your terminals could read, change and delete your data, see what you type, and use websites as you. macOS can\u{2019}t limit this to one program.";
+const CONSEQUENCES: &str = "Every program in your terminals could read, change and delete your data, see what you type, and use websites as you. This can\u{2019}t be limited to one program.";
 const RUN_AGAIN: &str = "Go back and run your task again.";
 
 /// What the guide says for `guide`. `name` names the permission and `holder` its entry.
@@ -129,7 +129,7 @@ fn page<'a>(
                 ],
             ],
             after: Some(
-                "A new app starts as Ask First, so macOS asks before a program uses it. Always doesn\u{2019}t ask."
+                "A new app starts as Ask First, so you\u{2019}re asked before a program uses it. Always doesn\u{2019}t ask."
                     .to_owned(),
             ),
             ..Page::default()
@@ -173,7 +173,7 @@ fn page<'a>(
         ) => Page {
             heading: Some(missing_heading(holder, app_control)),
             steps: vec![
-                vec![("Click ", false), ("Ask macOS Again", true), (" below.", false)],
+                vec![("Click ", false), ("Ask Again", true), (" below.", false)],
                 if app_control {
                     vec![
                         ("Click ", false),
@@ -186,10 +186,10 @@ fn page<'a>(
             ],
             after: match missing {
                 MissingHolder::Asked => {
-                    Some("macOS was asked again. It can take a few seconds.".to_owned())
+                    Some("Asked again. It can take a few seconds.".to_owned())
                 }
                 MissingHolder::AskFailed => {
-                    Some("Couldn\u{2019}t ask macOS. Try again.".to_owned())
+                    Some("The request failed. Try again.".to_owned())
                 }
                 _ => None,
             },
@@ -241,10 +241,10 @@ fn page<'a>(
                 vec![
                     ("Turn on ", false),
                     (holder, true),
-                    (" in the upper list. macOS may ask for your password or Touch ID.", false),
+                    (" in the upper list. You may need your password or Touch ID.", false),
                 ],
                 vec![
-                    ("If macOS offers to quit it, click ", false),
+                    ("If you\u{2019}re asked to quit it, click ", false),
                     ("Later", true),
                     (". Quitting ends your Terminal Sessions.", false),
                 ],
@@ -282,7 +282,7 @@ fn allow_page(access: AppAccess, holder: &str) -> Page<'_> {
                 ],
             ],
             after: Some(
-                "Each app starts as Ask First, so macOS asks again each day. Always doesn\u{2019}t ask."
+                "Each app starts as Ask First, so you\u{2019}re asked again each day. Always doesn\u{2019}t ask."
                     .to_owned(),
             ),
             ..Page::default()
@@ -306,7 +306,7 @@ fn allow_page(access: AppAccess, holder: &str) -> Page<'_> {
                 vec![
                     ("Click ", false),
                     ("Allow System & App Protection Override", true),
-                    (". macOS asks for your password or Touch ID.", false),
+                    (", then enter your password or use Touch ID.", false),
                 ],
             ],
             ..Page::default()
@@ -320,7 +320,7 @@ fn granted_page<'a>(app_control: bool, guide: &StepGuide, holder: &str, next: bo
     let (result, note) = match (app_control, guide.reached) {
         (false, _) => (
             "Screen Recording is on",
-            format!("If macOS offers to quit {holder}, click Later."),
+            format!("If you\u{2019}re asked to quit {holder}, click Later."),
         ),
         (true, None) => (
             "App control is on",
@@ -332,7 +332,7 @@ fn granted_page<'a>(app_control: bool, guide: &StepGuide, holder: &str, next: bo
                 "You chose apps in System Settings instead of allowing all of them. That may be enough, but typing and pointer clicks may not get through. You can change this in Settings > Privacy."
                     .to_owned()
             } else {
-                "If the list of apps is still open, click Done. macOS asks before a program uses an app set to Ask First."
+                "If the list of apps is still open, click Done. You\u{2019}re asked before a program uses an app set to Ask First."
                     .to_owned()
             },
         ),
@@ -570,7 +570,7 @@ impl SetupGuide {
                 }
                 actions.push(primary(
                     "setup-guide-ask-again",
-                    "Ask macOS Again",
+                    "Ask Again",
                     |setup, cx| setup.ask_again(cx),
                 ));
                 actions

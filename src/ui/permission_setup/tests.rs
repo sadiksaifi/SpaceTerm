@@ -887,7 +887,7 @@ fn the_stepped_guide_stands_beside_system_settings_at_its_own_height(cx: &mut Te
 }
 
 #[gpui::test]
-fn the_guide_claims_only_the_scope_macos_reports(cx: &mut TestAppContext) {
+fn the_guide_claims_only_the_reported_scope(cx: &mut TestAppContext) {
     for (scope, expected) in [
         (chosen(), "App control is on for the apps you chose"),
         (

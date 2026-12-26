@@ -531,7 +531,7 @@ impl SettingsWindow {
             .with_emphasis(ModalActionEmphasis::Prominent),
         );
         let description = match (all_apps, focus.is_some()) {
-            (true, _) => "Programs in your terminals can read and control every app on this Mac.",
+            (true, _) => "Programs in your terminals can read and control every app.",
             (false, true) => {
                 "Programs in your terminals can use these apps. Changes are made in System Settings."
             }
