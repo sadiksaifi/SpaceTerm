@@ -36,9 +36,9 @@ pub(crate) struct SystemSettingsFrames {
     pub(crate) window: Bounds<Pixels>,
     /// The part of `window` beside its sidebar.
     pub(crate) content: Bounds<Pixels>,
-    /// Every System Settings window together. A file panel is wider than the window it belongs to,
-    /// and holds the button that adds the chosen apps.
-    pub(crate) covered: Bounds<Pixels>,
+    /// A file panel or sheet that reaches past `window`. The panel that adds apps is wider than the
+    /// window it belongs to, and holds the button that adds them.
+    pub(crate) panel: Option<Bounds<Pixels>>,
 }
 
 /// The bundle that holds the server's grants, as a person drags it into a System Settings list.

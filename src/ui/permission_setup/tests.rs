@@ -825,7 +825,7 @@ impl Fixture {
                 frames: SystemSettingsFrames {
                     window,
                     content,
-                    covered: window,
+                    panel: None,
                 },
             },
             cx,

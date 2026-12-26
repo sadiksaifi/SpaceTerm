@@ -160,37 +160,39 @@ fn locate_beside(owners: &[i32]) -> SystemSettingsWindow {
     let Some((frame, (display, window))) = located else {
         return SystemSettingsWindow::Covered;
     };
-    let covered = covered_frame(&windows, owners, frame);
+    let panel = panel_frame(&windows, owners, frame);
     let offset = window.origin - point(px(frame.origin.x as f32), px(frame.origin.y as f32));
     SystemSettingsWindow::FrontmostBeside {
         display,
         frames: SystemSettingsFrames {
             window,
             content: content_column(window),
-            covered: covered + offset,
+            panel: panel.map(|panel| panel + offset),
         },
     }
 }
 
-/// The frame that holds every application-layer window of `owners` that touches `frame`.
-fn covered_frame(windows: &[ListedWindow], owners: &[i32], frame: NSRect) -> Bounds<Pixels> {
-    let bounds = |frame: NSRect| {
-        Bounds::new(
-            point(px(frame.origin.x as f32), px(frame.origin.y as f32)),
-            size(px(frame.size.width as f32), px(frame.size.height as f32)),
-        )
-    };
+/// The frame of the panels of `owners` that touch `frame` and reach past it. A file panel lies on
+/// layer 8, and menus, which come and go, on layer 101.
+fn panel_frame(windows: &[ListedWindow], owners: &[i32], frame: NSRect) -> Option<Bounds<Pixels>> {
     windows
         .iter()
         .filter(|window| {
-            window.layer == 0
+            let touching = overlap(window.frame, frame);
+            (0..20).contains(&window.layer)
                 && window.alpha > 0.0
                 && owners.contains(&window.owner)
-                && overlap(window.frame, frame) > 0.0
+                && touching > 0.0
+                && touching < area(window.frame)
         })
-        .fold(bounds(frame), |covered, window| {
-            covered.union(&bounds(window.frame))
+        .map(|window| {
+            let frame = window.frame;
+            Bounds::new(
+                point(px(frame.origin.x as f32), px(frame.origin.y as f32)),
+                size(px(frame.size.width as f32), px(frame.size.height as f32)),
+            )
         })
+        .reduce(|panel, window| panel.union(&window))
 }
 
 fn running_processes(bundle_identifier: &str) -> Vec<i32> {
@@ -604,15 +606,29 @@ pub(in crate::platform) mod tests {
 
     /// The file panel that adds apps is wider than the window, so the guide must know its frame.
     #[test]
-    fn a_file_panel_widens_what_system_settings_covers() {
+    fn a_file_panel_is_found_among_menus_and_sheets() {
         let settings = window(SETTINGS, 0, 270.0, 154.0, 740.0, 624.0);
-        let panel = window(SETTINGS, 0, 317.0, 142.0, 878.0, 448.0);
+        let panel = window(SETTINGS, 8, 316.0, 142.0, 880.0, 448.0);
+        let sheet = window(SETTINGS, 0, 400.0, 200.0, 480.0, 500.0);
+        let menu = window(SETTINGS, 101, 900.0, 500.0, 300.0, 400.0);
         let other = window(OTHER, 0, 0.0, 0.0, 1500.0, 900.0);
 
-        let covered = covered_frame(&[panel, settings, other], &[SETTINGS], settings.frame);
-
-        assert_eq!((covered.left(), covered.right()), (px(270.0), px(1195.0)));
-        assert_eq!((covered.top(), covered.bottom()), (px(142.0), px(778.0)));
+        let found = panel_frame(
+            &[menu, panel, sheet, settings, other],
+            &[SETTINGS],
+            settings.frame,
+        );
+        assert_eq!(
+            found,
+            Some(Bounds::new(
+                point(px(316.0), px(142.0)),
+                size(px(880.0), px(448.0))
+            ))
+        );
+        assert_eq!(
+            panel_frame(&[menu, sheet, settings, other], &[SETTINGS], settings.frame),
+            None
+        );
     }
 
     #[test]

@@ -43,29 +43,41 @@ pub(super) fn place_guide(
 /// The guide's width and its distance from System Settings when it stands beside the window.
 pub(super) const BESIDE_WIDTH: Pixels = px(300.0);
 const BESIDE_GAP: Pixels = px(12.0);
+/// The height at the bottom of a file panel that holds its Cancel and Add buttons.
+const PANEL_BUTTONS: Pixels = px(60.0);
 
-/// Places the guide beside everything System Settings covers, on the right when it fits and else on
-/// the left, with its top at the window's. When neither side has room the guide covers the
-/// sidebar, which no step needs.
+/// Places the guide beside System Settings and its open file panel, on the right when it fits and
+/// else on the left, with its top at the window's. When neither side has room, the guide stands
+/// beside the window alone and ends above the panel's buttons. A window without room of its own
+/// has the guide over its sidebar, which no step needs.
 pub(super) fn place_beside(
     frames: SystemSettingsFrames,
     visible: Bounds<Pixels>,
     height: Pixels,
 ) -> Bounds<Pixels> {
-    let right = frames.covered.right() + BESIDE_GAP;
-    let left = frames.covered.left() - BESIDE_GAP - BESIDE_WIDTH;
-    let left = if right + BESIDE_WIDTH <= visible.right() {
-        right
-    } else if left >= visible.left() {
-        left
-    } else {
-        (frames.content.left() - BESIDE_WIDTH).max(visible.left())
+    let beside = |covered: Bounds<Pixels>| {
+        let right = covered.right() + BESIDE_GAP;
+        let left = covered.left() - BESIDE_GAP - BESIDE_WIDTH;
+        if right + BESIDE_WIDTH <= visible.right() {
+            Some(right)
+        } else {
+            (left >= visible.left()).then_some(left)
+        }
     };
-    let top = frames
-        .window
-        .top()
-        .min(visible.bottom() - height)
-        .max(visible.top());
+    let SystemSettingsFrames {
+        window,
+        content,
+        panel,
+    } = frames;
+    let clear = beside(panel.map_or(window, |panel| window.union(&panel)));
+    let left = clear
+        .or_else(|| beside(window))
+        .unwrap_or_else(|| (content.left() - BESIDE_WIDTH).max(visible.left()));
+    let top = match panel {
+        Some(panel) if clear.is_none() => window.top().min(panel.bottom() - PANEL_BUTTONS - height),
+        _ => window.top(),
+    };
+    let top = top.min(visible.bottom() - height).max(visible.top());
     Bounds::new(point(left, top), size(BESIDE_WIDTH, height))
 }
 
@@ -112,40 +124,49 @@ mod tests {
         assert_eq!(placed.bottom(), px(945.0));
     }
 
-    /// System Settings at `left`, with a file panel reaching `overhang` past each side.
-    fn frames(left: f32, overhang: f32) -> SystemSettingsFrames {
-        let window = bounds(point(px(left), px(154.0)), size(px(740.0), px(624.0)));
+    /// System Settings at `left`, with the file panel that adds apps when it is open.
+    fn frames(left: f32, panel: bool) -> SystemSettingsFrames {
         SystemSettingsFrames {
-            window,
+            window: bounds(point(px(left), px(154.0)), size(px(740.0), px(624.0))),
             content: bounds(
                 point(px(left + 232.0), px(154.0)),
                 size(px(508.0), px(624.0)),
             ),
-            covered: bounds(
-                point(px(left - overhang), px(142.0)),
-                size(px(740.0 + overhang * 2.0), px(636.0)),
-            ),
+            panel: panel.then(|| {
+                bounds(
+                    point(px(left - 70.0), px(142.0)),
+                    size(px(880.0), px(448.0)),
+                )
+            }),
         }
     }
 
     #[test]
     fn the_guide_stands_beside_system_settings_on_the_side_with_room() {
-        let height = px(400.0);
-        for (left, overhang, expected) in [
-            (270.0, 0.0, 1022.0),
-            // The file panel reaches further, and its Add button stays free.
-            (270.0, 100.0, 1122.0),
-            (700.0, 0.0, 388.0),
-            // Neither side has room, so the guide covers the sidebar.
-            (400.0, 100.0, 332.0),
-            (0.0, 500.0, 0.0),
+        for (display, left, panel, height, expected) in [
+            (1440.0, 270.0, false, 400.0, (1022.0, 154.0)),
+            (1440.0, 700.0, false, 400.0, (388.0, 154.0)),
+            // The guide clears the panel where a side has room for both.
+            (1440.0, 318.0, true, 400.0, (1140.0, 154.0)),
+            (1440.0, 400.0, true, 400.0, (18.0, 154.0)),
+            // No side has room beside the panel, so the guide ends 60 points above its bottom.
+            (1440.0, 350.0, true, 400.0, (1102.0, 130.0)),
+            (1440.0, 350.0, true, 300.0, (1102.0, 154.0)),
+            (1440.0, 350.0, true, 600.0, (1102.0, 25.0)),
+            // The window alone leaves no room either, so the guide covers the sidebar.
+            (1000.0, 100.0, false, 400.0, (32.0, 154.0)),
+            // A tall guide stays visible.
+            (1440.0, 270.0, false, 850.0, (1022.0, 95.0)),
         ] {
-            let placed = place_beside(frames(left, overhang), visible(), height);
-            assert_eq!(placed.left(), px(expected), "{left} {overhang}");
-            assert_eq!(placed.top(), px(154.0));
-            assert_eq!(placed.size, size(px(300.0), height));
+            let visible = bounds(point(px(0.0), px(25.0)), size(px(display), px(920.0)));
+            let placed = place_beside(frames(left, panel), visible, px(height));
+            let (x, y) = expected;
+            assert_eq!(
+                placed.origin,
+                point(px(x), px(y)),
+                "{left} {panel} {height}"
+            );
+            assert_eq!(placed.size, size(px(300.0), px(height)));
         }
-        let tall = place_beside(frames(270.0, 0.0), visible(), px(850.0));
-        assert_eq!(tall.bottom(), visible().bottom(), "the guide stays visible");
     }
 }
