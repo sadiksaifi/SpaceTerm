@@ -255,10 +255,8 @@ mod tests {
 
     #[test]
     fn machine_should_stay_beside_a_long_name() {
-        let widths =
-            [(120.0, 120.0), (240.0, 80.0), (900.0, 80.0), (900.0, 20.0)].map(|(name, machine)| {
-                machine_width(px(240.0), px(name), px(machine))
-            });
+        let widths = [(120.0, 120.0), (240.0, 80.0), (900.0, 80.0), (900.0, 20.0)]
+            .map(|(name, machine)| machine_width(px(240.0), px(name), px(machine)));
         assert_eq!(widths, [px(112.0), px(80.0), px(80.0), px(20.0)]);
     }
 
