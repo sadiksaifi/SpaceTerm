@@ -101,7 +101,8 @@ pub trait SystemPermissions: Send + Sync {
     /// permission. The server's own bundle has its earlier entry removed. Before macOS 27.3 the
     /// person then drags the bundle into the list, where it arrives turned on. From macOS 27.3 the
     /// list takes no drag, so the server requests the permission and System Settings offers it. An
-    /// application that holds the grants is asked for the permission too. `cancelled` is read again
+    /// application that holds the grants is asked for the permission too. A permission that
+    /// [`SystemPermission::prompts`] is only asked for, before anyone decided. `cancelled` is read again
     /// immediately before each reset and the request, and a cancelled setup takes no further one.
     fn prepare_setup(
         &self,

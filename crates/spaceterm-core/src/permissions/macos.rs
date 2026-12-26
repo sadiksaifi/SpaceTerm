@@ -232,6 +232,15 @@ impl SystemPermissions for MacosSystemPermissions {
         if cancelled() {
             return Ok(SetupReadiness::Cancelled { cleared: false });
         }
+        // A prompt appears only before anyone decided, and a setup never forgets that decision.
+        if permission.prompts() {
+            let asks = state == PermissionState::NotRequested;
+            return Ok(if asks && !self.ask(permission, cancelled)? {
+                SetupReadiness::Cancelled { cleared: false }
+            } else {
+                SetupReadiness::Ready { cleared: false }
+            });
+        }
         let Some(own) = &self.own else {
             // An application that holds the grants for its server is listed by a request.
             return if self.ask(permission, cancelled)? {
@@ -880,6 +889,32 @@ mod tests {
             permissions.prepare_setup(SystemPermission::ScreenRecording, &|| true),
             Ok(SetupReadiness::Cancelled { cleared: false })
         );
+        assert_eq!(effects(&scripted), ["probe"]);
+    }
+
+    #[test]
+    fn a_capture_setup_asks_once_and_forgets_no_decision() {
+        const MICROPHONE: SystemPermission = SystemPermission::Microphone;
+        let ready = Ok(SetupReadiness::Ready { cleared: false });
+        let (undecided, scripted) =
+            permissions(true, &[(MICROPHONE, PermissionState::NotRequested)]);
+        assert_eq!(undecided.prepare_setup(MICROPHONE, &|| false), ready);
+        assert_eq!(
+            effects(&scripted),
+            ["probe", REGISTER, "request microphone"]
+        );
+
+        // A cancellation that arrives while the bundle registers raises no prompt.
+        let reads = std::cell::Cell::new(0);
+        let cancelled = || reads.replace(reads.get() + 1) > 0;
+        assert_eq!(
+            undecided.prepare_setup(MICROPHONE, &cancelled),
+            Ok(SetupReadiness::Cancelled { cleared: false })
+        );
+        assert_eq!(effects(&scripted), ["probe", REGISTER]);
+
+        let (denied, scripted) = permissions(true, &[(MICROPHONE, PermissionState::NotGranted)]);
+        assert_eq!(denied.prepare_setup(MICROPHONE, &|| false), ready);
         assert_eq!(effects(&scripted), ["probe"]);
     }
 

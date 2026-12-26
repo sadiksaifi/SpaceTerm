@@ -23,7 +23,6 @@ use spaceterm_core::service::lane::{
     LaneReply, LaneRequest,
     client::{Lane, Session},
 };
-use std::io::Write as _;
 use std::time::{Duration, Instant};
 
 /// A probe answers within three seconds.
@@ -351,9 +350,14 @@ fn ask(
     session: &mut Session,
     wait: &Wait,
 ) -> Result<(), Failure> {
-    // Only macOS 27.3 can hold an entry that a request does not offer again, so its setup removes
-    // that entry first. Elsewhere a request lists the holder to turn on or shows the prompt.
-    let prepares = naming == AccessibilityNaming::ProtectionOverride && !permission.prompts();
+    // Only a preparation can be cancelled once it was sent. An older Core's would forget what the
+    // person decided about a prompt, and before macOS 27.3 one requests nothing for a permission
+    // without a prompt, so those are requested directly.
+    let prepares = if permission.prompts() {
+        reports_apps(session)
+    } else {
+        naming == AccessibilityNaming::ProtectionOverride
+    };
     if prepares {
         let setup = spaceterm_core::service::operations::random_operation_id()
             .map_err(crate::contract::from_core_error)?
@@ -416,7 +420,8 @@ fn show(context: &Context<'_>, steps: &[String]) {
         text.push_str(&format!("{}. {step}\n", index + 1));
     }
     text.push_str("Waiting for macOS to confirm. Press Control-C to stop.\n");
-    let _ = std::io::stderr().lock().write_all(text.as_bytes());
+    // A reader that stopped draining stderr must not hold the setup past its deadline.
+    let _ = crate::interrupt::write_all(libc::STDERR_FILENO, text.as_bytes());
 }
 
 /// What the person does in System Settings to allow `permission` for `holder`, in order.
@@ -964,13 +969,13 @@ mod tests {
         }
     }
 
-    /// Runs a setup of App control against a [`Stalled`] Core for at most `limit`.
+    /// Runs a setup that must open nothing against a [`Stalled`] Core for at most `limit`.
     fn stalled(
+        permission: SystemPermission,
         state: PermissionState,
         limit: Duration,
     ) -> (Envelope<PermissionSetUp>, Vec<LaneRequest>) {
-        let (envelope, requests, opened) =
-            scripted(SystemPermission::Accessibility, state, false, limit);
+        let (envelope, requests, opened) = scripted(permission, state, false, limit);
         assert!(opened.is_empty());
         (envelope, requests)
     }
@@ -1048,27 +1053,38 @@ mod tests {
 
     #[test]
     fn a_setup_that_times_out_while_the_core_prepares_cancels_the_preparation() {
-        let started = Instant::now();
-        let (envelope, requests) = stalled(PermissionState::NotGranted, Duration::from_millis(300));
+        for (permission, state) in [
+            (SystemPermission::Accessibility, PermissionState::NotGranted),
+            // Its report scripts no other state for the microphone.
+            (SystemPermission::Microphone, PermissionState::NotRequested),
+        ] {
+            let started = Instant::now();
+            let (envelope, requests) = stalled(permission, state, Duration::from_millis(300));
 
-        assert!(started.elapsed() < Duration::from_secs(5));
-        assert_eq!(envelope.error.as_ref().unwrap().code, Code::Timeout);
-        assert_eq!(envelope.data.body.state, Some(PermissionState::NotGranted));
-        let named = |request: &LaneRequest| match request {
-            LaneRequest::PreparePermissionSetup { setup, .. } => Some((true, setup.clone())),
-            LaneRequest::CancelPermissionSetup { setup } => Some((false, setup.clone())),
-            _ => None,
-        };
-        let setups = requests.iter().filter_map(named).collect::<Vec<_>>();
-        let [(true, prepared), (false, cancelled)] = setups.as_slice() else {
-            panic!("a preparation and its cancellation: {requests:?}");
-        };
-        assert_eq!(prepared, cancelled);
+            assert!(started.elapsed() < Duration::from_secs(5));
+            assert_eq!(envelope.error.as_ref().unwrap().code, Code::Timeout);
+            assert_eq!(envelope.data.body.state, Some(state));
+            let [
+                LaneRequest::DetailedPermissions { .. },
+                LaneRequest::PreparePermissionSetup {
+                    setup: prepared, ..
+                },
+                LaneRequest::CancelPermissionSetup { setup: cancelled },
+            ] = requests.as_slice()
+            else {
+                panic!("a preparation and its cancellation: {requests:?}");
+            };
+            assert_eq!(prepared, cancelled);
+        }
     }
 
     #[test]
     fn a_setup_already_allowed_changes_nothing() {
-        let (envelope, requests) = stalled(PermissionState::Granted, Duration::from_secs(5));
+        let (envelope, requests) = stalled(
+            SystemPermission::Accessibility,
+            PermissionState::Granted,
+            Duration::from_secs(5),
+        );
 
         assert!(envelope.error.is_none());
         assert_eq!(envelope.data.body.state, Some(PermissionState::Granted));
