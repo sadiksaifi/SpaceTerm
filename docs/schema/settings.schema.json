@@ -12,7 +12,7 @@
   ],
   "properties": {
     "schema_version": {
-      "const": 5
+      "const": 4
     },
     "revision": {
       "type": "integer",

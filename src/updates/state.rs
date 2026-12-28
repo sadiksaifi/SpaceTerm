@@ -1066,18 +1066,17 @@ fn machine_stage(
     let here = |asked| update.asked == Some(asked);
     let core_too_old = update.link == MachineLink::Incompatible(Incompatible::ListenerTooOld);
     let blocked = core_too_old.then_some(Blocked::CoreTooOld);
+    // The person confirmed this Machine's update, so its failure stays although it left, or
+    // although an earlier breaking release already keeps this SpaceTerm out.
+    let failed_together = marks
+        .failed_together
+        .get(&update.machine)
+        .map(|(version, _)| MachineStage::TogetherFailed {
+            version: version.clone(),
+        });
     match &update.link {
-        // The person confirmed this Machine's update, so its failure stays although it left.
         MachineLink::Offline { .. } => {
-            let failed = marks.failed_together.get(&update.machine);
-            return (
-                failed.map_or(MachineStage::Offline, |(version, _)| {
-                    MachineStage::TogetherFailed {
-                        version: version.clone(),
-                    }
-                }),
-                None,
-            );
+            return (failed_together.unwrap_or(MachineStage::Offline), None);
         }
         MachineLink::Stopped => return (MachineStage::Stopped, None),
         MachineLink::Unconfirmed {
@@ -1095,7 +1094,10 @@ fn machine_stage(
             );
         }
         MachineLink::Incompatible(Incompatible::CallerTooOld) => {
-            return (MachineStage::Running, Some(Blocked::AppTooOld));
+            return (
+                failed_together.unwrap_or(MachineStage::Running),
+                Some(Blocked::AppTooOld),
+            );
         }
         MachineLink::Unreported => return (MachineStage::CantCheck, None),
         MachineLink::Incompatible(Incompatible::ListenerTooOld) | MachineLink::Connected => {}
@@ -1183,13 +1185,8 @@ fn machine_stage(
     // A breaking version restarts only together with SpaceTerm, so the Core's own failure to
     // start it offers no restart of the Core alone.
     if !here(Asked::Restart) {
-        if let Some((version, _)) = marks.failed_together.get(&update.machine) {
-            return (
-                MachineStage::TogetherFailed {
-                    version: version.clone(),
-                },
-                blocked,
-            );
+        if let Some(failed) = failed_together {
+            return (failed, blocked);
         }
         if let Some(pending) = update.outgrows() {
             return (

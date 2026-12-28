@@ -127,6 +127,8 @@ pub(crate) enum AppRelease {
     Available,
     /// A breaking release waits.
     Together,
+    /// SpaceTerm and its Machines are moving to it.
+    Updating,
     Downloaded,
 }
 
@@ -151,7 +153,7 @@ pub(crate) fn blocked(
                     detail.push_str(&format!(" SpaceTerm Core {version} is downloaded."));
                     return Blocked {
                         detail,
-                        progress: None,
+                        progress: updating(app),
                         action: matches!(app, AppRelease::Together)
                             .then_some(BlockedAction::UpdateTogether),
                     };
@@ -186,15 +188,19 @@ pub(crate) fn blocked(
         }
         Incompatible::CallerTooOld => Blocked {
             detail: format!("This SpaceTerm is too old for SpaceTerm Core on {machine}."),
-            progress: None,
+            progress: updating(app),
             action: match app {
-                AppRelease::None => None,
+                AppRelease::None | AppRelease::Updating => None,
                 AppRelease::Available => Some(BlockedAction::DownloadUpdate),
                 AppRelease::Together => Some(BlockedAction::UpdateTogether),
                 AppRelease::Downloaded => Some(BlockedAction::RelaunchToUpdate),
             },
         },
     }
+}
+
+fn updating(app: AppRelease) -> Option<String> {
+    matches!(app, AppRelease::Updating).then(|| super::rows::UPDATING.to_owned())
 }
 
 #[cfg(test)]
@@ -290,12 +296,25 @@ mod tests {
             overdue_since: None,
             stranded: Vec::new(),
         });
-        for (app, action) in [
-            (AppRelease::None, None),
-            (AppRelease::Together, Some(BlockedAction::UpdateTogether)),
+        for (app, action, progress) in [
+            (AppRelease::None, None, None),
+            (
+                AppRelease::Together,
+                Some(BlockedAction::UpdateTogether),
+                None,
+            ),
+            (AppRelease::Updating, None, Some("Updating\u{2026}")),
         ] {
+            let caller = blocked(Incompatible::CallerTooOld, "penguin", Some(&facts), app);
             let blocked = blocked(Incompatible::ListenerTooOld, "penguin", Some(&facts), app);
-            assert_eq!(blocked.action, action);
+            assert_eq!(
+                (caller.action, caller.progress.as_deref()),
+                (action, progress)
+            );
+            assert_eq!(
+                (blocked.action, blocked.progress.as_deref()),
+                (action, progress)
+            );
             assert_eq!(
                 blocked.detail,
                 "SpaceTerm Core on penguin is too old for this SpaceTerm. SpaceTerm Core 9.0.0 \

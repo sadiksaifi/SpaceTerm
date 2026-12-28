@@ -58,7 +58,11 @@ fn perform_now(command: Command, presenter: Presenter, cx: &mut App) {
             });
             match retried {
                 Some(Retried::Resumed) | None => {}
-                Some(Retried::Asks(offer)) => confirm_retry(machine, offer, presenter, cx),
+                Some(Retried::Asks(offer)) => from_window(
+                    presenter,
+                    move |presenter, cx| confirm_retry(machine, offer, presenter, cx),
+                    cx,
+                ),
                 Some(Retried::Ended) => update_together(presenter, cx),
             }
         }
@@ -113,12 +117,21 @@ pub(super) fn waits_for_cores(cx: &App) -> bool {
 /// Confirms a breaking update once, for SpaceTerm and every connected Machine, then starts it.
 /// Later changes nothing. A confirmation whose computers changed while it was open asks again.
 fn update_together(presenter: Presenter, cx: &mut App) {
-    // The menu bar extra and Settings ask from the Workspace Window, which comes forward.
+    from_window(presenter, confirm_together, cx);
+}
+
+/// Runs `ask` where `presenter` can show it. The menu bar extra and Settings ask from the
+/// Workspace Window, which opens or comes forward first.
+fn from_window(
+    presenter: Presenter,
+    ask: impl FnOnce(Presenter, &mut App) + 'static,
+    cx: &mut App,
+) {
     if matches!(presenter, Presenter::Front) {
-        crate::app::activate_default_window(cx, move |cx| confirm_together(presenter, cx));
+        crate::app::activate_default_window(cx, move |cx| ask(presenter, cx));
         cx.activate(true);
     } else {
-        confirm_together(presenter, cx);
+        ask(presenter, cx);
     }
 }
 

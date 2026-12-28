@@ -59,7 +59,7 @@ pub const REGISTRY: Registry = Registry {
             name: crate::organization::FILE,
             apply: retain_organization,
         }],
-        // Marks the first Core whose desktop moves with it (ADR 0064).
+        // Marks the first release that moves SpaceTerm and its Cores together (ADR 0064).
         &[],
     ],
     files: &[RULES],

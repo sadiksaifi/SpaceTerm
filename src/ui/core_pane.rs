@@ -766,7 +766,13 @@ pub(crate) fn blocked_surface(
         .map(|service| service.0.read(cx));
     let app = match updates.map(crate::updates::ApplicationUpdates::state) {
         _ if updates.is_some_and(crate::updates::ApplicationUpdates::waits_for_cores) => {
-            AppRelease::Together
+            let running = crate::updates::breaking::BreakingUpdate::global(cx)
+                .is_some_and(|breaking| breaking.read(cx).running());
+            if running {
+                AppRelease::Updating
+            } else {
+                AppRelease::Together
+            }
         }
         Some(crate::updates::UpdateState::Ready { .. }) => AppRelease::Downloaded,
         Some(crate::updates::UpdateState::Available { .. }) => AppRelease::Available,

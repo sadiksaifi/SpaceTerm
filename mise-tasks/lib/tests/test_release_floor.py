@@ -104,7 +104,7 @@ class FloorTests(unittest.TestCase):
         self.assertEqual(self.floor("core", "0.12.0"), "0.12.0")
         self.assertEqual(self.floor("desktop", "0.12.0"), "0.12.0")
 
-    def test_the_floor_is_the_oldest_release_at_or_above_every_oldest_of_the_product(self):
+    def test_the_floor_is_the_oldest_release_at_or_above_every_oldest_of_both_products(self):
         self.repository.release("0.6.8", None)
         self.repository.release("1.0.0", source())
         self.repository.release("1.1.0", source(CLI_STATE=(1, 2)))
@@ -112,11 +112,11 @@ class FloorTests(unittest.TestCase):
         # Only a release older than the candidate counts, as when a patch follows a newer line.
         self.repository.release("1.3.0", source(CLI_STATE=(1, 3), DESKTOP_STATE=(1, 3)))
         self.repository.commit(source(CLI_STATE=(2, 2), DESKTOP_STATE=(2, 2)))
-        self.assertEqual(self.floor("core", "1.2.1"), "1.1.0")
+        self.assertEqual(self.floor("core", "1.2.1"), "1.2.0")
         self.assertEqual(self.floor("desktop", "1.2.1"), "1.2.0")
         self.assertEqual(
             release_floor.floors("1.2.1", self.root, self.repository.published),
-            {"core": "1.1.0", "desktop": "1.2.0"},
+            {"core": "1.2.0", "desktop": "1.2.0"},
         )
 
     def test_a_release_with_no_published_release_to_step_from_is_refused(self):
@@ -127,7 +127,6 @@ class FloorTests(unittest.TestCase):
         self.repository.commit(source(CORE_DATA=(3, 3)))
         with self.assertRaisesRegex(TaskError, "no published release"):
             self.floor("core", "1.2.0")
-        self.assertEqual(self.floor("desktop", "1.2.0"), "1.0.0")
 
     def test_only_a_published_release_is_a_floor(self):
         # 1.0.0 failed before GitHub published it, so its tag exists without a release.
@@ -153,7 +152,7 @@ class FloorTests(unittest.TestCase):
         self.assertEqual(self.floor("core", "1.2.0"), "1.1.0")
         self.repository.withdraw("1.1.0")
         self.assertEqual(self.floor("core", "1.2.0"), "1.1.1")
-        self.assertEqual(self.floor("desktop", "1.2.0"), "1.0.0")
+        self.assertEqual(self.floor("desktop", "1.2.0"), "1.1.1")
         # The newest release before this one is withdrawn, and an older one still qualifies.
         self.repository.withdraw("1.1.1")
         self.assertEqual(self.floor("core", "1.2.0"), "1.1.0")
@@ -223,7 +222,7 @@ class ReleaseCheckTests(unittest.TestCase):
         self.repository.release("1.1.0", source(CORE_DATA=(1, 2)))
         self.repository.commit(source(CORE_DATA=(2, 3)))
         self.complete_fixtures(CORE_DATA=(2, 3))
-        self.assertEqual(self.check("1.2.0"), {"core": "1.1.0", "desktop": "1.0.0"})
+        self.assertEqual(self.check("1.2.0"), {"core": "1.1.0", "desktop": "1.1.0"})
 
     def test_greenfield_history_ignores_legacy_generations_and_starts_at_zero_ten(self):
         self.repository.release("0.6.8", source(CORE_DATA=(70, 99)))
@@ -251,34 +250,31 @@ class ReleaseCheckTests(unittest.TestCase):
                     self.check("1.2.0")
 
     def test_a_breaking_release_is_reached_only_from_one_that_moves_together(self):
-        together = {"CORE_DATA": (5, 7), "DESKTOP_CONFIG": (3, 5)}
-        self.repository.release("1.0.0", source(CORE_DATA=(5, 6), DESKTOP_CONFIG=(3, 4)))
-        self.repository.release("1.0.1", source(**together))
+        self.repository.release("1.0.0", source(CORE_DATA=(5, 6)))
+        self.repository.release("1.0.1", source(CORE_DATA=(5, 7)))
         self.repository.protocols(work=5)
-        # Each product's floor counts by itself.
-        for declared in (
-            together,
-            {**together, "CORE_DATA": (7, 7)},
-            {**together, "DESKTOP_CONFIG": (5, 5)},
-        ):
-            with self.subTest(declared=declared):
-                self.repository.commit(source(**declared))
-                self.complete_fixtures(**declared)
-                with self.assertRaisesRegex(TaskError, "breaks the protocol"):
-                    self.check("1.1.0")
-        self.repository.commit(source(CORE_DATA=(7, 7), DESKTOP_CONFIG=(5, 5)))
+        self.repository.commit(source(CORE_DATA=(5, 7)))
+        self.complete_fixtures(CORE_DATA=(5, 7))
+        with self.assertRaisesRegex(TaskError, "breaks the protocol"):
+            self.check("1.1.0")
+        self.repository.commit(source(CORE_DATA=(7, 7)))
         self.assertEqual(self.check("1.1.0"), {"core": "1.0.1", "desktop": "1.0.1"})
 
+    def test_a_break_in_one_products_data_steps_both_through_the_same_releases(self):
+        self.repository.release("1.0.0", source())
+        self.repository.release("1.1.0", source(DESKTOP_STATE=(1, 2)))
+        self.repository.commit(source(DESKTOP_STATE=(2, 2)))
+        self.complete_fixtures(DESKTOP_STATE=(2, 2))
+        self.assertEqual(self.check("1.2.0"), {"core": "1.1.0", "desktop": "1.1.0"})
+
     def test_only_a_change_since_the_previous_release_breaks_the_protocol(self):
-        declared = {"CORE_DATA": (1, 6), "DESKTOP_CONFIG": (1, 4)}
         self.repository.protocols(work=3)
         self.repository.release("1.0.0", source(CORE_DATA=(1, 5)))
         self.repository.protocols(work=4)
         # 1.1.0 broke the protocol before the rule began, and the floor stays below it.
-        self.repository.release("1.1.0", source(**declared))
-        declared = {"CORE_DATA": (1, 7), "DESKTOP_CONFIG": (1, 5)}
-        self.repository.commit(source(**declared))
-        self.complete_fixtures(**declared)
+        self.repository.release("1.1.0", source(CORE_DATA=(1, 6)))
+        self.repository.commit(source(CORE_DATA=(1, 7)))
+        self.complete_fixtures(CORE_DATA=(1, 7))
         self.assertEqual(self.check("1.1.1"), {"core": "1.0.0", "desktop": "1.0.0"})
 
     def test_every_generation_from_oldest_to_current_has_a_fixture(self):

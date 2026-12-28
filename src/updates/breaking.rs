@@ -400,7 +400,17 @@ impl BreakingUpdate {
         let core_failed = core.is_none_or(|member| member.phase == Phase::Failed);
         if !run.moved {
             if core_failed {
+                // This Mac's Core found a later release than SpaceTerm did. SpaceTerm checks
+                // again, and its answer asks for that one.
+                let local = core.map(|member| member.machine);
+                let later = local.and_then(found).is_some_and(|update| {
+                    holds_later(update, &version) && update.running().is_some()
+                });
                 self.stop(cx);
+                if later {
+                    self.failed.retain(|machine, _| Some(*machine) != local);
+                    updates.update(cx, |updates, cx| updates.check(true, cx));
+                }
                 return;
             }
             if !run.downloading && ready.iter().any(|(_, local, _)| *local) {
@@ -662,6 +672,14 @@ fn runs(update: &MachineUpdate, version: &Version) -> bool {
     }
 }
 
+/// Whether `update`'s Core downloaded a later release than `version`.
+fn holds_later(update: &MachineUpdate, version: &Version) -> bool {
+    update
+        .latest()
+        .and_then(|facts| facts.pending.as_ref())
+        .is_some_and(|pending| pending.version != *version && pending.version.reaches(version))
+}
+
 /// Whether restarting `update`'s Core ends a program.
 fn ends_programs(update: &MachineUpdate) -> bool {
     update.latest().is_none_or(|facts| facts.sessions > 0)
@@ -732,7 +750,7 @@ fn next(
         if pending.version == *version {
             return Next::Restart(version.clone());
         }
-        if pending.version.release() > version.release() {
+        if holds_later(update, version) {
             return Next::Fail;
         }
     }

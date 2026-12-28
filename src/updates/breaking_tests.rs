@@ -751,6 +751,48 @@ fn an_older_release_from_a_stale_feed_is_no_stepping_stone(cx: &mut TestAppConte
     );
 }
 
+/// This Mac's Core found a later release than SpaceTerm did, so SpaceTerm looks again instead of
+/// failing on the same pair each time.
+#[gpui::test]
+fn a_later_release_on_this_macs_core_makes_spaceterm_check_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx, vec![machine(LOCAL, RUNNING, None)]);
+    desk.confirm();
+    let mut later = machine(LOCAL, RUNNING, Some(NEXT));
+    let pending = later.facts.as_mut().unwrap().pending.as_mut().unwrap();
+    pending.version = version("9.0.1");
+    desk.reports(later);
+    let checks = desk.updater.checks.get();
+    desk.answers(LOCAL, MachineAction::Fetch, Ok(()));
+    desk.app(UpdateEvent::Finished);
+    assert_eq!(desk.updater.checks.get(), checks + 1);
+    desk.finds("9.0.1", true);
+    desk.nothing_moved();
+    assert_eq!(
+        desk.view().app.stage,
+        AppStage::Together {
+            version: "9.0.1".into()
+        }
+    );
+    desk.confirm();
+    assert_eq!(desk.updater.downloads.get(), 1, "the Core already has it");
+}
+
+/// A Machine that an earlier breaking release put ahead still shows its failure and Try Again.
+#[gpui::test]
+fn a_failed_machine_ahead_of_spaceterm_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(
+        cx,
+        vec![machine(LOCAL, RUNNING, None), ahead(PENGUIN, "8.0.0", None)],
+    );
+    desk.confirm();
+    desk.answers(PENGUIN, MachineAction::Fetch, Err(ActionFailure::DiskFull));
+    let view = desk.view();
+    assert_eq!(view.step, Some(Step::Failed(Target::Machine(PENGUIN))));
+    let retry = state::Command::Desktop(state::DesktopAction::RetryTogether(PENGUIN));
+    let row = view.machine_row(PENGUIN).unwrap();
+    assert_eq!(row.action.unwrap().command, retry);
+}
+
 /// A Machine that leaves while it downloads keeps its failure, and trying again connects first.
 #[gpui::test]
 fn a_machine_that_disconnects_can_be_tried_again(cx: &mut TestAppContext) {

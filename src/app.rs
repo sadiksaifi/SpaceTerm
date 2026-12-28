@@ -2072,7 +2072,7 @@ mod tests {
     }
 
     /// This Mac's Machine update, restarting into `to` while it runs `running`.
-    fn this_mac(
+    pub(super) fn this_mac(
         running: &str,
         restarting_to: Option<&str>,
     ) -> crate::updates::machines::MachineUpdate {
@@ -4047,6 +4047,71 @@ mod runtime_tests {
             "only the full menu answers once launch admitted the data"
         );
         assert!(!cx.update(|cx| cx.has_global::<LaunchMenu>()));
+    }
+
+    /// Try Again from the menu bar extra opens a window to ask for the programs that run on the
+    /// Machine now.
+    #[gpui::test]
+    fn trying_a_machine_again_with_no_window_opens_one_to_ask(cx: &mut gpui::TestAppContext) {
+        use crate::ui::updates::commands::{Presenter, perform};
+        use crate::updates::machines::{ActionFailure, MachineAction, MachineUpdatesEvent};
+        use crate::updates::state::{Command, DesktopAction};
+        use crate::updates::{Breaking, UpdateEvent, breaking::BreakingUpdate};
+        const PENGUIN: [u8; 32] = [2; 32];
+        let updates = Rc::new(crate::updates::testing::RecordingAdapter::available());
+        let machines = Rc::new(crate::updates::machines::testing::ScriptedMachines::default());
+        let mut host = host_with_settings();
+        let adapters = &mut Rc::get_mut(&mut host).unwrap().adapters;
+        adapters.updates = updates.clone();
+        adapters.machine_updates = Some(machines.clone());
+        cx.update(|cx| install_headless_window_actions(cx, Rc::clone(&host)));
+        start_application(cx, &host);
+        cx.run_until_parked();
+        cx.update(crate::status_menu::set_available);
+        cx.update(|cx| cx.dispatch_action(&DismissApplication));
+        cx.run_until_parked();
+        assert!(cx.update(|cx| cx.windows().is_empty()));
+
+        let penguin = |sessions| {
+            let mut update = super::tests::this_mac("0.19.1", None);
+            update.machine = PENGUIN;
+            update.name = "penguin".into();
+            update.local = false;
+            update.facts.as_mut().unwrap().sessions = sessions;
+            update
+        };
+        machines.emit(MachineUpdatesEvent::Machines(vec![
+            super::tests::this_mac("0.19.1", None),
+            penguin(0),
+        ]));
+        updates.emit(UpdateEvent::ReleaseMetadata {
+            published_at: 1,
+            prepared: false,
+            breaking: Some(Breaking { core_floor: None }),
+        });
+        updates.emit(UpdateEvent::Available("9.0.0".into()));
+        cx.run_until_parked();
+        cx.update(|cx| {
+            let breaking = BreakingUpdate::global(cx).unwrap();
+            let offer = breaking.read(cx).offer(cx).unwrap();
+            breaking.update(cx, |breaking, cx| breaking.start(offer, cx));
+        });
+        machines.emit(MachineUpdatesEvent::Finished {
+            machine: PENGUIN,
+            action: MachineAction::Fetch,
+            outcome: Err(ActionFailure::DiskFull),
+            operation: None,
+            request: None,
+        });
+        machines.emit(MachineUpdatesEvent::Changed(Box::new(penguin(1))));
+        cx.run_until_parked();
+
+        let retry = Command::Desktop(DesktopAction::RetryTogether(PENGUIN));
+        cx.update(|cx| perform(retry, Presenter::Front, cx));
+        cx.run_until_parked();
+        let window = cx.update(|cx| workspace_windows(cx)[0]);
+        let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
+        assert!(cx.update(|window, cx| spaceterm_ui::window_modal_is_open(window, cx)));
     }
 
     #[gpui::test]

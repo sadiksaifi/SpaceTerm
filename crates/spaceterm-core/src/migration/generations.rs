@@ -20,7 +20,7 @@ pub const CORE_DATA: Generations = Generations { oldest: 5, current: 7 };
 pub const CLI_STATE: Generations = Generations { oldest: 3, current: 4 };
 /// The desktop's configuration root, which holds the Settings Document.
 #[rustfmt::skip]
-pub const DESKTOP_CONFIG: Generations = Generations { oldest: 3, current: 5 };
+pub const DESKTOP_CONFIG: Generations = Generations { oldest: 3, current: 4 };
 /// The desktop's state root: Saved Connections, Client View State, Workspace order, presentation
 /// context and update history.
 #[rustfmt::skip]
