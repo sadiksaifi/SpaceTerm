@@ -11,6 +11,7 @@ release's Update Floor and must land on the floor release, not the newest one.
 import base64
 import functools
 import http.server
+import json
 import os
 import plistlib
 import shutil
@@ -291,6 +292,9 @@ def main():
                             and "relaunched" in events
                             and version == "0.1.1"
                         ), events
+                    # Sparkle hands over the protocol versions the release states.
+                    stated = json.dumps(release_feed.protocols(), separators=(",", ":"))
+                    assert f"protocols:{stated}\n" in events, events
                     if signed and version == "0.1.1":
                         verify_certificate(apps[0], fingerprint)
                     print(f"{scenario}: passed", flush=True)

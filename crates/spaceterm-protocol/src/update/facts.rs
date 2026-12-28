@@ -291,6 +291,12 @@ impl Protocols {
         service: crate::protocol::version::SERVICE,
         desktop_channel: crate::protocol::version::DESKTOP_CHANNEL,
     };
+
+    /// Whether a client with `client`'s constants can't work with a Core that has these: the
+    /// work or service major is above the client's.
+    pub const fn too_new_for(&self, client: &Self) -> bool {
+        self.work.major > client.work.major || self.service.major > client.service.major
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

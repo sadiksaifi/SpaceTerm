@@ -14,13 +14,13 @@ pub struct Generations {
 
 /// SpaceTerm Core's data root.
 #[rustfmt::skip]
-pub const CORE_DATA: Generations = Generations { oldest: 5, current: 6 };
+pub const CORE_DATA: Generations = Generations { oldest: 5, current: 7 };
 /// The CLI's state root, `clients/cli` under SpaceTerm Core's data root.
 #[rustfmt::skip]
 pub const CLI_STATE: Generations = Generations { oldest: 3, current: 4 };
 /// The desktop's configuration root, which holds the Settings Document.
 #[rustfmt::skip]
-pub const DESKTOP_CONFIG: Generations = Generations { oldest: 3, current: 4 };
+pub const DESKTOP_CONFIG: Generations = Generations { oldest: 3, current: 5 };
 /// The desktop's state root: Saved Connections, Client View State, Workspace order, presentation
 /// context and update history.
 #[rustfmt::skip]

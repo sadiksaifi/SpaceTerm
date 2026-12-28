@@ -79,6 +79,11 @@ def protocols(root=ROOT):
         source = (root / PROTOCOL_SOURCE).read_text()
     except OSError:
         raise TaskError("the protocol version source is unavailable") from None
+    return parse_protocols(source)
+
+
+def parse_protocols(source):
+    """The protocol versions `source`, a `version.rs`, declares."""
     result = {}
     for name in PROTOCOLS:
         found = re.findall(

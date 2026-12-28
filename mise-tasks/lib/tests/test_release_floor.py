@@ -5,7 +5,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from spaceterm_tasks import TaskError, release_floor
+from spaceterm_tasks import TaskError, release_feed, release_floor
 
 ROOTS = ("CORE_DATA", "CLI_STATE", "DESKTOP_CONFIG", "DESKTOP_STATE")
 
@@ -27,7 +27,7 @@ class Repository:
         self.released = []
         self.unpublished = set()
         self.git("init", "-q")
-        self.git("commit", "-qm", "Initial", "--allow-empty")
+        self.protocols(work=4)
         self.withdraw()
 
     def published(self):
@@ -38,6 +38,20 @@ class Repository:
         path = self.root / release_floor.WITHDRAWN
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(f"releases = {list(versions)!r}\n".replace("'", '"'))
+
+    def protocols(self, *, work):
+        """Commit a version.rs with this work major."""
+        path = self.root / release_feed.PROTOCOL_SOURCE
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(
+            "".join(
+                f"pub const {name}: ProtocolVersion = "
+                f"ProtocolVersion {{ major: {major}, minor: 0 }};\n"
+                for name, major in (("WORK", work), ("SERVICE", 1), ("DESKTOP_CHANNEL", 1))
+            )
+        )
+        self.git("add", str(release_feed.PROTOCOL_SOURCE))
+        self.git("commit", "-qm", "Protocols")
 
     def git(self, *args):
         return subprocess.run(
@@ -235,6 +249,25 @@ class ReleaseCheckTests(unittest.TestCase):
                 self.complete_fixtures(DESKTOP_CONFIG=declared)
                 with self.assertRaisesRegex(TaskError, "DESKTOP_CONFIG decreased"):
                     self.check("1.2.0")
+
+    def test_a_breaking_release_is_reached_only_from_one_that_moves_together(self):
+        together = {"CORE_DATA": (5, 7), "DESKTOP_CONFIG": (3, 5)}
+        self.repository.release("1.0.0", source(CORE_DATA=(5, 6), DESKTOP_CONFIG=(3, 4)))
+        self.repository.release("1.0.1", source(**together))
+        self.repository.protocols(work=5)
+        # Each product's floor counts by itself.
+        for declared in (
+            together,
+            {**together, "CORE_DATA": (7, 7)},
+            {**together, "DESKTOP_CONFIG": (5, 5)},
+        ):
+            with self.subTest(declared=declared):
+                self.repository.commit(source(**declared))
+                self.complete_fixtures(**declared)
+                with self.assertRaisesRegex(TaskError, "breaks the protocol"):
+                    self.check("1.1.0")
+        self.repository.commit(source(CORE_DATA=(7, 7), DESKTOP_CONFIG=(5, 5)))
+        self.assertEqual(self.check("1.1.0"), {"core": "1.0.1", "desktop": "1.0.1"})
 
     def test_every_generation_from_oldest_to_current_has_a_fixture(self):
         self.repository.commit(source(CLI_STATE=(1, 3)))

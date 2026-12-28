@@ -60,7 +60,11 @@ enum { SPTUnavailable = 0, SPTCheckError, SPTDownloadError, SPTVerificationError
     self.ready = state.stage == SPUUserUpdateStageInstalling;
     if (self.cancelling) { [self cancel]; return; }
     NSTimeInterval published = item.date.timeIntervalSince1970;
-    [self emit:SPTMetadata version:nil first:published > 0 ? (uint64_t)published : 0 second:self.ready];
+    // The release's protocol versions, which its signed appcast item states. Rust reads them and
+    // takes a release without them as breaking.
+    NSString *protocols = item.propertiesDictionary[@"spaceterm:protocols"];
+    if (![protocols isKindOfClass:NSString.class] || protocols.length > 512) protocols = nil;
+    [self emit:SPTMetadata version:protocols first:published > 0 ? (uint64_t)published : 0 second:self.ready];
     [self emit:SPTAvailable version:item.displayVersionString first:0 second:0];
     if (self.ready) [self emit:SPTReady];
 }

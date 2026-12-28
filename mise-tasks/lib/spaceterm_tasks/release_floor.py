@@ -15,7 +15,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from spaceterm_tasks import ROOT, TaskError
+from spaceterm_tasks import ROOT, TaskError, release_feed
 from spaceterm_tasks.packaging import STABLE_TAG
 
 SOURCE = Path("crates/spaceterm-core/src/migration/generations.rs")
@@ -32,6 +32,9 @@ ROOTS = {
 }
 # The roots whose data each product's updater carries forward.
 PRODUCTS = {"core": ("CORE_DATA", "CLI_STATE"), "desktop": ("DESKTOP_CONFIG", "DESKTOP_STATE")}
+# The root and `current` that mark each product's first release that moves SpaceTerm and its
+# Cores together. A release that breaks the protocol is reached only from one at or above it.
+MOVES_TOGETHER = {"core": ("CORE_DATA", 7), "desktop": ("DESKTOP_CONFIG", 5)}
 
 
 def generations(text):
@@ -173,7 +176,8 @@ def check(version, root=ROOT, published=published_releases):
 
     Against the previous published release, withdrawn or not, no root's `oldest` or `current`
     decreases. Every generation from `oldest` to `current` of every root has a fixture
-    directory with a file in it. Each floor is a published release or this one.
+    directory with a file in it. Each floor is a published release or this one. A release whose
+    work or service major differs from its floor release's has a floor in MOVES_TOGETHER.
     """
     current = _current(root)
     history = releases(version, root, published)
@@ -187,4 +191,21 @@ def check(version, root=ROOT, published=published_releases):
             fixture = Path(root) / FIXTURES / ROOTS[name] / f"gen-{generation}"
             if not fixture.is_dir() or not any(path.is_file() for path in fixture.rglob("*")):
                 raise TaskError(f"no migration fixture in {ROOTS[name]}/gen-{generation}")
-    return {product: floor(product, version, root, history=history) for product in PRODUCTS}
+    result = {product: floor(product, version, root, history=history) for product in PRODUCTS}
+    declared = {candidate: roots for candidate, roots, _ in history}
+    for product, candidate in result.items():
+        name, generation = MOVES_TOGETHER[product]
+        if candidate == version or declared[candidate][name][1] >= generation:
+            continue
+        released_source = _git(root, "show", f"v{candidate}:{release_feed.PROTOCOL_SOURCE}")
+        if _majors(release_feed.protocols(Path(root))) != _majors(
+            release_feed.parse_protocols(released_source)
+        ):
+            raise TaskError(
+                f"a release that breaks the protocol must raise {name}'s oldest to {generation}"
+            )
+    return result
+
+
+def _majors(protocols):
+    return tuple(protocols[name]["major"] for name in ("work", "service"))

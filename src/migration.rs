@@ -39,10 +39,14 @@ pub(crate) const CONFIG: Registry = Registry {
         }],
     },
     generations: generations::DESKTOP_CONFIG,
-    steps: &[&[Step::File {
-        name: SETTINGS,
-        apply: remove_git_settings,
-    }]],
+    steps: &[
+        &[Step::File {
+            name: SETTINGS,
+            apply: remove_git_settings,
+        }],
+        // Marks the first desktop that moves with its Cores (ADR 0064).
+        &[],
+    ],
     files: &[CONFIG_RULES],
 };
 

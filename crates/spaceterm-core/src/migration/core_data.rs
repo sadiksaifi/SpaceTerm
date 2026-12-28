@@ -54,10 +54,14 @@ pub const REGISTRY: Registry = Registry {
         current_unmarked: |path| path == "identity.json",
     },
     generations: generations::CORE_DATA,
-    steps: &[&[Step::File {
-        name: crate::organization::FILE,
-        apply: retain_organization,
-    }]],
+    steps: &[
+        &[Step::File {
+            name: crate::organization::FILE,
+            apply: retain_organization,
+        }],
+        // Marks the first Core whose desktop moves with it (ADR 0064).
+        &[],
+    ],
     files: &[RULES],
 };
 

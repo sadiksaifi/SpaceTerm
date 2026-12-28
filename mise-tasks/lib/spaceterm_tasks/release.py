@@ -42,6 +42,9 @@ from spaceterm_tasks.release_feed import (
 )
 
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+# The desktop reads an item's protocol versions by this exact prefixed name (ADR 0064).
+SPACETERM_NS = "https://github.com/sadiksaifi/SpaceTerm/appcast"
+PROTOCOLS = "spaceterm:protocols"
 RELEASES = release_feed.RELEASES
 INSTALLER_SOURCE = ROOT / "packaging" / "install.sh"
 # The directory each step writes, which the next steps read.
@@ -260,8 +263,25 @@ def _step(item, version):
     return floor, signature, enclosure
 
 
-def verify_appcast(path, archive, version, floor):
+def _stated_protocols(protocols):
+    return json.dumps(protocols, separators=(",", ":"))
+
+
+def state_protocols(path, protocols):
+    """State the release's protocol versions in its own item, the appcast's first."""
+    text = path.read_text()
+    element = (
+        f'<item>\n            <{PROTOCOLS} xmlns:spaceterm="{SPACETERM_NS}">'
+        f"{_stated_protocols(protocols)}</{PROTOCOLS}>"
+    )
+    path.write_text(text.replace("<item>", element, 1))
+
+
+def verify_appcast(path, archive, version, floor, protocols):
     """Require the appcast of release `version` with Update Floor `floor`: one item per step.
+
+    The first item states `protocols`, by which SpaceTerm knows before it downloads a release
+    whether it breaks the protocol with the SpaceTerm Cores that run.
 
     The first item encloses `archive` and names `floor` as `sparkle:minimumUpdateVersion`.
     Every item whose floor is below its version is followed by its floor release's item, so
@@ -274,6 +294,8 @@ def verify_appcast(path, archive, version, floor):
     named, signature, enclosure = _step(items[0], version)
     if named != floor:
         raise ValueError("the appcast must name the release's Update Floor")
+    if items[0].findtext(f"{{{SPACETERM_NS}}}protocols") != _stated_protocols(protocols):
+        raise ValueError("the appcast must state the release's protocol versions")
     if items[0].findtext(f"{{{SPARKLE_NS}}}minimumSystemVersion") != "26.0":
         raise ValueError("the appcast minimum system version must be 26.0")
     if enclosure.get("url") != download_url(version, archive.name) or enclosure.get(
@@ -360,7 +382,9 @@ def write_appcast(directory, version, floor, previous, run):
         directory,
     )
     try:
-        signature = verify_appcast(feed, archive, version, floor)
+        protocols = release_feed.protocols()
+        state_protocols(feed, protocols)
+        signature = verify_appcast(feed, archive, version, floor, protocols)
     except (OSError, ValueError, ET.ParseError) as error:
         raise TaskError(str(error)) from None
     run(sparkle.tool("sign_update"), feed)
@@ -500,7 +524,11 @@ def assemble(
                 shutil.copyfile(Path(desktop_directory) / name, directory / name)
             try:
                 verify_appcast(
-                    directory / APPCAST, directory / dmg.name, version, floors["desktop"]
+                    directory / APPCAST,
+                    directory / dmg.name,
+                    version,
+                    floors["desktop"],
+                    protocols,
                 )
             except (OSError, ValueError, ET.ParseError) as error:
                 raise TaskError(str(error)) from None
