@@ -574,7 +574,10 @@ fn act(target: &Target, action: &MachineAction) -> Result<(), ActionFailure> {
         MachineAction::Restart | MachineAction::Stop | MachineAction::Start => {
             return Err(ActionFailure::Failed);
         }
-        MachineAction::Install | MachineAction::CheckAgain | MachineAction::ConnectAndCheck => {}
+        MachineAction::Install
+        | MachineAction::Fetch
+        | MachineAction::CheckAgain
+        | MachineAction::ConnectAndCheck => {}
     }
     if *action == MachineAction::CheckAgain {
         target.known.machine.retry();
@@ -599,6 +602,7 @@ fn act(target: &Target, action: &MachineAction) -> Result<(), ActionFailure> {
             }
             (result, _) => result.map(drop),
         },
+        MachineAction::Fetch => lane.install(None).map(drop),
         _ => lane.check(),
     }
 }

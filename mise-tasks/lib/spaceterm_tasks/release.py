@@ -42,6 +42,9 @@ from spaceterm_tasks.release_feed import (
 )
 
 SPARKLE_NS = "http://www.andymatuschak.org/xml-namespaces/sparkle"
+# The desktop reads a release's Core by this exact prefixed name (ADR 0064).
+SPACETERM_NS = "https://github.com/sadiksaifi/SpaceTerm/appcast"
+CORE_ELEMENT = "spaceterm:core"
 RELEASES = release_feed.RELEASES
 INSTALLER_SOURCE = ROOT / "packaging" / "install.sh"
 # The directory each step writes, which the next steps read.
@@ -260,8 +263,27 @@ def _step(item, version):
     return floor, signature, enclosure
 
 
-def verify_appcast(path, archive, version, floor):
+def stated_core(floor, protocols):
+    """What an appcast item states of its release's SpaceTerm Core, as the Core feed does."""
+    return json.dumps({"floor": floor, "protocols": protocols}, separators=(",", ":"))
+
+
+def state_core(path, core):
+    """State `core`, from `stated_core`, in the release's own item, the appcast's first."""
+    text = path.read_text()
+    element = (
+        f'<item>\n            <{CORE_ELEMENT} xmlns:spaceterm="{SPACETERM_NS}">'
+        f"{core}</{CORE_ELEMENT}>"
+    )
+    path.write_text(text.replace("<item>", element, 1))
+
+
+def verify_appcast(path, archive, version, floor, core):
     """Require the appcast of release `version` with Update Floor `floor`: one item per step.
+
+    The first item states `core`, by which SpaceTerm knows before it downloads a release whether
+    it breaks the protocol with the SpaceTerm Cores that run, and which of them need a Stepping
+    Stone first.
 
     The first item encloses `archive` and names `floor` as `sparkle:minimumUpdateVersion`.
     Every item whose floor is below its version is followed by its floor release's item, so
@@ -274,6 +296,8 @@ def verify_appcast(path, archive, version, floor):
     named, signature, enclosure = _step(items[0], version)
     if named != floor:
         raise ValueError("the appcast must name the release's Update Floor")
+    if items[0].findtext(f"{{{SPACETERM_NS}}}core") != core:
+        raise ValueError("the appcast must state the release's Core floor and protocol versions")
     if items[0].findtext(f"{{{SPARKLE_NS}}}minimumSystemVersion") != "26.0":
         raise ValueError("the appcast minimum system version must be 26.0")
     if enclosure.get("url") != download_url(version, archive.name) or enclosure.get(
@@ -330,10 +354,11 @@ def floor_appcast(floor, version, trust=update_signing.release_trust, fetch=_dow
     return authenticated_appcast(data, trust())
 
 
-def write_appcast(directory, version, floor, previous, run):
+def write_appcast(directory, version, floor, core, previous, run):
     """Write and sign the appcast of the disk image of `version` in `directory`.
 
-    `previous` is the floor release's signed appcast, or None when the release is its own
+    `core` is what its item states of the release's Core, from `stated_core`. `previous` is
+    the floor release's signed appcast, or None when the release is its own
     floor. generate_appcast adds the new item above every item of `previous` and keeps them
     all, then sign_update signs the result. `run(tool, *arguments)` runs a Sparkle tool with
     the update key.
@@ -360,7 +385,8 @@ def write_appcast(directory, version, floor, previous, run):
         directory,
     )
     try:
-        signature = verify_appcast(feed, archive, version, floor)
+        state_core(feed, core)
+        signature = verify_appcast(feed, archive, version, floor, core)
     except (OSError, ValueError, ET.ParseError) as error:
         raise TaskError(str(error)) from None
     run(sparkle.tool("sign_update"), feed)
@@ -378,6 +404,7 @@ def appcast(tag):
     options, stdin = sparkle_signing(os.environ, plist)
     environment = macos_signing.signing_environment(os.environ)
     floor = release_floor.floor("desktop", version)
+    core = stated_core(release_floor.floor("core", version), release_feed.protocols())
     previous = floor_appcast(floor, version)
 
     def run(tool, *arguments):
@@ -390,7 +417,7 @@ def appcast(tag):
         directory = Path(temporary) / "desktop"
         directory.mkdir()
         shutil.copyfile(DIST / "SpaceTerm.dmg", directory / dmg_name(version))
-        write_appcast(directory, version, floor, previous, run)
+        write_appcast(directory, version, floor, core, previous, run)
         replace_directory(directory, DESKTOP)
     print(f"The disk image and its signed appcast with Update Floor {floor} are verified")
 
@@ -500,7 +527,11 @@ def assemble(
                 shutil.copyfile(Path(desktop_directory) / name, directory / name)
             try:
                 verify_appcast(
-                    directory / APPCAST, directory / dmg.name, version, floors["desktop"]
+                    directory / APPCAST,
+                    directory / dmg.name,
+                    version,
+                    floors["desktop"],
+                    stated_core(floors["core"], protocols),
                 )
             except (OSError, ValueError, ET.ParseError) as error:
                 raise TaskError(str(error)) from None

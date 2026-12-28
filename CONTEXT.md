@@ -209,6 +209,8 @@ _Avoid_: Hotkey, key equivalent
 
 **Relaunch**: Quitting and reopening SpaceTerm to install a downloaded SpaceTerm update. It keeps every Terminal Session running.
 
+**Breaking Update**: An update to a release whose work or service protocol major differs from the running one, so SpaceTerm and SpaceTerm Core can't work together across it. SpaceTerm and every connected Machine move to it together, after one confirmation. ADR 0034 owns the order.
+
 **No Work Going On**: A Terminal Session whose shell owns the foreground at an empty prompt, with no other process in its terminal session and no input or output for the idle period. Anything SpaceTerm Core cannot read counts as work. This release allows the Core to restart from Ask into a nonbreaking Pending Version after every live session meets these conditions for an hour, at most once per version and boot. ADR 0065 owns the native freeze, exact process acknowledgement and thaw, unchanged CPU and shell-image checks, final Stop recheck, retained input and the three accepted limits.
 _Avoid_ in the interface: idle
 

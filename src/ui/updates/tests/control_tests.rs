@@ -855,6 +855,78 @@ fn restart_core_asks_and_only_its_destructive_button_restarts(cx: &mut gpui::Tes
     );
 }
 
+/// A breaking release asks once, whichever action leads there. Return doesn't confirm it while
+/// programs run, Later changes nothing, and Update begins with every Machine it named.
+#[gpui::test]
+fn a_breaking_release_asks_once_for_spaceterm_and_its_machines(cx: &mut gpui::TestAppContext) {
+    const UPDATE: &str = "modal-action-update-together-proceed";
+    const LATER: &str = "modal-action-update-together-later";
+    let (adapter, updates) = manual_updates(cx);
+    let machines = Rc::new(ScriptedMachines::default());
+    cx.update(|cx| {
+        MachineUpdates::install(machines.clone(), cx);
+        crate::updates::breaking::BreakingUpdate::install(cx);
+    });
+    let mut local = waiting(THIS_MAC, 2);
+    local.local = true;
+    local.facts.as_mut().unwrap().pending = None;
+    let mut penguin = waiting(PENGUIN, 0);
+    penguin.facts.as_mut().unwrap().pending = None;
+    machines.emit(MachineUpdatesEvent::Machines(vec![local, penguin]));
+    adapter.emit(UpdateEvent::ReleaseMetadata {
+        published_at: 1,
+        prepared: false,
+        breaking: Some(crate::updates::Breaking { core_floor: None }),
+    });
+    adapter.emit(UpdateEvent::Available("9.0.0".into()));
+    cx.run_until_parked();
+    assert!(cx.update(|cx| updates.read(cx).waits_for_cores()));
+
+    let script = Script::new(with_pill(pill(
+        "Relaunch to Update",
+        Glyph::Restart,
+        Emphasis::Accent,
+        // A surface may still hold an action it drew before the check.
+        Command::Desktop(DesktopAction::Update),
+    )));
+    let (_, visual) = hosted(&script, cx);
+    click("update-pill", visual);
+    let tree = A11yTree::read(visual);
+    tree.text("SpaceTerm 9.0.0 is ready");
+    tree.node("What\u{2019}s New");
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert!(machines.performed().is_empty(), "Return updates nothing");
+    if shows(LATER, visual) {
+        click(LATER, visual);
+    }
+    assert!(!shows(UPDATE, visual));
+    assert!(machines.performed().is_empty(), "Later changes nothing");
+
+    click("update-pill", visual);
+    click(UPDATE, visual);
+    assert_eq!(
+        machines.performed(),
+        [
+            (THIS_MAC, MachineAction::Fetch),
+            (PENGUIN, MachineAction::Fetch)
+        ]
+    );
+    assert_eq!(adapter.downloads.get(), 0, "This Mac's Core comes first");
+}
+
+/// ADR 0034: a confirming button that ends Terminal Sessions is destructive.
+#[test]
+fn updating_everything_is_destructive_only_when_programs_stop() {
+    use spaceterm_ui::ModalActionIntent;
+    let stops = commands::together_button(true);
+    assert_eq!(stops.intent(), ModalActionIntent::Destructive);
+    assert!(!stops.is_default());
+    let idle = commands::together_button(false);
+    assert_eq!(idle.intent(), ModalActionIntent::Ordinary);
+    assert!(idle.is_default());
+}
+
 fn notice(failure: ActionFailure, refused_at_once: bool) -> MachineUpdatesNotice {
     MachineUpdatesNotice {
         machine: PENGUIN,

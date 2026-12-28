@@ -60,7 +60,11 @@ enum { SPTUnavailable = 0, SPTCheckError, SPTDownloadError, SPTVerificationError
     self.ready = state.stage == SPUUserUpdateStageInstalling;
     if (self.cancelling) { [self cancel]; return; }
     NSTimeInterval published = item.date.timeIntervalSince1970;
-    [self emit:SPTMetadata version:nil first:published > 0 ? (uint64_t)published : 0 second:self.ready];
+    // What the signed appcast item states of the release's SpaceTerm Core. Rust reads it and takes
+    // a release without it as breaking.
+    NSString *core = item.propertiesDictionary[@"spaceterm:core"];
+    if (![core isKindOfClass:NSString.class] || core.length > 512) core = nil;
+    [self emit:SPTMetadata version:core first:published > 0 ? (uint64_t)published : 0 second:self.ready];
     [self emit:SPTAvailable version:item.displayVersionString first:0 second:0];
     if (self.ready) [self emit:SPTReady];
 }

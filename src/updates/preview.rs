@@ -120,6 +120,7 @@ impl UpdateAdapter for PreviewUpdates {
                         UpdateEvent::ReleaseMetadata {
                             published_at: super::now().saturating_sub(age),
                             prepared: false,
+                            breaking: None,
                         },
                     ),
                     (

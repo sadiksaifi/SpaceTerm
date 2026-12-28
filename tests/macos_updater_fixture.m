@@ -79,6 +79,8 @@ static bool validate(const char *version, const char *display, const char *url, 
 }
 static void event(void *context, uint32_t kind, const char *version, uint64_t first, uint64_t second) {
     record([NSString stringWithFormat:@"event:%u:%llu", kind, first]);
+    // What the release's signed appcast item states of its SpaceTerm Core.
+    if (kind == 9) record([NSString stringWithFormat:@"core:%s", version ?: ""]);
     if (kind == 1) dispatch_async(dispatch_get_main_queue(), ^{ spt_updater_download(session); });
     if (kind == 5) {
         if ([mode isEqualToString:@"install"] || [mode isEqualToString:@"relaunch-failed"]) {

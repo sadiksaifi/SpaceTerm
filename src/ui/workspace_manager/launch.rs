@@ -34,6 +34,7 @@ pub(super) const LAUNCH_SETTINGS_SELECTOR: &str = "server-launch-settings";
 pub(super) const LAUNCH_RESTART_CORE_SELECTOR: &str = "server-launch-restart-core";
 pub(super) const LAUNCH_RELAUNCH_SELECTOR: &str = "server-launch-relaunch";
 pub(super) const LAUNCH_DOWNLOAD_SELECTOR: &str = "server-launch-download";
+pub(super) const LAUNCH_UPDATE_TOGETHER_SELECTOR: &str = "server-launch-update-together";
 pub(super) const LAUNCH_LOGIN_ITEMS_SELECTOR: &str = "server-launch-login-items";
 const LAUNCH_QUIET_SELECTOR: &str = "server-launch-quiet";
 /// The launch alert's first action, the launch screen's default one.
@@ -270,6 +271,8 @@ pub(super) enum LaunchAction {
     RelaunchToUpdate,
     /// Downloads SpaceTerm's available update.
     DownloadUpdate,
+    /// Updates SpaceTerm and its Machines together, after one confirmation.
+    UpdateTogether,
     /// Opens System Settings at Login Items & Extensions.
     OpenLoginItems,
 }
@@ -283,6 +286,7 @@ impl LaunchAction {
             Self::RestartCore { asks } => BlockedAction::RestartCore { asks }.label(),
             Self::RelaunchToUpdate => BlockedAction::RelaunchToUpdate.label(),
             Self::DownloadUpdate => BlockedAction::DownloadUpdate.label(),
+            Self::UpdateTogether => BlockedAction::UpdateTogether.label(),
             Self::OpenLoginItems => "Open Login Items",
         }
     }
@@ -295,6 +299,7 @@ impl LaunchAction {
             Self::RestartCore { .. } => LAUNCH_RESTART_CORE_SELECTOR,
             Self::RelaunchToUpdate => LAUNCH_RELAUNCH_SELECTOR,
             Self::DownloadUpdate => LAUNCH_DOWNLOAD_SELECTOR,
+            Self::UpdateTogether => LAUNCH_UPDATE_TOGETHER_SELECTOR,
             Self::OpenLoginItems => LAUNCH_LOGIN_ITEMS_SELECTOR,
         }
     }
@@ -1371,6 +1376,7 @@ impl WorkspaceManager {
                         BlockedAction::RestartCore { asks } => LaunchAction::RestartCore { asks },
                         BlockedAction::RelaunchToUpdate => LaunchAction::RelaunchToUpdate,
                         BlockedAction::DownloadUpdate => LaunchAction::DownloadUpdate,
+                        BlockedAction::UpdateTogether => LaunchAction::UpdateTogether,
                     },
                     LaunchAction::Retry,
                 ];
@@ -1625,6 +1631,11 @@ impl WorkspaceManager {
             ),
             LaunchAction::DownloadUpdate => crate::ui::core_pane::perform_blocked_action(
                 BlockedAction::DownloadUpdate,
+                None,
+                cx,
+            ),
+            LaunchAction::UpdateTogether => crate::ui::core_pane::perform_blocked_action(
+                BlockedAction::UpdateTogether,
                 None,
                 cx,
             ),

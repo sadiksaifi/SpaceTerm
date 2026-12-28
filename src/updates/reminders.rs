@@ -105,6 +105,10 @@ fn waiting(update: &MachineUpdate) -> Option<&PendingVersion> {
     ) {
         return None;
     }
+    // SpaceTerm's own reminder covers a version that SpaceTerm and the Machine move to together.
+    if update.outgrows().is_some() {
+        return None;
+    }
     update.facts.as_ref()?.pending.as_ref()
 }
 

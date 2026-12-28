@@ -256,7 +256,10 @@ pub(crate) fn app_menu(
     entries.extend(detail_lines(row));
     let idle = matches!(
         app.stage,
-        AppStage::Current { .. } | AppStage::Available { .. } | AppStage::DownloadFailed { .. }
+        AppStage::Current { .. }
+            | AppStage::Available { .. }
+            | AppStage::Together { .. }
+            | AppStage::DownloadFailed { .. }
     );
     let mut check = ItemEntry::command(
         CHECK_ITEM.to_owned(),
@@ -267,6 +270,8 @@ pub(crate) fn app_menu(
     entries.push(check);
     let waiting = match &app.stage {
         AppStage::Available { version }
+        | AppStage::Together { version }
+        | AppStage::Updating { version }
         | AppStage::Downloading { version, .. }
         | AppStage::Downloaded { version }
         | AppStage::Relaunching { version } => Some(version.to_string()),
@@ -320,6 +325,8 @@ pub(crate) fn machine_menu(
     entries.push(check);
     let next = match &machine.stage {
         MachineStage::WaitingForApp { version }
+        | MachineStage::WaitingTogether { version, .. }
+        | MachineStage::TogetherFailed { version }
         | MachineStage::Downloading { version, .. }
         | MachineStage::Downloaded { version, .. }
         | MachineStage::StartFailed { version, .. }

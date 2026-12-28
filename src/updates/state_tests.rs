@@ -101,6 +101,8 @@ pub(crate) fn app(state: &UpdateState) -> AppFacts<'_> {
         failure_dismissed: false,
         manual_check: false,
         checked_ago: None,
+        breaking: false,
+        together: false,
     }
 }
 
@@ -108,6 +110,7 @@ struct Desk {
     dismissed: Dismissed,
     deferred: HashMap<MachineId, u64>,
     checked: HashMap<MachineId, Checked>,
+    failed_together: FailedTogether,
 }
 
 impl Desk {
@@ -116,6 +119,7 @@ impl Desk {
             dismissed: Dismissed::new(),
             deferred: HashMap::new(),
             checked: HashMap::new(),
+            failed_together: FailedTogether::new(),
         }
     }
 
@@ -126,6 +130,7 @@ impl Desk {
             pushes_held: false,
             checked: &self.checked,
             approved: &[],
+            failed_together: &self.failed_together,
         }
     }
 
@@ -1068,6 +1073,7 @@ fn store_view(cx: &mut gpui::TestAppContext, app: &AppFacts<'_>) -> (UpdateView,
             pushes_held: false,
             checked: store.checked(),
             approved: &[],
+            failed_together: &std::collections::BTreeMap::new(),
         };
         let view = UpdateView::new(*app, store.machines(), marks, NOW);
         let rows = view.machine_rows().len();
@@ -1377,6 +1383,7 @@ fn the_installed_view_reads_the_apps_ladder_clock(cx: &mut gpui::TestAppContext)
     adapter.emit(UpdateEvent::ReleaseMetadata {
         published_at: NOW - 6 * DAY,
         prepared: false,
+        breaking: None,
     });
     adapter.emit(UpdateEvent::Available("99.0.0".into()));
     adapter.emit(UpdateEvent::Ready);

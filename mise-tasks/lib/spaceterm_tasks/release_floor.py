@@ -1,9 +1,9 @@
 """The Update Floor of each product, computed from the Data Generations releases declared.
 
 `crates/spaceterm-core/src/migration/generations.rs` declares every data root on one line, as
-`pub const CORE_DATA: Generations = Generations { oldest: 1, current: 1 };`. A product's floor
-is the oldest published, non-withdrawn release whose `current` in every root of that product is
-at least the root's `oldest` today. Only a release GitHub lists as published counts, never a
+`pub const CORE_DATA: Generations = Generations { oldest: 1, current: 1 };`. The floor of
+both products is the oldest published, non-withdrawn release whose `current` in every root is at
+least the root's `oldest` today. Only a release GitHub lists as published counts, never a
 tag alone. A release that predates the file is not eligible. The first release with the file
 is its own floor, and a release whose roots no eligible release reaches is refused. ADR 0064
 owns the rule.
@@ -15,7 +15,7 @@ import subprocess
 import tomllib
 from pathlib import Path
 
-from spaceterm_tasks import ROOT, TaskError
+from spaceterm_tasks import ROOT, TaskError, release_feed
 from spaceterm_tasks.packaging import STABLE_TAG
 
 SOURCE = Path("crates/spaceterm-core/src/migration/generations.rs")
@@ -30,8 +30,12 @@ ROOTS = {
     "DESKTOP_CONFIG": "desktop-config",
     "DESKTOP_STATE": "desktop-state",
 }
-# The roots whose data each product's updater carries forward.
-PRODUCTS = {"core": ("CORE_DATA", "CLI_STATE"), "desktop": ("DESKTOP_CONFIG", "DESKTOP_STATE")}
+# Both products of a release carry the same floor, so SpaceTerm and its Cores step through the same
+# releases (ADR 0064).
+PRODUCTS = ("core", "desktop")
+# The root and `current` that mark the first release that moves SpaceTerm and its Cores together. A
+# release that breaks the protocol is reached only from one at or above it.
+MOVES_TOGETHER = ("CORE_DATA", 7)
 
 
 def generations(text):
@@ -139,7 +143,7 @@ def _current(root):
 
 
 def floor(product, version, root=ROOT, published=published_releases, *, history=None):
-    """The Update Floor of `product` for release `version`, built from the tree at `root`."""
+    """The Update Floor `product` carries in release `version`, built from the tree at `root`."""
     if history is None and Path(root) == ROOT and os.environ.get("SPACETERM_RELEASE_PLAN"):
         from spaceterm_tasks.release_plan import load
 
@@ -152,7 +156,7 @@ def floor(product, version, root=ROOT, published=published_releases, *, history=
     if not history:
         return version
     for candidate, declared, skipped in history:
-        if not skipped and all(declared[name][1] >= current[name][0] for name in PRODUCTS[product]):
+        if not skipped and all(declared[name][1] >= current[name][0] for name in ROOTS):
             return candidate
     raise TaskError(
         f"no published release reaches the oldest {product} Data Generations; "
@@ -173,7 +177,10 @@ def check(version, root=ROOT, published=published_releases):
 
     Against the previous published release, withdrawn or not, no root's `oldest` or `current`
     decreases. Every generation from `oldest` to `current` of every root has a fixture
-    directory with a file in it. Each floor is a published release or this one.
+    directory with a file in it. Each floor is a published release or this one. The floor of a
+    release whose work or service major differs from the previous release's reaches
+    MOVES_TOGETHER. Clients below the floor cross an older protocol change under the rules
+    their own release had.
     """
     current = _current(root)
     history = releases(version, root, published)
@@ -187,4 +194,23 @@ def check(version, root=ROOT, published=published_releases):
             fixture = Path(root) / FIXTURES / ROOTS[name] / f"gen-{generation}"
             if not fixture.is_dir() or not any(path.is_file() for path in fixture.rglob("*")):
                 raise TaskError(f"no migration fixture in {ROOTS[name]}/gen-{generation}")
-    return {product: floor(product, version, root, history=history) for product in PRODUCTS}
+    result = {product: floor(product, version, root, history=history) for product in PRODUCTS}
+    if history and _breaks_protocol(root, history[-1][0]):
+        name, generation = MOVES_TOGETHER
+        if released(result["core"], root)[name][1] < generation:
+            raise TaskError(
+                f"a release that breaks the protocol must raise {name}'s oldest to {generation}"
+            )
+    return result
+
+
+def _breaks_protocol(root, previous):
+    """Whether this tree's work or service major differs from published release `previous`'s."""
+    source = _git(root, "show", f"v{previous}:{release_feed.PROTOCOL_SOURCE}")
+    return _majors(release_feed.protocols(Path(root))) != _majors(
+        release_feed.parse_protocols(source)
+    )
+
+
+def _majors(protocols):
+    return tuple(protocols[name]["major"] for name in ("work", "service"))

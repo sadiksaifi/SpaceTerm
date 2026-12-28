@@ -3,6 +3,7 @@
 #[cfg(feature = "developer-tools")]
 pub(crate) mod preview;
 
+pub(crate) mod breaking;
 pub(crate) mod confirm;
 pub(crate) mod copy;
 pub(crate) mod ladder;
@@ -19,6 +20,8 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task};
+use spaceterm_core::update::facts::Version;
+use spaceterm_core::update::ordering::Floor;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum UpdateState {
@@ -96,10 +99,12 @@ impl UpdateError {
 #[derive(Clone, Debug)]
 pub(crate) enum UpdateEvent {
     Available(String),
-    /// Publication time from the signed feed; prepared means Sparkle retained an installer.
+    /// Publication time from the signed feed; prepared means Sparkle retained an installer;
+    /// breaking is [`breaks_protocol`]'s answer for what the feed states of the release's Core.
     ReleaseMetadata {
         published_at: u64,
         prepared: bool,
+        breaking: Option<Breaking>,
     },
     UpToDate,
     Downloading {
@@ -434,6 +439,36 @@ pub(crate) fn allows_release(version: &str, display: &str, url: &str, informatio
             )
 }
 
+/// A release that can't work with a SpaceTerm Core this SpaceTerm works with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Breaking {
+    /// The Update Floor of the release's SpaceTerm Core. None when its item doesn't say, so no
+    /// Core is known to need a Stepping Stone.
+    pub(crate) core_floor: Option<Floor>,
+}
+
+/// Reads what a release's signed appcast item states of its SpaceTerm Core. None when that Core
+/// works with this SpaceTerm. An item that states nothing, or states it in a way this build can't
+/// read, counts as breaking, so SpaceTerm never moves alone by mistake.
+#[cfg(any(spaceterm_sparkle, test))]
+pub(crate) fn breaks_protocol(core: Option<&str>) -> Option<Breaking> {
+    use spaceterm_core::update::facts::Protocols;
+    #[derive(serde::Deserialize)]
+    struct Stated {
+        floor: Floor,
+        protocols: Protocols,
+    }
+    let Some(stated) = core.and_then(|text| serde_json::from_str::<Stated>(text).ok()) else {
+        return Some(Breaking { core_floor: None });
+    };
+    stated
+        .protocols
+        .too_new_for(&Protocols::CURRENT)
+        .then_some(Breaking {
+            core_floor: Some(stated.floor),
+        })
+}
+
 pub(crate) fn stable_version(value: &str) -> Option<[u64; 3]> {
     if value.len() > 48 {
         return None;
@@ -531,6 +566,14 @@ pub(crate) struct ApplicationUpdates {
     seen_input: Option<u64>,
     publication: u64,
     prepared: bool,
+    /// The release the running check found is breaking.
+    found_breaking: Option<Breaking>,
+    /// The waiting release, while it is known to be breaking.
+    breaking: Option<(String, Breaking)>,
+    /// What this Mac's SpaceTerm Core last said it runs.
+    local_core: CoreVersion,
+    /// The approved update of SpaceTerm and its Machines together ([`breaking`]).
+    together: Option<Together>,
     automatic_download: bool,
     /// When an automatic download first failed, while SpaceTerm tries it again by itself. A
     /// finished download, a current SpaceTerm or the person's own try ends it.
@@ -568,6 +611,38 @@ pub(crate) struct ApplicationUpdates {
     _events: Task<()>,
     _schedule: Task<()>,
     _wake: Subscription,
+}
+
+/// What a SpaceTerm Core says it runs, as a waiting breaking release needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CoreVersion {
+    /// It has not said.
+    Unknown,
+    Runs(Version),
+    /// It refuses this SpaceTerm as too old without saying its version, so SpaceTerm's own
+    /// update is the only way to reach it again.
+    Refuses,
+}
+
+impl CoreVersion {
+    /// Whether the Core already runs `version` or a later release.
+    fn reached(&self, version: &str) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::Runs(running) => {
+                Version::parse(version).is_ok_and(|version| running.reaches(&version))
+            }
+            Self::Refuses => true,
+        }
+    }
+}
+
+/// SpaceTerm's part of a breaking update the person approved.
+struct Together {
+    version: String,
+    /// This Mac's SpaceTerm Core is restarting into the release, so whether SpaceTerm follows
+    /// is not decided yet and a quit waits for it.
+    core_moving: bool,
 }
 
 /// What ended one wait of the update scheduler.
@@ -690,6 +765,10 @@ impl ApplicationUpdates {
                 seen_input,
                 publication: 0,
                 prepared: false,
+                found_breaking: None,
+                breaking: None,
+                local_core: CoreVersion::Unknown,
+                together: None,
                 automatic_download: false,
                 retrying_since: None,
                 own_download_failed: false,
@@ -745,7 +824,7 @@ impl ApplicationUpdates {
     /// one. A check waits for a running cycle to finish, and a due reminder waits for a window.
     fn next_due(&mut self, time: u64) -> Option<u64> {
         let preferences = self.preferences();
-        let check = (!self.model.cycle_active || self.model.replaceable())
+        let check = (!self.model.cycle_active || self.replaceable())
             .then(|| {
                 self.last_attempt
                     .saturating_add(preferences.check_interval.seconds())
@@ -765,6 +844,7 @@ impl ApplicationUpdates {
     /// from the Ask stage, while the release is downloaded and nothing about it is in progress.
     fn relaunches_when_unused(&mut self, time: u64) -> bool {
         matches!(self.model.state, UpdateState::Ready { .. })
+            && !self.waits_for_cores()
             && !self.model.cancelling
             && !self.model.confirmation_open
             && !self.relaunch_requested
@@ -888,6 +968,7 @@ impl ApplicationUpdates {
         if !self.prepared
             && preferences.automatic_downloads
             && matches!(self.model.state, UpdateState::Available { .. })
+            && !self.waits_for_cores()
             && !self.model.cancelling
         {
             self.automatic_download = true;
@@ -906,7 +987,7 @@ impl ApplicationUpdates {
         {
             // A release waiting for the person must not hide a newer one: the check ends that
             // cycle first, so the next Relaunch installs the newest release.
-            if self.model.replaceable() {
+            if self.replaceable() {
                 if let UpdateState::Ready { version } = &self.model.state {
                     self.replacing = Some(version.clone());
                 }
@@ -953,9 +1034,7 @@ impl ApplicationUpdates {
         }
         // A found release that waits for its download ends its cycle first, as a due check
         // does, and the person's check follows once the updater finishes it.
-        if manual
-            && self.model.replaceable()
-            && matches!(self.model.state, UpdateState::Available { .. })
+        if manual && self.replaceable() && matches!(self.model.state, UpdateState::Available { .. })
         {
             self.last_attempt = self.adapter.now();
             self.recheck = true;
@@ -974,6 +1053,7 @@ impl ApplicationUpdates {
         self.reschedule();
         self.publication = 0;
         self.prepared = false;
+        self.found_breaking = None;
         self.automatic_download = false;
         self.download_requested = false;
         if let Err(error) = self.adapter.check() {
@@ -983,7 +1063,118 @@ impl ApplicationUpdates {
         cx.notify();
     }
 
+    /// Whether the waiting release is breaking and this Mac's SpaceTerm Core is not on it.
+    /// SpaceTerm then never downloads, installs or relaunches into it by itself: only the update
+    /// of SpaceTerm and its Machines together does.
+    pub(crate) fn waits_for_cores(&self) -> bool {
+        self.breaking_version().is_some()
+    }
+
+    /// The breaking release that waits, while [`Self::waits_for_cores`].
+    pub(crate) fn breaking_version(&self) -> Option<(&str, Breaking)> {
+        self.breaking
+            .as_ref()
+            .map(|(version, breaking)| (version.as_str(), *breaking))
+            .filter(|(version, _)| !self.local_core.reached(version))
+    }
+
+    /// Whether the update of SpaceTerm and its Machines together runs.
+    pub(crate) fn updates_together(&self) -> bool {
+        self.together.is_some()
+    }
+
+    /// Whether SpaceTerm holds the approved breaking release, downloaded and verified. None
+    /// once its download failed, ended or found another release.
+    pub(crate) fn staged_together(&self) -> Option<bool> {
+        let together = self.together.as_ref()?;
+        Some(
+            matches!(&self.model.state, UpdateState::Ready { version } if *version == together.version),
+        )
+    }
+
+    /// Records what this Mac's SpaceTerm Core says it runs.
+    pub(crate) fn set_local_core(&mut self, core: CoreVersion, cx: &mut Context<Self>) {
+        if self.local_core != core {
+            self.local_core = core;
+            self.reschedule();
+            cx.notify();
+        }
+    }
+
+    /// Downloads the breaking release `version` for the approved update of SpaceTerm and its
+    /// Machines together. It stays staged until [`Self::follow_core`] or
+    /// [`Self::stop_together`]. False when the download can't begin.
+    pub(crate) fn stage_together(&mut self, version: &str, cx: &mut Context<Self>) -> bool {
+        if self.model.cancelling {
+            return false;
+        }
+        self.together = Some(Together {
+            version: version.to_owned(),
+            core_moving: false,
+        });
+        self.relaunch_requested = false;
+        self.watch_download();
+        match &self.model.state {
+            UpdateState::Available { version: found } if found == version => self.download(cx),
+            UpdateState::Idle | UpdateState::UpToDate | UpdateState::Failed { .. } => {
+                self.retry_download(cx);
+            }
+            UpdateState::Checking => self.download_requested = true,
+            _ => {}
+        }
+        let began = matches!(
+            self.model.state,
+            UpdateState::Checking | UpdateState::Downloading { .. } | UpdateState::Verifying { .. }
+        );
+        if !began {
+            self.together = None;
+        }
+        cx.notify();
+        began
+    }
+
+    /// This Mac's SpaceTerm Core begins to restart into the approved release. Until it settles,
+    /// a quit waits, so SpaceTerm never leaves with only one half installed.
+    pub(crate) fn core_moves(&mut self) {
+        if let Some(together) = &mut self.together {
+            together.core_moving = true;
+        }
+    }
+
+    /// This Mac's SpaceTerm Core runs the approved release, so SpaceTerm relaunches into it. A
+    /// quit that waited installs it instead, without relaunching.
+    pub(crate) fn follow_core(&mut self, cx: &mut Context<Self>) {
+        self.together = None;
+        match self.pending_quit.take() {
+            Some(resume) => cx.defer(move |cx| resume(cx)),
+            None => self.relaunch(cx),
+        }
+        cx.notify();
+    }
+
+    /// Ends the approved update before this Mac's SpaceTerm Core moved: SpaceTerm gives up its
+    /// download, and a quit that waited goes on.
+    pub(crate) fn stop_together(&mut self, cx: &mut Context<Self>) {
+        self.together = None;
+        self.cancel(cx);
+        if !self.model.cycle_active
+            && let Some(resume) = self.pending_quit.take()
+        {
+            cx.defer(move |cx| resume(cx));
+        }
+        cx.notify();
+    }
+
+    /// Whether a due check may replace what waits for the person. The approved update of
+    /// SpaceTerm and its Machines together installs exactly the release it downloads.
+    fn replaceable(&self) -> bool {
+        self.together.is_none() && self.model.replaceable()
+    }
+
     pub(crate) fn download(&mut self, cx: &mut Context<Self>) {
+        if self.waits_for_cores() && self.together.is_none() {
+            return;
+        }
         let UpdateState::Available { version } = &self.model.state else {
             return;
         };
@@ -1002,6 +1193,9 @@ impl ApplicationUpdates {
     /// release this run has not found yet, as after Stop Download, a failure or an offline
     /// launch, is checked for first.
     pub(crate) fn download_now(&mut self, cx: &mut Context<Self>) {
+        if self.waits_for_cores() {
+            return;
+        }
         self.relaunch_requested = false;
         self.watch_download();
         match self.model.state {
@@ -1055,6 +1249,9 @@ impl ApplicationUpdates {
 
     /// Claimed once across all windows; dropping the prompt must settle it with `false`.
     pub(crate) fn begin_install_confirmation(&mut self) -> Option<InstallConfirmation> {
+        if self.waits_for_cores() {
+            return None;
+        }
         self.model.confirmation()
     }
 
@@ -1108,6 +1305,9 @@ impl ApplicationUpdates {
     /// with no second click. After a failed relaunch it tries again: it quits again while the
     /// updater still holds its installer.
     pub(crate) fn relaunch(&mut self, cx: &mut Context<Self>) {
+        if self.waits_for_cores() {
+            return;
+        }
         self.watch_download();
         if self.model.retry_relaunch() {
             self.approve_relaunch(cx);
@@ -1173,10 +1373,12 @@ impl ApplicationUpdates {
         if let UpdateEvent::ReleaseMetadata {
             published_at,
             prepared,
+            breaking,
         } = event
         {
             self.publication = published_at;
             self.prepared = prepared;
+            self.found_breaking = breaking;
             return;
         }
         let time = self.adapter.now();
@@ -1185,6 +1387,16 @@ impl ApplicationUpdates {
         let failed = matches!(event, UpdateEvent::Failed(_));
         let current = matches!(event, UpdateEvent::UpToDate);
         if let UpdateEvent::Available(version) = &event {
+            self.breaking = self
+                .found_breaking
+                .map(|breaking| (version.clone(), breaking));
+            if self
+                .together
+                .as_ref()
+                .is_some_and(|together| together.version != *version)
+            {
+                self.together = None;
+            }
             // Relaunch installs the release the replacing check found, so the main area names it.
             if self.replacing.is_some() {
                 self.replacing = Some(version.clone());
@@ -1194,6 +1406,14 @@ impl ApplicationUpdates {
             self.history.last_check = Some(time);
             self.stage = self.history.stage(time);
             self.save_history();
+        }
+        let finished = matches!(event, UpdateEvent::Finished);
+        if current {
+            self.breaking = None;
+        }
+        // The approved release is out of reach, or the updater gave it up.
+        if failed || current || finished {
+            self.together = None;
         }
         if current {
             self.history.clear();
@@ -1225,13 +1445,21 @@ impl ApplicationUpdates {
             self.own_download_failed = false;
             self.replacing = None;
         }
-        let finished = matches!(event, UpdateEvent::Finished);
         let notice = self.model.receive(event);
+        let held = self.waits_for_cores() && self.together.is_none();
+        if held {
+            // Nothing the person or a schedule asked for before the check found that the
+            // release is breaking downloads it or relaunches into it.
+            self.download_requested = false;
+            self.relaunch_requested = false;
+            self.replacing = None;
+        }
         if found && matches!(self.model.state, UpdateState::Available { .. }) {
             // A scheduled check that replaced a downloaded release downloads what it found, so
             // the Relaunch the main area kept stays true.
             let automatic = self.preferences().automatic_downloads;
             if !self.prepared
+                && !held
                 && (self.download_requested
                     || self.relaunch_requested
                     || self.replacing.is_some()
@@ -1247,6 +1475,10 @@ impl ApplicationUpdates {
         }
         if failed || current || finished {
             self.relaunch_requested = false;
+        }
+        // An installer kept from an earlier run would install on any quit.
+        if ready && held {
+            self.cancel(cx);
         }
         if ready
             && std::mem::take(&mut self.relaunch_requested)
@@ -1321,6 +1553,18 @@ pub(crate) fn prepare_before_quit(cx: &mut App, resume: ResumeQuit) -> bool {
         return false;
     };
     service.0.update(cx, |updates, cx| {
+        // This Mac's SpaceTerm Core is restarting into the approved breaking release. SpaceTerm
+        // installs it on this quit once the Core runs it, or gives it up.
+        if updates
+            .together
+            .as_ref()
+            .is_some_and(|together| together.core_moving)
+        {
+            // The latest request decides how SpaceTerm ends, as a termination signal does.
+            updates.pending_quit = Some(resume);
+            return true;
+        }
+        updates.together = None;
         if !updates.model.cycle_active || updates.model.install_authorized {
             return false;
         }
@@ -1329,7 +1573,7 @@ pub(crate) fn prepare_before_quit(cx: &mut App, resume: ResumeQuit) -> bool {
         if updates.model.installer_held {
             return false;
         }
-        if matches!(updates.model.state, UpdateState::Ready { .. }) {
+        if matches!(updates.model.state, UpdateState::Ready { .. }) && !updates.waits_for_cores() {
             updates.model.confirmation_open = false;
             if updates.adapter.finish_on_quit().is_ok() {
                 updates.model.install_authorized = true;
@@ -1451,6 +1695,42 @@ mod tests {
         assert_eq!(updates.download(), Err(UpdateError::Unavailable));
         assert_eq!(updates.install(), Err(UpdateError::Unavailable));
         assert_eq!(updates.finish_on_quit(), Err(UpdateError::Unavailable));
+    }
+
+    /// The release's own protocol versions decide, and anything unreadable counts as breaking.
+    #[test]
+    fn a_release_is_breaking_only_past_this_spaceterms_protocols() {
+        use spaceterm_core::update::facts::Protocols;
+        let stated = |change: fn(&mut Protocols)| {
+            let mut protocols = Protocols::CURRENT;
+            change(&mut protocols);
+            let protocols = serde_json::to_string(&protocols).unwrap();
+            let core = format!(r#"{{"floor":"0.15.0","protocols":{protocols}}}"#);
+            breaks_protocol(Some(&core))
+        };
+        assert_eq!(stated(|_| {}), None);
+        let minor = stated(|release| {
+            release.work.minor += 1;
+            release.service.minor += 1;
+            release.desktop_channel.major += 1;
+        });
+        assert_eq!(minor, None);
+        let breaking = |floor: Option<&str>| {
+            Some(Breaking {
+                core_floor: floor.map(|floor| Floor::parse(floor).unwrap()),
+            })
+        };
+        assert_eq!(
+            stated(|release| release.work.major += 1),
+            breaking(Some("0.15.0"))
+        );
+        assert_eq!(
+            stated(|release| release.service.major += 1),
+            breaking(Some("0.15.0"))
+        );
+        for unreadable in [None, Some(""), Some("{}")] {
+            assert_eq!(breaks_protocol(unreadable), breaking(None));
+        }
     }
 
     #[gpui::test]
@@ -1625,6 +1905,7 @@ mod tests {
         adapter.emit(UpdateEvent::ReleaseMetadata {
             published_at: now(),
             prepared: true,
+            breaking: None,
         });
         adapter.emit(UpdateEvent::Available("0.1.1".into()));
         adapter.emit(UpdateEvent::Ready);
@@ -1850,6 +2131,7 @@ mod tests {
             adapter.emit(UpdateEvent::ReleaseMetadata {
                 published_at: START - DAY,
                 prepared: false,
+                breaking: None,
             });
             adapter.emit(UpdateEvent::Available("0.1.1".into()));
             adapter.emit(UpdateEvent::Finished);
@@ -1977,6 +2259,7 @@ mod tests {
             adapter.emit(UpdateEvent::ReleaseMetadata {
                 published_at: START - DAY,
                 prepared: false,
+                breaking: None,
             });
             adapter.emit(UpdateEvent::Available("0.1.1".into()));
             adapter.emit(UpdateEvent::Finished);
@@ -2157,6 +2440,7 @@ mod tests {
             adapter.emit(UpdateEvent::ReleaseMetadata {
                 published_at,
                 prepared: false,
+                breaking: None,
             });
             adapter.emit(UpdateEvent::Available("0.1.1".into()));
             cx.run_until_parked();

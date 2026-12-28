@@ -198,7 +198,10 @@ def main():
                         str(published / release_feed.dmg_name(version)),
                     )
                     floor = versions[max(index - 1, 0)]
-                    feed = release.write_appcast(published, version, floor, previous, sparkle_run)
+                    stated = release.stated_core("0.1.0", release_feed.protocols())
+                    feed = release.write_appcast(
+                        published, version, floor, stated, previous, sparkle_run
+                    )
                     # The next release continues this one's appcast, as the release task does
                     # with the floor release's published appcast.
                     previous = release.authenticated_appcast(feed.read_bytes(), trust)
@@ -291,6 +294,8 @@ def main():
                             and "relaunched" in events
                             and version == "0.1.1"
                         ), events
+                    # Sparkle hands over what the release states of its Core.
+                    assert f"core:{stated}\n" in events, events
                     if signed and version == "0.1.1":
                         verify_certificate(apps[0], fingerprint)
                     print(f"{scenario}: passed", flush=True)

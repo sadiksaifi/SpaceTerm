@@ -13,9 +13,12 @@ use spaceterm_ui::{
 };
 
 use super::{UpdateControl, front_workspace_window, service, whats_new};
+use crate::updates::breaking::{BreakingUpdate, NoOffer, Offer, Retried};
 use crate::updates::confirm::{Confirmation, Explanation};
+use crate::updates::copy::{dialogs, title_bar::WHATS_NEW};
 use crate::updates::machines::store::{self, MachineUpdates, MachineUpdatesNotice, Surface};
 use crate::updates::machines::{ActionFailure, MachineAction, MachineId};
+use crate::updates::release_notes::release_url;
 use crate::updates::state::{self, Command, DesktopAction, Target};
 
 const OK: &str = "OK";
@@ -25,6 +28,7 @@ const CANCEL: &str = "Cancel";
 pub(super) enum Answer {
     Proceed,
     Cancel,
+    WhatsNew,
 }
 
 /// Where a command's alert appears.
@@ -43,6 +47,30 @@ pub(crate) fn perform(command: Command, presenter: Presenter, cx: &mut App) {
 
 fn perform_now(command: Command, presenter: Presenter, cx: &mut App) {
     match command {
+        // A breaking release installs only with its Machines, whatever a surface still offers.
+        Command::Desktop(
+            DesktopAction::Update | DesktopAction::Download | DesktopAction::UpdateTogether,
+        ) if waits_for_cores(cx) => update_together(presenter, cx),
+        Command::Desktop(DesktopAction::UpdateTogether) => {}
+        Command::Desktop(DesktopAction::RetryTogether(machine)) => {
+            let retried = BreakingUpdate::global(cx).map(|breaking| {
+                breaking.update(cx, |breaking, cx| breaking.retry(machine, false, cx))
+            });
+            match retried {
+                Some(Retried::Resumed) | None => {}
+                Some(Retried::Asks(offer)) => from_window(
+                    presenter,
+                    move |presenter, cx| confirm_retry(machine, offer, presenter, cx),
+                    cx,
+                ),
+                Some(Retried::Ended) => update_together(presenter, cx),
+            }
+        }
+        Command::Desktop(DesktopAction::DismissTogether(machine)) => {
+            if let Some(breaking) = BreakingUpdate::global(cx) {
+                breaking.update(cx, |breaking, cx| breaking.dismiss(machine, cx));
+            }
+        }
         // Relaunch to Update: SpaceTerm relaunches at once and never asks.
         Command::Desktop(DesktopAction::Update) => {
             if let Some(updates) = service(cx) {
@@ -80,6 +108,134 @@ fn perform_now(command: Command, presenter: Presenter, cx: &mut App) {
         // The title-bar pill opens its own list; no other surface offers this command.
         Command::ShowList => {}
     }
+}
+
+pub(super) fn waits_for_cores(cx: &App) -> bool {
+    service(cx).is_some_and(|updates| updates.read(cx).waits_for_cores())
+}
+
+/// Confirms a breaking update once, for SpaceTerm and every connected Machine, then starts it.
+/// Later changes nothing. A confirmation whose computers changed while it was open asks again.
+fn update_together(presenter: Presenter, cx: &mut App) {
+    from_window(presenter, confirm_together, cx);
+}
+
+/// Runs `ask` where `presenter` can show it. The menu bar extra and Settings ask from the
+/// Workspace Window, which opens or comes forward first.
+fn from_window(
+    presenter: Presenter,
+    ask: impl FnOnce(Presenter, &mut App) + 'static,
+    cx: &mut App,
+) {
+    if matches!(presenter, Presenter::Front) {
+        crate::app::activate_default_window(cx, move |cx| ask(presenter, cx));
+        cx.activate(true);
+    } else {
+        ask(presenter, cx);
+    }
+}
+
+fn confirm_together(presenter: Presenter, cx: &mut App) {
+    let Some(breaking) = BreakingUpdate::global(cx) else {
+        return;
+    };
+    let offer = match breaking.read(cx).offer(cx) {
+        Ok(offer) => offer,
+        Err(NoOffer::Nothing) => return,
+        Err(NoOffer::CoreUnreachable) => {
+            explain(dialogs::together_unavailable(), presenter, cx);
+            return;
+        }
+    };
+    let next = presenter.clone();
+    present_in(
+        presenter,
+        together_alert(&offer),
+        move |answer, cx| match answer {
+            Answer::Proceed => {
+                if breaking.read(cx).offer(cx).as_ref() == Ok(&offer) {
+                    breaking.update(cx, |breaking, cx| breaking.start(offer, cx));
+                } else {
+                    confirm_together(next, cx);
+                }
+            }
+            Answer::WhatsNew => cx.open_url(&release_url(&offer.version.to_string())),
+            Answer::Cancel => super::put_off(cx),
+        },
+        cx,
+    );
+}
+
+/// Asks again for the one Machine whose programs the first confirmation did not name.
+fn confirm_retry(machine: MachineId, offer: Offer, presenter: Presenter, cx: &mut App) {
+    let notes = release_url(&offer.version.to_string());
+    present_in(
+        presenter,
+        together_alert(&offer),
+        move |answer, cx| match (answer, BreakingUpdate::global(cx)) {
+            (Answer::Proceed, Some(breaking)) => {
+                breaking.update(cx, |breaking, cx| {
+                    breaking.retry(machine, true, cx);
+                });
+            }
+            (Answer::WhatsNew, _) => cx.open_url(&notes),
+            _ => {}
+        },
+        cx,
+    );
+}
+
+/// A program started after the confirmation. The window that is there asks at once, without
+/// taking the focus from another app. With none, one opens to ask.
+pub(super) fn ask_again(cx: &mut App) {
+    if front_workspace_window(cx).is_some() {
+        confirm_together(Presenter::Front, cx);
+    } else {
+        update_together(Presenter::Front, cx);
+    }
+}
+
+/// The confirming button. It is destructive once programs stop, and Return confirms it only when
+/// nothing does.
+pub(super) fn together_button(ends_sessions: bool) -> ModalAction<Answer> {
+    let update = button(
+        Answer::Proceed,
+        dialogs::UPDATE_BUTTON,
+        ModalActionRole::Affirmative,
+        "update-together-proceed",
+    );
+    if ends_sessions {
+        update.with_intent(ModalActionIntent::Destructive)
+    } else {
+        update
+            .with_emphasis(ModalActionEmphasis::Prominent)
+            .default_action(true)
+    }
+}
+
+pub(super) fn together_alert(offer: &Offer) -> Alert<Answer> {
+    let (title, message) = dialogs::together(offer);
+    Alert::new(
+        ModalId::new("update-together"),
+        title.clone(),
+        title,
+        message,
+        vec![
+            together_button(offer.ends_sessions),
+            button(
+                Answer::WhatsNew,
+                WHATS_NEW,
+                ModalActionRole::Auxiliary,
+                "update-together-whats-new",
+            ),
+            button(
+                Answer::Cancel,
+                dialogs::LATER,
+                ModalActionRole::Cancel,
+                "update-together-later",
+            ),
+        ],
+    )
 }
 
 /// Presents `alert` through `presenter`, and passes the answer to `answered`.

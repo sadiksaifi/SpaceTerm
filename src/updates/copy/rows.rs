@@ -42,6 +42,9 @@ pub(crate) const CONNECTION_FAILED: &str = "Connection failed";
 pub(crate) const DOWNLOADING: &str = "Downloading\u{2026}";
 pub(crate) const DOWNLOAD_FAILED: &str = "Download failed";
 pub(crate) const RELAUNCHING: &str = "Relaunching\u{2026}";
+/// A breaking update of SpaceTerm and its Machines together.
+pub(crate) const UPDATING: &str = "Updating\u{2026}";
+pub(crate) const UPDATE_FAILED: &str = "Update failed";
 pub(crate) const RELAUNCH_FAILED: &str = "Relaunch failed";
 /// A restart that has started. A queued automatic restart is [`RESTART_PENDING`].
 pub(crate) const RESTARTING: &str = "Restarting\u{2026}";
@@ -240,10 +243,24 @@ pub(crate) fn app_row(app: &AppRow) -> RowView {
         },
         // A check the person asked for shows beside a release that waits for its download,
         // which keeps Download.
-        AppStage::Available { version } => {
-            let available =
-                format!("SpaceTerm {version} is available. Download gets it without relaunching.");
-            let download = action(DOWNLOAD, keep(), Command::Desktop(DesktopAction::Download));
+        AppStage::Available { version } | AppStage::Together { version } => {
+            let together = matches!(app.stage, AppStage::Together { .. });
+            let available = if together {
+                format!(
+                    "SpaceTerm {version} is available. It updates SpaceTerm and every connected Machine together."
+                )
+            } else {
+                format!("SpaceTerm {version} is available. Download gets it without relaunching.")
+            };
+            let download = if together {
+                action(
+                    super::title_bar::UPDATE_TOGETHER,
+                    None,
+                    Command::Desktop(DesktopAction::UpdateTogether),
+                )
+            } else {
+                action(DOWNLOAD, keep(), Command::Desktop(DesktopAction::Download))
+            };
             match app.asked_check {
                 Some(AskedCheck::Running) => {
                     let mut shape = Shape::new(format!(
@@ -273,6 +290,11 @@ pub(crate) fn app_row(app: &AppRow) -> RowView {
             .target(version)
             .action(download)
         }
+        AppStage::Updating { version } => Shape::new(format!(
+            "SpaceTerm and its Machines are updating to {version}."
+        ))
+        .progress(UPDATING)
+        .target(version),
         AppStage::Downloading { version, .. } => {
             Shape::new(format!("Downloading SpaceTerm {version}."))
                 .progress(DOWNLOADING)
@@ -384,13 +406,13 @@ pub(crate) fn app_row(app: &AppRow) -> RowView {
             RowTone::Plain
         }
         AppStage::DownloadFailed { .. } | AppStage::RelaunchFailed { .. } => RowTone::Failure,
-        AppStage::Current { .. } | AppStage::Available { .. }
+        AppStage::Current { .. } | AppStage::Available { .. } | AppStage::Together { .. }
             if app.asked_check == Some(AskedCheck::Failed) =>
         {
             RowTone::Failure
         }
         AppStage::CantReplace => RowTone::Warning,
-        AppStage::Available { .. } | AppStage::Downloaded { .. }
+        AppStage::Available { .. } | AppStage::Together { .. } | AppStage::Downloaded { .. }
             if app.too_old_for.is_some() || app.ladder == Stage::Insist =>
         {
             RowTone::Warning
@@ -554,6 +576,31 @@ pub(crate) fn machine_row(row: &MachineRow) -> RowView {
             ))
             .status(WAITING_FOR_APP)
             .target(version),
+            MachineStage::WaitingTogether { version, stranded } => {
+                let shape = Shape::new(format!(
+                    "{subject} has {version} downloaded and restarts into it together with SpaceTerm."
+                ))
+                .status(WAITING_FOR_APP)
+                .target(version);
+                if stranded.is_empty() {
+                    shape
+                } else {
+                    shape.detail(dialogs::stranded(&name, stranded))
+                }
+            }
+            MachineStage::TogetherFailed { version } => {
+                let shape = Shape::new(format!("{subject} couldn\u{2019}t update to {version}."))
+                    .target(version)
+                    .action(action(
+                        TRY_AGAIN,
+                        None,
+                        Command::Desktop(DesktopAction::RetryTogether(id)),
+                    ));
+                match failure_alert() {
+                    Some(details) => shape.failure(UPDATE_FAILED, details),
+                    None => shape.status(UPDATE_FAILED),
+                }
+            }
             MachineStage::Downloading { version, .. } => {
                 let shape = Shape::new(if too_old {
                 format!(
@@ -805,6 +852,7 @@ pub(crate) fn machine_row(row: &MachineRow) -> RowView {
         }
         MachineStage::CantCheck if row.asked_check == Some(AskedCheck::Running) => RowTone::Plain,
         MachineStage::StartFailed { .. }
+        | MachineStage::TogetherFailed { .. }
         | MachineStage::DownloadFailed { .. }
         | MachineStage::CantCheck
         | MachineStage::NeedsFloor { failed: true, .. } => RowTone::Failure,

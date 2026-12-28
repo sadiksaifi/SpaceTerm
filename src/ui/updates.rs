@@ -16,6 +16,7 @@ use spaceterm_ui::{
 };
 
 use super::WorkspaceManager;
+use crate::updates::breaking::{AskAgain, BreakingUpdate};
 use crate::updates::copy::dialogs;
 use crate::updates::machines::store::{MachineUpdates, MachineUpdatesNotice};
 use crate::updates::reminders::{ReminderActivated, UpdateReminders};
@@ -45,6 +46,11 @@ pub(crate) fn init(cx: &mut App) {
     subscriptions.extend(MachineUpdates::global(cx).map(|machines| {
         cx.subscribe(&machines, |_, notice: &MachineUpdatesNotice, cx| {
             commands::receive_failure(notice, cx);
+        })
+    }));
+    subscriptions.extend(BreakingUpdate::global(cx).map(|breaking| {
+        cx.subscribe(&breaking, |_, _: &AskAgain, cx| {
+            commands::ask_again(cx);
         })
     }));
     subscriptions.extend(UpdateReminders::global(cx).map(|reminders| {
@@ -217,6 +223,7 @@ fn check_for_updates(cx: &mut App) {
         UpdateState::Checking => {
             update_results(CheckResults::request, cx);
         }
+        UpdateState::Available { .. } if commands::waits_for_cores(cx) => offer_together(cx),
         UpdateState::Available { version } => present_in_front_window(cx, move |window, cx| {
             present_available(&version, window, cx)
         }),
@@ -290,6 +297,7 @@ fn observe_state(updates: &Entity<ApplicationUpdates>, cx: &mut App) {
 fn present_result(state: UpdateState, cx: &mut App) {
     match state {
         UpdateState::UpToDate => present_in_front_window(cx, present_up_to_date),
+        UpdateState::Available { .. } if commands::waits_for_cores(cx) => offer_together(cx),
         UpdateState::Available { version } => present_in_front_window(cx, move |window, cx| {
             present_available(&version, window, cx)
         }),
@@ -313,6 +321,15 @@ fn present_result(state: UpdateState, cx: &mut App) {
         },
         _ => {}
     }
+}
+
+/// A check that found a breaking release answers with its confirmation.
+fn offer_together(cx: &mut App) {
+    commands::perform(
+        Command::Desktop(state::DesktopAction::UpdateTogether),
+        commands::Presenter::Front,
+        cx,
+    );
 }
 
 /// Prompts belong to the Workspace window the user is looking at.

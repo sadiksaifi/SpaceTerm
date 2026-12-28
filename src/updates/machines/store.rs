@@ -79,6 +79,8 @@ pub(crate) enum Surface {
     StatusMenu,
     /// The Settings window owns its confirmation and failure alerts.
     Settings,
+    /// The update of SpaceTerm and its Machines together, which the person confirmed once.
+    Together,
 }
 
 /// How an action a surface performed finished.
@@ -263,6 +265,9 @@ pub(crate) struct MachineUpdates {
     installing: Vec<(MachineId, Version)>,
     /// Whether the desktop's startup check may still find a newer release of this desktop.
     startup_check: bool,
+    /// Names the running update of SpaceTerm and its Machines together, whose confirmation
+    /// covers the restarts it asks for.
+    together: u64,
     _events: Task<()>,
 }
 
@@ -305,6 +310,7 @@ impl MachineUpdates {
                 offered: HashSet::new(),
                 installing: Vec::new(),
                 startup_check: false,
+                together: 0,
                 _events: events,
             }
         });
@@ -427,6 +433,7 @@ impl MachineUpdates {
             pushes_held: self.holds_pushes(cx),
             checked: &self.checked,
             approved: &[],
+            failed_together: &std::collections::BTreeMap::new(),
         };
         crate::updates::state::cancel_defers(update, marks, now)
     }
@@ -463,7 +470,7 @@ impl MachineUpdates {
                 None
             }
             MachineAction::CheckAgain | MachineAction::ConnectAndCheck => Some(Asked::Check),
-            MachineAction::Install => Some(Asked::Install),
+            MachineAction::Install | MachineAction::Fetch => Some(Asked::Install),
             MachineAction::Restart
             | MachineAction::Start
             | MachineAction::Stop
@@ -504,7 +511,7 @@ impl MachineUpdates {
     ) {
         let asked = match action {
             MachineAction::CheckAgain | MachineAction::ConnectAndCheck => Asked::Check,
-            MachineAction::Install => Asked::Install,
+            MachineAction::Install | MachineAction::Fetch => Asked::Install,
             MachineAction::Restart => Asked::Restart,
             _ => return,
         };
@@ -813,6 +820,15 @@ impl MachineUpdates {
             previews.sort_by_key(|(index, _)| *index);
             let mut previews: Vec<MachinePreview> =
                 previews.into_iter().map(|(_, preview)| preview).collect();
+            // A restart into a version this SpaceTerm can't work with never runs by itself.
+            let _ = this.update(cx, |this, _| {
+                previews.retain(|preview| {
+                    preview.action != MachineAction::Restart
+                        || !this.machines.iter().any(|update| {
+                            update.machine == preview.machine && update.outgrows().is_some()
+                        })
+                });
+            });
             let mut always = always;
             if let Some(stale) = stale {
                 previews.retain(|preview| stale.still_approves(preview));
@@ -841,6 +857,61 @@ impl MachineUpdates {
                 }
             })
         })
+    }
+
+    /// Restarts `machine` into exactly `target` for the update of SpaceTerm and its Machines
+    /// together, which the person already confirmed. `warned` says they also confirmed that
+    /// programs stop: without it, a preview that ends one reads as `Changed`. A preview that
+    /// fails runs nothing: `Busy` and `Changed` can be tried again, and any other refusal reads
+    /// as `Failed`. One still
+    /// unanswered at [`Self::revoke_together`] runs nothing and reads as `Changed`.
+    pub(crate) fn restart_together(
+        &mut self,
+        machine: MachineId,
+        target: Version,
+        warned: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let approval = self.together;
+        let request = self.next_request();
+        let answer = self
+            .adapter
+            .preview(machine, MachineAction::Restart, request);
+        cx.spawn(async move |this, cx| {
+            let outcome = answer.recv().await.unwrap_or(Err(ActionFailure::Failed));
+            let _ = this.update(cx, |this, cx| {
+                this.waiting.retain(|(waiting, ..)| *waiting != request);
+                let refused = match outcome {
+                    _ if this.together != approval => ActionFailure::Changed,
+                    Ok(preview)
+                        if preview.target.as_ref() == Some(&target)
+                            && (warned || preview.sessions == 0) =>
+                    {
+                        this.execute(preview, Surface::Together, cx);
+                        return;
+                    }
+                    Ok(_) => ActionFailure::Changed,
+                    Err(failure @ (ActionFailure::Busy | ActionFailure::Changed)) => failure,
+                    Err(_) => ActionFailure::Failed,
+                };
+                this.notify_outcome(
+                    machine,
+                    MachineAction::Restart,
+                    Surface::Together,
+                    (Err(refused), None),
+                    true,
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Withdraws the person's confirmation from every restart of [`Self::restart_together`]
+    /// that has not been sent to its Core yet.
+    pub(crate) fn revoke_together(&mut self) {
+        self.together += 1;
     }
 
     /// Executes exactly `preview`, which the person confirmed on `surface`. A restart stays

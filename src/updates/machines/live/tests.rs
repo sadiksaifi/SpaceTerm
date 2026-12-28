@@ -27,6 +27,7 @@ fn row(update: &MachineUpdate, now: u64) -> MachineRow {
         pushes_held: false,
         checked: &checked,
         approved: &[],
+        failed_together: &std::collections::BTreeMap::new(),
     };
     MachineRow::new(update, marks, now)
 }
@@ -1320,6 +1321,13 @@ fn install_delivers_the_offered_build_to_local_and_paired_cores() {
         assert!(
             lane.requests().contains(&"push 0.9.0".into()),
             "Install sends the embedded build instead of fetching a feed"
+        );
+        adapter.perform(id, MachineAction::Fetch);
+        assert_eq!(finished(&events, &MachineAction::Fetch), Ok(()));
+        assert_eq!(
+            lane.actions(),
+            ["push 0.9.0", "install"],
+            "Fetch leaves the embedded build out"
         );
     }
 }

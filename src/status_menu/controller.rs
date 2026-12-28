@@ -314,6 +314,21 @@ fn desktop(action: DesktopAction, cx: &mut App) {
         .try_global::<UpdateService>()
         .map(|service| service.0.clone());
     match action {
+        // The confirmation belongs to a Workspace Window, which comes forward for it.
+        DesktopAction::UpdateTogether
+        | DesktopAction::RetryTogether(_)
+        | DesktopAction::DismissTogether(_) => crate::ui::updates::commands::perform(
+            state::Command::Desktop(action),
+            crate::ui::updates::commands::Presenter::Front,
+            cx,
+        ),
+        DesktopAction::Update | DesktopAction::Download
+            if service
+                .as_ref()
+                .is_some_and(|service| service.read(cx).waits_for_cores()) =>
+        {
+            desktop(DesktopAction::UpdateTogether, cx);
+        }
         DesktopAction::Update => {
             let Some(service) = service else {
                 return;
