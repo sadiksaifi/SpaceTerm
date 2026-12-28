@@ -1771,6 +1771,7 @@ fn initialize_admitted(cx: &mut App, host: &HostComposition) -> Result<(), Runti
     crate::updates::ApplicationUpdates::install(Rc::clone(&host.adapters.updates), cx);
     if let Some(machines) = &host.adapters.machine_updates {
         crate::updates::machines::store::MachineUpdates::install(Rc::clone(machines), cx);
+        crate::updates::breaking::BreakingUpdate::install(cx);
         crate::ui::follow_local_core_runs(cx);
     }
     if let Some(reminders) = &host.adapters.update_reminders {
@@ -3198,6 +3199,7 @@ mod runtime_tests {
         updates.emit(UpdateEvent::ReleaseMetadata {
             published_at: crate::updates::now() - 2 * crate::updates::policy::DAY,
             prepared: true,
+            breaking: false,
         });
         updates.emit(UpdateEvent::Available("0.1.1".into()));
         updates.emit(UpdateEvent::Ready);

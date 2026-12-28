@@ -77,9 +77,13 @@ Update Failed | Warning | Couldn’t restart SpaceTerm Core on penguin. Another 
 Update Failed | Warning | Couldn’t restart SpaceTerm Core on penguin. SpaceTerm Core 0.11.4 didn’t start.
 Update Failed | Warning | Couldn’t restart SpaceTerm Core on penguin. The restart was interrupted.
 Update Failed | Warning | Couldn’t restart SpaceTerm Core on penguin. penguin is out of disk space.
+Update Failed | Warning | Couldn’t update SpaceTerm Core on This Mac to 0.11.4.
+Update Failed | Warning | Couldn’t update SpaceTerm Core on penguin to 0.11.4.
 Update Failed | Warning | SpaceTerm Core on This Mac can’t update by itself.
 Update Failed | Warning | SpaceTerm Core on penguin can’t update by itself.
 Update Failed | Warning | SpaceTerm can’t update itself where it is.
+Update… | Accent | SpaceTerm 0.11.5 is available.
+Updating… | Plain | Updating SpaceTerm and its Machines.
 What’s New | Plain | See what’s new in SpaceTerm 0.11.4.
 
 ## Rows: name | Settings caption | [action] (subtitle) | list: one presentation | details (rule) | accessibility
@@ -97,15 +101,18 @@ SpaceTerm | 0.11.4 → 0.11.5 | [Download] (Terminal Sessions keep running) | li
 SpaceTerm | 0.11.4 → 0.11.5 | [Relaunch to Update] (Terminal Sessions keep running) | list: Relaunch to Update (acts) | Update waiting 2 days | a11y: SpaceTerm 0.11.5 is downloaded. Relaunching keeps Terminal Sessions running.
 SpaceTerm | 0.11.4 → 0.11.5 | [Relaunch to Update] (Terminal Sessions keep running) | list: Relaunch to Update (acts) | Update waiting 7 days | a11y: SpaceTerm 0.11.5 is downloaded. Relaunching keeps Terminal Sessions running.
 SpaceTerm | 0.11.4 → 0.11.5 | [Relaunch to Update] (Terminal Sessions keep running) | list: Relaunch to Update (acts) | a11y: SpaceTerm 0.11.5 is downloaded. Relaunching keeps Terminal Sessions running.
+SpaceTerm | 0.11.4 → 0.11.5 | [Update…] | list: Update… (acts) | a11y: SpaceTerm 0.11.5 is available. It updates SpaceTerm and every connected Machine together.
 SpaceTerm | 0.11.4 → 0.11.5 · Check failed | [Download] (Terminal Sessions keep running) | list: Check failed… (opens details) | a11y: SpaceTerm 0.11.5 is available. Download gets it without relaunching. SpaceTerm couldn’t check for updates. | list a11y: SpaceTerm couldn’t check for updates. SpaceTerm 0.11.5 is still available.
 SpaceTerm | 0.11.4 → 0.11.5 · Check failed | list: Check failed… (opens details) | SpaceTerm tries again later | a11y: SpaceTerm couldn’t check for updates. SpaceTerm 0.11.5 is still available.
 SpaceTerm | 0.11.4 → 0.11.5 · Checking… | [Download] (Terminal Sessions keep running) | list: Checking… (reports) | a11y: SpaceTerm 0.11.5 is available. Download gets it without relaunching. SpaceTerm is checking for updates. | list a11y: SpaceTerm is checking for updates. SpaceTerm 0.11.5 is available.
+SpaceTerm | 0.11.4 → 0.11.5 · Checking… | [Update…] | list: Checking… (reports) | a11y: SpaceTerm 0.11.5 is available. It updates SpaceTerm and every connected Machine together. SpaceTerm is checking for updates. | list a11y: SpaceTerm is checking for updates. SpaceTerm 0.11.5 is available.
 SpaceTerm | 0.11.4 → 0.11.5 · Checking… | list: Checking… (reports) | SpaceTerm tries again later | a11y: SpaceTerm is checking for updates. SpaceTerm 0.11.5 is available.
 SpaceTerm | 0.11.4 → 0.11.5 · Download failed | [Try Again] | list: Download failed… (opens details) | a11y: SpaceTerm couldn’t download 0.11.5.
 SpaceTerm | 0.11.4 → 0.11.5 · Download failed | list: Download failed… (opens details) | SpaceTerm tries again later | a11y: SpaceTerm couldn’t download 0.11.5.
 SpaceTerm | 0.11.4 → 0.11.5 · Downloading… | list: Downloading… (reports) | a11y: Downloading SpaceTerm 0.11.5.
 SpaceTerm | 0.11.4 → 0.11.5 · Relaunch failed | [Try Again] | list: Relaunch failed… (opens details) | a11y: SpaceTerm couldn’t relaunch. Terminal Sessions keep running.
 SpaceTerm | 0.11.4 → 0.11.5 · Relaunching… | list: Relaunching… (reports) | a11y: Relaunching SpaceTerm. Terminal Sessions keep running.
+SpaceTerm | 0.11.4 → 0.11.5 · Updating… | list: Updating… (reports) | a11y: SpaceTerm and its Machines are updating to 0.11.5.
 This Mac | 0.11.3 | list: 0.11.3 (reports) | a11y: SpaceTerm Core on This Mac runs 0.11.3.
 This Mac | 0.11.3 · Check failed | [Check Again] | list: Check failed… (opens details) | a11y: SpaceTerm Core on This Mac can’t check for updates.
 This Mac | 0.11.3 · Check failed | [Check Again] | list: Check failed… (opens details) | a11y: SpaceTerm Core on This Mac couldn’t check for updates.
@@ -146,6 +153,7 @@ This Mac | 0.11.3 → 0.11.4 · Restart pending | list: Restart pending (reports
 This Mac | 0.11.3 → 0.11.4 · Restart pending | list: Restart pending (reports) | Restarts in a moment | Update waiting 8 days | a11y: SpaceTerm Core on This Mac restarts into 0.11.4 in a moment.
 This Mac | 0.11.3 → 0.11.4 · Restart pending | list: Restart pending (reports) | Restarts in a moment | a11y: SpaceTerm Core on This Mac restarts into 0.11.4 in a moment.
 This Mac | 0.11.3 → 0.11.4 · Restarting… | list: Restarting… (reports) | a11y: SpaceTerm Core on This Mac is restarting into 0.11.4.
+This Mac | 0.11.3 → 0.11.4 · Update failed | [Try Again] | list: Update failed… (opens details) | a11y: SpaceTerm Core on This Mac couldn’t update to 0.11.4.
 This Mac | 0.11.3 → 0.11.4 · Update required | [Restart Core] | list: Restart Core (acts) | Update waiting 3 days | a11y: SpaceTerm Core on This Mac is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
 This Mac | 0.11.3 → 0.11.4 · Update required | [Restart Core] | list: Restart Core (acts) | Update waiting 8 days | a11y: SpaceTerm Core on This Mac is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
 This Mac | 0.11.3 → 0.11.4 · Update required | [Restart Core] | list: Restart Core (acts) | a11y: SpaceTerm Core on This Mac is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
@@ -158,6 +166,8 @@ This Mac | 0.11.3 → 0.11.4 · Update required | [Restart Core…] (Ends 3 Term
 This Mac | 0.11.3 → 0.11.4 · Update required | [Restart Core…] | list: Restart Core… (acts) | Update waiting 3 days | a11y: SpaceTerm Core on This Mac is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
 This Mac | 0.11.3 → 0.11.4 · Update required | [Restart Core…] | list: Restart Core… (acts) | Update waiting 8 days | a11y: SpaceTerm Core on This Mac is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
 This Mac | 0.11.3 → 0.11.4 · Update required | [Restart Core…] | list: Restart Core… (acts) | a11y: SpaceTerm Core on This Mac is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
+This Mac | 0.11.3 → 0.11.4 · Waiting for SpaceTerm update | list: Waiting for SpaceTerm update (reports) | SpaceTerm on iPad can’t connect to This Mac until it updates. | a11y: SpaceTerm Core on This Mac has 0.11.4 downloaded and restarts into it together with SpaceTerm.
+This Mac | 0.11.3 → 0.11.4 · Waiting for SpaceTerm update | list: Waiting for SpaceTerm update (reports) | a11y: SpaceTerm Core on This Mac has 0.11.4 downloaded and restarts into it together with SpaceTerm.
 This Mac | 0.11.4 | list: 0.11.4 (reports) | a11y: SpaceTerm Core on This Mac runs 0.11.4.
 This Mac | 0.11.4 · 0.12.0 required first | [Download] | list: Download (acts) | Updates to 0.12.1 after 0.12.0 | a11y: SpaceTerm Core on This Mac is too old for this SpaceTerm and needs 0.12.0 before it can update to 0.12.1.
 This Mac | 0.11.4 · 0.12.0 required first | [Download] | list: Download (acts) | Updates to 0.12.1 after 0.12.0 | a11y: SpaceTerm Core on This Mac needs 0.12.0 before it can update to 0.12.1.
@@ -212,6 +222,7 @@ penguin | 0.11.3 → 0.11.4 · Restart pending | list: Restart pending (reports)
 penguin | 0.11.3 → 0.11.4 · Restart pending | list: Restart pending (reports) | Restarts in a moment | Update waiting 8 days | a11y: SpaceTerm Core on penguin restarts into 0.11.4 in a moment.
 penguin | 0.11.3 → 0.11.4 · Restart pending | list: Restart pending (reports) | Restarts in a moment | a11y: SpaceTerm Core on penguin restarts into 0.11.4 in a moment.
 penguin | 0.11.3 → 0.11.4 · Restarting… | list: Restarting… (reports) | a11y: SpaceTerm Core on penguin is restarting into 0.11.4.
+penguin | 0.11.3 → 0.11.4 · Update failed | [Try Again] | list: Update failed… (opens details) | a11y: SpaceTerm Core on penguin couldn’t update to 0.11.4.
 penguin | 0.11.3 → 0.11.4 · Update required | [Restart Core] | list: Restart Core (acts) | Update waiting 3 days | a11y: SpaceTerm Core on penguin is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
 penguin | 0.11.3 → 0.11.4 · Update required | [Restart Core] | list: Restart Core (acts) | Update waiting 8 days | a11y: SpaceTerm Core on penguin is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
 penguin | 0.11.3 → 0.11.4 · Update required | [Restart Core] | list: Restart Core (acts) | a11y: SpaceTerm Core on penguin is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
@@ -224,6 +235,8 @@ penguin | 0.11.3 → 0.11.4 · Update required | [Restart Core…] (Ends 3 Termi
 penguin | 0.11.3 → 0.11.4 · Update required | [Restart Core…] | list: Restart Core… (acts) | Update waiting 3 days | a11y: SpaceTerm Core on penguin is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
 penguin | 0.11.3 → 0.11.4 · Update required | [Restart Core…] | list: Restart Core… (acts) | Update waiting 8 days | a11y: SpaceTerm Core on penguin is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
 penguin | 0.11.3 → 0.11.4 · Update required | [Restart Core…] | list: Restart Core… (acts) | a11y: SpaceTerm Core on penguin is too old for this SpaceTerm and has 0.11.4 downloaded. No Terminal Session is open.
+penguin | 0.11.3 → 0.11.4 · Waiting for SpaceTerm update | list: Waiting for SpaceTerm update (reports) | SpaceTerm on iPad can’t connect to penguin until it updates. | a11y: SpaceTerm Core on penguin has 0.11.4 downloaded and restarts into it together with SpaceTerm.
+penguin | 0.11.3 → 0.11.4 · Waiting for SpaceTerm update | list: Waiting for SpaceTerm update (reports) | a11y: SpaceTerm Core on penguin has 0.11.4 downloaded and restarts into it together with SpaceTerm.
 penguin | 0.11.4 | list: 0.11.4 (reports) | a11y: SpaceTerm Core on penguin runs 0.11.4.
 penguin | 0.11.4 · 0.12.0 required first | [Download] | list: Download (acts) | Updates to 0.12.1 after 0.12.0 | a11y: SpaceTerm Core on penguin is too old for this SpaceTerm and needs 0.12.0 before it can update to 0.12.1.
 penguin | 0.11.4 · 0.12.0 required first | [Download] | list: Download (acts) | Updates to 0.12.1 after 0.12.0 | a11y: SpaceTerm Core on penguin needs 0.12.0 before it can update to 0.12.1.
@@ -400,6 +413,8 @@ Couldn’t Stop SpaceTerm Core on penguin | This SpaceTerm is too old for SpaceT
 Couldn’t Stop SpaceTerm Core on penguin | penguin is out of disk space. Free some space, then try again. | Try Again, Cancel
 Couldn’t Stop SpaceTerm Core on penguin | penguin needs SpaceTerm Core 0.12.0 first and couldn’t get it. | OK
 Couldn’t Stop SpaceTerm Core on penguin | penguin’s clock is more than five minutes behind. Set the correct date and time on penguin, then try again. | OK
+Couldn’t Update SpaceTerm Core on This Mac | SpaceTerm Core on This Mac couldn’t update to 0.11.4. | Try Again, Cancel (dismisses the step)
+Couldn’t Update SpaceTerm Core on penguin | SpaceTerm Core on penguin couldn’t update to 0.11.4. | Try Again, Cancel (dismisses the step)
 Move SpaceTerm to Applications to Update | SpaceTerm can’t replace itself where it is. | OK (dismisses the step)
 Restart SpaceTerm Core on This Mac? | SpaceTerm Core 0.11.3 restarts without updating. No Terminal Session is open. Workspaces, Tabs and Panes stay. | Restart Core, Cancel
 Restart SpaceTerm Core on This Mac? | SpaceTerm Core 0.11.3 restarts without updating. No Terminal Session is open. Workspaces, Tabs and Panes stay. | Restart Core, Remind Me Tomorrow
@@ -437,6 +452,8 @@ Restart SpaceTerm Core on penguin? | SpaceTerm Core restarts from 0.11.3 to 0.11
 Restart SpaceTerm Core on penguin? | SpaceTerm Core restarts from 0.11.3 to 0.11.4. This ends 3 Terminal Sessions. Workspaces, Tabs and Panes stay. SpaceTerm on iPad can’t connect to penguin until it updates. | Restart Core, Remind Me Tomorrow
 Restart SpaceTerm Core on penguin? | SpaceTerm Core restarts from 0.11.3 to 0.11.4. This ends 3 Terminal Sessions. Workspaces, Tabs and Panes stay. | Restart Core, Cancel
 Restart SpaceTerm Core on penguin? | SpaceTerm Core restarts from 0.11.3 to 0.11.4. This ends 3 Terminal Sessions. Workspaces, Tabs and Panes stay. | Restart Core, Remind Me Tomorrow
+SpaceTerm 0.11.5 is ready | SpaceTerm will restart, and all your running programs will stop. /  / This Mac / penguin / studio (offline, skipped) | Update, What’s New, Later
+SpaceTerm 0.11.5 is ready | SpaceTerm will restart. /  / This Mac / penguin | Update, What’s New, Later
 SpaceTerm Can’t Confirm the Restart on This Mac | SpaceTerm lost touch with SpaceTerm Core on This Mac before it confirmed that it restarted. Check Status reads what happened. | Check Status, Cancel
 SpaceTerm Can’t Confirm the Restart on This Mac | This Mac stopped responding while SpaceTerm Core restarted into 0.11.5. | Check Status, Cancel
 SpaceTerm Can’t Confirm the Restart on penguin | SpaceTerm lost touch with SpaceTerm Core on penguin before it confirmed that it restarted. Check Status reads what happened. | Check Status, Cancel
@@ -445,6 +462,7 @@ SpaceTerm Can’t Confirm the Start on This Mac | SpaceTerm lost touch with Spac
 SpaceTerm Can’t Confirm the Start on penguin | SpaceTerm lost touch with SpaceTerm Core on penguin before it confirmed that it started. Check Status reads what happened. | Check Status, Cancel
 SpaceTerm Can’t Confirm the Stop on This Mac | SpaceTerm lost touch with SpaceTerm Core on This Mac before it confirmed that it stopped. Check Status reads what happened. | Check Status, Cancel
 SpaceTerm Can’t Confirm the Stop on penguin | SpaceTerm lost touch with SpaceTerm Core on penguin before it confirmed that it stopped. Check Status reads what happened. | Check Status, Cancel
+SpaceTerm Can’t Update Yet | SpaceTerm Core on This Mac isn’t responding. Start it, then try again. | OK
 SpaceTerm Core on This Mac Can’t Update by Itself | On This Mac, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK (dismisses the step)
 SpaceTerm Core on penguin Can’t Update by Itself | On penguin, install a newer compatible SpaceTerm Core archive with spaceterm update --archive, or wait for a newer release. | OK (dismisses the step)
 Stop SpaceTerm Core on This Mac? | No Terminal Session is open. SpaceTerm Core stays stopped until you start it again or open SpaceTerm. | Stop, Cancel
@@ -535,6 +553,7 @@ This Mac | [info: Last checked just now] [info: Restarts when 3 Terminal Session
 This Mac | [info: Last checked just now] [info: Restarts when 3 Terminal Sessions end] [info: Update waiting 3 days] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 This Mac | [info: Last checked just now] [info: Restarts when 3 Terminal Sessions end] [info: Update waiting 8 days] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 This Mac | [info: Last checked just now] [info: SpaceTerm Core tries again later] [Check for Updates] --- [What’s New in 0.11.4] [Release Notes for 0.11.5]
+This Mac | [info: Last checked just now] [info: SpaceTerm on iPad can’t connect to This Mac until it updates.] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 This Mac | [info: Last checked just now] [info: Update waiting 3 days] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 This Mac | [info: Last checked just now] [info: Update waiting 8 days] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 This Mac | [info: Last checked just now] [info: Updates to 0.12.1 after 0.12.0] [Check for Updates] --- [What’s New in 0.11.4] [Release Notes for 0.12.1]
@@ -575,6 +594,7 @@ penguin | [info: Last checked just now] [info: Restarts when 3 Terminal Sessions
 penguin | [info: Last checked just now] [info: Restarts when 3 Terminal Sessions end] [info: Update waiting 3 days] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 penguin | [info: Last checked just now] [info: Restarts when 3 Terminal Sessions end] [info: Update waiting 8 days] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 penguin | [info: Last checked just now] [info: SpaceTerm Core tries again later] [Check for Updates] --- [What’s New in 0.11.4] [Release Notes for 0.11.5]
+penguin | [info: Last checked just now] [info: SpaceTerm on iPad can’t connect to penguin until it updates.] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 penguin | [info: Last checked just now] [info: Update waiting 3 days] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 penguin | [info: Last checked just now] [info: Update waiting 8 days] [Check for Updates] --- [Release Notes for 0.11.3] [What’s New in 0.11.4]
 penguin | [info: Last checked just now] [info: Updates to 0.12.1 after 0.12.0] [Check for Updates] --- [What’s New in 0.11.4] [Release Notes for 0.12.1]

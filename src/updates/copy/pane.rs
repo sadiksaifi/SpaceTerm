@@ -92,6 +92,8 @@ pub(crate) enum BlockedAction {
     },
     RelaunchToUpdate,
     DownloadUpdate,
+    /// A breaking release, which SpaceTerm and its Machines move to together.
+    UpdateTogether,
 }
 
 impl BlockedAction {
@@ -102,6 +104,7 @@ impl BlockedAction {
             Self::RestartCore { asks: false } => "Restart Core",
             Self::RelaunchToUpdate => "Relaunch to Update",
             Self::DownloadUpdate => "Download Update",
+            Self::UpdateTogether => super::title_bar::UPDATE_TOGETHER,
         }
     }
 }
@@ -122,6 +125,8 @@ pub(crate) enum AppRelease {
     /// No newer SpaceTerm is known, or it is on its way.
     None,
     Available,
+    /// A breaking release waits.
+    Together,
     Downloaded,
 }
 
@@ -175,6 +180,7 @@ pub(crate) fn blocked(
             action: match app {
                 AppRelease::None => None,
                 AppRelease::Available => Some(BlockedAction::DownloadUpdate),
+                AppRelease::Together => Some(BlockedAction::UpdateTogether),
                 AppRelease::Downloaded => Some(BlockedAction::RelaunchToUpdate),
             },
         },

@@ -27,6 +27,7 @@ fn row(update: &MachineUpdate, now: u64) -> MachineRow {
         pushes_held: false,
         checked: &checked,
         approved: &[],
+        failed_together: &std::collections::BTreeMap::new(),
     };
     MachineRow::new(update, marks, now)
 }

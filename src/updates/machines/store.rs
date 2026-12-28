@@ -79,6 +79,8 @@ pub(crate) enum Surface {
     StatusMenu,
     /// The Settings window owns its confirmation and failure alerts.
     Settings,
+    /// The update of SpaceTerm and its Machines together, which the person confirmed once.
+    Together,
 }
 
 /// How an action a surface performed finished.
@@ -427,6 +429,7 @@ impl MachineUpdates {
             pushes_held: self.holds_pushes(cx),
             checked: &self.checked,
             approved: &[],
+            failed_together: &std::collections::BTreeMap::new(),
         };
         crate::updates::state::cancel_defers(update, marks, now)
     }
@@ -813,6 +816,15 @@ impl MachineUpdates {
             previews.sort_by_key(|(index, _)| *index);
             let mut previews: Vec<MachinePreview> =
                 previews.into_iter().map(|(_, preview)| preview).collect();
+            // A restart into a version this SpaceTerm can't work with never runs by itself.
+            let _ = this.update(cx, |this, _| {
+                previews.retain(|preview| {
+                    preview.action != MachineAction::Restart
+                        || !this.machines.iter().any(|update| {
+                            update.machine == preview.machine && update.outgrows().is_some()
+                        })
+                });
+            });
             let mut always = always;
             if let Some(stale) = stale {
                 previews.retain(|preview| stale.still_approves(preview));
@@ -841,6 +853,46 @@ impl MachineUpdates {
                 }
             })
         })
+    }
+
+    /// Restarts `machine` into exactly `target` for the update of SpaceTerm and its Machines
+    /// together, which the person already confirmed. A preview that fails runs nothing: `Busy`
+    /// and `Changed` can be tried again, and any other refusal reads as `Failed`.
+    pub(crate) fn restart_together(
+        &mut self,
+        machine: MachineId,
+        target: Version,
+        cx: &mut Context<Self>,
+    ) {
+        let request = self.next_request();
+        let answer = self
+            .adapter
+            .preview(machine, MachineAction::Restart, request);
+        cx.spawn(async move |this, cx| {
+            let outcome = answer.recv().await.unwrap_or(Err(ActionFailure::Failed));
+            let _ = this.update(cx, |this, cx| {
+                this.waiting.retain(|(waiting, ..)| *waiting != request);
+                let refused = match outcome {
+                    Ok(preview) if preview.target.as_ref() == Some(&target) => {
+                        this.execute(preview, Surface::Together, cx);
+                        return;
+                    }
+                    Ok(_) => ActionFailure::Changed,
+                    Err(failure @ (ActionFailure::Busy | ActionFailure::Changed)) => failure,
+                    Err(_) => ActionFailure::Failed,
+                };
+                this.notify_outcome(
+                    machine,
+                    MachineAction::Restart,
+                    Surface::Together,
+                    (Err(refused), None),
+                    true,
+                    cx,
+                );
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Executes exactly `preview`, which the person confirmed on `surface`. A restart stays

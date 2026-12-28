@@ -5,6 +5,7 @@ use spaceterm_core::update::facts::{CheckFailure, StartFailure};
 
 use super::{list_and, this_ends};
 use crate::updates::UpdateError;
+use crate::updates::breaking::Offer;
 use crate::updates::confirm::{Explanation, Previewed};
 use crate::updates::machines::{
     ActionFailure, Checked, MachineAction, MachineId, ServiceOperation,
@@ -21,6 +22,38 @@ pub(crate) fn downloaded(version: &str) -> (&'static str, String, &'static str) 
         "Update downloaded",
         format!("SpaceTerm {version} Is Downloaded"),
         "Relaunching keeps Terminal Sessions running.",
+    )
+}
+
+/// The one confirmation of a breaking update: its title, what restarts, and each computer it
+/// moves or skips.
+pub(crate) fn together(offer: &Offer) -> (SharedString, SharedString) {
+    let restarts = if offer.ends_sessions {
+        "SpaceTerm will restart, and all your running programs will stop."
+    } else {
+        "SpaceTerm will restart."
+    };
+    let moved = offer.names.iter().map(ToString::to_string);
+    let skipped = offer
+        .offline
+        .iter()
+        .map(|name| format!("{name} (offline, skipped)"));
+    let computers: Vec<String> = moved.chain(skipped).collect();
+    (
+        format!("SpaceTerm {} is ready", offer.version).into(),
+        format!("{restarts}\n\n{}", computers.join("\n")).into(),
+    )
+}
+
+/// The buttons of [`together`]. What's New is [`super::title_bar::WHATS_NEW`].
+pub(crate) const UPDATE_BUTTON: &str = "Update";
+pub(crate) const LATER: &str = "Later";
+
+/// A breaking update can't begin while SpaceTerm Core on this Mac doesn't answer.
+pub(crate) fn together_unavailable() -> Explanation {
+    Explanation::ok(
+        "SpaceTerm Can\u{2019}t Update Yet",
+        "SpaceTerm Core on This Mac isn\u{2019}t responding. Start it, then try again.",
     )
 }
 
@@ -229,6 +262,13 @@ pub(crate) fn machine_failure(row: &MachineRow) -> Option<Explanation> {
             dismiss: dismiss(PUSH_FAILURE),
         },
         MachineStage::SteppingStoneSkipped => how_to_update(row),
+        MachineStage::TogetherFailed { version } => Explanation {
+            title: format!("Couldn\u{2019}t Update SpaceTerm Core on {name}").into(),
+            message: format!("SpaceTerm Core on {name} couldn\u{2019}t update to {version}.").into(),
+            then: Some(Box::new(Command::Desktop(DesktopAction::RetryTogether(id)))),
+            proceed: Some(TRY_AGAIN.into()),
+            dismiss: Some(Box::new(Command::Desktop(DesktopAction::DismissTogether(id)))),
+        },
         _ => return None,
     })
 }

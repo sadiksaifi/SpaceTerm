@@ -23,10 +23,13 @@ pub(crate) const RESTART_CORE: &str = "Restart Core\u{2026}";
 pub(crate) const RESTART_CORE_NOW: &str = "Restart Core";
 pub(crate) const DOWNLOAD_UPDATE: &str = "Download Update";
 pub(crate) const WHATS_NEW: &str = "What\u{2019}s New";
+/// SpaceTerm and its Machines together, for a breaking release. A confirmation follows.
+pub(crate) const UPDATE_TOGETHER: &str = "Update\u{2026}";
+pub(crate) const UPDATING: &str = "Updating\u{2026}";
 
 /// Every main-area label.
 #[cfg(test)]
-pub(crate) const LABELS: [&str; 10] = [
+pub(crate) const LABELS: [&str; 12] = [
     UPDATE_FAILED,
     RESTART_NOT_CONFIRMED,
     RESTARTING_CORE,
@@ -37,6 +40,8 @@ pub(crate) const LABELS: [&str; 10] = [
     RESTART_CORE_NOW,
     DOWNLOAD_UPDATE,
     WHATS_NEW,
+    UPDATE_TOGETHER,
+    UPDATING,
 ];
 
 /// The split pill for `view`'s step, or None when nothing is owed.
@@ -126,6 +131,13 @@ pub(crate) fn pill(view: &UpdateView) -> Option<PillView> {
                 Command::ShowList,
                 None,
             ),
+            Step::Updating => (
+                UPDATING,
+                Glyph::Working,
+                "Updating SpaceTerm and its Machines.".to_owned(),
+                Command::ShowList,
+                None,
+            ),
             // A stage changes emphasis and cadence, never words: every stage's tooltip names the
             // software and its version, as Offer's does.
             Step::Act { kind, .. } => {
@@ -145,6 +157,13 @@ pub(crate) fn pill(view: &UpdateView) -> Option<PillView> {
                             )
                         },
                         Command::Desktop(DesktopAction::Update),
+                        None,
+                    ),
+                    ActKind::Together => (
+                        UPDATE_TOGETHER,
+                        Glyph::Download,
+                        format!("SpaceTerm {} is available.", release(&view.app)),
+                        Command::Desktop(DesktopAction::UpdateTogether),
                         None,
                     ),
                     ActKind::RestartCore(id) => {
@@ -309,6 +328,9 @@ fn machine_failed(row: &MachineRow) -> String {
             "Couldn\u{2019}t download SpaceTerm Core {version} to {name}. {name} needs SpaceTerm Core \
              {floor} first."
         ),
+        MachineStage::TogetherFailed { version } => {
+            format!("Couldn\u{2019}t update SpaceTerm Core on {name} to {version}.")
+        }
         _ => format!("SpaceTerm Core on {name} can\u{2019}t update by itself."),
     }
 }
@@ -328,6 +350,7 @@ mod tests {
             pushes_held: false,
             checked: &HashMap::new(),
             approved: &[],
+            failed_together: &std::collections::BTreeMap::new(),
         };
         let pill = UpdateView::new(facts, &[], marks, NOW)
             .pill()
@@ -389,6 +412,7 @@ mod tests {
                 pushes_held: false,
                 checked: &HashMap::new(),
                 approved: &[],
+                failed_together: &std::collections::BTreeMap::new(),
             };
             let pill = UpdateView::new(facts, &[], marks, NOW)
                 .pill()

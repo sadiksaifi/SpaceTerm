@@ -5,7 +5,7 @@
 //! [`Step`] is the minimum over every row's candidate, so no other code decides the main area,
 //! and the step and the rows come from the same stages.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use gpui::{App, SharedString};
 use spaceterm_core::protocol::version::Incompatible;
@@ -35,6 +35,9 @@ pub(crate) const STEPPING_STONE: u64 = u64::MAX - 1;
 
 /// Failure steps the person dismissed on this desktop, by Machine and failure ID.
 pub(crate) type Dismissed = BTreeSet<(MachineId, u64)>;
+
+/// The Machines whose part of a breaking update failed.
+pub(crate) type FailedTogether = BTreeMap<MachineId, (Version, bool)>;
 
 /// One glyph per state. App-drawn surfaces map these to Lucide icons; native menus use their
 /// own symbols.
@@ -80,6 +83,14 @@ pub(crate) enum DesktopAction {
     DismissFailure,
     /// Checks for a newer SpaceTerm, as a check the person asked for.
     Check,
+    /// Opens the one confirmation of a breaking update, which moves SpaceTerm and every
+    /// connected Machine.
+    UpdateTogether,
+    /// Tries a Machine's failed part of that update again, or opens its confirmation once the
+    /// update ended.
+    RetryTogether(MachineId),
+    /// Hides that failure from the title bar.
+    DismissTogether(MachineId),
 }
 
 /// SpaceTerm or one Machine.
@@ -135,6 +146,8 @@ pub(crate) struct AppRow {
     pub(crate) last_check: LastCheck,
     /// A check the person asked for on this desktop, which the row reports at once.
     pub(crate) asked_check: Option<AskedCheck>,
+    /// The waiting release is breaking, so only the update of everything together installs it.
+    pub(crate) breaking: bool,
 }
 
 /// When an item's last check for updates finished, as its menu reports it.
@@ -202,6 +215,15 @@ pub(crate) enum AppStage {
     },
     /// A release waits, and automatic downloads are off.
     Available {
+        version: SharedString,
+    },
+    /// A breaking release waits. SpaceTerm moves to it only together with its Machines.
+    Together {
+        version: SharedString,
+    },
+    /// SpaceTerm and its Machines are moving to the breaking release, and SpaceTerm itself does
+    /// nothing now.
+    Updating {
         version: SharedString,
     },
     Downloading {
@@ -293,6 +315,16 @@ pub(crate) enum MachineStage {
     WaitingForApp {
         version: Version,
     },
+    /// A downloaded breaking version, which the Core restarts into only together with SpaceTerm.
+    WaitingTogether {
+        version: Version,
+        /// Paired Devices on an older SpaceTerm that the restart strands.
+        stranded: Vec<String>,
+    },
+    /// The Machine's part of a breaking update failed.
+    TogetherFailed {
+        version: Version,
+    },
     Downloading {
         version: Version,
         fraction: Option<f32>,
@@ -367,6 +399,8 @@ pub(crate) enum Step {
     Downloading(Target),
     /// Relaunch chosen, SpaceTerm has not quit yet.
     Relaunching,
+    /// A breaking update the person approved is under way.
+    Updating,
     /// An action step. `stage` is None for a hard stop with no clock.
     Act {
         kind: ActKind,
@@ -381,6 +415,8 @@ pub(crate) enum Step {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ActKind {
     Relaunch,
+    /// SpaceTerm and its Machines together, for a breaking release.
+    Together,
     RestartCore(MachineId),
     Download,
 }
@@ -511,6 +547,10 @@ pub(crate) struct AppFacts<'a> {
     pub(crate) manual_check: bool,
     /// How many seconds ago the last check succeeded, on the updater's clock.
     pub(crate) checked_ago: Option<u64>,
+    /// The waiting release is breaking, and this Mac's SpaceTerm Core is not on it.
+    pub(crate) breaking: bool,
+    /// The update of SpaceTerm and its Machines together runs.
+    pub(crate) together: bool,
 }
 
 /// What only this desktop knows about the Machines, from the shared store.
@@ -525,6 +565,9 @@ pub(crate) struct Marks<'a> {
     pub(crate) checked: &'a HashMap<MachineId, Checked>,
     /// Each Machine's approved Stop or Restart that has not finished.
     pub(crate) approved: &'a [(MachineId, Approved)],
+    /// The Machines whose part of a breaking update failed, with its version and whether the
+    /// person dismissed the failure.
+    pub(crate) failed_together: &'a FailedTogether,
 }
 
 impl UpdateView {
@@ -616,6 +659,7 @@ impl Step {
             Self::Restarting(_) => 2,
             Self::Downloading(_) => 3,
             Self::Relaunching => 4,
+            Self::Updating => 5,
             Self::Act {
                 kind,
                 stage,
@@ -628,11 +672,11 @@ impl Step {
                     (false, Some(Stage::Offer) | None) => 3,
                 };
                 let kind = match kind {
-                    ActKind::Relaunch => 0,
+                    ActKind::Relaunch | ActKind::Together => 0,
                     ActKind::RestartCore(_) => 1,
                     ActKind::Download => 2,
                 };
-                5 + stage * 3 + kind
+                6 + stage * 3 + kind
             }
             Self::WhatsNew => 20,
         }
@@ -642,9 +686,11 @@ impl Step {
     pub(crate) fn emphasis(self) -> Emphasis {
         match self {
             Self::Failed(_) | Self::NotConfirmed(_) => Emphasis::Warning,
-            Self::Restarting(_) | Self::Downloading(_) | Self::Relaunching | Self::WhatsNew => {
-                Emphasis::Plain
-            }
+            Self::Restarting(_)
+            | Self::Downloading(_)
+            | Self::Relaunching
+            | Self::Updating
+            | Self::WhatsNew => Emphasis::Plain,
             Self::Act {
                 stage, hard_stop, ..
             } => ladder::emphasis(stage.unwrap_or(Stage::Insist), hard_stop),
@@ -726,6 +772,22 @@ impl AppRow {
                 whats_new: facts.whats_new && facts.notes,
             },
         };
+        let stage = match stage {
+            AppStage::Available { version }
+            | AppStage::Downloaded { version }
+            | AppStage::DownloadFailed {
+                version: Some(version),
+                retries: true,
+                ..
+            } if facts.breaking => {
+                if facts.together {
+                    AppStage::Updating { version }
+                } else {
+                    AppStage::Together { version }
+                }
+            }
+            stage => stage,
+        };
         let replacing = facts
             .replacing
             .filter(|_| {
@@ -773,6 +835,7 @@ impl AppRow {
             dismissed: facts.failure_dismissed,
             last_check,
             asked_check,
+            breaking: facts.breaking,
         }
     }
 
@@ -791,6 +854,8 @@ impl AppRow {
             AppStage::Current { whats_new: true } => Some(Step::WhatsNew),
             AppStage::Current { whats_new: false } => None,
             AppStage::Available { .. } => Some(act(ActKind::Download)),
+            AppStage::Together { .. } => Some(act(ActKind::Together)),
+            AppStage::Updating { .. } => Some(Step::Updating),
             AppStage::Downloading { here: true, .. } => Some(Step::Downloading(Target::App)),
             AppStage::Downloading { here: false, .. } => None,
             AppStage::Downloaded { .. } => Some(act(ActKind::Relaunch)),
@@ -807,6 +872,9 @@ impl AppRow {
             // release that never downloaded still asks for the download, and a hard stop still
             // asks for it after a failed relaunch.
             AppStage::RelaunchFailed { held: true, .. } => Some(act(ActKind::Relaunch)),
+            AppStage::DownloadFailed { retries: false, .. } if self.breaking => {
+                Some(act(ActKind::Together))
+            }
             AppStage::DownloadFailed { retries: false, .. } => Some(act(ActKind::Download)),
             AppStage::RelaunchFailed { .. } if hard_stop => Some(act(ActKind::Download)),
             AppStage::RelaunchFailed { .. } | AppStage::CantReplace => None,
@@ -819,7 +887,9 @@ impl AppRow {
             return Some(version);
         }
         match &self.stage {
-            AppStage::Available { version } | AppStage::Downloaded { version } => Some(version),
+            AppStage::Available { version }
+            | AppStage::Together { version }
+            | AppStage::Downloaded { version } => Some(version),
             _ => None,
         }
     }
@@ -857,6 +927,10 @@ impl MachineRow {
             MachineStage::SteppingStoneSkipped => {
                 marks.dismissed.contains(&(update.machine, STEPPING_STONE))
             }
+            MachineStage::TogetherFailed { .. } => marks
+                .failed_together
+                .get(&update.machine)
+                .is_some_and(|(_, dismissed)| *dismissed),
             _ => false,
         };
         // A hard stop has no deferral.
@@ -948,6 +1022,7 @@ impl MachineRow {
             | MachineStage::DownloadFailed { retries: false, .. }
             | MachineStage::NeedsFloor { failed: true, .. }
             | MachineStage::SteppingStoneSkipped
+            | MachineStage::TogetherFailed { .. }
                 if !self.dismissed =>
             {
                 Some(Step::Failed(Target::Machine(self.id)))
@@ -1094,6 +1169,31 @@ fn machine_stage(
         }
         Some(Operation::Stopping | Operation::Uninstalling | Operation::Checking) | None => {}
     }
+    // A breaking version restarts only together with SpaceTerm, so the Core's own failure to
+    // start it offers no restart of the Core alone.
+    if !here(Asked::Restart) {
+        if let Some((version, _)) = marks.failed_together.get(&update.machine) {
+            return (
+                MachineStage::TogetherFailed {
+                    version: version.clone(),
+                },
+                blocked,
+            );
+        }
+        if let Some(pending) = update.outgrows() {
+            return (
+                MachineStage::WaitingTogether {
+                    version: pending.version.clone(),
+                    stranded: pending
+                        .stranded
+                        .iter()
+                        .map(|device| device.name.clone())
+                        .collect(),
+                },
+                blocked,
+            );
+        }
+    }
     if matches!(
         facts.check,
         UpdateCheck::Failing {
@@ -1234,6 +1334,10 @@ pub(crate) fn current(cx: &App) -> UpdateView {
     let updates = cx
         .try_global::<UpdateService>()
         .map(|service| service.0.read(cx));
+    let breaking = super::breaking::BreakingUpdate::global(cx).map(|breaking| breaking.read(cx));
+    let together = breaking.is_some_and(super::breaking::BreakingUpdate::running);
+    let unfailed = FailedTogether::new();
+    let failed_together = breaking.map_or(&unfailed, |breaking| breaking.failed());
     let app = match updates {
         Some(updates) => {
             // SpaceTerm's clock: the earliest publication among the versions it waited for,
@@ -1258,6 +1362,8 @@ pub(crate) fn current(cx: &App) -> UpdateView {
                 checked_ago: updates
                     .last_check()
                     .map(|at| updates.now().saturating_sub(at)),
+                breaking: updates.waits_for_cores(),
+                together,
             }
         }
         None => AppFacts {
@@ -1275,6 +1381,8 @@ pub(crate) fn current(cx: &App) -> UpdateView {
             failure_dismissed: false,
             manual_check: false,
             checked_ago: None,
+            breaking: false,
+            together: false,
         },
     };
     let none = HashMap::new();
@@ -1290,6 +1398,7 @@ pub(crate) fn current(cx: &App) -> UpdateView {
                 pushes_held: store.holds_pushes(cx),
                 checked: store.checked(),
                 approved: &approved,
+                failed_together,
             };
             UpdateView::new(app, store.machines(), marks, now)
         }
@@ -1302,6 +1411,7 @@ pub(crate) fn current(cx: &App) -> UpdateView {
                 pushes_held: false,
                 checked: &unchecked,
                 approved: &[],
+                failed_together,
             },
             now,
         ),

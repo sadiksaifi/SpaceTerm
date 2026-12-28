@@ -761,10 +761,13 @@ pub(crate) fn blocked_surface(
             .find(|machine| matches(machine))
             .map(|machine| (machine.machine, machine.name.clone(), machine.facts.clone()))
     });
-    let app = match cx
+    let updates = cx
         .try_global::<crate::updates::UpdateService>()
-        .map(|service| service.0.read(cx).state())
-    {
+        .map(|service| service.0.read(cx));
+    let app = match updates.map(crate::updates::ApplicationUpdates::state) {
+        _ if updates.is_some_and(crate::updates::ApplicationUpdates::waits_for_cores) => {
+            AppRelease::Together
+        }
         Some(crate::updates::UpdateState::Ready { .. }) => AppRelease::Downloaded,
         Some(crate::updates::UpdateState::Available { .. }) => AppRelease::Available,
         _ => AppRelease::None,
@@ -795,6 +798,7 @@ pub(crate) fn perform_blocked_action(
         },
         BlockedAction::RelaunchToUpdate => Command::Desktop(DesktopAction::Update),
         BlockedAction::DownloadUpdate => Command::Desktop(DesktopAction::Download),
+        BlockedAction::UpdateTogether => Command::Desktop(DesktopAction::UpdateTogether),
     };
     perform(command, Presenter::Front, cx);
 }

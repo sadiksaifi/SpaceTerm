@@ -17,7 +17,7 @@ pub(crate) mod testing;
 use gpui::SharedString;
 use spaceterm_core::protocol::capability::{Capabilities, Unavailable};
 use spaceterm_core::protocol::version::Incompatible;
-use spaceterm_core::update::facts::{UpdateFacts, Version};
+use spaceterm_core::update::facts::{PendingVersion, Protocols, UpdateFacts, Version};
 
 /// The Core's server ID.
 pub(crate) type MachineId = [u8; 32];
@@ -55,6 +55,34 @@ pub(crate) struct MachineUpdate {
     /// ended. The shared store records it, so the title bar shows that work and keeps quiet about
     /// the work a Core starts by itself. Adapters leave it None.
     pub(crate) asked: Option<Asked>,
+}
+
+impl MachineUpdate {
+    /// The Core's latest facts: the detailed ones, which hold the same facts, when it offers them.
+    pub(crate) fn latest(&self) -> Option<&UpdateFacts> {
+        self.detailed
+            .as_ref()
+            .map(|detailed| &detailed.facts)
+            .or(self.facts.as_ref())
+    }
+
+    /// Whether the Core answers this desktop over either lane.
+    pub(crate) fn reachable(&self) -> bool {
+        matches!(
+            self.link,
+            MachineLink::Connected | MachineLink::Incompatible(_)
+        )
+    }
+
+    /// The Pending Version whose restart would leave this SpaceTerm too old for the Core. Only
+    /// the update of SpaceTerm and its Machines together restarts into it
+    /// ([`crate::updates::breaking`]).
+    pub(crate) fn outgrows(&self) -> Option<&PendingVersion> {
+        self.latest()?
+            .pending
+            .as_ref()
+            .filter(|pending| pending.protocols.too_new_for(&Protocols::CURRENT))
+    }
 }
 
 /// This desktop's embedded Core build, as one Machine needs it.

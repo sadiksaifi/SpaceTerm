@@ -225,6 +225,7 @@ fn build() -> Deck {
         pushes_held: false,
         checked: &checked,
         approved: &[],
+        failed_together: &std::collections::BTreeMap::new(),
     };
     let fleets: Vec<Vec<_>> = [(LOCAL, "This Mac"), (PENGUIN, "penguin")]
         .into_iter()
@@ -259,6 +260,23 @@ fn build() -> Deck {
     let state = UpdateState::UpToDate;
     for fleet in &fleets {
         deck.view(&UpdateView::new(app(&state), fleet, marks, NOW));
+    }
+    // A breaking release: offered, under way, and after SpaceTerm's own download failed.
+    let failed = UpdateState::Failed {
+        error: crate::updates::UpdateError::Download,
+    };
+    for (state, together) in [
+        (&UpdateState::Idle, false),
+        (&UpdateState::Checking, false),
+        (&UpdateState::Idle, true),
+        (&failed, false),
+    ] {
+        let mut facts = app(state);
+        facts.pending = Some("0.11.5");
+        facts.breaking = true;
+        facts.together = together;
+        facts.manual_check = true;
+        deck.view(&UpdateView::new(facts, &[], marks, NOW));
     }
     // Checks a person asked for here: running, then succeeded or failed.
     for state in [
@@ -378,6 +396,57 @@ fn build() -> Deck {
         }
     }
     let version = |text| Version::parse(text).unwrap();
+    for (id, name) in [(LOCAL, "This Mac"), (PENGUIN, "penguin")] {
+        // A Machine that waits for a breaking update, with and without a Paired Device it
+        // strands, and one whose part failed.
+        for devices in [Vec::new(), vec!["iPad"]] {
+            let mut update = waiting(id, name, 1, true, NOW);
+            let pending = update.facts.as_mut().unwrap().pending.as_mut().unwrap();
+            pending.protocols.work.major += 1;
+            pending.stranded = devices
+                .into_iter()
+                .map(|name| spaceterm_core::update::facts::StrandedDevice {
+                    pairing: Default::default(),
+                    name: name.into(),
+                })
+                .collect();
+            deck.view(&UpdateView::new(
+                app(&UpdateState::UpToDate),
+                std::slice::from_ref(&update),
+                marks,
+                NOW,
+            ));
+            let failed = std::collections::BTreeMap::from([(id, (version("0.11.4"), false))]);
+            deck.view(&UpdateView::new(
+                app(&UpdateState::UpToDate),
+                &[update],
+                Marks {
+                    failed_together: &failed,
+                    ..marks
+                },
+                NOW,
+            ));
+        }
+    }
+    for (offline, ends_sessions) in [(&[][..], false), (&["studio"][..], true)] {
+        let (title, message) = dialogs::together(&crate::updates::breaking::Offer::sample(
+            version("0.11.5"),
+            &["This Mac", "penguin"],
+            offline,
+            ends_sessions,
+        ));
+        // The title keeps the words agreed for this one confirmation, "ready" among them.
+        deck.field(Role::Text, &message);
+        deck.dialogs.insert(format!(
+            "{title} | {} | {}, {}, {}",
+            message.replace('\n', " / "),
+            dialogs::UPDATE_BUTTON,
+            crate::updates::copy::title_bar::WHATS_NEW,
+            dialogs::LATER,
+        ));
+    }
+    let unavailable = dialogs::together_unavailable();
+    deck.alert(&unavailable);
     for (id, name) in [(LOCAL, "This Mac"), (PENGUIN, "penguin")] {
         for sessions in [0, 1, 3] {
             for breaking in [false, true] {

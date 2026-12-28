@@ -92,6 +92,15 @@ mod native {
                 9 => UpdateEvent::ReleaseMetadata {
                     published_at: first,
                     prepared: second != 0,
+                    breaking: {
+                        // SAFETY: the bridge passes a live NSString UTF-8 string, or null when
+                        // the release states no protocol versions.
+                        let protocols =
+                            (!version.is_null()).then(|| unsafe { CStr::from_ptr(version) });
+                        crate::updates::breaks_protocol(
+                            protocols.and_then(|text| text.to_str().ok()),
+                        )
+                    },
                 },
                 _ => return,
             };
