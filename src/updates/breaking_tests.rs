@@ -124,7 +124,9 @@ impl<'a> Desk<'a> {
         self.app(UpdateEvent::ReleaseMetadata {
             published_at: 1,
             prepared: false,
-            breaking,
+            breaking: breaking.then(|| crate::updates::Breaking {
+                core_floor: Some(Floor::parse(RUNNING).unwrap()),
+            }),
         });
         self.app(UpdateEvent::Available(version.to_owned()));
     }
@@ -171,6 +173,16 @@ impl<'a> Desk<'a> {
             breaking.update(cx, |breaking, cx| breaking.start(offer, cx));
         });
         self.cx.run_until_parked();
+    }
+
+    fn retries(&mut self, machine: MachineId, confirmed: bool) -> Retried {
+        let retried = self.cx.update(|cx| {
+            BreakingUpdate::global(cx)
+                .unwrap()
+                .update(cx, |breaking, cx| breaking.retry(machine, confirmed, cx))
+        });
+        self.cx.run_until_parked();
+        retried
     }
 
     fn passes(&mut self, wait: Duration) {
@@ -351,7 +363,7 @@ fn a_kept_installer_of_a_breaking_release_is_given_up(cx: &mut TestAppContext) {
     desk.app(UpdateEvent::ReleaseMetadata {
         published_at: 1,
         prepared: true,
-        breaking: true,
+        breaking: Some(crate::updates::Breaking { core_floor: None }),
     });
     desk.app(UpdateEvent::Available(NEXT.into()));
     desk.app(UpdateEvent::Ready);
@@ -413,13 +425,7 @@ fn a_failed_machine_is_named_and_the_others_go_on(cx: &mut TestAppContext) {
     let retry = state::Command::Desktop(state::DesktopAction::RetryTogether(PENGUIN));
     assert_eq!(row.action.unwrap().command, retry);
 
-    let retried = desk.cx.update(|cx| {
-        BreakingUpdate::global(cx)
-            .unwrap()
-            .update(cx, |breaking, cx| breaking.retry(PENGUIN, cx))
-    });
-    assert!(retried);
-    desk.cx.run_until_parked();
+    assert_eq!(desk.retries(PENGUIN, false), Retried::Resumed);
     assert_eq!(desk.installs(), [LOCAL, PENGUIN, STUDIO, PENGUIN]);
     desk.answers(
         PENGUIN,
@@ -603,8 +609,25 @@ fn no_restart_ends_a_program_the_confirmation_left_out(cx: &mut TestAppContext) 
     assert!(desk.view().machines.iter().any(|row| {
         row.id == PENGUIN && matches!(row.stage, MachineStage::TogetherFailed { .. })
     }));
-    desk.reports(ahead(LOCAL, NEXT, None));
-    assert_eq!(desk.updater.installations.get(), 1);
+    // Trying again asks for exactly that Machine, also once This Mac moved.
+    for moved in [false, true] {
+        if moved {
+            desk.answers(LOCAL, MachineAction::Restart, Ok(()));
+            desk.reports(ahead(LOCAL, NEXT, None));
+            assert_eq!(desk.updater.installations.get(), 1);
+        }
+        let Retried::Asks(offer) = desk.retries(PENGUIN, false) else {
+            panic!("the program there needs a confirmation");
+        };
+        assert!(offer.ends_sessions);
+        assert_eq!(offer.names, ["penguin"]);
+        assert_eq!(desk.restarts(), [LOCAL]);
+    }
+    assert_eq!(desk.retries(PENGUIN, true), Retried::Resumed);
+    desk.cores
+        .answer_preview(|id, action| Ok(restart_preview(id, action, 1)));
+    desk.cx.run_until_parked();
+    assert_eq!(desk.restarts(), [LOCAL, PENGUIN]);
 }
 
 /// Surfaces follow the Machines, so they hear of a change only this update made.
@@ -687,6 +710,102 @@ fn a_core_below_the_floor_steps_through_its_stepping_stone(cx: &mut TestAppConte
     assert_eq!(desk.restarts(), [LOCAL, LOCAL]);
     desk.reports(moved(LOCAL));
     assert_eq!(desk.updater.installations.get(), 1);
+}
+
+/// While This Mac's Core steps through its Stepping Stone, no Machine leaves for the release.
+#[gpui::test]
+fn no_machine_leaves_before_this_macs_core_holds_the_release(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(
+        cx,
+        vec![
+            machine(LOCAL, "0.19.0", Some(RUNNING)),
+            machine(PENGUIN, RUNNING, Some(NEXT)),
+        ],
+    );
+    desk.confirm();
+    desk.answers(LOCAL, MachineAction::Fetch, Ok(()));
+    desk.passes(SETTLE_WAIT);
+    desk.app(UpdateEvent::Ready);
+    assert_eq!(desk.restarts(), [LOCAL]);
+    desk.answers(LOCAL, MachineAction::Restart, Ok(()));
+    desk.reports(machine(LOCAL, RUNNING, None));
+    assert_eq!(desk.restarts(), [LOCAL]);
+    desk.downloads(LOCAL, NEXT);
+    assert_eq!(desk.restarts(), [LOCAL, PENGUIN, LOCAL]);
+}
+
+/// A Core at the release's Update Floor needs no step, so an older release its feed still names
+/// restarts nothing.
+#[gpui::test]
+fn an_older_release_from_a_stale_feed_is_no_stepping_stone(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx, fleet());
+    desk.confirm();
+    desk.downloads(PENGUIN, "0.19.2");
+    desk.passes(SETTLE_WAIT);
+    desk.downloads(LOCAL, NEXT);
+    desk.app(UpdateEvent::Ready);
+    assert_eq!(desk.restarts(), [LOCAL]);
+    assert_eq!(
+        desk.view().step,
+        Some(Step::Failed(Target::Machine(PENGUIN)))
+    );
+}
+
+/// A Machine that leaves while it downloads keeps its failure, and trying again connects first.
+#[gpui::test]
+fn a_machine_that_disconnects_can_be_tried_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx, fleet());
+    desk.confirm();
+    desk.reports(offline(PENGUIN));
+    desk.answers(
+        PENGUIN,
+        MachineAction::Fetch,
+        Err(ActionFailure::Unreachable),
+    );
+    let row = desk.view().machine_row(PENGUIN).unwrap();
+    let retry = state::Command::Desktop(state::DesktopAction::RetryTogether(PENGUIN));
+    assert_eq!(row.action.unwrap().command, retry);
+
+    assert_eq!(desk.retries(PENGUIN, false), Retried::Resumed);
+    let connect = MachineAction::ConnectAndCheck;
+    assert_eq!(
+        desk.cores.performed().last(),
+        Some(&(PENGUIN, connect.clone()))
+    );
+    desk.answers(PENGUIN, connect.clone(), Err(ActionFailure::Unreachable));
+    assert_eq!(
+        desk.view().step,
+        Some(Step::Failed(Target::Machine(PENGUIN)))
+    );
+
+    desk.retries(PENGUIN, false);
+    desk.reports(machine(PENGUIN, RUNNING, None));
+    assert_eq!(desk.installs(), [LOCAL, PENGUIN], "one request at a time");
+    // The check that connecting ran may still be at work.
+    let mut checking = machine(PENGUIN, RUNNING, None);
+    checking.facts.as_mut().unwrap().operation =
+        Some(spaceterm_core::update::facts::Operation::Checking);
+    desk.reports(checking);
+    desk.answers(PENGUIN, connect, Ok(()));
+    desk.passes(SETTLE_WAIT);
+    desk.reports(machine(PENGUIN, RUNNING, None));
+    assert_eq!(desk.installs(), [LOCAL, PENGUIN, PENGUIN]);
+}
+
+/// A download an earlier update asked for answers during the next one.
+#[gpui::test]
+fn an_answer_to_an_earlier_update_settles_nothing_in_the_next(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx, fleet());
+    desk.confirm();
+    desk.answers(LOCAL, MachineAction::Fetch, Err(ActionFailure::DiskFull));
+    desk.confirm();
+    assert_eq!(desk.installs(), [LOCAL, PENGUIN, LOCAL]);
+    desk.answers(PENGUIN, MachineAction::Fetch, Err(ActionFailure::Failed));
+    assert_ne!(
+        desk.view().step,
+        Some(Step::Failed(Target::Machine(PENGUIN)))
+    );
+    assert_eq!(desk.installs(), [LOCAL, PENGUIN, LOCAL, PENGUIN]);
 }
 
 /// Quitting while everything downloads gives SpaceTerm's download up.

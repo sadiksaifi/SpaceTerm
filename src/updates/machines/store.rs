@@ -863,7 +863,8 @@ impl MachineUpdates {
     /// together, which the person already confirmed. `warned` says they also confirmed that
     /// programs stop: without it, a preview that ends one reads as `Changed`. A preview that
     /// fails runs nothing: `Busy` and `Changed` can be tried again, and any other refusal reads
-    /// as `Failed`. One still unanswered at [`Self::revoke_together`] runs and reports nothing.
+    /// as `Failed`. One still
+    /// unanswered at [`Self::revoke_together`] runs nothing and reads as `Changed`.
     pub(crate) fn restart_together(
         &mut self,
         machine: MachineId,
@@ -880,11 +881,8 @@ impl MachineUpdates {
             let outcome = answer.recv().await.unwrap_or(Err(ActionFailure::Failed));
             let _ = this.update(cx, |this, cx| {
                 this.waiting.retain(|(waiting, ..)| *waiting != request);
-                if this.together != approval {
-                    cx.notify();
-                    return;
-                }
                 let refused = match outcome {
+                    _ if this.together != approval => ActionFailure::Changed,
                     Ok(preview)
                         if preview.target.as_ref() == Some(&target)
                             && (warned || preview.sessions == 0) =>

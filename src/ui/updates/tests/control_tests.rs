@@ -876,7 +876,7 @@ fn a_breaking_release_asks_once_for_spaceterm_and_its_machines(cx: &mut gpui::Te
     adapter.emit(UpdateEvent::ReleaseMetadata {
         published_at: 1,
         prepared: false,
-        breaking: true,
+        breaking: Some(crate::updates::Breaking { core_floor: None }),
     });
     adapter.emit(UpdateEvent::Available("9.0.0".into()));
     cx.run_until_parked();
@@ -913,6 +913,18 @@ fn a_breaking_release_asks_once_for_spaceterm_and_its_machines(cx: &mut gpui::Te
         ]
     );
     assert_eq!(adapter.downloads.get(), 0, "This Mac's Core comes first");
+}
+
+/// ADR 0034: a confirming button that ends Terminal Sessions is destructive.
+#[test]
+fn updating_everything_is_destructive_only_when_programs_stop() {
+    use spaceterm_ui::ModalActionIntent;
+    let stops = commands::together_button(true);
+    assert_eq!(stops.intent(), ModalActionIntent::Destructive);
+    assert!(!stops.is_default());
+    let idle = commands::together_button(false);
+    assert_eq!(idle.intent(), ModalActionIntent::Ordinary);
+    assert!(idle.is_default());
 }
 
 fn notice(failure: ActionFailure, refused_at_once: bool) -> MachineUpdatesNotice {

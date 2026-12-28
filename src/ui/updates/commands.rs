@@ -13,7 +13,7 @@ use spaceterm_ui::{
 };
 
 use super::{UpdateControl, front_workspace_window, service, whats_new};
-use crate::updates::breaking::{BreakingUpdate, NoOffer, Offer};
+use crate::updates::breaking::{BreakingUpdate, NoOffer, Offer, Retried};
 use crate::updates::confirm::{Confirmation, Explanation};
 use crate::updates::copy::{dialogs, title_bar::WHATS_NEW};
 use crate::updates::machines::store::{self, MachineUpdates, MachineUpdatesNotice, Surface};
@@ -53,11 +53,13 @@ fn perform_now(command: Command, presenter: Presenter, cx: &mut App) {
         ) if waits_for_cores(cx) => update_together(presenter, cx),
         Command::Desktop(DesktopAction::UpdateTogether) => {}
         Command::Desktop(DesktopAction::RetryTogether(machine)) => {
-            let resumed = BreakingUpdate::global(cx).is_some_and(|breaking| {
-                breaking.update(cx, |breaking, cx| breaking.retry(machine, cx))
+            let retried = BreakingUpdate::global(cx).map(|breaking| {
+                breaking.update(cx, |breaking, cx| breaking.retry(machine, false, cx))
             });
-            if !resumed {
-                update_together(presenter, cx);
+            match retried {
+                Some(Retried::Resumed) | None => {}
+                Some(Retried::Asks(offer)) => confirm_retry(machine, offer, presenter, cx),
+                Some(Retried::Ended) => update_together(presenter, cx),
             }
         }
         Command::Desktop(DesktopAction::DismissTogether(machine)) => {
@@ -120,7 +122,7 @@ fn update_together(presenter: Presenter, cx: &mut App) {
     }
 }
 
-pub(super) fn confirm_together(presenter: Presenter, cx: &mut App) {
+fn confirm_together(presenter: Presenter, cx: &mut App) {
     let Some(breaking) = BreakingUpdate::global(cx) else {
         return;
     };
@@ -151,28 +153,62 @@ pub(super) fn confirm_together(presenter: Presenter, cx: &mut App) {
     );
 }
 
-/// Return confirms it only when nothing stops.
-pub(super) fn together_alert(offer: &Offer) -> Alert<Answer> {
-    let (title, message) = dialogs::together(offer);
+/// Asks again for the one Machine whose programs the first confirmation did not name.
+fn confirm_retry(machine: MachineId, offer: Offer, presenter: Presenter, cx: &mut App) {
+    let notes = release_url(&offer.version.to_string());
+    present_in(
+        presenter,
+        together_alert(&offer),
+        move |answer, cx| match (answer, BreakingUpdate::global(cx)) {
+            (Answer::Proceed, Some(breaking)) => {
+                breaking.update(cx, |breaking, cx| {
+                    breaking.retry(machine, true, cx);
+                });
+            }
+            (Answer::WhatsNew, _) => cx.open_url(&notes),
+            _ => {}
+        },
+        cx,
+    );
+}
+
+/// A program started after the confirmation. The window that is there asks at once, without
+/// taking the focus from another app. With none, one opens to ask.
+pub(super) fn ask_again(cx: &mut App) {
+    if front_workspace_window(cx).is_some() {
+        confirm_together(Presenter::Front, cx);
+    } else {
+        update_together(Presenter::Front, cx);
+    }
+}
+
+/// The confirming button. It is destructive once programs stop, and Return confirms it only when
+/// nothing does.
+pub(super) fn together_button(ends_sessions: bool) -> ModalAction<Answer> {
     let update = button(
         Answer::Proceed,
         dialogs::UPDATE_BUTTON,
         ModalActionRole::Affirmative,
         "update-together-proceed",
-    )
-    .with_emphasis(ModalActionEmphasis::Prominent);
-    let update = if offer.ends_sessions {
-        update
+    );
+    if ends_sessions {
+        update.with_intent(ModalActionIntent::Destructive)
     } else {
-        update.default_action(true)
-    };
+        update
+            .with_emphasis(ModalActionEmphasis::Prominent)
+            .default_action(true)
+    }
+}
+
+pub(super) fn together_alert(offer: &Offer) -> Alert<Answer> {
+    let (title, message) = dialogs::together(offer);
     Alert::new(
         ModalId::new("update-together"),
         title.clone(),
         title,
         message,
         vec![
-            update,
+            together_button(offer.ends_sessions),
             button(
                 Answer::WhatsNew,
                 WHATS_NEW,

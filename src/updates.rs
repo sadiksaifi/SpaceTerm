@@ -21,6 +21,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task};
 use spaceterm_core::update::facts::Version;
+use spaceterm_core::update::ordering::Floor;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum UpdateState {
@@ -99,11 +100,11 @@ impl UpdateError {
 pub(crate) enum UpdateEvent {
     Available(String),
     /// Publication time from the signed feed; prepared means Sparkle retained an installer;
-    /// breaking is [`breaks_protocol`]'s answer for the protocol versions the feed states.
+    /// breaking is [`breaks_protocol`]'s answer for what the feed states of the release's Core.
     ReleaseMetadata {
         published_at: u64,
         prepared: bool,
-        breaking: bool,
+        breaking: Option<Breaking>,
     },
     UpToDate,
     Downloading {
@@ -438,15 +439,34 @@ pub(crate) fn allows_release(version: &str, display: &str, url: &str, informatio
             )
 }
 
-/// Whether the release whose signed appcast item states `protocols` can't work with a
-/// SpaceTerm Core this SpaceTerm works with. An item that states none, or states them in a way
-/// this build can't read, counts as breaking, so SpaceTerm never moves alone by mistake.
+/// A release that can't work with a SpaceTerm Core this SpaceTerm works with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Breaking {
+    /// The Update Floor of the release's SpaceTerm Core. None when its item doesn't say, so no
+    /// Core is known to need a Stepping Stone.
+    pub(crate) core_floor: Option<Floor>,
+}
+
+/// Reads what a release's signed appcast item states of its SpaceTerm Core. None when that Core
+/// works with this SpaceTerm. An item that states nothing, or states it in a way this build can't
+/// read, counts as breaking, so SpaceTerm never moves alone by mistake.
 #[cfg(any(spaceterm_sparkle, test))]
-pub(crate) fn breaks_protocol(protocols: Option<&str>) -> bool {
+pub(crate) fn breaks_protocol(core: Option<&str>) -> Option<Breaking> {
     use spaceterm_core::update::facts::Protocols;
-    protocols
-        .and_then(|text| serde_json::from_str::<Protocols>(text).ok())
-        .is_none_or(|release| release.too_new_for(&Protocols::CURRENT))
+    #[derive(serde::Deserialize)]
+    struct Stated {
+        floor: Floor,
+        protocols: Protocols,
+    }
+    let Some(stated) = core.and_then(|text| serde_json::from_str::<Stated>(text).ok()) else {
+        return Some(Breaking { core_floor: None });
+    };
+    stated
+        .protocols
+        .too_new_for(&Protocols::CURRENT)
+        .then_some(Breaking {
+            core_floor: Some(stated.floor),
+        })
 }
 
 pub(crate) fn stable_version(value: &str) -> Option<[u64; 3]> {
@@ -547,9 +567,9 @@ pub(crate) struct ApplicationUpdates {
     publication: u64,
     prepared: bool,
     /// The release the running check found is breaking.
-    found_breaking: bool,
+    found_breaking: Option<Breaking>,
     /// The waiting release, while it is known to be breaking.
-    breaking: Option<String>,
+    breaking: Option<(String, Breaking)>,
     /// What this Mac's SpaceTerm Core last said it runs.
     local_core: CoreVersion,
     /// The approved update of SpaceTerm and its Machines together ([`breaking`]).
@@ -745,7 +765,7 @@ impl ApplicationUpdates {
                 seen_input,
                 publication: 0,
                 prepared: false,
-                found_breaking: false,
+                found_breaking: None,
                 breaking: None,
                 local_core: CoreVersion::Unknown,
                 together: None,
@@ -1033,7 +1053,7 @@ impl ApplicationUpdates {
         self.reschedule();
         self.publication = 0;
         self.prepared = false;
-        self.found_breaking = false;
+        self.found_breaking = None;
         self.automatic_download = false;
         self.download_requested = false;
         if let Err(error) = self.adapter.check() {
@@ -1051,10 +1071,11 @@ impl ApplicationUpdates {
     }
 
     /// The breaking release that waits, while [`Self::waits_for_cores`].
-    pub(crate) fn breaking_version(&self) -> Option<&str> {
+    pub(crate) fn breaking_version(&self) -> Option<(&str, Breaking)> {
         self.breaking
-            .as_deref()
-            .filter(|version| !self.local_core.reached(version))
+            .as_ref()
+            .map(|(version, breaking)| (version.as_str(), *breaking))
+            .filter(|(version, _)| !self.local_core.reached(version))
     }
 
     /// Whether the update of SpaceTerm and its Machines together runs.
@@ -1366,7 +1387,9 @@ impl ApplicationUpdates {
         let failed = matches!(event, UpdateEvent::Failed(_));
         let current = matches!(event, UpdateEvent::UpToDate);
         if let UpdateEvent::Available(version) = &event {
-            self.breaking = self.found_breaking.then(|| version.clone());
+            self.breaking = self
+                .found_breaking
+                .map(|breaking| (version.clone(), breaking));
             if self
                 .together
                 .as_ref()
@@ -1681,18 +1704,32 @@ mod tests {
         let stated = |change: fn(&mut Protocols)| {
             let mut protocols = Protocols::CURRENT;
             change(&mut protocols);
-            breaks_protocol(Some(&serde_json::to_string(&protocols).unwrap()))
+            let protocols = serde_json::to_string(&protocols).unwrap();
+            let core = format!(r#"{{"floor":"0.15.0","protocols":{protocols}}}"#);
+            breaks_protocol(Some(&core))
         };
-        assert!(!stated(|_| {}));
-        assert!(!stated(|release| {
+        assert_eq!(stated(|_| {}), None);
+        let minor = stated(|release| {
             release.work.minor += 1;
             release.service.minor += 1;
             release.desktop_channel.major += 1;
-        }));
-        assert!(stated(|release| release.work.major += 1));
-        assert!(stated(|release| release.service.major += 1));
+        });
+        assert_eq!(minor, None);
+        let breaking = |floor: Option<&str>| {
+            Some(Breaking {
+                core_floor: floor.map(|floor| Floor::parse(floor).unwrap()),
+            })
+        };
+        assert_eq!(
+            stated(|release| release.work.major += 1),
+            breaking(Some("0.15.0"))
+        );
+        assert_eq!(
+            stated(|release| release.service.major += 1),
+            breaking(Some("0.15.0"))
+        );
         for unreadable in [None, Some(""), Some("{}")] {
-            assert!(breaks_protocol(unreadable));
+            assert_eq!(breaks_protocol(unreadable), breaking(None));
         }
     }
 
@@ -1868,7 +1905,7 @@ mod tests {
         adapter.emit(UpdateEvent::ReleaseMetadata {
             published_at: now(),
             prepared: true,
-            breaking: false,
+            breaking: None,
         });
         adapter.emit(UpdateEvent::Available("0.1.1".into()));
         adapter.emit(UpdateEvent::Ready);
@@ -2094,7 +2131,7 @@ mod tests {
             adapter.emit(UpdateEvent::ReleaseMetadata {
                 published_at: START - DAY,
                 prepared: false,
-                breaking: false,
+                breaking: None,
             });
             adapter.emit(UpdateEvent::Available("0.1.1".into()));
             adapter.emit(UpdateEvent::Finished);
@@ -2222,7 +2259,7 @@ mod tests {
             adapter.emit(UpdateEvent::ReleaseMetadata {
                 published_at: START - DAY,
                 prepared: false,
-                breaking: false,
+                breaking: None,
             });
             adapter.emit(UpdateEvent::Available("0.1.1".into()));
             adapter.emit(UpdateEvent::Finished);
@@ -2403,7 +2440,7 @@ mod tests {
             adapter.emit(UpdateEvent::ReleaseMetadata {
                 published_at,
                 prepared: false,
-                breaking: false,
+                breaking: None,
             });
             adapter.emit(UpdateEvent::Available("0.1.1".into()));
             cx.run_until_parked();

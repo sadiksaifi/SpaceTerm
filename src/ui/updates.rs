@@ -50,7 +50,7 @@ pub(crate) fn init(cx: &mut App) {
     }));
     subscriptions.extend(BreakingUpdate::global(cx).map(|breaking| {
         cx.subscribe(&breaking, |_, _: &AskAgain, cx| {
-            commands::confirm_together(commands::Presenter::Front, cx);
+            commands::ask_again(cx);
         })
     }));
     subscriptions.extend(UpdateReminders::global(cx).map(|reminders| {

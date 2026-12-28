@@ -25,7 +25,8 @@ from spaceterm_tasks.release import (
     RELEASES,
     SPARKLE_NS,
     notes,
-    state_protocols,
+    state_core,
+    stated_core,
     verify_appcast,
 )
 
@@ -36,6 +37,7 @@ PROTOCOLS = {
     "service": {"major": 1, "minor": 3},
     "desktop_channel": {"major": 1, "minor": 0},
 }
+CORE = stated_core("1.0.0", PROTOCOLS)
 
 
 class ReleaseNotesTests(unittest.TestCase):
@@ -445,12 +447,13 @@ class AppcastTests(unittest.TestCase):
         signature = base64.b64encode(bytes(64)).decode()
         unstated = appcast_document(appcast_item("1.0.0", "1.0.0"))
         self.feed.write_text(unstated)
-        state_protocols(self.feed, PROTOCOLS)
+        state_core(self.feed, CORE)
         xml = self.feed.read_text()
-        self.assertEqual(verify_appcast(self.feed, archive, "1.0.0", "1.0.0", PROTOCOLS), signature)
+        self.assertEqual(verify_appcast(self.feed, archive, "1.0.0", "1.0.0", CORE), signature)
         for invalid in (
-            # The desktop tells a breaking release by the protocol versions its item states.
+            # The desktop tells a breaking release, and who needs a step to it, by its item.
             unstated,
+            xml.replace('{"floor":"1.0.0"', '{"floor":"0.9.0"'),
             xml.replace('"major":4', '"major":5'),
             xml.replace("github.com/", "example.invalid/"),
             xml.replace("<sparkle:version>1.0.0", "<sparkle:version>1.1.0"),
@@ -465,7 +468,7 @@ class AppcastTests(unittest.TestCase):
             with self.subTest(invalid=invalid):
                 self.feed.write_text(invalid)
                 with self.assertRaises(ValueError):
-                    verify_appcast(self.feed, archive, "1.0.0", "1.0.0", PROTOCOLS)
+                    verify_appcast(self.feed, archive, "1.0.0", "1.0.0", CORE)
 
     def test_the_new_item_names_the_floor_and_each_floor_release_follows_its_step(self):
         archive = self.archive("1.3.0")
@@ -474,10 +477,10 @@ class AppcastTests(unittest.TestCase):
             appcast_item("1.2.0", "1.0.0", length=99),
             appcast_item("1.0.0", "1.0.0", length=42),
         ]
-        # Only the release's own item states its protocol versions.
+        # Only the release's own item states its Core.
         self.feed.write_text(appcast_document(*chain))
-        state_protocols(self.feed, PROTOCOLS)
-        verify_appcast(self.feed, archive, "1.3.0", "1.2.0", PROTOCOLS)
+        state_core(self.feed, CORE)
+        verify_appcast(self.feed, archive, "1.3.0", "1.2.0", CORE)
         broken = [
             # The floor differs from the release's.
             ("1.1.0", chain),
@@ -498,9 +501,9 @@ class AppcastTests(unittest.TestCase):
         for floor, items in broken:
             with self.subTest(floor=floor, items=len(items)):
                 self.feed.write_text(appcast_document(*items))
-                state_protocols(self.feed, PROTOCOLS)
+                state_core(self.feed, CORE)
                 with self.assertRaises(ValueError):
-                    verify_appcast(self.feed, archive, "1.3.0", floor, PROTOCOLS)
+                    verify_appcast(self.feed, archive, "1.3.0", floor, CORE)
 
 
 def sparkle_signed(seed, text):

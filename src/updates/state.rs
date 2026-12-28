@@ -1067,7 +1067,18 @@ fn machine_stage(
     let core_too_old = update.link == MachineLink::Incompatible(Incompatible::ListenerTooOld);
     let blocked = core_too_old.then_some(Blocked::CoreTooOld);
     match &update.link {
-        MachineLink::Offline { .. } => return (MachineStage::Offline, None),
+        // The person confirmed this Machine's update, so its failure stays although it left.
+        MachineLink::Offline { .. } => {
+            let failed = marks.failed_together.get(&update.machine);
+            return (
+                failed.map_or(MachineStage::Offline, |(version, _)| {
+                    MachineStage::TogetherFailed {
+                        version: version.clone(),
+                    }
+                }),
+                None,
+            );
+        }
         MachineLink::Stopped => return (MachineStage::Stopped, None),
         MachineLink::Unconfirmed {
             expected,

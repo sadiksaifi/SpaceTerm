@@ -1383,7 +1383,7 @@ fn the_installed_view_reads_the_apps_ladder_clock(cx: &mut gpui::TestAppContext)
     adapter.emit(UpdateEvent::ReleaseMetadata {
         published_at: NOW - 6 * DAY,
         prepared: false,
-        breaking: false,
+        breaking: None,
     });
     adapter.emit(UpdateEvent::Available("99.0.0".into()));
     adapter.emit(UpdateEvent::Ready);

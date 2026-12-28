@@ -3199,7 +3199,7 @@ mod runtime_tests {
         updates.emit(UpdateEvent::ReleaseMetadata {
             published_at: crate::updates::now() - 2 * crate::updates::policy::DAY,
             prepared: true,
-            breaking: false,
+            breaking: None,
         });
         updates.emit(UpdateEvent::Available("0.1.1".into()));
         updates.emit(UpdateEvent::Ready);

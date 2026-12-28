@@ -2,7 +2,7 @@
 //! a blocked Workspace surface says. Owned by the pane slice.
 
 use spaceterm_core::protocol::version::Incompatible;
-use spaceterm_core::update::facts::{Operation, UpdateFacts, Version};
+use spaceterm_core::update::facts::{Operation, Protocols, UpdateFacts, Version};
 
 /// The title of a Pane whose Terminal Session a restart ended.
 pub(crate) const SESSION_ENDED: &str = "Terminal Session Ended";
@@ -146,6 +146,16 @@ pub(crate) fn blocked(
             if let Some(pending) = facts.and_then(|facts| facts.pending.as_ref()) {
                 let sessions = facts.map_or(0, |facts| facts.sessions);
                 let version = &pending.version;
+                // A version this SpaceTerm can't work with restarts only together with it.
+                if pending.protocols.too_new_for(&Protocols::CURRENT) {
+                    detail.push_str(&format!(" SpaceTerm Core {version} is downloaded."));
+                    return Blocked {
+                        detail,
+                        progress: None,
+                        action: matches!(app, AppRelease::Together)
+                            .then_some(BlockedAction::UpdateTogether),
+                    };
+                }
                 detail.push_str(&match sessions {
                     0 => format!(
                         " SpaceTerm Core {version} is downloaded. No Terminal Session is open on \
@@ -263,6 +273,35 @@ mod tests {
             downloaded.action.map(BlockedAction::label),
             Some("Restart Core\u{2026}")
         );
+    }
+
+    /// The waiting version is too new for this SpaceTerm as well, so its Core restarts only
+    /// together with SpaceTerm.
+    #[test]
+    fn a_core_past_both_versions_offers_the_update_of_everything() {
+        let mut facts = facts(3);
+        let mut protocols = Protocols::CURRENT;
+        protocols.work.major += 1;
+        facts.pending = Some(spaceterm_core::update::facts::PendingVersion {
+            version: Version::parse("9.0.0").unwrap(),
+            protocols,
+            breaking: true,
+            installed_at: 0,
+            overdue_since: None,
+            stranded: Vec::new(),
+        });
+        for (app, action) in [
+            (AppRelease::None, None),
+            (AppRelease::Together, Some(BlockedAction::UpdateTogether)),
+        ] {
+            let blocked = blocked(Incompatible::ListenerTooOld, "penguin", Some(&facts), app);
+            assert_eq!(blocked.action, action);
+            assert_eq!(
+                blocked.detail,
+                "SpaceTerm Core on penguin is too old for this SpaceTerm. SpaceTerm Core 9.0.0 \
+                 is downloaded."
+            );
+        }
     }
 
     #[test]
