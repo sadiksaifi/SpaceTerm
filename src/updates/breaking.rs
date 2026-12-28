@@ -10,7 +10,8 @@
 //!
 //! Anything that stops This Mac's half before its Core moved ends the whole update: SpaceTerm
 //! gives up its download and starts no further restart. A Machine that fails is named, and the
-//! others go on.
+//! others go on. Programs that start after a confirmation that named none end only after a new
+//! one ([`AskAgain`]).
 //!
 //! [`super::ApplicationUpdates`] never takes a breaking release by itself, so without the
 //! person's confirmation nothing here or there moves.
@@ -18,7 +19,7 @@
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-use gpui::{App, AppContext, Context, Entity, Global, SharedString, Subscription};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, SharedString, Subscription};
 use spaceterm_core::protocol::version::Incompatible;
 use spaceterm_core::update::facts::{FailureKind, Version};
 
@@ -26,7 +27,7 @@ use super::machines::store::{
     MachineUpdates, MachineUpdatesNotice, RESTART_DEADLINE, SETTLE_WAIT, Surface,
 };
 use super::machines::{ActionFailure, MachineAction, MachineId, MachineLink, MachineUpdate};
-use super::{ApplicationUpdates, UpdateService};
+use super::{ApplicationUpdates, CoreVersion, UpdateService};
 
 /// How long a Core that was busy, or whose facts changed, waits for another try.
 const RETRY_WAIT: Duration = Duration::from_secs(5);
@@ -96,6 +97,8 @@ struct Member {
 
 struct Run {
     version: Version,
+    /// The confirmation said that programs stop.
+    warned: bool,
     /// This Mac first.
     members: Vec<Member>,
     /// SpaceTerm's own download began, which waits for This Mac's Core to have the release.
@@ -112,9 +115,17 @@ pub(crate) struct BreakingUpdate {
     /// Machines whose part failed, with the release, until they try again. The flag says the
     /// person dismissed the failure's title-bar step.
     failed: BTreeMap<MachineId, (Version, bool)>,
+    /// The update ended because a program started, and the person is asked again once the
+    /// updater gave up its download.
+    asking: bool,
     serial: u64,
     _subscriptions: Vec<Subscription>,
 }
+
+/// A program started after the person confirmed an update that ended none, so the update ended
+/// before it reached that program and needs a new confirmation.
+pub(crate) struct AskAgain;
+impl EventEmitter<AskAgain> for BreakingUpdate {}
 
 struct BreakingUpdateService(Entity<BreakingUpdate>);
 impl Global for BreakingUpdateService {}
@@ -137,6 +148,9 @@ impl BreakingUpdate {
             ],
             ..Self::default()
         });
+        // Every surface shows this update's part of the state and redraws with the Machines.
+        cx.observe(&entity, move |_, cx| store.update(cx, |_, cx| cx.notify()))
+            .detach();
         cx.set_global(BreakingUpdateService(entity));
     }
 
@@ -176,7 +190,7 @@ impl BreakingUpdate {
         waiting.sort_by_key(|update| !update.local);
         let (reached, offline): (Vec<_>, Vec<_>) = waiting
             .into_iter()
-            .partition(|update| update.reachable() && update.latest().is_some());
+            .partition(|update| update.running().is_some());
         if !reached.first().is_some_and(|update| update.local) {
             return Err(NoOffer::CoreUnreachable);
         }
@@ -198,20 +212,25 @@ impl BreakingUpdate {
             return;
         }
         self.failed.clear();
+        self.asking = false;
+        let serial = self.serial;
+        self.serial += offer.machines.len() as u64;
         let members = offer
             .machines
             .into_iter()
+            .zip(serial + 1..)
             .enumerate()
-            .map(|(index, machine)| Member {
+            .map(|(index, (machine, serial))| Member {
                 machine,
                 local: index == 0,
                 phase: Phase::Open,
                 tries: 0,
-                serial: 0,
+                serial,
             })
             .collect();
         self.run = Some(Run {
             version: offer.version,
+            warned: offer.ends_sessions,
             members,
             downloading: false,
             open: false,
@@ -259,6 +278,12 @@ impl BreakingUpdate {
         self.failed.retain(|machine, (version, _)| {
             found(*machine).is_some_and(|update| !runs(update, version))
         });
+        if self.asking && !updates.read(cx).is_cancelling() {
+            self.asking = false;
+            if self.offer(cx).is_ok() {
+                cx.emit(AskAgain);
+            }
+        }
         let Some(run) = &mut self.run else { return };
         let version = run.version.clone();
         let mut ready = Vec::new();
@@ -285,7 +310,7 @@ impl BreakingUpdate {
         }
         for machine in fetch {
             store.update(cx, |store, cx| {
-                store.perform(machine, MachineAction::Install, Surface::Together, cx);
+                store.perform(machine, MachineAction::Fetch, Surface::Together, cx);
             });
         }
         let Some(run) = &mut self.run else { return };
@@ -318,14 +343,40 @@ impl BreakingUpdate {
                 cx.notify();
             }
         }
+        if run.open && !run.warned {
+            let ends = |machine| {
+                found(machine)
+                    .and_then(MachineUpdate::latest)
+                    .is_some_and(|facts| facts.sessions > 0)
+            };
+            let (ending, idle): (Vec<_>, Vec<_>) =
+                ready.into_iter().partition(|(machine, ..)| ends(*machine));
+            ready = idle;
+            let core_waits = run.members.iter().any(|member| {
+                member.local && !matches!(member.phase, Phase::Restarting { .. } | Phase::Done)
+            });
+            if core_waits && !ending.is_empty() {
+                self.stop(cx);
+                self.asking = true;
+                return;
+            }
+            // This Mac already moves, so only this Machine needs the new confirmation.
+            for (machine, ..) in ending {
+                self.enter(machine, Phase::Failed);
+                self.failed.insert(machine, (version.clone(), false));
+                cx.notify();
+            }
+        }
+        let Some(run) = &self.run else { return };
         if run.open {
+            let warned = run.warned;
             // This Mac's Core comes last: SpaceTerm relaunches as soon as it is back.
             ready.sort_by_key(|(_, local, _)| *local);
             for (machine, local, to) in ready {
                 if local && to == version {
                     updates.update(cx, |updates, _| updates.core_moves());
                 }
-                self.restart(machine, to, found(machine), cx);
+                self.restart(machine, to, warned, found(machine), cx);
             }
         }
         let settled = |run: &Run| {
@@ -345,6 +396,7 @@ impl BreakingUpdate {
         &mut self,
         machine: MachineId,
         to: Version,
+        warned: bool,
         update: Option<&MachineUpdate>,
         cx: &mut Context<Self>,
     ) {
@@ -353,15 +405,20 @@ impl BreakingUpdate {
             .and_then(|facts| facts.last_failure.as_ref())
             .map(|failure| failure.id);
         let target = to.clone();
-        self.enter(machine, Phase::Restarting { to, failure }, cx);
+        self.enter(machine, Phase::Restarting { to, failure });
         if let Some(store) = MachineUpdates::global(cx) {
-            store.update(cx, |store, cx| store.restart_together(machine, target, cx));
+            store.update(cx, |store, cx| {
+                store.restart_together(machine, target, warned, cx);
+            });
         }
     }
 
     /// Ends the update before This Mac's Core moved. Nothing else restarts.
     fn stop(&mut self, cx: &mut Context<Self>) {
         self.run = None;
+        if let Some(store) = MachineUpdates::global(cx) {
+            store.update(cx, |store, _| store.revoke_together());
+        }
         if let Some(updates) = updates(cx) {
             updates.update(cx, |updates, cx| {
                 if updates.updates_together() {
@@ -377,23 +434,31 @@ impl BreakingUpdate {
         let Some(member) = self.member(notice.machine) else {
             return;
         };
-        let phase = match (&member.phase, &notice.action, notice.outcome) {
-            (Phase::Fetching, MachineAction::Install, Ok(())) => Phase::Fetched,
-            (Phase::Fetching, MachineAction::Install, Err(failure))
+        let machine = notice.machine;
+        match (&member.phase, &notice.action, notice.outcome) {
+            (Phase::Fetching, MachineAction::Fetch, Ok(())) => {
+                self.enter(machine, Phase::Fetched);
+                self.expire(machine, SETTLE_WAIT, cx);
+                self.advance(cx);
+            }
+            // The Core that comes back shows in its facts, however long the restart waited to
+            // begin.
+            (Phase::Restarting { .. }, MachineAction::Restart, Ok(())) => {
+                self.expire(machine, RESTART_DEADLINE + SETTLE_WAIT, cx);
+            }
+            (Phase::Fetching, MachineAction::Fetch, Err(failure))
             | (Phase::Restarting { .. }, MachineAction::Restart, Err(failure)) => match failure {
                 ActionFailure::Busy | ActionFailure::Changed if member.tries < MAX_TRIES => {
                     member.tries += 1;
                     let serial = member.serial;
-                    let machine = notice.machine;
                     self.after(RETRY_WAIT, cx, move |this, cx| {
                         if let Some(member) = this.member(machine)
                             && member.serial == serial
                         {
-                            this.enter(machine, Phase::Open, cx);
+                            this.enter(machine, Phase::Open);
                             this.advance(cx);
                         }
                     });
-                    return;
                 }
                 // The restart may have reached the Core. Only its return, or the deadline,
                 // tells.
@@ -402,25 +467,19 @@ impl BreakingUpdate {
                 | ActionFailure::Unavailable(_)
                     if notice.action == MachineAction::Restart =>
                 {
-                    return;
+                    self.expire(machine, RESTART_DEADLINE + SETTLE_WAIT, cx);
                 }
-                _ => {
-                    self.fail(notice.machine, cx);
-                    return;
-                }
+                _ => self.fail(machine, cx),
             },
-            // A restart that succeeded shows in the facts of the Core that came back.
-            _ => return,
-        };
-        self.enter(notice.machine, phase, cx);
-        self.advance(cx);
+            _ => {}
+        }
     }
 
     fn fail(&mut self, machine: MachineId, cx: &mut Context<Self>) {
         let Some(version) = self.run.as_ref().map(|run| run.version.clone()) else {
             return;
         };
-        self.enter(machine, Phase::Failed, cx);
+        self.enter(machine, Phase::Failed);
         self.failed.insert(machine, (version, false));
         self.advance(cx);
         cx.notify();
@@ -434,21 +493,21 @@ impl BreakingUpdate {
             .find(|member| member.machine == machine)
     }
 
-    /// Moves `machine` to `phase`, with the timer that ends it.
-    fn enter(&mut self, machine: MachineId, phase: Phase, cx: &mut Context<Self>) {
+    /// Moves `machine` to `phase`, which outdates the timers of its earlier one.
+    fn enter(&mut self, machine: MachineId, phase: Phase) {
         self.serial += 1;
         let serial = self.serial;
-        let limit = match phase {
-            Phase::Fetched => Some(SETTLE_WAIT),
-            Phase::Restarting { .. } => Some(RESTART_DEADLINE + SETTLE_WAIT),
-            _ => None,
-        };
-        let Some(member) = self.member(machine) else {
+        if let Some(member) = self.member(machine) {
+            member.phase = phase;
+            member.serial = serial;
+        }
+    }
+
+    /// Ends `machine`'s current phase after `limit`, unless it moved on.
+    fn expire(&mut self, machine: MachineId, limit: Duration, cx: &mut Context<Self>) {
+        let Some(serial) = self.member(machine).map(|member| member.serial) else {
             return;
         };
-        member.phase = phase;
-        member.serial = serial;
-        let Some(limit) = limit else { return };
         self.after(limit, cx, move |this, cx| {
             let Some(member) = this
                 .member(machine)
@@ -486,32 +545,36 @@ fn updates(cx: &App) -> Option<Entity<ApplicationUpdates>> {
         .map(|service| service.0.clone())
 }
 
-/// Whether `update`'s Core runs `version`, or moved past what this SpaceTerm works with.
+/// Whether `update`'s Core runs `version` or a later release. A Core that refuses this SpaceTerm
+/// as too old without saying its version counts too, because nothing here can move it.
 fn runs(update: &MachineUpdate, version: &Version) -> bool {
-    update.link == MachineLink::Incompatible(Incompatible::CallerTooOld)
-        || update
-            .latest()
-            .is_some_and(|facts| facts.running == *version)
+    match core_version(update) {
+        Some(CoreVersion::Runs(running)) => running.reaches(version),
+        Some(CoreVersion::Refuses) => true,
+        _ => false,
+    }
 }
 
-/// SpaceTerm's own update waits for This Mac's Core only while that Core runs a version this
-/// SpaceTerm works with. A Core that doesn't answer changes nothing.
+/// What `update`'s Core says it runs. None while it doesn't answer.
+fn core_version(update: &MachineUpdate) -> Option<CoreVersion> {
+    match update.running() {
+        Some(running) => Some(CoreVersion::Runs(running.clone())),
+        None => (update.link == MachineLink::Incompatible(Incompatible::CallerTooOld))
+            .then_some(CoreVersion::Refuses),
+    }
+}
+
+/// SpaceTerm's own update waits for This Mac's Core only until that Core runs the release. A
+/// Core that doesn't answer changes nothing.
 fn follow_core_version(
     updates: &Entity<ApplicationUpdates>,
     machines: &[MachineUpdate],
     cx: &mut App,
 ) {
-    let Some(core) = machines
-        .iter()
-        .find(|update| update.local && update.reachable())
-    else {
-        return;
-    };
-    let ahead = match updates.read(cx).pending_version().map(Version::parse) {
-        Some(Ok(version)) => runs(core, &version),
-        _ => core.link == MachineLink::Incompatible(Incompatible::CallerTooOld),
-    };
-    updates.update(cx, |updates, cx| updates.set_core_ahead(ahead, cx));
+    let core = machines.iter().find(|update| update.local);
+    if let Some(core) = core.and_then(core_version) {
+        updates.update(cx, |updates, cx| updates.set_local_core(core, cx));
+    }
 }
 
 /// What `update`'s Machine needs next to run `version`.
@@ -519,16 +582,12 @@ fn next(update: &MachineUpdate, version: &Version, phase: &Phase) -> Next {
     if runs(update, version) {
         return Next::Done;
     }
-    let facts = update.latest().filter(|_| update.reachable());
+    let facts = update.latest().filter(|_| update.running().is_some());
     match phase {
         Phase::Done => return Next::Done,
         Phase::Failed => return Next::Fail,
         Phase::Fetching => return Next::Wait,
         Phase::Restarting { to, failure } => {
-            // No proof either way within the restart's deadline.
-            if matches!(update.link, MachineLink::Unconfirmed { .. }) {
-                return Next::Fail;
-            }
             let Some(facts) = facts else {
                 return Next::Wait;
             };

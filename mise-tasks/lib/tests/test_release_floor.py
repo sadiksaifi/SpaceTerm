@@ -269,6 +269,18 @@ class ReleaseCheckTests(unittest.TestCase):
         self.repository.commit(source(CORE_DATA=(7, 7), DESKTOP_CONFIG=(5, 5)))
         self.assertEqual(self.check("1.1.0"), {"core": "1.0.1", "desktop": "1.0.1"})
 
+    def test_only_a_change_since_the_previous_release_breaks_the_protocol(self):
+        declared = {"CORE_DATA": (1, 6), "DESKTOP_CONFIG": (1, 4)}
+        self.repository.protocols(work=3)
+        self.repository.release("1.0.0", source(CORE_DATA=(1, 5)))
+        self.repository.protocols(work=4)
+        # 1.1.0 broke the protocol before the rule began, and the floor stays below it.
+        self.repository.release("1.1.0", source(**declared))
+        declared = {"CORE_DATA": (1, 7), "DESKTOP_CONFIG": (1, 5)}
+        self.repository.commit(source(**declared))
+        self.complete_fixtures(**declared)
+        self.assertEqual(self.check("1.1.1"), {"core": "1.0.0", "desktop": "1.0.0"})
+
     def test_every_generation_from_oldest_to_current_has_a_fixture(self):
         self.repository.commit(source(CLI_STATE=(1, 3)))
         self.complete_fixtures()

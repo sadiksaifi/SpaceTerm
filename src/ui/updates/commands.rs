@@ -120,7 +120,7 @@ fn update_together(presenter: Presenter, cx: &mut App) {
     }
 }
 
-fn confirm_together(presenter: Presenter, cx: &mut App) {
+pub(super) fn confirm_together(presenter: Presenter, cx: &mut App) {
     let Some(breaking) = BreakingUpdate::global(cx) else {
         return;
     };

@@ -72,10 +72,18 @@ fn machine(machine: MachineId, running: &str, pending: Option<&str>) -> MachineU
     }
 }
 
-/// The Core moved past this SpaceTerm.
+/// The Core refuses this SpaceTerm as too old, over both lanes.
 fn moved(id: MachineId) -> MachineUpdate {
     let mut update = machine(id, RUNNING, None);
     update.link = MachineLink::Incompatible(Incompatible::CallerTooOld);
+    update
+}
+
+/// The Core runs `running`, which this SpaceTerm is too old for, and still states its facts.
+fn ahead(id: MachineId, running: &str, pending: Option<&str>) -> MachineUpdate {
+    let mut update = machine(id, running, pending);
+    update.link = MachineLink::Incompatible(Incompatible::CallerTooOld);
+    update.boot = Some("boot".into());
     update
 }
 
@@ -138,7 +146,7 @@ impl<'a> Desk<'a> {
     /// `machine`'s download answers, and its facts show `pending`.
     fn downloads(&mut self, id: MachineId, pending: &str) {
         self.reports(machine(id, RUNNING, Some(pending)));
-        self.answers(id, MachineAction::Install, Ok(()));
+        self.answers(id, MachineAction::Fetch, Ok(()));
     }
 
     fn answers(
@@ -194,7 +202,7 @@ impl<'a> Desk<'a> {
         self.cores
             .performed()
             .into_iter()
-            .filter(|(_, action)| *action == MachineAction::Install)
+            .filter(|(_, action)| *action == MachineAction::Fetch)
             .map(|(machine, _)| machine)
             .collect()
     }
@@ -398,11 +406,7 @@ fn a_failed_machine_is_named_and_the_others_go_on(cx: &mut TestAppContext) {
     machines.push(machine(STUDIO, RUNNING, None));
     let mut desk = Desk::new(cx, machines);
     desk.confirm();
-    desk.answers(
-        PENGUIN,
-        MachineAction::Install,
-        Err(ActionFailure::DiskFull),
-    );
+    desk.answers(PENGUIN, MachineAction::Fetch, Err(ActionFailure::DiskFull));
     let view = desk.view();
     assert_eq!(view.step, Some(Step::Failed(Target::Machine(PENGUIN))));
     let row = view.machine_row(PENGUIN).unwrap();
@@ -419,7 +423,7 @@ fn a_failed_machine_is_named_and_the_others_go_on(cx: &mut TestAppContext) {
     assert_eq!(desk.installs(), [LOCAL, PENGUIN, STUDIO, PENGUIN]);
     desk.answers(
         PENGUIN,
-        MachineAction::Install,
+        MachineAction::Fetch,
         Err(ActionFailure::Unreachable),
     );
 
@@ -473,6 +477,160 @@ fn an_unconfirmed_restart_of_this_macs_core_moves_no_spaceterm(cx: &mut TestAppC
     assert_eq!(desk.updater.installations.get(), 0);
 }
 
+/// The restart may wait long for its Core to be free. Its deadline begins once it was sent.
+#[gpui::test]
+fn a_restart_that_waits_for_its_core_keeps_its_time(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx, vec![machine(LOCAL, RUNNING, Some(NEXT))]);
+    desk.cores.hold_previews();
+    desk.confirm();
+    desk.app(UpdateEvent::Ready);
+    desk.passes(2 * RESTART_DEADLINE);
+    desk.cores
+        .answer_preview(|id, action| Ok(restart_preview(id, action, 0)));
+    desk.cx.run_until_parked();
+    assert_eq!(desk.restarts(), [LOCAL]);
+    desk.passes(2 * RESTART_DEADLINE);
+    // The adapter's own deadline ran out while the Core was busy.
+    let mut unconfirmed = machine(LOCAL, RUNNING, Some(NEXT));
+    unconfirmed.link = MachineLink::Unconfirmed {
+        expected: version(NEXT),
+        since: 0,
+        operation: None,
+    };
+    desk.reports(unconfirmed);
+    assert_eq!(desk.updater.cancellations.get(), 0);
+    desk.answers(LOCAL, MachineAction::Restart, Ok(()));
+    desk.reports(ahead(LOCAL, NEXT, None));
+    assert_eq!(desk.updater.installations.get(), 1);
+}
+
+/// This Mac's Core failed, so a Machine whose restart was not sent yet stays.
+#[gpui::test]
+fn a_stopped_update_sends_no_restart_it_had_prepared(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(
+        cx,
+        vec![
+            machine(LOCAL, RUNNING, Some(NEXT)),
+            machine(PENGUIN, RUNNING, Some(NEXT)),
+        ],
+    );
+    desk.cores.hold_previews();
+    desk.confirm();
+    desk.app(UpdateEvent::Ready);
+    desk.cores
+        .answer_preview_of(LOCAL, |_| Err(ActionFailure::Failed));
+    desk.cx.run_until_parked();
+    assert_eq!(desk.updater.cancellations.get(), 1);
+    // A new confirmation covers only the restarts it asks for itself.
+    desk.app(UpdateEvent::Finished);
+    desk.confirm();
+    desk.cores
+        .answer_preview_of(PENGUIN, |action| Ok(restart_preview(PENGUIN, action, 0)));
+    desk.cx.run_until_parked();
+    desk.nothing_moved();
+}
+
+fn restart_preview(
+    id: MachineId,
+    action: MachineAction,
+    sessions: u32,
+) -> crate::updates::machines::MachinePreview {
+    crate::updates::machines::MachinePreview {
+        target: Some(version(NEXT)),
+        ..crate::updates::machines::testing::preview(id, action, sessions)
+    }
+}
+
+/// A program that started after a confirmation that named none is not stopped by it.
+#[gpui::test]
+fn a_program_that_starts_meanwhile_asks_again(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx, fleet());
+    let asked = Rc::new(Cell::new(0));
+    let count = asked.clone();
+    desk.cx.update(|cx| {
+        let breaking = BreakingUpdate::global(cx).unwrap();
+        cx.subscribe(&breaking, move |_, _: &AskAgain, _| {
+            count.set(count.get() + 1);
+        })
+        .detach();
+    });
+    desk.confirm();
+    desk.downloads(PENGUIN, NEXT);
+    let mut busy = machine(LOCAL, RUNNING, Some(NEXT));
+    busy.facts.as_mut().unwrap().sessions = 1;
+    desk.reports(busy);
+    desk.answers(LOCAL, MachineAction::Fetch, Ok(()));
+    assert_eq!(desk.updater.downloads.get(), 1);
+    desk.app(UpdateEvent::Ready);
+    desk.nothing_moved();
+    assert_eq!(desk.updater.cancellations.get(), 1);
+    assert_eq!(asked.get(), 0, "the updater gives up its download first");
+    desk.app(UpdateEvent::Finished);
+    assert_eq!(asked.get(), 1);
+    assert_ne!(desk.view().step, Some(Step::Updating));
+
+    desk.confirm();
+    desk.finds(NEXT, true);
+    desk.app(UpdateEvent::Ready);
+    assert_eq!(desk.restarts(), [PENGUIN, LOCAL], "now they said yes");
+    assert_eq!(asked.get(), 1);
+}
+
+/// The program started after the facts and before the preview, or on a slow Machine while This
+/// Mac already moves.
+#[gpui::test]
+fn no_restart_ends_a_program_the_confirmation_left_out(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx, fleet());
+    desk.confirm();
+    desk.downloads(LOCAL, NEXT);
+    desk.cores.hold_previews();
+    desk.app(UpdateEvent::Ready);
+    desk.cores
+        .answer_preview(|id, action| Ok(restart_preview(id, action, 1)));
+    desk.cx.run_until_parked();
+    desk.nothing_moved();
+    desk.passes(RETRY_WAIT);
+    desk.cores
+        .answer_preview(|id, action| Ok(restart_preview(id, action, 0)));
+    desk.cx.run_until_parked();
+    assert_eq!(desk.restarts(), [LOCAL]);
+
+    let mut busy = machine(PENGUIN, RUNNING, Some(NEXT));
+    busy.facts.as_mut().unwrap().sessions = 1;
+    desk.reports(busy);
+    desk.answers(PENGUIN, MachineAction::Fetch, Ok(()));
+    assert_eq!(desk.restarts(), [LOCAL]);
+    assert!(desk.view().machines.iter().any(|row| {
+        row.id == PENGUIN && matches!(row.stage, MachineStage::TogetherFailed { .. })
+    }));
+    desk.reports(ahead(LOCAL, NEXT, None));
+    assert_eq!(desk.updater.installations.get(), 1);
+}
+
+/// Surfaces follow the Machines, so they hear of a change only this update made.
+#[gpui::test]
+fn a_dismissed_failure_redraws_every_surface(cx: &mut TestAppContext) {
+    let mut desk = Desk::new(cx, fleet());
+    desk.confirm();
+    desk.answers(PENGUIN, MachineAction::Fetch, Err(ActionFailure::DiskFull));
+    let drawn = Rc::new(Cell::new(0));
+    let count = drawn.clone();
+    desk.cx.update(|cx| {
+        let store = MachineUpdates::global(cx).unwrap();
+        cx.observe(&store, move |_, _| count.set(count.get() + 1))
+            .detach();
+        BreakingUpdate::global(cx)
+            .unwrap()
+            .update(cx, |breaking, cx| breaking.dismiss(PENGUIN, cx));
+    });
+    desk.cx.run_until_parked();
+    assert_eq!(drawn.get(), 1);
+    assert_ne!(
+        desk.view().step,
+        Some(Step::Failed(Target::Machine(PENGUIN)))
+    );
+}
+
 /// Offline Machines are named and skipped.
 #[gpui::test]
 fn an_offline_machine_is_skipped(cx: &mut TestAppContext) {
@@ -515,7 +673,7 @@ fn a_core_below_the_floor_steps_through_its_stepping_stone(cx: &mut TestAppConte
     let mut desk = Desk::new(cx, vec![machine(LOCAL, "0.19.0", None)]);
     desk.confirm();
     desk.reports(machine(LOCAL, "0.19.0", Some(RUNNING)));
-    desk.answers(LOCAL, MachineAction::Install, Ok(()));
+    desk.answers(LOCAL, MachineAction::Fetch, Ok(()));
     desk.passes(SETTLE_WAIT);
     desk.nothing_moved();
     desk.app(UpdateEvent::Ready);
@@ -584,6 +742,23 @@ fn spaceterm_follows_a_core_that_already_moved(cx: &mut TestAppContext) {
     desk.app(UpdateEvent::Ready);
     assert!(!desk.quits().0);
     assert_eq!(desk.updater.deferred_installs.get(), 1);
+}
+
+/// This Mac's Core is ahead of SpaceTerm, but not at the release that waits, which breaks the
+/// protocol again. Both still move together.
+#[gpui::test]
+fn a_core_on_an_earlier_breaking_release_moves_with_spaceterm(cx: &mut TestAppContext) {
+    let mut desk = Desk::installed(cx, vec![ahead(LOCAL, "8.0.0", None)]);
+    desk.finds(NEXT, true);
+    assert_eq!(desk.updater.downloads.get(), 0);
+    desk.confirm();
+    desk.reports(ahead(LOCAL, "8.0.0", Some(NEXT)));
+    desk.answers(LOCAL, MachineAction::Fetch, Ok(()));
+    desk.app(UpdateEvent::Ready);
+    assert_eq!(desk.restarts(), [LOCAL]);
+    assert_eq!(desk.updater.installations.get(), 0);
+    desk.reports(ahead(LOCAL, NEXT, None));
+    assert_eq!(desk.updater.installations.get(), 1);
 }
 
 /// Any other release keeps SpaceTerm's ordinary update, whatever the Machines hold.

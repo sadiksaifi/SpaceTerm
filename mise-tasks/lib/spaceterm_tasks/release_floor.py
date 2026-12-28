@@ -176,8 +176,10 @@ def check(version, root=ROOT, published=published_releases):
 
     Against the previous published release, withdrawn or not, no root's `oldest` or `current`
     decreases. Every generation from `oldest` to `current` of every root has a fixture
-    directory with a file in it. Each floor is a published release or this one. A release whose
-    work or service major differs from its floor release's has a floor in MOVES_TOGETHER.
+    directory with a file in it. Each floor is a published release or this one. Both floors of
+    a release whose work or service major differs from the previous release's reach
+    MOVES_TOGETHER. Clients below the floor cross an older protocol change under the rules
+    their own release had.
     """
     current = _current(root)
     history = releases(version, root, published)
@@ -192,19 +194,22 @@ def check(version, root=ROOT, published=published_releases):
             if not fixture.is_dir() or not any(path.is_file() for path in fixture.rglob("*")):
                 raise TaskError(f"no migration fixture in {ROOTS[name]}/gen-{generation}")
     result = {product: floor(product, version, root, history=history) for product in PRODUCTS}
-    declared = {candidate: roots for candidate, roots, _ in history}
-    for product, candidate in result.items():
-        name, generation = MOVES_TOGETHER[product]
-        if candidate == version or declared[candidate][name][1] >= generation:
-            continue
-        released_source = _git(root, "show", f"v{candidate}:{release_feed.PROTOCOL_SOURCE}")
-        if _majors(release_feed.protocols(Path(root))) != _majors(
-            release_feed.parse_protocols(released_source)
-        ):
-            raise TaskError(
-                f"a release that breaks the protocol must raise {name}'s oldest to {generation}"
-            )
+    if history and _breaks_protocol(root, history[-1][0]):
+        for product, candidate in result.items():
+            name, generation = MOVES_TOGETHER[product]
+            if released(candidate, root)[name][1] < generation:
+                raise TaskError(
+                    f"a release that breaks the protocol must raise {name}'s oldest to {generation}"
+                )
     return result
+
+
+def _breaks_protocol(root, previous):
+    """Whether this tree's work or service major differs from published release `previous`'s."""
+    source = _git(root, "show", f"v{previous}:{release_feed.PROTOCOL_SOURCE}")
+    return _majors(release_feed.protocols(Path(root))) != _majors(
+        release_feed.parse_protocols(source)
+    )
 
 
 def _majors(protocols):

@@ -1322,6 +1322,13 @@ fn install_delivers_the_offered_build_to_local_and_paired_cores() {
             lane.requests().contains(&"push 0.9.0".into()),
             "Install sends the embedded build instead of fetching a feed"
         );
+        adapter.perform(id, MachineAction::Fetch);
+        assert_eq!(finished(&events, &MachineAction::Fetch), Ok(()));
+        assert_eq!(
+            lane.actions(),
+            ["push 0.9.0", "install"],
+            "Fetch leaves the embedded build out"
+        );
     }
 }
 

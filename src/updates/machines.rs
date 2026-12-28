@@ -66,6 +66,19 @@ impl MachineUpdate {
             .or(self.facts.as_ref())
     }
 
+    /// The version the Core says it runs now. None while it doesn't answer, or refuses this
+    /// desktop's service protocol too: the facts here are then from an earlier run.
+    pub(crate) fn running(&self) -> Option<&Version> {
+        let current = match self.link {
+            MachineLink::Connected => true,
+            MachineLink::Incompatible(_) => self.boot.is_some(),
+            _ => false,
+        };
+        self.latest()
+            .filter(|_| current)
+            .map(|facts| &facts.running)
+    }
+
     /// Whether the Core answers this desktop over either lane.
     pub(crate) fn reachable(&self) -> bool {
         matches!(
@@ -166,6 +179,8 @@ pub(crate) enum MachineLink {
 pub(crate) enum MachineAction {
     /// Pushes `push` when set, otherwise asks the Core to fetch from its feed.
     Install,
+    /// Asks the Core to fetch from its feed, whatever this desktop could push.
+    Fetch,
     Restart,
     CheckAgain,
     /// Connects a Machine no route reaches through its Saved Connections, as the Machine card's

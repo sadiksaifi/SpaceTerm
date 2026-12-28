@@ -220,6 +220,11 @@ impl Version {
     pub fn release(&self) -> Option<[u64; 3]> {
         release_parts(&self.0)
     }
+
+    /// Whether this is `version`, or a later release than it.
+    pub fn reaches(&self, version: &Self) -> bool {
+        self == version || (version.release().is_some() && self.release() > version.release())
+    }
 }
 
 /// Parses `MAJOR.MINOR.PATCH`: ASCII digits, no leading zeros.
@@ -665,6 +670,16 @@ mod tests {
         let mut json = serde_json::to_value(facts()).unwrap();
         json["pending"]["stranded"][0]["pairing"] = "9C".repeat(32).into();
         assert!(serde_json::from_value::<UpdateFacts>(json).is_err());
+    }
+
+    #[test]
+    fn a_version_reaches_itself_and_earlier_releases_only() {
+        let reaches = |running: &str, wanted: &str| version(running).reaches(&version(wanted));
+        let development = "dev.0123456789ab";
+        assert!(reaches("1.4.0", "1.4.0") && reaches("1.10.0", "1.9.9"));
+        assert!(reaches(development, development));
+        assert!(!reaches("1.4.0", "1.4.1"));
+        assert!(!reaches("1.4.0", development) && !reaches(development, "1.3.0"));
     }
 
     #[test]

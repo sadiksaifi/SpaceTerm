@@ -441,7 +441,9 @@ pub(crate) fn action_failure(
     failure: ActionFailure,
 ) -> Option<(SharedString, SharedString)> {
     let title = match action {
-        MachineAction::Install => format!("Couldn\u{2019}t Download SpaceTerm Core to {name}"),
+        MachineAction::Install | MachineAction::Fetch => {
+            format!("Couldn\u{2019}t Download SpaceTerm Core to {name}")
+        }
         MachineAction::Restart => format!("Couldn\u{2019}t Restart SpaceTerm Core on {name}"),
         MachineAction::CheckAgain | MachineAction::ConnectAndCheck => {
             format!("Couldn\u{2019}t Check for Updates on {name}")

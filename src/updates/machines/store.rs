@@ -265,6 +265,9 @@ pub(crate) struct MachineUpdates {
     installing: Vec<(MachineId, Version)>,
     /// Whether the desktop's startup check may still find a newer release of this desktop.
     startup_check: bool,
+    /// Names the running update of SpaceTerm and its Machines together, whose confirmation
+    /// covers the restarts it asks for.
+    together: u64,
     _events: Task<()>,
 }
 
@@ -307,6 +310,7 @@ impl MachineUpdates {
                 offered: HashSet::new(),
                 installing: Vec::new(),
                 startup_check: false,
+                together: 0,
                 _events: events,
             }
         });
@@ -466,7 +470,7 @@ impl MachineUpdates {
                 None
             }
             MachineAction::CheckAgain | MachineAction::ConnectAndCheck => Some(Asked::Check),
-            MachineAction::Install => Some(Asked::Install),
+            MachineAction::Install | MachineAction::Fetch => Some(Asked::Install),
             MachineAction::Restart
             | MachineAction::Start
             | MachineAction::Stop
@@ -507,7 +511,7 @@ impl MachineUpdates {
     ) {
         let asked = match action {
             MachineAction::CheckAgain | MachineAction::ConnectAndCheck => Asked::Check,
-            MachineAction::Install => Asked::Install,
+            MachineAction::Install | MachineAction::Fetch => Asked::Install,
             MachineAction::Restart => Asked::Restart,
             _ => return,
         };
@@ -856,14 +860,18 @@ impl MachineUpdates {
     }
 
     /// Restarts `machine` into exactly `target` for the update of SpaceTerm and its Machines
-    /// together, which the person already confirmed. A preview that fails runs nothing: `Busy`
-    /// and `Changed` can be tried again, and any other refusal reads as `Failed`.
+    /// together, which the person already confirmed. `warned` says they also confirmed that
+    /// programs stop: without it, a preview that ends one reads as `Changed`. A preview that
+    /// fails runs nothing: `Busy` and `Changed` can be tried again, and any other refusal reads
+    /// as `Failed`. One still unanswered at [`Self::revoke_together`] runs and reports nothing.
     pub(crate) fn restart_together(
         &mut self,
         machine: MachineId,
         target: Version,
+        warned: bool,
         cx: &mut Context<Self>,
     ) {
+        let approval = self.together;
         let request = self.next_request();
         let answer = self
             .adapter
@@ -872,8 +880,15 @@ impl MachineUpdates {
             let outcome = answer.recv().await.unwrap_or(Err(ActionFailure::Failed));
             let _ = this.update(cx, |this, cx| {
                 this.waiting.retain(|(waiting, ..)| *waiting != request);
+                if this.together != approval {
+                    cx.notify();
+                    return;
+                }
                 let refused = match outcome {
-                    Ok(preview) if preview.target.as_ref() == Some(&target) => {
+                    Ok(preview)
+                        if preview.target.as_ref() == Some(&target)
+                            && (warned || preview.sessions == 0) =>
+                    {
                         this.execute(preview, Surface::Together, cx);
                         return;
                     }
@@ -893,6 +908,12 @@ impl MachineUpdates {
             });
         })
         .detach();
+    }
+
+    /// Withdraws the person's confirmation from every restart of [`Self::restart_together`]
+    /// that has not been sent to its Core yet.
+    pub(crate) fn revoke_together(&mut self) {
+        self.together += 1;
     }
 
     /// Executes exactly `preview`, which the person confirmed on `surface`. A restart stays

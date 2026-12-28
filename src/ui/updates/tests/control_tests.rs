@@ -908,8 +908,8 @@ fn a_breaking_release_asks_once_for_spaceterm_and_its_machines(cx: &mut gpui::Te
     assert_eq!(
         machines.performed(),
         [
-            (THIS_MAC, MachineAction::Install),
-            (PENGUIN, MachineAction::Install)
+            (THIS_MAC, MachineAction::Fetch),
+            (PENGUIN, MachineAction::Fetch)
         ]
     );
     assert_eq!(adapter.downloads.get(), 0, "This Mac's Core comes first");

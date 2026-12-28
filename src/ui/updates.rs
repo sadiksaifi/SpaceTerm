@@ -16,6 +16,7 @@ use spaceterm_ui::{
 };
 
 use super::WorkspaceManager;
+use crate::updates::breaking::{AskAgain, BreakingUpdate};
 use crate::updates::copy::dialogs;
 use crate::updates::machines::store::{MachineUpdates, MachineUpdatesNotice};
 use crate::updates::reminders::{ReminderActivated, UpdateReminders};
@@ -45,6 +46,11 @@ pub(crate) fn init(cx: &mut App) {
     subscriptions.extend(MachineUpdates::global(cx).map(|machines| {
         cx.subscribe(&machines, |_, notice: &MachineUpdatesNotice, cx| {
             commands::receive_failure(notice, cx);
+        })
+    }));
+    subscriptions.extend(BreakingUpdate::global(cx).map(|breaking| {
+        cx.subscribe(&breaking, |_, _: &AskAgain, cx| {
+            commands::confirm_together(commands::Presenter::Front, cx);
         })
     }));
     subscriptions.extend(UpdateReminders::global(cx).map(|reminders| {

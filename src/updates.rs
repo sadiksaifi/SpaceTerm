@@ -20,6 +20,7 @@ use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Subscription, Task};
+use spaceterm_core::update::facts::Version;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum UpdateState {
@@ -549,9 +550,8 @@ pub(crate) struct ApplicationUpdates {
     found_breaking: bool,
     /// The waiting release, while it is known to be breaking.
     breaking: Option<String>,
-    /// This Mac's SpaceTerm Core already moved to a version this SpaceTerm can't work with, so
-    /// SpaceTerm's own update has nothing left to wait for.
-    core_ahead: bool,
+    /// What this Mac's SpaceTerm Core last said it runs.
+    local_core: CoreVersion,
     /// The approved update of SpaceTerm and its Machines together ([`breaking`]).
     together: Option<Together>,
     automatic_download: bool,
@@ -591,6 +591,30 @@ pub(crate) struct ApplicationUpdates {
     _events: Task<()>,
     _schedule: Task<()>,
     _wake: Subscription,
+}
+
+/// What a SpaceTerm Core says it runs, as a waiting breaking release needs it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) enum CoreVersion {
+    /// It has not said.
+    Unknown,
+    Runs(Version),
+    /// It refuses this SpaceTerm as too old without saying its version, so SpaceTerm's own
+    /// update is the only way to reach it again.
+    Refuses,
+}
+
+impl CoreVersion {
+    /// Whether the Core already runs `version` or a later release.
+    fn reached(&self, version: &str) -> bool {
+        match self {
+            Self::Unknown => false,
+            Self::Runs(running) => {
+                Version::parse(version).is_ok_and(|version| running.reaches(&version))
+            }
+            Self::Refuses => true,
+        }
+    }
 }
 
 /// SpaceTerm's part of a breaking update the person approved.
@@ -723,7 +747,7 @@ impl ApplicationUpdates {
                 prepared: false,
                 found_breaking: false,
                 breaking: None,
-                core_ahead: false,
+                local_core: CoreVersion::Unknown,
                 together: None,
                 automatic_download: false,
                 retrying_since: None,
@@ -1023,12 +1047,14 @@ impl ApplicationUpdates {
     /// SpaceTerm then never downloads, installs or relaunches into it by itself: only the update
     /// of SpaceTerm and its Machines together does.
     pub(crate) fn waits_for_cores(&self) -> bool {
-        self.breaking.is_some() && !self.core_ahead
+        self.breaking_version().is_some()
     }
 
     /// The breaking release that waits, while [`Self::waits_for_cores`].
     pub(crate) fn breaking_version(&self) -> Option<&str> {
-        self.breaking.as_deref().filter(|_| !self.core_ahead)
+        self.breaking
+            .as_deref()
+            .filter(|version| !self.local_core.reached(version))
     }
 
     /// Whether the update of SpaceTerm and its Machines together runs.
@@ -1045,10 +1071,10 @@ impl ApplicationUpdates {
         )
     }
 
-    /// Records whether this Mac's SpaceTerm Core runs a version this SpaceTerm can't work with.
-    pub(crate) fn set_core_ahead(&mut self, ahead: bool, cx: &mut Context<Self>) {
-        if self.core_ahead != ahead {
-            self.core_ahead = ahead;
+    /// Records what this Mac's SpaceTerm Core says it runs.
+    pub(crate) fn set_local_core(&mut self, core: CoreVersion, cx: &mut Context<Self>) {
+        if self.local_core != core {
+            self.local_core = core;
             self.reschedule();
             cx.notify();
         }
@@ -1098,7 +1124,6 @@ impl ApplicationUpdates {
     /// quit that waited installs it instead, without relaunching.
     pub(crate) fn follow_core(&mut self, cx: &mut Context<Self>) {
         self.together = None;
-        self.core_ahead = true;
         match self.pending_quit.take() {
             Some(resume) => cx.defer(move |cx| resume(cx)),
             None => self.relaunch(cx),

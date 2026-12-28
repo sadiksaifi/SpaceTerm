@@ -403,9 +403,13 @@ fn plan(
             .map_err(ActionFailure::Unavailable)
     };
     Ok(match action {
-        MachineAction::Install => {
+        MachineAction::Install | MachineAction::Fetch => {
             gate(Capability::Install)?;
-            let to = update.push.clone().unwrap_or_else(|| version(NEWEST));
+            let push = update
+                .push
+                .clone()
+                .filter(|_| *action == MachineAction::Install);
+            let to = push.unwrap_or_else(|| version(NEWEST));
             install(to, INSTALL)
         }
         MachineAction::Restart => {
